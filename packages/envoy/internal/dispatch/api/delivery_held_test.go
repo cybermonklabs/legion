@@ -270,7 +270,7 @@ func TestWrittenReceiptRollbackKeepsAttemptAndSessionOutputHeld(t *testing.T) {
 		begin raise exception 'the receipt event cannot be saved'; end $$;
 		create trigger refuse_held_receipt before insert on events for each row
 			when (new.type = 'message.delivery') execute function refuse_held_receipt();`)
-	path := fmt.Sprintf("/api/v1/messages/%s/deliveries/1/written", world.message.ID)
+	path := fmt.Sprintf("/api/v2/messages/%s/deliveries/1/write-receipts", world.message.ID)
 	response := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("refused receipt event: %d %s", response.Code, response.Body.String())

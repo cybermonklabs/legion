@@ -70,8 +70,10 @@ func (world *writeReceiptWorld) accept(t *testing.T, receipt string) acceptedDel
 	t.Helper()
 	path := fmt.Sprintf("/api/v1/messages/%s/deliveries/1/accept", world.message.ID)
 	switch receipt {
-	case "recover", "written":
-		path = fmt.Sprintf("/api/v1/messages/%s/deliveries/1/%s", world.message.ID, receipt)
+	case "recover":
+		path = fmt.Sprintf("/api/v2/messages/%s/deliveries/1/recover", world.message.ID)
+	case "written":
+		path = fmt.Sprintf("/api/v2/messages/%s/deliveries/1/write-receipts", world.message.ID)
 	case "required":
 		path += "?write_receipt=required"
 	}
@@ -273,7 +275,7 @@ func TestWriteReceiptRecoveryCannotSpendAPreviouslyHandledButUnacceptedFrame(t *
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	response := bearerRequest(t, world.handler, http.MethodPost,
-		fmt.Sprintf("/api/v1/messages/%s/deliveries/1/recover", world.message.ID),
+		fmt.Sprintf("/api/v2/messages/%s/deliveries/1/recover", world.message.ID),
 		map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
 	if response.Code != http.StatusConflict || responseCode(t, response) != "RECOVER_NO_ACCEPTANCE" {
 		t.Fatalf("unaccepted recovery = %d %s, want 409 RECOVER_NO_ACCEPTANCE", response.Code, response.Body.String())
@@ -328,9 +330,10 @@ func TestWriteReceiptRecoveryDistinguishesAnotherAcceptedAttempt(t *testing.T) {
 	if retried.Code != http.StatusCreated {
 		t.Fatalf("retry: %d %s", retried.Code, retried.Body.String())
 	}
-	for _, endpoint := range []string{"recover", "accept?write_receipt=required"} {
-		response := bearerRequest(t, world.handler, http.MethodPost,
-			fmt.Sprintf("/api/v1/messages/%s/deliveries/2/%s", world.message.ID, endpoint),
+	for _, endpoint := range []string{
+		"/api/v2/messages/%s/deliveries/2/recover", "/api/v1/messages/%s/deliveries/2/accept?write_receipt=required",
+	} {
+		response := bearerRequest(t, world.handler, http.MethodPost, fmt.Sprintf(endpoint, world.message.ID),
 			map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
 		if response.Code != http.StatusConflict || responseCode(t, response) != "ACCEPT_ALREADY_ACCEPTED" {
 			t.Fatalf("%s with another accepted attempt = %d %s, want 409 ACCEPT_ALREADY_ACCEPTED", endpoint, response.Code, response.Body.String())
@@ -386,7 +389,7 @@ func TestWriteReceiptRecoveryKeepsEligibilityRefusalPrecedence(t *testing.T) {
 				}
 			}
 			response := bearerRequest(t, world.handler, http.MethodPost,
-				fmt.Sprintf("/api/v1/messages/%s/deliveries/%s/recover", world.message.ID, test.attempt),
+				fmt.Sprintf("/api/v2/messages/%s/deliveries/%s/recover", world.message.ID, test.attempt),
 				map[string]any{"actor": map[string]any{"kind": "session", "id": test.session}})
 			if response.Code != test.status || responseCode(t, response) != test.code {
 				t.Fatalf("recover = %d %s, want %d %s", response.Code, response.Body.String(), test.status, test.code)
@@ -428,7 +431,7 @@ func TestWriteReceiptRecoveryKeepsAStoredReplyOrHostErrorAuthoritative(t *testin
 			if posted.Code != http.StatusCreated && posted.Code != http.StatusOK {
 				t.Fatalf("store outcome: %d %s", posted.Code, posted.Body.String())
 			}
-			path := fmt.Sprintf("/api/v1/messages/%s/deliveries/1/recover", world.message.ID)
+			path := fmt.Sprintf("/api/v2/messages/%s/deliveries/1/recover", world.message.ID)
 			response := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"},
 			})
@@ -1285,19 +1288,50 @@ func TestWriteReceiptObsoleteAcceptModesCannotSpendANewReservation(t *testing.T)
 	}
 }
 
+// TestWriteReceiptRecoveryAndReceiptAreServedAtV2Alone: the recovery and the write receipt are
+// /api/v2 routes, and no /api/v1 path serves either, nor the receipt's former name written, so a
+// request to one of those paths changes nothing; the /api/v2 paths answer.
+func TestWriteReceiptRecoveryAndReceiptAreServedAtV2Alone(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	for _, gone := range []string{
+		"/api/v1/messages/%s/deliveries/1/recover",
+		"/api/v1/messages/%s/deliveries/1/write-receipts",
+		"/api/v1/messages/%s/deliveries/1/written",
+		"/api/v2/messages/%s/deliveries/1/written",
+	} {
+		path := fmt.Sprintf(gone, world.message.ID)
+		response := bearerRequest(t, world.handler, http.MethodPost, path,
+			map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
+		if response.Code != http.StatusNotFound {
+			t.Errorf("POST %s = %d %s, want 404, a path no route serves", path, response.Code, response.Body.String())
+		}
+	}
+	if got := world.read(t); got.WrittenAt != nil || deref(got.WriteReceipt) != model.WriteReceiptPending {
+		t.Fatalf("a path no route serves changed the reservation: %+v", got)
+	}
+	if recovered := world.accept(t, "recover"); recovered.Answered || deref(recovered.WriteReceipt) != model.WriteReceiptPending {
+		t.Fatalf("the /api/v2 recovery = %+v, want the pending acceptance", recovered)
+	}
+	if written := world.accept(t, "written"); deref(written.WriteReceipt) != model.WriteReceiptWritten || written.WrittenAt == nil {
+		t.Fatalf("the /api/v2 write receipt = %+v, want the receipt written", written)
+	}
+}
+
 func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailableRead(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
+	// The route's decoder has read the body before its handler runs.
 	request := func(id string) *http.Request {
-		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("{}"))
-		r.Header.Set("Content-Type", "application/json")
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		r.Header.Set("Authorization", "Bearer agent-token")
 		r.SetPathValue("id", id)
 		r.SetPathValue("attempt", "1")
-		return r.WithContext(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
+		return withDecodedV2(r.WithContext(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
 			actor: model.Actor{Kind: "session", ID: "s1"},
-		}))
+		})), &v2Request{body: actorInput{}, bodyRead: true})
 	}
 	missing := httptest.NewRecorder()
 	world.server.writtenDelivery(missing, request("11111111-1111-4111-8111-111111111111"))
@@ -1320,17 +1354,17 @@ func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailabl
 	}
 }
 
-// TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead holds /written to
-// the refusal accept and recover make: a caller with no Authorization header, a person's browser
-// among them, is 403 ACCEPT_FORBIDDEN before the route reads the message or the attempt, so a
-// message that does not exist is not what refuses it and a database that cannot answer is never
-// asked.
+// TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead holds the write
+// receipt to the refusal accept and recover make: a caller with no Authorization header, a
+// person's browser among them, is 403 ACCEPT_FORBIDDEN before the route reads the message or the
+// attempt, so a message that does not exist is not what refuses it and a database that cannot
+// answer is never asked.
 func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
 	browser := dispatchRequest(t, world.handler, http.MethodPost,
-		"/api/v1/messages/11111111-1111-4111-8111-111111111111/deliveries/1/written",
+		"/api/v2/messages/11111111-1111-4111-8111-111111111111/deliveries/1/write-receipts",
 		map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}, "alice")
 	if browser.Code != http.StatusForbidden || responseCode(t, browser) != "ACCEPT_FORBIDDEN" {
 		t.Fatalf("a browser's native confirmation of a missing message = %d %s, want 403 ACCEPT_FORBIDDEN before the read",
