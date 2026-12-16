@@ -86,7 +86,7 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    [--duration-s N] [--sample-interval-ms N]
                                    [--match-run DIR | --match-manifest FILE]
                                    [--r3-reader PATH] [--expect baseline|head|none]
-                                   [--production-io FILE]
+                                   [--production-io FILE] [--server-repo DIR]
                                    [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
                                    [--fill-limit S] [--keep-database]
                                    [--min-ms-per-block MS] [--min-blocks N]
@@ -1032,9 +1032,16 @@ st_storage_gate() {
 # st_evidence_boot: the server baseline_boot started last (its log, baseline_log) must have taken
 # DISPATCH_TRANSACTION_EVIDENCE_AFTER at 2500 ms (its "dispatch: transaction evidence threshold"
 # line, short-transactions.ts transaction-evidence --log), or the drive stops at once, before any
-# work whose transactions might need its evidence lines.
+# work whose transactions might need its evidence lines. With --server-repo, a baseline or control
+# drive whose server's cmd/dispatch at --server-commit never reads the setting is waived instead
+# (evidenceWaiver), and evidence-waiver.json says why; a head keeps the check.
 st_evidence_boot() {
-  bun "$st_ts" transaction-evidence --log "$baseline_log" >>"$st_out/logs/transaction-evidence.log" 2>&1 ||
+  local arm=head waiver=()
+  [[ "$expect" != baseline && "$expect" != control ]] || arm=base
+  [[ -z "$server_repo" ]] || waiver=(--arm "$arm" --server-repo "$server_repo" --server-commit "$commit"
+    --url "$baseline_boot_url" --token-env ST_EVIDENCE_TOKEN --waiver-out "$st_out/evidence-waiver.json")
+  ST_EVIDENCE_TOKEN="$baseline_token" bun "$st_ts" transaction-evidence --log "$baseline_log" "${waiver[@]}" \
+    >>"$st_out/logs/transaction-evidence.log" 2>&1 ||
     st_refuse "the server of $baseline_log did not take the transaction evidence setting: $(tail -n 1 "$st_out/logs/transaction-evidence.log")"
 }
 
@@ -1051,12 +1058,12 @@ st_timer_mark() {
 
 # st_timer_setup: the length proof by the database's own timer (Verification v30,
 # short-transactions.ts timerJudgement), inside st_drive, whose locals it reads: the inventory of
-# the tested commit's timers, read from the repository, and the Dispatch role's defaults in the
-# run's database, made after the first boot's migrations and background builds and before the
-# measured boot, so every Dispatch login of the window takes them. Dispatch's own connection
-# string is read for startup options of either.
+# the tested commit's timers, read through git from --server-repo or else the workspace, and the
+# Dispatch role's defaults in the run's database, made after the first boot's migrations and
+# background builds and before the measured boot, so every Dispatch login of the window takes
+# them. Dispatch's own connection string is read for startup options of either.
 st_timer_setup() {
-  bun "$st_ts" timer-inventory --repo "$baseline_workspace" --commit "$commit" \
+  bun "$st_ts" timer-inventory --repo "${server_repo:-$baseline_workspace}" --commit "$commit" \
     --out "$st_out/timer-inventory.json" >"$st_out/logs/timer-inventory.log" 2>&1 ||
     st_log "the inventory of $commit's timers could not be read (logs/timer-inventory.log): the analysis fails the run on it"
   ST_TIMER_DATABASE="$admin_conninfo" ST_TIMER_APP="$st_conninfo" bun "$st_ts" role-timer --action set \
@@ -2052,7 +2059,7 @@ st_drive() {
   local server_binary_sha256=""
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer="" buckets=""
   local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites="" meaning_only=""
-  local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit=""
+  local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit="" server_repo=""
   local stub_loadgen="" stub_loadgen_commit=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -2070,6 +2077,7 @@ st_drive() {
       --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
       --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
       --production-io) production_io=${2:-}; st_value "$1" "$production_io"; shift 2 ;;
+      --server-repo) server_repo=${2:-}; st_value "$1" "$server_repo"; shift 2 ;;
       --meaning-catalog-command) meaning_catalog_command=${2:-}; st_value "$1" "$meaning_catalog_command"; shift 2 ;;
       --meaning-catalog-test) meaning_catalog_test=${2:-}; st_value "$1" "$meaning_catalog_test"; shift 2 ;;
       --rate) rates=${2:-}; st_value "$1" "$rates"; shift 2 ;;
@@ -2597,6 +2605,7 @@ SQL
   )
   [[ -z "$meaning_catalog_command" ]] || manifest+=("meaning_catalog:s=meaning-catalog.json")
   [[ -z "$match_manifest" ]] || manifest+=("match_manifest:s=match-manifest.json")
+  [[ ! -f "$st_out/evidence-waiver.json" ]] || manifest+=("evidence_waiver:json=$st_out/evidence-waiver.json")
   [[ -z "$stub_loadgen" ]] || manifest+=(
     "stub_loadgen.binary_sha256:s=$(st_sha256 "$stub_loadgen")"
     "stub_loadgen.commit:s=$stub_loadgen_commit"

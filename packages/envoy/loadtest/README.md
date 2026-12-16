@@ -5927,7 +5927,11 @@ predates the setting), the phase waives the check for its second boots and recor
 `lock-waits.json` (`evidence_waiver`); its long transactions are then judged by the 25P04s
 PostgreSQL logs under the role setting, each tied by backend and logged statement. The measured
 server must report that commit at `/healthz`. A head arm, or a base whose source reads the
-setting, keeps the check. The second boots that run under the test hooks, the
+setting, keeps the check. The drive's own boots take the same rule: `drive --server-repo DIR` (or
+`cold-case`), with `--expect baseline` or `control`, reads its server's `cmd/dispatch` at
+`--server-commit`, and a source that never reads the setting waives the check at each boot
+(`evidence-waiver.json`, which `run.json` and `analysis.json` carry as `evidence_waiver`, with a
+note); a head keeps it. The second boots that run under the test hooks, the
 auxiliary and intake servers among them, hold the decisions step
 (`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`), whose boot pass read four tables to their end for 70 to
 300 s a boot under the load; `lock-waits.json` names each of them (`decisions_step_held`). Each

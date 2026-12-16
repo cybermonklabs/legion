@@ -125,6 +125,7 @@ import {
   fillsSettled,
   firstAdmitted,
   goDurationMs,
+  HOLDS,
   historyReplacedClosed,
   holdOutboxPublisher,
   hookName,
@@ -1059,6 +1060,7 @@ const ROW_TABLES: Record<string, string> = {
   "comment-attempt-row": "comment_deliveries",
   "comment-watermark-unowned": "comment_watermarks",
   "publisher-hold-row": "duty_holds",
+  "github-snippet-row": "github_repository_generations",
 };
 
 /**
@@ -1395,6 +1397,9 @@ const HEAD_STATEMENTS: Record<string, string> = {
   "comment-watermark-unowned":
     "select 1 from comment_watermarks where issue_key = $1 or artifact_id = $2 for update",
   "publisher-hold-row": "select 1 from duty_holds where name = $1 for share",
+  // The head's authority write, tried with a 1 ms lock_timeout until the row is free (TryWrite).
+  "github-snippet-row":
+    "update github_repository_generations set generation = generation + 1 where $3 or repository_id = any($1::bigint[]) or repository = any($2::text[])",
   "meaning-owner":
     "select pg_advisory_lock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))",
 };
@@ -3370,6 +3375,8 @@ const BASE_STATEMENTS: Record<string, string> = {
   "publisher-hold-row":
     "select holder = $2 and expires_at > now() from duty_holds where name = $1 for share",
   cursor: "select event_id from suggestion_outcome_cursor for update",
+  "github-snippet-row":
+    "update github_repository_generations set generation = generation + 1 where $3 or repository_id = any($1::bigint[]) or repository = any($2::text[])",
 };
 
 /** The baseline's long transactions: each R1 group and each site's waiter past 5 s. */
@@ -3385,8 +3392,10 @@ function baselineTransactions(): Tx[] {
     // The waiters stand in three slots of 7 s; the cursor's no-wait drive reads its request
     // between its hold and its release, so its waiter takes the first slot wherever it stands.
     const slot = planned.lock === "cursor" ? 0 : n % 3;
+    // From 5000, clear of the drive's own sessions (LOCK_HOLD from 900, CACHE_STATE_PID 903)
+    // however many sites the plan holds.
     return {
-      pid: 710 + n,
+      pid: 5000 + n,
       vxid: `9/${n}`,
       from: LOAD_END + (1 + slot * 7) * S,
       to: LOAD_END + (7.5 + slot * 7) * S,
@@ -3420,7 +3429,7 @@ test("the base reproduces each R1 group and moved wait, seen past 5 s and confir
   expectProtectedPathsPass(result);
   // A long transaction the samples see but R3 does not confirm is no reproduction.
   const unconfirmed = analyze(
-    baselineRun((tx) => tx.pid !== 703 && tx.pid !== 711),
+    baselineRun((tx) => tx.pid !== 703 && tx.pid !== 5001),
     "baseline"
   );
   expect(unconfirmed.exit).toBe(1);
@@ -22252,6 +22261,24 @@ test("Timer 1: the run sets the role's timeouts after the first boot, reads them
         "LOG",
         "connection authorized: user=postgres database=st_run application_name=dispatch-rooms"
       ),
+      // The recipe's reads of the database before the role setting stands (the fixture's checks
+      // before the first boot) count for nothing; one once it stands is a misused login.
+      pgLine(
+        TT - 10 * S,
+        74,
+        "dispatch",
+        "[unknown]",
+        "LOG",
+        "connection authorized: user=dispatch database=st_run application_name=psql"
+      ),
+      pgLine(
+        TT + 2 * S,
+        75,
+        "dispatch",
+        "[unknown]",
+        "LOG",
+        "connection authorized: user=dispatch database=st_run application_name=psql"
+      ),
     ],
   });
   expect(old.windows[0]?.failures.join("\n")).toContain(
@@ -22263,6 +22290,8 @@ test("Timer 1: the run sets the role's timeouts after the first boot, reads them
   expect(old.problems.join("\n")).toContain(
     "a drive of Dispatch's code (dispatch-rooms, pid 73) logged in as postgres, not dispatch"
   );
+  expect(old.problems.join("\n")).toContain("the recipe's session psql (pid 75)");
+  expect(old.problems.join("\n")).not.toContain("(pid 74)");
   role.marks = role.marks.filter((mark) => mark.at !== "end");
   expect(judgeTimer({ role }).windows[0]?.failures).toContain(
     "the role's defaults were not read at measured's end"
@@ -22827,7 +22856,8 @@ test("Timer 10: the launcher sets the role's timeouts after the first boot and r
   const script = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
   for (const part of [
     "DISPATCH_TRANSACTION_SPANS_AFTER=1s",
-    'timer-inventory --repo "$baseline_workspace" --commit "$commit"',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the launcher's own shell expansion
+    'timer-inventory --repo "${server_repo:-$baseline_workspace}" --commit "$commit"',
     "role-timer --action set",
     "--timeout-ms 5000",
     "st_timer_mark cold start",
@@ -22931,7 +22961,8 @@ test("the lock-wait phase makes the listener's copied buckets on its own NATS se
   expect(script).toContain('st_executable --fixture-buckets-binary "$buckets"');
 });
 
-test("a base whose own source never reads the evidence setting waives its check, naming why, and its second boots go on to be judged by 25P04s; a head arm, or a base whose source has the setting, keeps the check", async () => {
+/** A git repo with two commits of cmd/dispatch: without the evidence setting, then with it. */
+function evidenceSourceRepo(): { repo: string; without: string; withSetting: string } {
   const repo = join(work, `evidence-source-${runs++}`);
   const cmd = join(repo, "packages", "envoy", "cmd", "dispatch");
   mkdirSync(cmd, { recursive: true });
@@ -22959,7 +22990,11 @@ test("a base whose own source never reads the evidence setting waives its check,
   );
   git("add", ".");
   git("commit", "-qm", "with");
-  const withSetting = git("rev-parse", "HEAD");
+  return { repo, without, withSetting: git("rev-parse", "HEAD") };
+}
+
+test("a base whose own source never reads the evidence setting waives its check, naming why, and its second boots go on to be judged by 25P04s; a head arm, or a base whose source has the setting, keeps the check", async () => {
+  const { repo, without, withSetting } = evidenceSourceRepo();
   const source = (commit: string) => readGitSource(repo, commit, EVIDENCE_SETTING_PATHS);
   const waived = evidenceWaiver("base", without, source(without));
   expect(waived?.commit).toBe(without);
@@ -23029,4 +23064,184 @@ test("Timer 12: a 25P04 cut while it waits for a row keeps the statement Postgre
   expect(cut.map((one) => [one.pid, one.code, one.statement])).toEqual([
     [701, "25P04", "update comment_deliveries set claimed_at = now() where comment_id = $1"],
   ]);
+});
+
+test("a drive's own boot of a baseline or control server whose source never reads the evidence setting is waived, naming why in evidence-waiver.json, once /healthz reports that commit; a head, a base whose source has the setting, or another served commit keeps the refusal", async () => {
+  const { repo, without, withSetting } = evidenceSourceRepo();
+  const dir = join(work, `evidence-boot-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "measured.log");
+  writeFileSync(
+    log,
+    'time=2026-12-14T05:00:01Z level=INFO msg="dispatch: listening" addr=127.0.0.1:1\n'
+  );
+  let served = without;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json({ commit: served }),
+  });
+  const evidence = async (arm: string, commit: string, out: string) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        SCRIPT,
+        "transaction-evidence",
+        "--log",
+        log,
+        "--arm",
+        arm,
+        "--server-repo",
+        repo,
+        "--server-commit",
+        commit,
+        "--url",
+        `http://127.0.0.1:${server.port}`,
+        "--token-env",
+        "ST_EVIDENCE_TOKEN",
+        "--waiver-out",
+        out,
+      ],
+      { env: { ...process.env, ST_EVIDENCE_TOKEN: "t" }, stdout: "pipe", stderr: "pipe" }
+    );
+    const text =
+      (await new Response(child.stdout).text()) + (await new Response(child.stderr).text());
+    return { code: await child.exited, text };
+  };
+  try {
+    const waived = await evidence("base", without, join(dir, "waived.json"));
+    expect(waived.code).toBe(0);
+    expect(waived.text).toContain("evidence setting: waived:");
+    const record = JSON.parse(readFileSync(join(dir, "waived.json"), "utf8"));
+    expect(record.commit).toBe(without);
+    expect(record.why).toContain("never reads DISPATCH_TRANSACTION_EVIDENCE_AFTER");
+    expect((await evidence("head", without, join(dir, "head.json"))).code).toBe(2);
+    served = withSetting;
+    expect((await evidence("base", withSetting, join(dir, "with.json"))).code).toBe(2);
+    served = withSetting;
+    const other = await evidence("base", without, join(dir, "other.json"));
+    expect(other.code).toBe(2);
+    expect(other.text).toContain(
+      `the measured server reports commit ${withSetting}, not --server-commit ${without}`
+    );
+    expect(existsSync(join(dir, "head.json")) || existsSync(join(dir, "with.json"))).toBe(false);
+  } finally {
+    server.stop(true);
+  }
+  // The drive takes base for a baseline or control expectation and head otherwise.
+  const script = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  const start = script.indexOf("st_evidence_boot() {");
+  const body = script.slice(start, script.indexOf("\n}\n", start) + 2);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "bun"), `#!/bin/sh\nprintf '%s\\n' "$@" >"${dir}/args"\n`);
+  chmodSync(join(bin, "bun"), 0o755);
+  const armOf = (expectation: string) => {
+    const run = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        `${body}\nst_refuse() { exit 3; }\nexpect=${expectation} server_repo=/r commit=c baseline_boot_url=u baseline_token=t baseline_log=l st_ts=s st_out=${dir}; mkdir -p ${dir}/logs; st_evidence_boot`,
+      ],
+      { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }
+    );
+    if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+    const args = readFileSync(join(dir, "args"), "utf8").split("\n");
+    return args[args.indexOf("--arm") + 1];
+  };
+  expect(["baseline", "control", "head", "none"].map(armOf)).toEqual([
+    "base",
+    "base",
+    "head",
+    "head",
+  ]);
+});
+
+test("the expiry record's proof types every use of its event id: the payload's text meets $1 cast back from bigint, never bare, which PostgreSQL refuses as text = bigint on any schema", () => {
+  const site = SITES.find((candidate) => candidate.id === "expiry-publisher-hold-row");
+  if (site === undefined) throw new Error("no expiry-publisher-hold-row site");
+  const proof = site.proof(
+    {
+      session: "s",
+      login: "l",
+      project: "P",
+      otherProject: "Q",
+      o: { expiryEvent: "5", expiryRole: "r" },
+    },
+    null
+  );
+  if (!("sql" in proof)) throw new Error("the proof reads no row");
+  expect(proof.sql).toContain("event_id = $1::bigint");
+  expect(proof.sql).toContain("payload ->> 'event_id' = $1::bigint::text");
+  expect(proof.sql).not.toMatch(/->> 'event_id' = \$1(?!::)/);
+  expect(proof.params).toEqual(["5", "r"]);
+});
+
+test("A-moves: a head row, a repository's snippet generation and a GitHub connection are held as their writers hold them and the snippet cache by its key; the first sites name their frames, their holders' keys and their proofs", () => {
+  expect(rowHoldStatements("head-row", ["o/r", "7"])).toEqual([
+    {
+      sql: "select 1 from pull_request_heads where repo = $1 and number = $2 for update",
+      args: ["o/r", "7"],
+    },
+  ]);
+  expect(rowHoldStatements("github-snippet-row", ["o/r"])).toEqual([
+    {
+      sql: "select 1 from github_repository_generations where repository = $1 for update",
+      args: ["o/r"],
+    },
+  ]);
+  expect(rowHoldStatements("github-account-row", ["https://github.com", "42"])).toEqual([
+    {
+      sql: "select 1 from github_connections where issuer = $1 and subject = $2 for update",
+      args: ["https://github.com", "42"],
+    },
+  ]);
+  expect(HOLDS["github-snippet-cache"]).toEqual({
+    take: "select pg_advisory_lock(hashtext('dispatch-github-snippet-cache'), 0)",
+    free: "select pg_advisory_unlock(hashtext('dispatch-github-snippet-cache'), 0) as freed",
+    keyed: false,
+  });
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", intakeNumber: "100007", intakeHeadSha: "abc", delivery: "d-1" },
+  };
+  const site = (id: string) => {
+    const found = SITES.find((candidate) => candidate.id === id);
+    if (found === undefined) throw new Error(`no site ${id}`);
+    return found;
+  };
+  const settle = site("check-states-publish");
+  expect([settle.lock, settle.reach, settle.afterHold, settle.key(c)]).toEqual([
+    "owner",
+    "pass",
+    ["check-states-owed"],
+    "issue:P-1",
+  ]);
+  const drop = site("head-row-drop");
+  expect([drop.lock, drop.on, drop.key(c)]).toEqual([
+    "head-link-read",
+    "intake",
+    "pull-request-link-read:short-transactions/intake#100007",
+  ]);
+  const dropped = drop.proof(c, null);
+  if (!("sql" in dropped)) throw new Error("the drop's proof reads no row");
+  expect(dropped.params).toEqual([
+    "Short-Transactions/Intake",
+    "100007",
+    "abc",
+    "short-transactions/intake",
+  ]);
+  const authority = site("github-authority-repository");
+  expect([authority.lock, authority.key(c), authority.writer]).toEqual([
+    "github-snippet-row",
+    "short-transactions/intake",
+    ["\\bupdate\\s+github_repository_generations\\b"],
+  ]);
+  const ended = authority.proof(c, null);
+  if (!("sql" in ended)) throw new Error("the authority's proof reads no row");
+  expect(ended.sql).toContain("delivery_id = $2 and effect = 'github_authority'");
+  expect(ended.params).toEqual(["short-transactions/intake", "d-1"]);
 });

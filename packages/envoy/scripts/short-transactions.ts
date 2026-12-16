@@ -4562,7 +4562,11 @@ type LockKind =
   | "merge-bot-outcome-claim"
   | "meaning-owner"
   | "meaning-default"
-  | "meaning-vector-row";
+  | "meaning-vector-row"
+  | "head-row"
+  | "github-snippet-cache"
+  | "github-snippet-row"
+  | "github-account-row";
 
 /**
  * Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same in the baseline
@@ -4630,7 +4634,7 @@ function advisoryHold(key: string, keyed: boolean): HoldStatements {
 const MEANING_OWNER_KEY = "hashtextextended('meaning_vectors:' || $1::text, 0)";
 
 /** The holder's statements for each advisory lock kind: take, and give back answering `freed`. */
-const HOLDS: Record<
+export const HOLDS: Record<
   Exclude<LockKind, "cursor" | "claim" | "meaning-default" | "meaning-vector-row" | RowLockKind>,
   HoldStatements
 > = {
@@ -4674,6 +4678,10 @@ const HOLDS: Record<
     true
   ),
   "meaning-owner": advisoryHold(MEANING_OWNER_KEY, true),
+  // The GitHub snippet cache's lock (store.GitHubSnippetCacheKey: the hashtext of
+  // `dispatch-github-snippet-cache`, and 0), which a publication of snippet files takes, at main
+  // inside its transaction, at the head before BEGIN.
+  "github-snippet-cache": advisoryHold("hashtext('dispatch-github-snippet-cache'), 0", false),
 };
 
 /**
@@ -5074,7 +5082,10 @@ type RowLockKind =
   | "watermark-row"
   | "comment-attempt-row"
   | "comment-watermark-unowned"
-  | "publisher-hold-row";
+  | "publisher-hold-row"
+  | "head-row"
+  | "github-snippet-row"
+  | "github-account-row";
 const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: string }> = {
   "legion-position": { table: "legion_event_cursors", columns: ["project"], mode: "update" },
   "legion-setting": { table: "legion_settings", columns: ["project"], mode: "update" },
@@ -5107,6 +5118,22 @@ const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: s
     mode: "update",
   },
   "publisher-hold-row": { table: "duty_holds", columns: ["name"], mode: "no key update" },
+  // A pull request's head row, which the check-states settle's expiry, the CI reconcile's head
+  // writes and the CI record watch write (the A-moves' A1b, A2, A5, A6) update.
+  "head-row": { table: "pull_request_heads", columns: ["repo", "number"], mode: "update" },
+  // A repository's snippet generation, which a GitHub authority event ends (A9) and a snippet
+  // publication reads (A8, A11).
+  "github-snippet-row": {
+    table: "github_repository_generations",
+    columns: ["repository"],
+    mode: "update",
+  },
+  // A GitHub connection, which the link flow, the unlink and the token refresh write (A10).
+  "github-account-row": {
+    table: "github_connections",
+    columns: ["issuer", "subject"],
+    mode: "update",
+  },
 };
 
 function isRowLock(lock: LockKind): lock is RowLockKind {
@@ -5489,6 +5516,9 @@ type SetupName =
   | "spec-tree"
   | "approved-spec"
   | "intake-pull-request"
+  | "intake-pull-request-two-spellings"
+  | "check-states-owed"
+  | "github-authority-repository"
   | "intake-shipped"
   | "intake-run"
   | "published-controller"
@@ -5885,6 +5915,8 @@ const EXPIRY_RECORD_BOUND: BaseBound = {
 /**
  * expiryUndelivered is the proof of the record of an owed expiry whose copy is gone: the expiry
  * settled undelivered, and its event's one role.undelivered record appended on the event's owner.
+ * $1 is typed bigint by its first use, so the payload's text is compared with it cast back to text:
+ * an uncast `->> 'event_id' = $1` is text = bigint, which PostgreSQL refuses as it parses.
  */
 function expiryUndelivered(c: SiteContext): SiteProof {
   return rowProof(
@@ -5892,7 +5924,7 @@ function expiryUndelivered(c: SiteContext): SiteProof {
     `select 1 from outbox_role_copy_expiries
      where event_id = $1::bigint and role = $2 and keep_attempt = 1 and outcome = 'undelivered'
        and (select count(*) from events where type = 'role.undelivered'
-              and payload ->> 'event_id' = $1 and payload ->> 'role' = $2) = 1`,
+              and payload ->> 'event_id' = $1::bigint::text and payload ->> 'role' = $2) = 1`,
     [c.o.expiryEvent ?? "0", c.o.expiryRole ?? ""]
   );
 }
@@ -5954,6 +5986,8 @@ const MAINTENANCE_APPLICATION = "short-transactions-maintenance";
 const INTAKE_OWNER = "short-transactions";
 const INTAKE_NAME = "intake";
 const INTAKE_REPO = `${INTAKE_OWNER}/${INTAKE_NAME}`;
+/** Another spelling of INTAKE_REPO, as a rename or a case change of the repository leaves it. */
+const INTAKE_REPO_FIRST_SPELLING = "Short-Transactions/Intake";
 const INTAKE_DEPLOY_WORKFLOW = ".github/workflows/deploy.yml";
 const INTAKE_DEPLOY_SEGMENT = "deploy_yml";
 const INTAKE_PR_CHECKS_WORKFLOW = ".github/workflows/pr-checks.yml";
@@ -9673,6 +9707,74 @@ export const SITES: Site[] = [
     expiry: (c) => ({ event_id: c.o.expiryEvent ?? "", role: c.o.expiryRole ?? "" }),
     timedLike: "mention-claim-release",
   },
+  // Main 31c43bc4's waits the A-moves change moves out of their transactions (A1-A11). Main's
+  // writers wait inside them; the head's wait before BEGIN and write NOWAIT.
+  {
+    id: "check-states-publish",
+    site: "api.checkStatesSettler.publishHeld, the check-states settler's publish of an issue's due marks (api/check_states.go), which takes the issue's owner lock: at main inside its transaction (events.LockOwners), at the head before BEGIN (BeginHolding)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    // The mark comes once the owner is held, and its notification wakes every process's settler.
+    afterHold: ["check-states-owed"],
+    reach: "pass",
+    eventual: true,
+    writer: ["\\bowner_lock(?:_hold)?\\b"],
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the issue's due check-states mark settled after the hold",
+        "select not exists (select 1 from check_states_owed where issue_key = $1)",
+        [c.o.key ?? ""]
+      ),
+  },
+  {
+    id: "head-row-drop",
+    site: "delivery.dropSecondHeadRow, a head write under a pull request's second spelling that lands on its first and drops the other (delivery/pull_request_heads.go upsertHeadKeepingOneRow), through the intake: at main the head link read lock and both rows inside its transaction (refs.PullRequestHeadLock, rekeyAndDropHead), at the head before BEGIN (BeginHolding, AwaitingEachRow)",
+    lock: "head-link-read",
+    key: (c) => `pull-request-link-read:${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    setup: ["issue", "intake-pull-request-two-spellings"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the envelope's head landed on the first spelling and the second spelling's row was dropped, after the hold",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int and h.head_sha = $3
+           and not exists (select 1 from pull_request_heads d where d.repo = $4 and d.number = $2::int)`,
+        [INTAKE_REPO_FIRST_SPELLING, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? "", INTAKE_REPO]
+      ),
+  },
+  {
+    id: "github-authority-repository",
+    site: "delivery.Intake.endGitHubAuthority, a GitHub repository event's end of the repository's snippet generation through the intake (delivery/github_authority.go, store.EndGitHubAuthority): at main the row is waited for inside its transaction, at the head before BEGIN and written NOWAIT (RunHolding, TryWrite)",
+    lock: "github-snippet-row",
+    key: () => INTAKE_REPO,
+    setup: ["github-authority-repository"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+github_repository_generations\\b"],
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the repository's snippet generation ended once, with its delivery recorded, after the hold",
+        `select 1 from github_repository_generations where repository = $1 and generation = 1
+           and exists (select 1 from applied_deliveries where delivery_id = $2 and effect = 'github_authority')`,
+        [INTAKE_REPO, c.o.delivery ?? ""]
+      ),
+  },
   // Main's meaning vector waits (#9277; the audit's W1 to W9) as MainWaitsFix moves them. The base,
   // 605c67fb, has none (MEANING_BASE_ABSENT): each names its baseline at main's tip instead.
   {
@@ -9699,7 +9801,7 @@ export const SITES: Site[] = [
   },
   {
     id: "meaning-owner-comment-delete",
-    site: "api.beginCommentHolding, deleteCommentPrepared's tombstone of the comment's windows (refs.TombstoneItem), whose delete trigger takes the comment's meaning vector key (migration 20261212052520 :188); at the head the key is held in shared mode before BEGIN (DELETE /api/v1/comments/{id})",
+    site: "api.beginOwnerReadHolding, deleteCommentPrepared's transaction (beginCommentDeleteHolding) and its tombstone of the comment's windows (refs.TombstoneItem), whose delete trigger takes the comment's meaning vector key (migration 20261212052520 :188); at the head the key is held in shared mode before BEGIN (refs.OwnerWindowsHold; DELETE /api/v1/comments/{id})",
     lock: "meaning-owner",
     key: commentOwnerKey,
     setup: ["issue", "comment", "windowed-comment", "embedded-comment-windows"],
@@ -9801,7 +9903,7 @@ export const SITES: Site[] = [
   },
   {
     id: "meaning-repair-try",
-    site: "store.repairOneMeaningVectorOwner, the maintenance pass's repair of a queued owner (meaning_vectors_repair_owner under a 100 ms lock_timeout, store/meaning_vectors_owner_repair.go:63, :125), whose insert of the owner's copy waits on an uncommitted insert of the same key (the audit's W3); at the head a try, the owner left queued when refused (site repair)",
+    site: "store.repairMeaningVectorOwnerBatch, a batch of the maintenance pass's repair of a queued owner (repairOneMeaningVectorOwner; meaning_vectors_repair_owner_batch, store/meaning_vectors_owner_repair.go), whose insert of the owner's copy waits on an uncommitted insert of the same key (the audit's W3); at the head a try, the owner left queued when refused (site repair)",
     lock: "meaning-vector-row",
     key: issueOwnerKey,
     rowKey: (c) => ["issue", c.o.key ?? ""],
@@ -12284,6 +12386,8 @@ const CAPTURE_ROW_TABLES = [
   "comment_watermarks",
   "comment_deliveries",
   "outbox_role_copy_expiries",
+  "pull_request_heads",
+  "github_repository_generations",
 ];
 
 /** How many probe statements each of the capture's calibration's means is over. */
@@ -14521,26 +14625,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const listenerIdentity = optional(flags, "--listener-token-file");
   const arm = optional(flags, "--arm") ?? "head";
   if (arm !== "base" && arm !== "head") throw new InputError("--arm must be base or head");
-  const serverRepo = optional(flags, "--server-repo");
-  const serverCommit = optional(flags, "--server-commit");
-  if ((serverRepo === undefined) !== (serverCommit === undefined))
-    throw new InputError("--server-repo and --server-commit go together");
-  let waiver: EvidenceWaiver | null = null;
-  if (serverRepo !== undefined && serverCommit !== undefined) {
-    const commit = hex(serverCommit, "--server-commit", 40);
-    const health = await call(url, "GET", "/healthz", bearer);
-    const served = stringMember(parseJSON(health.text), "commit") ?? "";
-    if (served !== commit)
-      throw new InputError(
-        `the measured server reports commit ${served === "" ? "none" : served}, not --server-commit ${commit}`
-      );
-    waiver = evidenceWaiver(arm, commit, readGitSource(serverRepo, commit, EVIDENCE_SETTING_PATHS));
-    console.log(
-      waiver === null
-        ? `evidence setting: checked on every second boot of ${commit} (${arm} arm)`
-        : `evidence setting: waived: ${waiver.why}`
-    );
-  }
+  const waiver = await sourceEvidenceWaiver(flags, arm, url, bearer);
   setEvidenceWaiver(waiver);
   // The whole phase's bound, checked before each site and raced against the site in flight: a
   // site a node's storage or a held lock keeps past it ends the phase with a named failure, and
@@ -18006,7 +18091,7 @@ export async function setupSite(
         status: 200,
         detail: `staged: ${c.otherProject}'s controller short-transactions-controller, as its daemon publishes one, because only the daemon's broker credential may and a clear of no controller writes nothing`,
       });
-    } else if (name === "intake-pull-request") {
+    } else if (name === "intake-pull-request" || name === "intake-pull-request-two-spellings") {
       // A merged pull request of INTAKE_REPO whose title names the setup's issue, which the
       // loopback GitHub answers for, and the envelope Envoy's relay publishes for its `closed`
       // webhook under a delivery id of the drive's own. The issue's repository is made
@@ -18038,6 +18123,7 @@ export async function setupSite(
       c.o.delivery = `short-transactions-${crypto.randomUUID()}`;
       c.o.intakeNumber = String(pull.number);
       c.o.intakeMergeSha = pull.mergeSha;
+      c.o.intakeHeadSha = pull.headSha;
       c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.pr.${pull.number}`;
       c.o.publishBody = intakeEnvelope(c.o.delivery, c.o.publishSubject, {
         kind: "pr",
@@ -18060,6 +18146,60 @@ export async function setupSite(
         name,
         status: 200,
         detail: `staged: the loopback GitHub answers merged ${INTAKE_REPO}#${pull.number} (author ${INTAKE_AUTHOR}, label non-task), whose title names ${c.o.key}, because the drive must not read a real repository; its webhook's envelope is published under delivery ${c.o.delivery}`,
+      });
+      if (name === "intake-pull-request-two-spellings") {
+        // The same pull request stored under two spellings of its repository, the first with an
+        // older head, as a rename or a case change of the repository leaves it: the envelope's
+        // head write, under the second spelling, lands on the first and drops the other
+        // (delivery.upsertHeadKeepingOneRow, dropSecondHeadRow).
+        for (const [repo, ago] of [
+          [INTAKE_REPO_FIRST_SPELLING, 7200],
+          [INTAKE_REPO, 3600],
+        ] as const) {
+          await phase.stage`
+            insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, event_at, checked_at)
+            values (${repo}, ${pull.number}, ${sha()}, ${pull.headRef}, 'main', 'open', ${pull.title},
+              ${`https://github.com/${repo}/pull/${pull.number}`},
+              clock_timestamp() - make_interval(secs => ${ago}), clock_timestamp() - make_interval(secs => ${ago}))`;
+        }
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `staged: #${pull.number}'s head rows under ${INTAKE_REPO_FIRST_SPELLING} (older) and ${INTAKE_REPO}, so the envelope's head write drops the second`,
+        });
+      }
+    } else if (name === "check-states-owed") {
+      // A due mark of the issue's check states, as a write a state is computed from makes it in its
+      // own transaction (check_states_owe), whose notification wakes every process's settler.
+      await phase.stage`select check_states_owe(${c.o.key ?? ""})`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: a due check-states mark of ${c.o.key} (check_states_owe)`,
+      });
+    } else if (name === "github-authority-repository") {
+      // The snippet generation of INTAKE_REPO, with the numeric id GitHub gives the repository,
+      // and the envelope the listener publishes for the repository's `renamed` event under a
+      // delivery id of the drive's own: its application ends that generation (store.
+      // EndGitHubAuthority), by the id and by the repository's name in lower case.
+      await intakeServer(phase);
+      const id = 100000000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      await phase.stage`
+        insert into github_repository_generations (repository, repository_id, generation)
+        values (${INTAKE_REPO}, ${id}, 0)
+        on conflict (repository) do update set repository_id = excluded.repository_id, generation = 0`;
+      c.o.delivery = `short-transactions-${crypto.randomUUID()}`;
+      c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.repository`;
+      c.o.publishBody = intakeEnvelope(c.o.delivery, c.o.publishSubject, {
+        kind: "repository",
+        action: "renamed",
+        repo: INTAKE_REPO,
+        repository_id: String(id),
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}'s snippet generation 0 (repository id ${id}); its repository event's envelope is published under delivery ${c.o.delivery}`,
       });
     } else if (name === "intake-shipped") {
       // A recorded production deploy that shipped the pull request's merge commit, so the
@@ -22046,6 +22186,8 @@ interface Run {
   server_binary_sha256?: string;
   /** DISPATCH_TRANSACTION_EVIDENCE_AFTER on every boot, and whether each boot took it. */
   transaction_evidence?: TransactionEvidence;
+  /** The evidence setting's waiver for a baseline or control whose source lacks it (st_evidence_boot). */
+  evidence_waiver?: EvidenceWaiver;
   database_identity?: DatabaseIdentity;
   meaning_catalog?: string;
   meaning_catalog_generation?: MeaningCatalogGeneration;
@@ -34987,19 +35129,77 @@ export function transactionEvidence(logs: { name: string; text: string }[]): Tra
 }
 
 /**
+ * sourceEvidenceWaiver reads --server-repo and --server-commit, both or neither: the measured
+ * server's /healthz must report that commit, and evidenceWaiver judges its cmd/dispatch there
+ * through git. Without them the evidence check stands: null.
+ */
+async function sourceEvidenceWaiver(
+  flags: Flags,
+  arm: "base" | "head",
+  url: string,
+  bearer: Parameters<typeof call>[3]
+): Promise<EvidenceWaiver | null> {
+  const repo = optional(flags, "--server-repo");
+  const given = optional(flags, "--server-commit");
+  if ((repo === undefined) !== (given === undefined))
+    throw new InputError("--server-repo and --server-commit go together");
+  if (repo === undefined || given === undefined) return null;
+  const commit = hex(given, "--server-commit", 40);
+  const health = await call(url, "GET", "/healthz", bearer);
+  const served = stringMember(parseJSON(health.text), "commit") ?? "";
+  if (served !== commit)
+    throw new InputError(
+      `the measured server reports commit ${served === "" ? "none" : served}, not --server-commit ${commit}`
+    );
+  const waiver = evidenceWaiver(arm, commit, readGitSource(repo, commit, EVIDENCE_SETTING_PATHS));
+  console.log(
+    waiver === null
+      ? `evidence setting: checked on every boot of ${commit} (${arm} arm)`
+      : `evidence setting: waived: ${waiver.why}`
+  );
+  return waiver;
+}
+
+/**
  * runTransactionEvidence writes a run directory's TransactionEvidence, which run.json takes. With
  * --log it judges one boot alone, as the drive checks each boot once it listens: it exits 2 where
- * that boot did not take DISPATCH_TRANSACTION_EVIDENCE_AFTER at EVIDENCE_AFTER_MS.
+ * that boot did not take DISPATCH_TRANSACTION_EVIDENCE_AFTER at EVIDENCE_AFTER_MS, unless the
+ * server's own source waives the check (--arm base, --server-repo, --server-commit, --url and
+ * --token-env; sourceEvidenceWaiver), whose record goes to --waiver-out.
  */
 async function runTransactionEvidence(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--run", "--out", "--log"]);
+  refuseUnknown(flags, [
+    "--run",
+    "--out",
+    "--log",
+    "--arm",
+    "--server-repo",
+    "--server-commit",
+    "--url",
+    "--token-env",
+    "--waiver-out",
+  ]);
   const log = optional(flags, "--log");
   if (log !== undefined) {
     const boot = transactionEvidence([{ name: log, text: readIfPresent(log) ?? "" }]);
     console.log(
       `${log}: ${boot.accepted ? "took" : "did not take"} DISPATCH_TRANSACTION_EVIDENCE_AFTER=${EVIDENCE_AFTER_MS}ms (threshold ${boot.boots[0]?.threshold_ms ?? "not logged"})`
     );
-    return boot.accepted ? 0 : 2;
+    if (boot.accepted || optional(flags, "--server-repo") === undefined)
+      return boot.accepted ? 0 : 2;
+    const arm = required(flags, "--arm");
+    if (arm !== "base" && arm !== "head") throw new InputError("--arm must be base or head");
+    const waiver = await sourceEvidenceWaiver(
+      flags,
+      arm,
+      required(flags, "--url").replace(/\/+$/, ""),
+      {
+        bearer: secretFrom(flags, "--token-env"),
+      }
+    );
+    if (waiver === null) return 2;
+    writeFileSync(required(flags, "--waiver-out"), canonical(waiver));
+    return 0;
   }
   const evidence = transactionEvidence(serverLogs(required(flags, "--run")));
   writeFileSync(required(flags, "--out"), canonical(evidence));
@@ -35972,7 +36172,10 @@ export function timerJudgement(input: TimerInput): TimerJudgement {
         );
   }
   // Every login of the run's database the census or the log saw: Dispatch's code as the role, the
-  // recipe's holders and samplers as another.
+  // recipe's holders and samplers as another. Only a login once the role setting stands counts: the
+  // recipe's own reads of the database before it (the fixture's checks before the first boot) run
+  // under no timeout of the role's.
+  const settingUs = Math.min(...(input.role?.made ?? []).map((made) => made.at_us));
   const logins = [
     ...(input.role?.marks ?? []).flatMap((mark) =>
       (mark.census ?? []).map((one) => ({ ...one, where: `the census at ${mark.window}'s start` }))
@@ -35980,7 +36183,9 @@ export function timerJudgement(input: TimerInput): TimerJudgement {
     ...[...pg.backends.values()]
       .filter(
         (one) =>
-          one.authorized_ms !== null && (role === null || one.database === input.role?.database)
+          one.authorized_ms !== null &&
+          one.authorized_ms * 1000 >= settingUs &&
+          (role === null || one.database === input.role?.database)
       )
       .map((one) => ({
         pid: one.pid,
@@ -36581,6 +36786,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
+  if (run.evidence_waiver !== undefined)
+    notes.push(`the evidence setting was waived for this run's boots: ${run.evidence_waiver.why}`);
   const snapshotText =
     coldCase?.case === "failover" && coldCase.recovery_snapshot !== undefined
       ? readIfPresent(`${dir}/${coldCase.recovery_snapshot}`)
@@ -39757,6 +39964,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     meaning_search: meaningSearch,
     failures,
     notes,
+    evidence_waiver: run.evidence_waiver ?? null,
     // The length proof (Verification v30): each window's setting, spans, cuts, NOTIFY work, lock
     // waits and unwatched transactions; the samples below are the samplers' account, no proof.
     length_by_timer: timer,
