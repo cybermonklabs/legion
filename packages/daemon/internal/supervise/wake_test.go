@@ -589,6 +589,48 @@ func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
 	}
 }
 
+// A claim whose retirement's store write is still owed takes no message mark (markMessage). The
+// machine holds the claim retired, while the store's row still holds it live, with the mark the
+// retirement ended: that write failed, and the claim's next decision makes it again (repair). A
+// MessageMarked that reaches the claim then leaves it with no mark, though the row it would read
+// holds one, and the repair of the retirement still fails in that decision. Read from the row, the
+// mark would stand in memory over a retired claim, and come back with the token's next run.
+//
+// The negative control is markMessage without its check of the retired state: it reads the row's
+// mark and holds it.
+func TestAClaimWhoseRetirementIsOwedTakesNoMessageMark(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-time.Minute))}
+	if mark.At.IsZero() {
+		t.Fatal("fixture: the store took no mark of the suspended claim")
+	}
+
+	owed := brokenConnection()
+	h.store.fail("PutClaim", owed)
+	if err := h.postTo(second, RequestStop{Claim: secondToken, By: SuspendedByController}); !errors.Is(err, owed) {
+		t.Fatalf("the stop answered %v, want the store's failure", err)
+	}
+	if state := second.Claim().State; state != StateRetired {
+		t.Fatalf("the stopped claim is %s in memory, want %s", state, StateRetired)
+	}
+	second.mu.Lock()
+	owing := second.owedWrite != nil
+	second.mu.Unlock()
+	if !owing {
+		t.Fatal("control: the retirement's write is not owed")
+	}
+	if row := h.store.load(secondToken); row.State != StateSuspended || !row.MessageMarkAt.Equal(mark.At) {
+		t.Fatalf("control: the row reads %s holding mark %s, want it suspended holding %s", row.State, row.MessageMarkAt, mark.At)
+	}
+
+	h.mustPostTo(second, mark)
+	if c := second.Claim(); !c.MessageMarkAt.IsZero() || c.MessageMarked() {
+		t.Fatalf("the claim whose retirement is owed holds message mark %s, standing %t; want none", c.MessageMarkAt, c.MessageMarked())
+	}
+}
+
 // An operator's forget-session of a waiting claim is decided rather than refused — parked
 // launching for its turn, the claim would answer "the claim has a live process or launch", which
 // it has not — and the wake it dropped keeps its turn, since the forget-session launched nothing:
