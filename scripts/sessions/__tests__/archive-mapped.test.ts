@@ -14,9 +14,18 @@ interface Held {
   readonly settle: (value: number) => void;
 }
 
-/** A run of `mapped` over `count` items, `atOnce` at a time: its result, its trace of starts, the
- *  works it holds open now, and the most it held open at once. */
-function heldRun(count: number, atOnce: number) {
+/** A run of `mapped` over held works: its result, its trace of starts, the works it holds open now,
+ *  and the most it held open at once. */
+interface HeldRun {
+  readonly result: Promise<number[]>;
+  readonly started: number[];
+  readonly open: Held[];
+  readonly most: () => number;
+}
+
+/** A run of `mapped` over `count` items, `atOnce` at a time, each item's work held until the test
+ *  settles it. */
+function heldRun(count: number, atOnce: number): HeldRun {
   const started: number[] = [];
   const open: Held[] = [];
   let most = 0;
@@ -42,6 +51,17 @@ function heldRun(count: number, atOnce: number) {
 /** One turn of the event loop, so every worker whose work was settled has taken its next item. */
 const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
+/** Settles each of run's works with its index as it starts, until no work is open after a turn:
+ *  the input is drained however few works the mapper runs at once, since its contract is an upper
+ *  bound and no minimum. */
+async function settleAsStarted(run: HeldRun): Promise<void> {
+  await turn();
+  while (run.open.length > 0) {
+    for (const held of [...run.open]) held.settle(held.index);
+    await turn();
+  }
+}
+
 test("mapped starts at most atOnce works, takes the next item as one ends, and answers in order", async () => {
   const count = 3 * ARCHIVE_READERS + 5;
   const run = heldRun(count, ARCHIVE_READERS);
@@ -65,13 +85,21 @@ test("mapped starts at most atOnce works, takes the next item as one ends, and a
 
 test("mapped over fewer items than atOnce runs each once, and over none runs nothing", async () => {
   const few = heldRun(5, ARCHIVE_READERS);
-  await turn();
-  for (const held of [...few.open]) held.settle(held.index);
+  await settleAsStarted(few);
   expect(await few.result).toEqual([0, 1, 2, 3, 4]);
   expect(few.started).toEqual([0, 1, 2, 3, 4]);
+  expect(few.most()).toBeLessThanOrEqual(ARCHIVE_READERS);
   const none = heldRun(0, ARCHIVE_READERS);
   expect(await none.result).toEqual([]);
   expect(none.started).toEqual([]);
+});
+
+test.each([1, 2])("mapped %i at a time drains five items, each once, in order", async (atOnce) => {
+  const run = heldRun(5, atOnce);
+  await settleAsStarted(run);
+  expect(await run.result).toEqual([0, 1, 2, 3, 4]);
+  expect(run.started).toEqual([0, 1, 2, 3, 4]);
+  expect(run.most()).toBeLessThanOrEqual(atOnce);
 });
 
 test("mapped one at a time runs the items one after the other", async () => {
