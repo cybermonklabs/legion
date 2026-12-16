@@ -23,8 +23,10 @@ body: |-
   than 4 KiB. A check's text and a requirement's text, which `dispatch results`, the coverage
   report and the Spec tab show, now keep each bare URL and autolink as written; a Markdown link
   still keeps its text alone. The secrets broker's log of the command a release starts redacts
-  each credential the same detector finds, in place of its own list of token shapes, and the last
-  word of an argument 253 bytes or longer, which the client's 256-byte cut may have run through.
+  each credential the same detector finds, in place of its own list of token shapes, the argument
+  a curl reads as a cookie, a password or a bearer token (after `-b`, `--cookie`, `-u`, `--user`,
+  `-U`, `--proxy-user` or `--oauth2-bearer`), and the last word of an argument 253 bytes or
+  longer, which the client's 256-byte cut may have run through.
 time: 2026-12-15T16:52:44Z
 custom:
     Issue: pr9740

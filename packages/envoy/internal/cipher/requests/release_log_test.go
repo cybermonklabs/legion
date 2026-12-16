@@ -262,11 +262,12 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 		}
 		held := first.Airlock.Names["AUTO_TOKEN"].Value
 		// A second release of the grant hands out the same placeholder, which a command written
-		// after the first can hold.
-		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"curl", "-u", "x:" + held}}); err != nil {
+		// after the first can hold. It stands where neither a rule of the detector nor a curl
+		// option reads it, so the values this release handed out alone hide it.
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"echo", "x:" + held}}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
-		if got, want := loggedCommandOf(t, m, grantID), []string{"curl", "-u", "x:[redacted]"}; !reflect.DeepEqual(got, want) {
+		if got, want := loggedCommandOf(t, m, grantID), []string{"echo", "x:[redacted]"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("the row's command = %q, want %q", got, want)
 		}
 		hidden(t, m, grantID, loggedText(capture), strings.TrimPrefix(held, placeholder.Prefix))

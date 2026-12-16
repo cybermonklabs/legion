@@ -59,6 +59,46 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	}
 }
 
+// TestTheArgumentACurlReadsAsACredentialIsRedacted: a release redacts the argument a curl reads as
+// a cookie, a user and password or a bearer token, which no rule of the detector finds in an
+// argument alone: the one after -b, --cookie, -u, --user, -U, --proxy-user or --oauth2-bearer, or
+// after a cluster of short options that ends in b, u or U, and an argument that holds the value
+// itself (-bsid=…, --user=…). A header after -H, split from its option the same way, is redacted
+// by the detector's header rules. The controls are the -b of git, a curl option that takes no
+// credential, and a curl's other arguments, which stay as written.
+func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
+	t.Parallel()
+	cookie := shaped("sid=", "q7Wm2Kx9", "Lp4Rt8Vz", "N3hYc6Bd")
+	login := shaped("deploy:", "Vq8mZt2", "Lk5")
+	bearer := shaped("Xk29", "Lm7Qa4", "Zr81Vw")
+	const url = "https://app.example/api"
+	for _, row := range []struct {
+		name          string
+		command, want []string
+	}{
+		{"curl -b", []string{"curl", "-b", cookie, url}, []string{"curl", "-b", "[redacted]", url}},
+		{"curl --cookie", []string{"curl", "--cookie", cookie, url}, []string{"curl", "--cookie", "[redacted]", url}},
+		{"curl -sb", []string{"curl", "-sb", cookie, url}, []string{"curl", "-sb", "[redacted]", url}},
+		{"curl -b with its value attached", []string{"curl", "-b" + cookie, url}, []string{"curl", "[redacted]", url}},
+		{"curl -u", []string{"curl", "-u", login, url}, []string{"curl", "-u", "[redacted]", url}},
+		{"curl --user=", []string{"curl", "--user=" + login, url}, []string{"curl", "[redacted]", url}},
+		{"curl -U", []string{"curl", "-U", login, url}, []string{"curl", "-U", "[redacted]", url}},
+		{"curl --oauth2-bearer", []string{"curl", "--oauth2-bearer", bearer, url}, []string{"curl", "--oauth2-bearer", "[redacted]", url}},
+		{"a curl named by its path after sudo", []string{"sudo", "/usr/bin/curl", "-b", cookie, url}, []string{"sudo", "/usr/bin/curl", "-b", "[redacted]", url}},
+		{"curl -H Authorization", []string{"curl", "-H", "Authorization: Bearer " + bearer, url},
+			[]string{"curl", "-H", "Authorization: Bearer [redacted]", url}},
+		{"curl --header Cookie", []string{"curl", "--header", "Cookie: " + cookie, url}, []string{"curl", "--header", "Cookie: [redacted]", url}},
+		{"control: the -b of git", []string{"git", "checkout", "-b", "fix/session-cookie"}, []string{"git", "checkout", "-b", "fix/session-cookie"}},
+		{"control: a curl option that takes no credential", []string{"curl", "-sSLo", "out.bin", url}, []string{"curl", "-sSLo", "out.bin", url}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := loggedCommand(row.command, nil); !reflect.DeepEqual(got, row.want) {
+				t.Errorf("logged %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
 // argLengths names each argument by its length alone, so a failure prints no part of a fixture
 // credential that was left in it.
 func argLengths(args []string) []int {

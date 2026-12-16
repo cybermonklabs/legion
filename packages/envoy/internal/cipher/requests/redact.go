@@ -1,16 +1,19 @@
 // packages/envoy/internal/cipher/requests/redact.go
 // What a release records of the command a session says it starts (Values, ReleaseCall): the
 // first record.MaxCommandArguments arguments, each cut to record.MaxCommandArgumentBytes bytes
-// and then with every secret this file can name in it replaced by redactedArgument. It names two
+// and then with every secret this file can name in it replaced by redactedArgument. It names three
 // kinds of secret. The first is the values this release handed out (handedOut): each value
 // whole, each string of a stored JSON value, each token of a minted document and each airlock
 // placeholder. The second is a credential the detector finds (credentials.Spans), whatever its
-// source, which covers a token an earlier release minted. A secret of neither kind is logged as the
-// session typed it; ReleasedMessage says so to its reader.
+// source, which covers a token an earlier release minted. The third is an argument a curl the
+// command runs reads as a credential (curlCredentialArguments), which the detector, reading each
+// argument alone, cannot tell from any other word. A secret of none of these kinds is logged as
+// the session typed it; ReleasedMessage says so to its reader.
 package requests
 
 import (
 	"encoding/json"
+	"path"
 	"slices"
 	"strings"
 
@@ -33,12 +36,13 @@ const minRedactedBytes = 8
 // loggedCommand is command as a release records it: its first record.MaxCommandArguments
 // arguments, each cut by record.ClipArgument, then with every secret redactArgument names
 // replaced by redactedArgument and a NUL byte by U+FFFD, then cut again, since a marker can be
-// longer than what it replaced. It cuts first so the redaction reads no more of a session's body
-// than a release records, however large the body; the rule at the cut catches a secret the cut
-// ran through. A NUL byte is in no argument a process runs with, and the JSON a grant.used row
-// holds refuses one, so a session that sends one has it replaced rather than failing its own
-// release over a line of the log. It answers an empty vector, never nil, for a session that named
-// no command, as a client from before the field does.
+// longer than what it replaced; an argument a curl reads as a credential is redactedArgument
+// whole. It cuts first so the redaction reads no more of a session's body than a release records,
+// however large the body; the rule at the cut catches a secret the cut ran through. A NUL byte is
+// in no argument a process runs with, and the JSON a grant.used row holds refuses one, so a
+// session that sends one has it replaced rather than failing its own release over a line of the
+// log. It answers an empty vector, never nil, for a session that named no command, as a client
+// from before the field does.
 func loggedCommand(command, handedOut []string) []string {
 	return redactCommand(command, handedOut, redactArgument)
 }
@@ -47,12 +51,68 @@ func loggedCommand(command, handedOut []string) []string {
 // test counts the bytes the redaction is handed.
 func redactCommand(command, handedOut []string, redact func(arg string, values []string) string) []string {
 	values := slices.DeleteFunc(slices.Clone(handedOut), func(v string) bool { return len(v) < minRedactedBytes })
-	logged := make([]string, 0, min(len(command), record.MaxCommandArguments))
-	for _, arg := range command[:min(len(command), record.MaxCommandArguments)] {
+	command = command[:min(len(command), record.MaxCommandArguments)]
+	hidden := curlCredentialArguments(command)
+	logged := make([]string, 0, len(command))
+	for i, arg := range command {
+		if hidden[i] {
+			logged = append(logged, redactedArgument)
+			continue
+		}
 		arg = strings.ReplaceAll(redact(record.ClipArgument(arg), values), "\x00", "\uFFFD")
 		logged = append(logged, record.ClipArgument(arg))
 	}
 	return logged
+}
+
+// curlCredentialOptions are curl's options whose value is a credential that no rule of the
+// detector finds in an argument alone: a cookie (-b, --cookie), a user and password (-u, --user,
+// -U, --proxy-user) and a bearer token (--oauth2-bearer). curlCredentialShort are the letters of
+// the short ones.
+var curlCredentialOptions = map[string]bool{
+	"-b": true, "--cookie": true, "-u": true, "--user": true, "-U": true, "--proxy-user": true, "--oauth2-bearer": true,
+}
+
+const curlCredentialShort = "buU"
+
+// curlCredentialArguments is, for each argument of command, whether a curl the command runs reads
+// it as a credential: the argument after one of curlCredentialOptions, or after a cluster of short
+// options whose last letter is b, u or U (-sb); and an argument that holds such a value itself, a
+// long option with = (--user=…) or a cluster with more after its b, u or U (-bsid=…). A curl is an
+// argument whose base name is curl, so `sudo /usr/bin/curl` counts, and no argument before it is
+// read. A header after -H needs nothing here: the detector's header rules read an Authorization or
+// Cookie header in its argument alone. A cluster in which an option that takes a value of its own
+// comes before a b, u or U (-obuild.log) is read as a credential too, which hides more and never
+// less.
+func curlCredentialArguments(command []string) []bool {
+	hidden := make([]bool, len(command))
+	curl := false
+	for i := 0; i < len(command); i++ {
+		arg := command[i]
+		if !curl {
+			curl = path.Base(arg) == "curl"
+			continue
+		}
+		name, _, attached := strings.Cut(arg, "=")
+		next := false
+		switch {
+		case curlCredentialOptions[arg]:
+			next = true
+		case attached && strings.HasPrefix(arg, "--") && curlCredentialOptions[name]:
+			hidden[i] = true
+		case len(arg) > 2 && arg[0] == '-' && arg[1] != '-':
+			if at := strings.IndexAny(arg[1:], curlCredentialShort); at == len(arg)-2 {
+				next = true
+			} else if at >= 0 {
+				hidden[i] = true
+			}
+		}
+		if next && i+1 < len(command) {
+			i++
+			hidden[i] = true
+		}
+	}
+	return hidden
 }
 
 // redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
