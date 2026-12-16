@@ -385,8 +385,9 @@ func curlShapes() []Shape {
 // SMTP_PASS and GPG_PASSPHRASE, names no other rule reads; values shaped like a host name after
 // api_key, client_secret, SECRET_KEY and token; a short or low-entropy value of a bare token
 // assigned with =, and of a name that ends in _key, -key or .key (HMAC_KEY, ACCESS_KEY,
-// ENCRYPTION_KEY); and a host-shaped value after a name that holds secret, which a host key at the
-// name's end (secret_server) does not make a host.
+// ENCRYPTION_KEY); passwords shaped like a Dispatch key or a repository, which only a name that
+// names an issue's or a project's key, or one that ends in key, makes one; and a quoted ssh key
+// after deploy_key, which no repository allowlist reads.
 func assignedShapes() []Shape {
 	shortKey := noise(alnum, 8, 49)
 	shortToken := noise(alnum, 9, 51)
@@ -405,7 +406,11 @@ func assignedShapes() []Shape {
 	encryptionKey := join("Dn6b", "Wq2z", "Dn6b", "Wq2z")
 	signingKey := noise(alnum, 10, 33)
 	appKey := noise(alnum, 10, 41)
-	secretHost := join("abc", ".def", ".gh")
+	winter := join("WIN", "TER-", "2025")
+	admin := join("ADM", "IN-", "1234")
+	abcd := join("AB", "CD-", "12345")
+	slugPass := join("ab12", "/cd34")
+	sshKey := join("ssh-ed", "25519 AAAAC3Nza", "C1lZDI1NTE5AAAAI", noise(base64, 43, 13))
 	return []Shape{
 		{"a short SECRET", join("SEC", "RET=", "hunter", "2", " ok"), []string{"hunter2"}, "tests pass: 12 of 12"},
 		{"a short API_KEY", join("API", "_KEY=", shortKey, " ok"), []string{shortKey}, ""},
@@ -425,18 +430,23 @@ func assignedShapes() []Shape {
 		{"an ENCRYPTION_KEY of 16 of low entropy", join("ENCRYPTION", "_KEY=", encryptionKey, " ok"), []string{encryptionKey}, ""},
 		{"a signing-key of 10", join("signing", "-key=", signingKey, " ok"), []string{signingKey}, ""},
 		{"an app.key of 10", join("app", ".key: ", appKey, " ok"), []string{appKey}, ""},
-		{"a host-shaped value after a name that holds secret", join("secret", "_server=", secretHost, " ok"), []string{secretHost},
-			"api_base=dispatch.theorem.dev"},
+		{"a password shaped like a Dispatch key", join("pass", "word=", winter, " ok"), []string{winter}, "issue_key=INFRA-4192"},
+		{"a --password flag shaped like a Dispatch key", join("mysql --pass", "word=", admin, " -h db.example"), []string{admin}, ""},
+		{"a DB_PASS shaped like a Dispatch key", join("DB_PA", "SS=", abcd, " ok"), []string{abcd}, ""},
+		{"a DB_PASS shaped like a repository slug", join("DB_PA", "SS=", slugPass, " ok"), []string{slugPass}, "deploy_key: theorem-labs/agent-infra"},
+		{"an ssh key quoted after deploy_key", join("deploy", `_key: "`, sshKey, `"`), []string{sshKey}, ""},
 	}
 }
 
 // Readable are texts that hold no credential and must stay as written: commit SHAs, whole and
 // short, where a result line names them; the -b of a command that is not curl; curls whose options
 // take no credential; a URL whose query names no credential; links to an issue; Dispatch keys and
-// Theorem names after a label that holds a key's word (issue key:, auth:, credentials:); and hosts
-// after a label that names a host (auth host:, api_base=). A host after a label that names no host
-// (auth: <host>, token=<host>) is hidden, which costs a result line a host name and nothing more. A
-// rule of any 40 base64 characters, which an AWS secret key is, would hide each SHA.
+// Theorem names after a label that holds a key's word (issue key:, auth:, credentials:); Dispatch
+// keys after a name that names an issue's or a project's key (issue_key=, --project-key=); and
+// hosts after a label that ends in a host's word (auth host:, api_base=, token_endpoint:,
+// secret_manager_host=). A host after a label that names no host (auth: <host>, token=<host>) is
+// hidden, which costs a result line a host name and nothing more. A rule of any 40 base64
+// characters, which an AWS secret key is, would hide each SHA.
 func Readable() []string {
 	sha := noise(hex, 40, 2)
 	return []string{
@@ -479,6 +489,15 @@ func Readable() []string {
 		"issue_key=INFRA-4192",
 		`{"issue_key": "INFRA-4192", "max_tokens": 4096}`,
 		"dispatch read --key=INFRA-4192 --format json",
+		`{"project_key": "INFRA", "parent_key": "INFRA-4192"}`,
+		"project_key: INFRA",
+		"dispatch issue create --project-key=LEGION",
+		"epic-key=LEGION-12",
+		"token_audience=dispatch.theorem.dev",
+		"TOKEN_HOST=auth.theorem.dev",
+		"token_endpoint: oauth2.googleapis.com",
+		"secret_manager_host=secretmanager.googleapis.com",
+		"deploy_key: theorem-labs/agent-infra",
 		"commit " + sha[:12] + " on legion/INFRA-4192",
 	}
 }
