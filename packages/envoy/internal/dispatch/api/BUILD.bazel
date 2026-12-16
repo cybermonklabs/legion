@@ -922,8 +922,8 @@ REPOSITORY_WALKS = [
 
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
-# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone,
-# and every part that may hold it by its group skips it.
+# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
+# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
@@ -2221,19 +2221,19 @@ go_test(
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each takes the database-skip count over its own run (check), and skips the dispatch command's
-# test wherever its group puts it. Pairing and tools belong to each target, so the two paired parts
-# give daily-compare explicitly. Both run above 600 s uncached (.github/ci/test-times.json), so
-# both are slow.
+# Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
+# test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
+# one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
+# -test.run makes it compile the group's whole pattern again for every test and subtest it
+# matches. Pairing and tools belong to each target, so the two paired parts give daily-compare
+# explicitly. Both are slow: .github/ci/test-times.json measures them above 600 s uncached.
 # keep
 go_test_part(
     name = "api_group1_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[0]),
-        "-test.skip",
-        anchored(DISPATCH_CLI),
+        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,
@@ -2252,9 +2252,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[1]),
-        "-test.skip",
-        anchored(DISPATCH_CLI),
+        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,

@@ -54,10 +54,12 @@ import (
 // and a helper waiting for the request's answer reads that answer as the loss once the connection
 // was lost (closedUnder, lossOf), so such a wait never ends with nats.ErrConnectionClosed on a
 // running client; nor does the flush of a request's confirmed publish, which nats.go fails with
-// that error at a drop or a close (publishConfirmedOn), nor a call of a KeyValue's or a
-// KeyWatcher's on a handle of a connection the running client has replaced, which is the loss,
-// unsent when the replacement came before the call (watchedOn): reconnect hooks move the client's
-// stores' handles to the new connection, and Reconnected waits for a hook run before the retry.
+// that error at a drop or a close, or, sent once nats.go has begun to reconnect, keeps for the
+// connection that comes back, and which the request's watch ends at the loss
+// (publishConfirmedOn), nor a call of a KeyValue's or a KeyWatcher's on a handle of a connection
+// the running client has replaced, which is the loss, unsent when the replacement came before the
+// call (watchedOn): reconnect hooks move the client's stores' handles to the new connection, and
+// Reconnected waits for a hook run before the retry.
 // If that run fails before moving a handle, the retry can answer the loss again.
 // Two closes are not losses and stay nats.go's nats.ErrConnectionClosed, which callers read as
 // lasting: a client's own stop (Close, Drain), which recovers nothing (lostOrClosed), and a close
