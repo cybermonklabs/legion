@@ -273,14 +273,33 @@ func (w *connWatch) lostAtEvent(done <-chan struct{}) bool {
 // the connection, as lost does, so an event between the two is seen.
 func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithCancelCause(ctx)
+	// Mutant RM7: a down-start watch, at its epoch or quit, reads whether the connection is closed
+	// within ConnLockWait and does not cancel when it is (§R.3 step 6's suppression).
+	closedRead := func() bool {
+		if !w.downStart || w.conn == nil {
+			return false
+		}
+		read, cancelRead := context.WithTimeout(context.Background(), ConnLockWait)
+		defer cancelRead()
+		closed, answered := readWithin(read, w.conn.IsClosed)
+		return answered && closed
+	}
 	go func() {
 		for {
 			select {
 			case <-bounded.Done():
 				return
 			case <-w.epoch:
+				if closedRead() {
+					w.epoch, w.quit = nil, nil
+					continue
+				}
 			case <-w.life:
 			case <-w.quit:
+				if closedRead() {
+					w.epoch, w.quit = nil, nil
+					continue
+				}
 			case <-w.stop:
 			case <-w.changed:
 				w.changed = w.client.ConnectionChanged()
