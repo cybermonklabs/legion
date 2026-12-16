@@ -30,13 +30,26 @@ import type { SQL } from "bun";
 import productionPathTable from "../internal/dispatch/causepaths/paths.json";
 import {
   ACTIVITY_INTERVAL_MS,
-  type ActivitySightings,
+  ACTIVITY_LOCKS,
+  ACTIVITY_OPEN,
+  type ActivityRecord,
+  type ActivitySighting,
+  ATTACH_ATTACHED_LINE,
+  ATTACH_EMBEDDING_WRITE,
+  ATTACH_PROJECT_STATE,
+  ATTACH_ROLLED_BACK_LINE,
   type AttachDrive,
+  type AttachLivenessRun,
+  type AttachSample,
+  type AttachWrites,
   AUX_APPLICATION,
+  activityGap,
   admitMeasuredServer,
   admitsLaterPass,
   admittedToB5,
+  armLeftStanding,
   arrayParamHas,
+  attachLivenessCase,
   attachWaitCase,
   awaitQuietComments,
   BACKLOG_COHORT_CHUNK,
@@ -54,6 +67,8 @@ import {
   browserParagraphUpdate,
   budgetRate,
   COLD_KEPT_FRACTION,
+  COLD_RESET_LIMITS,
+  COLD_TARGETS,
   CONCURRENT_INDEX_BUILD,
   COPY_RULE_APPLICATIONS,
   type ColdReset,
@@ -102,6 +117,7 @@ import {
   fillBatchOf,
   fillsSettled,
   firstAdmitted,
+  goDurationMs,
   historyReplacedClosed,
   holdOutboxPublisher,
   hookName,
@@ -145,6 +161,7 @@ import {
   OWED_TEXT_DIGEST,
   OWED_TEXT_HASH,
   OWED_THROTTLE_STAGE,
+  OWNER_REPAIR_LINE,
   type OwnerSource,
   observationHealth,
   owedDriveSpec,
@@ -164,6 +181,7 @@ import {
   prepareQuietOwners,
   probeSend,
   productionPathTableProblems,
+  type ReadError,
   type ReadWitness,
   type RecoverySnapshot,
   type RefusalBacklogRecord,
@@ -214,6 +232,7 @@ import {
   sizeUtility,
   stagedOwners,
   stallProblems,
+  standingReadError,
   startActivitySampler,
   startListenerGate,
   startOf,
@@ -221,8 +240,10 @@ import {
   statementLogWitness,
   storageGate,
   THROTTLE_ROW_STAGE,
+  type ThrottleArm,
   type TryDrive,
   taskProgressProof,
+  throttleCancel,
   throttleConsumed,
   throttleText,
   transactionEvidence,
@@ -230,6 +251,7 @@ import {
   tryDriveOrder,
   tryRefusals,
   txFigures,
+  uncoveredMs,
   WATERMARK_MADE_HOLD,
   type WaitRecord,
   type WaitSampling,
@@ -1615,7 +1637,7 @@ function flatBacklog(fromUs: number, toUs: number): RefusalBacklogRecord {
   });
   const read = (atUs: number) => ({ from_us: atUs, to_us: atUs + 1000 });
   return {
-    schema: "short-transactions/refusal-backlog/v4",
+    schema: "short-transactions/refusal-backlog/v5",
     every_s: 60,
     started_us: fromUs,
     ended_us: toUs,
@@ -15476,9 +15498,9 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   // copy and build of 1,800 s each, a cold reset, its 120 s PATCH and its 200 s wait for the write
   // (4,220); B6's cold reset and 600 s span (900); B4's control hold, its 120 s reach and 6 s hold,
   // its 200 s wait and its 120 s PATCH (452); B3's cold reset and 180 s span (480); B5's 780 s
-  // span, the longest writer's 780 s bound past it and the commit's 200 s (1,760); twelve statement
-  // logs, each two 10 s reloads and three 5 s settling reads (420); and 30 statements of 60 s
-  // (1,800).
+  // span, within which B7 runs, the longest writer's 780 s bound past it and the commit's 200 s
+  // (1,760); twelve statement logs, each two 10 s reloads and three 5 s settling reads (420); and
+  // 30 statements of 60 s (1,800).
   expect(bounds.meaning_cases_s).toBe(19632);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
@@ -18483,14 +18505,59 @@ test("R13 bounded: a meaning case judges each committed transaction by its elaps
 });
 
 /**
+ * activityRecord is a case log's finalized sampler record: its first and last successful reads
+ * at firstUs and lastUs (each a point), the gaps given and the sightings given.
+ */
+function activityRecord(
+  sightings: ActivitySighting[],
+  firstUs: number,
+  lastUs: number,
+  gaps: ActivityRecord["gaps"] = []
+): ActivityRecord {
+  return {
+    started_us: firstUs,
+    stopped_us: lastUs,
+    first_read: { from_us: firstUs, to_us: firstUs },
+    last_read: { from_us: lastUs, to_us: lastUs },
+    reads: 2,
+    failed_reads: 0,
+    gaps,
+    sightings,
+  };
+}
+
+/** sightingOf is a sighting of transaction tx's own session and virtual transaction at xactUs. */
+function sightingOf(
+  tx: ServerTransaction,
+  xactUs: number,
+  change: Partial<ActivitySighting> = {}
+): ActivitySighting {
+  const read = { from_us: xactUs, to_us: xactUs };
+  return {
+    pid: tx.pid,
+    backend_start_us: tx.session_start_s * 1_000_000,
+    vxid: tx.vxid,
+    xact_start_us: xactUs,
+    first_seen: read,
+    last_seen: read,
+    ...change,
+  };
+}
+
+/**
  * sampledAtLoggedStarts is transactions as a case's activity sampler with no gap proves them when
  * it saw each open from its logged start, so a length runs from the start the log shows.
  */
 function sampledAtLoggedStarts(transactions: ServerTransaction[]): ServerTransaction[] {
-  const seen = new Map<number, number[]>();
-  for (const tx of transactions)
-    seen.set(tx.pid, [...(seen.get(tx.pid) ?? []), tx.started_ms * 1000]);
-  return sampledStarts(transactions, { seen, gaps: [], started_us: 0, last_us: 0 }, 0, 0);
+  const ends = transactions.map((tx) => ((tx.ended_ms ?? tx.last_ms) + 1) * 1000);
+  return sampledStarts(
+    transactions,
+    activityRecord(
+      transactions.map((tx) => sightingOf(tx, tx.started_ms * 1000)),
+      Math.min(0, ...transactions.map((tx) => tx.started_ms * 1000)),
+      Math.max(0, ...ends)
+    )
+  ).transactions;
 }
 
 /** serverTx is one transaction of a server's session as the statement log shows it. */
@@ -19583,10 +19650,17 @@ test("R14 9 10: the refusal backlog follows each backlog's first cohort by ident
   ];
   expect(refusalBacklogSection(late, WINDOW_START, WINDOW_END).stuck).toHaveLength(2);
   const unread = growingBacklog();
-  (unread.owners[0] as RefusedOwner).probe_error = "canceling statement due to statement timeout";
+  (unread.owners[0] as RefusedOwner).read_errors = [
+    {
+      period: 0,
+      at_us: LOAD_END + 16 * S,
+      error: "canceling statement due to statement timeout",
+      cleared_us: null,
+    },
+  ];
   expect(refusalBacklogSection(unread, WINDOW_START, WINDOW_END).failures).toContainEqual(
-    expect.stringContaining(
-      "and its debt could not be read: canceling statement due to statement timeout"
+    expect.stringMatching(
+      /and its debt could not be read: the latest read of its period refused at .* failed at .*: canceling statement due to statement timeout$/
     )
   );
   // The undo control of finding 9: the oldest owed row drained (its age fell from 20 s to 3 s), and
@@ -19793,7 +19867,7 @@ test("R15 2: a transaction starts at its first message, a parse's or bind's comp
       {}
     ).reasons
   ).toEqual([
-    "1 transactions have no start the activity sampler proves (no sampler, or a gap in it past its 100 ms interval during the case)",
+    "1 transactions have no start the activity sampler proves (its reads did not bracket the case's transactions at most 100 ms apart: meaning-cases.json activity_sampler.cases says why)",
   ]);
   const unbegun = serverTransactions(
     [
@@ -20481,7 +20555,14 @@ test("R16 5: a read error fails the backlog closed whatever was captured and how
       owner: "issue/A-1",
       history: [refused(WINDOW_START + S)],
       tokens: [],
-      probe_error: "canceling statement due to statement timeout",
+      read_errors: [
+        {
+          period: 0,
+          at_us: WINDOW_START + 2 * S,
+          error: "canceling statement due to statement timeout",
+          cleared_us: null,
+        },
+      ],
     },
     { site: "claim", owner: "issue/A-2", history: [refused(WINDOW_START + 2 * S)], tokens: [null] },
     { site: "fill", owner: "", history: [refused(WINDOW_START + 3 * S)], tokens: [] },
@@ -20495,7 +20576,7 @@ test("R16 5: a read error fails the backlog closed whatever was captured and how
   // The undo control: round 15 skipped an owner with no token before it read its error.
   expect(section.failures).toEqual([
     expect.stringMatching(
-      /^commit issue\/A-1 was refused 1 times in the window \(.*\), and its debt could not be read: canceling statement due to statement timeout$/
+      /^commit issue\/A-1 was refused 1 times in the window \(.*\), and its debt could not be read: the latest read of its period refused at .* failed at .*: canceling statement due to statement timeout$/
     ),
   ]);
   const owner = (change: Partial<LivenessOwner>): LivenessOwner => ({
@@ -20527,7 +20608,7 @@ test("R16 5: a read error fails the backlog closed whatever was captured and how
   ).toEqual([expect.stringMatching(/owed nothing a read captured, so its write is not judged$/)]);
 });
 
-test("R16 6: a cold reset qualifies only where its hint applied to every file and each target, the planning catalogs among them, kept at most 1% of its pages; a case whose reset did not qualify cannot pass", () => {
+test("R16 6: a cold reset qualifies only where its hint applied to every file and each target other than a planning catalog's kept at most 1% of its pages; a case whose reset did not qualify cannot pass", () => {
   for (const catalog of ["pg_class", "pg_attribute", "pg_index", "pg_statistic"])
     expect(PLANNING_CATALOGS).toContain(`pg_catalog.${catalog}`);
   expect(COLD_KEPT_FRACTION).toBe(0.01);
@@ -20539,27 +20620,28 @@ test("R16 6: a cold reset qualifies only where its hint applied to every file an
     unmeasured_files: unmeasured,
   });
   const target = (change: Partial<ColdTarget> = {}): ColdTarget => ({
-    relation: "pg_class",
-    filenode: "1259",
+    relation: "public.embeddings",
+    filenode: "16400",
+    catalog: false,
     pages: 200,
     buffers_left: 2,
     page_cache: tally(2),
     ...change,
   });
   expect(coldQualification(true, [target()])).toEqual([]);
-  // The undo control: round 15 judged no residency, so a warm catalog passed.
+  // The undo control: round 15 judged no residency, so a warm target passed.
   expect(
     coldQualification(true, [target({ buffers_left: 3 }), target({ page_cache: tally(3) })])
   ).toEqual([
-    "pg_class kept 3 of its 200 pages in shared buffers",
-    "pg_class kept 3 of its 200 pages in the page cache",
+    "public.embeddings kept 3 of its 200 pages in shared buffers",
+    "public.embeddings kept 3 of its 200 pages in the page cache",
   ]);
   expect(
     coldQualification(false, [target({ page_cache: tally(0, 1) }), target({ page_cache: null })])
   ).toEqual([
     "the page-cache hint did not apply to every file",
-    "pg_class's page-cache residency was not read for 1 files",
-    "pg_class's page-cache residency was not read",
+    "public.embeddings's page-cache residency was not read for 1 files",
+    "public.embeddings's page-cache residency was not read",
   ]);
   expect(
     coldQualification(true, [target({ pages: 0, buffers_left: 0, page_cache: null })])
@@ -20592,13 +20674,15 @@ test("R16 7: a meaning case's start is the activity sampler's: the xact_start it
   expect(ACTIVITY_INTERVAL_MS).toBe(100);
   const tx = (change: Partial<ServerTransaction>) =>
     serverTx({ pid: 7, started_ms: 1000, ended_ms: 1300, last_ms: 1300, ...change });
-  const sightings = (seen: [number, number[]][], gaps: ActivitySightings["gaps"] = []) => ({
-    seen: new Map(seen),
-    gaps,
-    started_us: 0,
-    last_us: 2_000_000,
-  });
-  const [seen] = sampledStarts([tx({})], sightings([[7, [900_000]]]), 500_000, 1_500_000);
+  const record = (
+    sightings: ActivitySighting[],
+    gaps: ActivityRecord["gaps"] = [],
+    firstUs = 500_000
+  ) => activityRecord(sightings, firstUs, 1_500_000, gaps);
+  const one = tx({});
+  const {
+    transactions: [seen],
+  } = sampledStarts([one], record([sightingOf(one, 900_000)]));
   expect(seen).toMatchObject({ started_ms: 1000, proven_start_ms: 900, start_by: "sampled" });
   expect(txFigures(seen as ServerTransaction, "a commit")).toMatchObject({
     started_ms: 900,
@@ -20606,43 +20690,57 @@ test("R16 7: a meaning case's start is the activity sampler's: the xact_start it
     length_ms: 400,
   });
   // The undo control: round 15 took the first logged message as the start, with no interval.
-  const [unseen] = sampledStarts([tx({})], sightings([]), 500_000, 1_500_000);
+  const {
+    transactions: [unseen],
+  } = sampledStarts([one], record([]));
   expect(unseen).toMatchObject({ proven_start_ms: 900, start_by: "interval" });
   expect(startOf(unseen as ServerTransaction)).toBe(900);
   // The same backend's earlier transaction's start never stands for a later one's.
-  const earlier = tx({ started_ms: 100, ended_ms: 200, last_ms: 200 });
-  const [, later] = sampledStarts([earlier, tx({})], sightings([[7, [100_000]]]), 0, 1_500_000);
+  const earlier = tx({ vxid: "3/0", started_ms: 100, ended_ms: 200, last_ms: 200 });
+  const {
+    transactions: [, later],
+  } = sampledStarts([earlier, one], record([sightingOf(earlier, 100_000)], [], 0));
   expect(later).toMatchObject({ proven_start_ms: 900, start_by: "interval" });
   // A gap past the interval within the case's span leaves every start unproven.
   const gapped = sampledStarts(
-    [tx({})],
-    sightings([[7, [900_000]]], [{ from_us: 1_000_000, to_us: 1_250_000 }]),
-    500_000,
-    1_500_000
-  );
+    [one],
+    record([sightingOf(one, 900_000)], [{ from_us: 1_000_000, to_us: 1_250_000 }])
+  ).transactions;
   expect(gapped[0]?.start_by).toBeUndefined();
   expect(txFigures(gapped[0] as ServerTransaction, "a commit").start_by).toBeNull();
   // A gap outside the span leaves it proven.
   expect(
-    sampledStarts([tx({})], sightings([], [{ from_us: 0, to_us: 300_000 }]), 500_000, 1_500_000)[0]
-      ?.start_by
+    sampledStarts([one], record([], [{ from_us: 0, to_us: 300_000 }])).transactions[0]?.start_by
   ).toBe("interval");
-  // The sampler keeps each read's open transactions and each gap past the interval: a stand-in
-  // database answers five reads, the fourth 300 ms after the third, and the test awaits the fifth.
+  // The sampler keeps each read's open transactions, each with its backend's virtual transaction,
+  // and each gap past the interval: a stand-in database answers five reads, the fourth 300 ms
+  // after the third, and the test awaits the fifth.
   const reads = [0, 50, 100, 400, 450].map((ms) => 1_000_000 + ms * 1000);
   const fifth = Promise.withResolvers<void>();
+  let at = 0;
   const fake = {
-    unsafe: async () => {
-      const at = reads.shift();
+    unsafe: async (query: string) => {
+      if (query === ACTIVITY_LOCKS) {
+        at = reads.shift() ?? 1_450_000;
+        return [{ from_us: at, held: JSON.stringify([[42, "5/7"]]) }];
+      }
       if (reads.length === 0) fifth.resolve();
-      return [{ at_us: at ?? 1_450_000, open: JSON.stringify([[42, 999_000]]) }];
+      return [{ to_us: at, open: JSON.stringify([[42, 1_797_000_000_000_000, 999_000]]) }];
     },
   } as unknown as SQL;
   const sampler = startActivitySampler(fake);
   await fifth.promise;
-  await sampler.stop();
-  expect(sampler.sightings.seen.get(42)).toEqual([999_000]);
-  expect(sampler.sightings.gaps).toContainEqual({ from_us: 1_100_000, to_us: 1_400_000 });
+  const stopped = await sampler.stop();
+  expect(stopped.sightings).toEqual([
+    expect.objectContaining({
+      pid: 42,
+      backend_start_us: 1_797_000_000_000_000,
+      vxid: "5/7",
+      xact_start_us: 999_000,
+      first_seen: { from_us: 1_000_000, to_us: 1_000_000 },
+    }),
+  ]);
+  expect(stopped.gaps).toContainEqual({ from_us: 1_100_000, to_us: 1_400_000 });
 });
 
 test("R16 9: a meaning-only drive's lock-wait sites are the window write's and the task-progress publish's drives, under their own bound, and lock-waits asks for a listener or NATS only for sites it drives", () => {
@@ -20723,13 +20821,512 @@ test("R16 10: a throttled drive writes its target a unique text, arms the stub f
   expect(throttleText("meaning-retry-try", "comment_block/c-1", 2, 5)).not.toBe(text);
   const digest = "a".repeat(64);
   const log = [
-    `loadgen stub-embed: throttle: consumed ${"b".repeat(64)}`,
-    `loadgen stub-embed: throttle: armed ${digest} for 2m0s`,
+    `loadgen stub-embed: throttle: consumed arm-1 ${"b".repeat(64)}`,
+    `loadgen stub-embed: throttle: armed arm-2 ${digest} for 2m0s`,
     "loadgen stub-embed: POST /embeddings: 1 texts, 10 bytes, HTTP 429",
   ].join("\n");
   // An arm, another digest's consumption or a 429 line alone is no consumption of this arm.
-  expect(throttleConsumed(log, 0, digest)).toBe(false);
-  const consumed = `${log}\nloadgen stub-embed: throttle: consumed ${digest}`;
-  expect(throttleConsumed(consumed, 0, digest)).toBe(true);
-  expect(throttleConsumed(consumed, consumed.length, digest)).toBe(false);
+  expect(throttleConsumed(log, 0, "arm-2", digest)).toBe(false);
+  const consumed = `${log}\nloadgen stub-embed: throttle: consumed arm-2 ${digest}`;
+  expect(throttleConsumed(consumed, 0, "arm-2", digest)).toBe(true);
+  expect(throttleConsumed(consumed, consumed.length, "arm-2", digest)).toBe(false);
+});
+
+test("R17 1: a transaction takes a sighting's xact_start only from its own session and virtual transaction, at or after that session's previous transaction's end in the log and at or before its own first logged message, so a reused backend's transaction from an earlier case log lends a later one no start", () => {
+  const session = (change: Partial<ServerTransaction>) =>
+    serverTx({ pid: 7, session_start_s: 1797000000, ...change });
+  // Case A's log: the pooled backend runs a transaction the sampler saw open from 0.9 s.
+  const a1 = session({ vxid: "3/1", started_ms: 1000, ended_ms: 1300, last_ms: 1300 });
+  const a1Seen = sightingOf(a1, 900_000);
+  expect(
+    sampledStarts([a1], activityRecord([a1Seen], 500_000, 1_500_000)).transactions[0]
+  ).toMatchObject({ proven_start_ms: 900, start_by: "sampled" });
+  // Case B's log: the same backend's next transaction, short and between two reads, with no
+  // transaction of its session before it in this log. The undo control: round 16 matched a
+  // sighting by its pid alone, so a sampler holding a1's sighting gave b1 a1's start.
+  const b1 = session({ vxid: "3/9", started_ms: 5000, ended_ms: 5010, last_ms: 5010 });
+  const reused = sampledStarts(
+    [b1],
+    activityRecord(
+      [
+        a1Seen,
+        sightingOf(b1, 4_920_000, { backend_start_us: (b1.session_start_s + 1) * 1_000_000 }),
+      ],
+      4_000_000,
+      7_000_000
+    )
+  );
+  expect(reused.transactions[0]).toMatchObject({ proven_start_ms: 4900, start_by: "interval" });
+  expect(reused.coverage.covered).toBe(true);
+  // The session's previous transaction in the log bounds a sighting from below, and the
+  // transaction's own first logged message from above.
+  const b0 = session({ vxid: "3/8", started_ms: 4300, ended_ms: 4500, last_ms: 4500 });
+  const b2 = session({ vxid: "3/10", started_ms: 6000, ended_ms: 6010, last_ms: 6010 });
+  const { transactions, coverage } = sampledStarts(
+    [b0, b1, b2],
+    activityRecord(
+      [sightingOf(b1, 4_400_000), sightingOf(b1, 4_960_000), sightingOf(b2, 6_005_000)],
+      4_000_000,
+      7_000_000
+    )
+  );
+  expect(coverage).toEqual({ begin_us: 4_200_000, end_us: 6_011_000, covered: true, why: null });
+  expect(transactions.map((tx) => [tx.vxid, tx.start_by, tx.proven_start_ms])).toEqual([
+    ["3/8", "interval", 4200],
+    ["3/9", "sampled", 4960],
+    ["3/10", "interval", 5900],
+  ]);
+  expect(txFigures(transactions[1] as ServerTransaction, "a commit").length_ms).toBe(50);
+  // Each read takes the session and virtual transaction a sighting is matched by.
+  expect(ACTIVITY_LOCKS).toContain(
+    "where locktype = 'virtualxid' and granted and mode = 'ExclusiveLock' and pid is not null"
+  );
+  expect(ACTIVITY_OPEN).toContain("(extract(epoch from backend_start) * 1e6)::float8");
+});
+
+test("R17 2: a case's starts stand only where its sampler, stopped and finalized before the case is judged, read successfully before its first transaction began and after its last ended, with no stretch past 100 ms between, the stretch from its last read to its stop included", async () => {
+  const one = serverTx({ pid: 7, vxid: "3/1", started_ms: 1000, ended_ms: 1300, last_ms: 1300 });
+  expect(
+    sampledStarts([one], activityRecord([], 900_000, 1_301_000)).transactions[0]?.start_by
+  ).toBe("interval");
+  const unproven = (record: ActivityRecord, why: RegExp) => {
+    const { transactions, coverage } = sampledStarts([one], record);
+    expect(transactions[0]?.start_by).toBeUndefined();
+    expect(coverage).toMatchObject({ begin_us: 900_000, end_us: 1_301_000, covered: false });
+    expect(coverage.why).toMatch(why);
+  };
+  // The undo control: round 16 took a sampler that never answered, or whose first read came
+  // after the case began or last read before it ended, as covering it.
+  unproven(
+    { ...activityRecord([], 0, 0), first_read: null, last_read: null, reads: 0, failed_reads: 3 },
+    /^the sampler had no successful read \(3 failed\)$/
+  );
+  unproven(
+    activityRecord([], 900_001, 2_000_000),
+    /^the sampler's first read ended at .*, after the case's first transaction began at /
+  );
+  unproven(
+    activityRecord([], 0, 1_300_999),
+    /^the sampler's last read began at .*, before the case's last transaction ended at /
+  );
+  unproven(
+    activityRecord([], 0, 2_000_000, [{ from_us: 1_250_000, to_us: 1_400_000 }]),
+    /^the sampler had no read for 150 ms from .* past its 100 ms interval$/
+  );
+  expect(
+    activityGap(
+      activityRecord([], 0, 2_000_000, [{ from_us: 0, to_us: 500_000 }]),
+      900_000,
+      1_301_000
+    )
+  ).toBeNull();
+  // A stand-in database answers three reads, 50 ms apart, then fails every one: the stop counts
+  // the stretch since the last answer as a gap, and answers the same record however often called.
+  let reads = 0;
+  const fake = {
+    unsafe: async (query: string) => {
+      if (query === ACTIVITY_LOCKS) {
+        reads++;
+        if (reads > 3) throw new Error("connection lost");
+        return [{ from_us: reads * 50_000, held: "[]" }];
+      }
+      return [{ to_us: reads * 50_000, open: "[]" }];
+    },
+  } as unknown as SQL;
+  const sampler = startActivitySampler(fake);
+  await sampler.firstRead(5_000);
+  while (reads < 6) await Bun.sleep(20);
+  const stopped = await sampler.stop();
+  expect(await sampler.stop()).toBe(stopped);
+  expect(stopped).toMatchObject({
+    reads: 3,
+    first_read: { from_us: 50_000, to_us: 50_000 },
+    last_read: { from_us: 150_000, to_us: 150_000 },
+  });
+  expect(stopped.failed_reads).toBeGreaterThan(0);
+  expect(stopped.gaps).toEqual([{ from_us: 150_000, to_us: stopped.stopped_us }]);
+  const tail = serverTx({ pid: 7, vxid: "3/1", started_ms: 160, ended_ms: 200, last_ms: 200 });
+  expect(sampledStarts([tail], stopped).coverage.why).toMatch(/^the sampler's last read began at /);
+});
+
+test("R17 3: a cold reset's targets take each planning catalog's TOAST relation and its index; a planning catalog's target qualifies only keeping no page, any other target at most 1% of its pages; and the record calls it a qualification of the reset, not proof that planning ran cold", () => {
+  expect(COLD_TARGETS).toContain(
+    "select c.reltoastrelid, true, true from leaves l join pg_class c on c.oid = l.relid"
+  );
+  expect(COLD_TARGETS).toContain("where l.catalog and c.reltoastrelid <> 0");
+  const tally = (resident: number) => ({
+    files: 1,
+    pages: 200,
+    resident_before: 200,
+    resident_after: resident,
+    unmeasured_files: 0,
+  });
+  const target = (change: Partial<ColdTarget>): ColdTarget => ({
+    relation: "pg_toast.pg_toast_2619",
+    filenode: "2840",
+    pages: 200,
+    catalog: true,
+    buffers_left: 0,
+    page_cache: tally(0),
+    ...change,
+  });
+  expect(
+    coldQualification(true, [
+      target({}),
+      target({
+        relation: "public.embeddings",
+        catalog: false,
+        buffers_left: 2,
+        page_cache: tally(2),
+      }),
+    ])
+  ).toEqual([]);
+  // The undo control: round 16 let a planning catalog's target keep 1% of its pages.
+  expect(
+    coldQualification(true, [target({ buffers_left: 1 }), target({ page_cache: tally(1) })])
+  ).toEqual([
+    "pg_toast.pg_toast_2619 kept 1 of its 200 pages in shared buffers (a planning catalog's target may keep none)",
+    "pg_toast.pg_toast_2619 kept 1 of its 200 pages in the page cache (a planning catalog's target may keep none)",
+  ]);
+  expect(COLD_RESET_LIMITS).toContain("a qualification of the reset");
+  expect(COLD_RESET_LIMITS).toContain("not proof that planning ran cold");
+  expect(COLD_RESET_LIMITS).toContain("each backend's own catalog caches stay warm");
+  expect(readFileSync(join(import.meta.dir, "../loadtest/README.md"), "utf8")).toContain(
+    "not proof that planning ran cold"
+  );
+});
+
+test("R17 4: each throttle arm is told by the id the stub answered for it: arming the same text again gets a new id, and an earlier arm's consumption is no consumption of the next", () => {
+  const digest = "c".repeat(64);
+  const log = [
+    `loadgen stub-embed: throttle: armed arm-1 ${digest} for 2m0s`,
+    `loadgen stub-embed: throttle: consumed arm-1 ${digest}`,
+    `loadgen stub-embed: throttle: armed arm-2 ${digest} for 2m0s`,
+  ].join("\n");
+  expect(throttleConsumed(log, 0, "arm-1", digest)).toBe(true);
+  // The undo control: round 16 looked for the digest alone, so the first arm's consumption
+  // served the second.
+  expect(throttleConsumed(log, 0, "arm-2", digest)).toBe(false);
+  expect(
+    throttleConsumed(
+      `${log}\nloadgen stub-embed: throttle: consumed arm-2 ${digest}`,
+      0,
+      "arm-2",
+      digest
+    )
+  ).toBe(true);
+  expect(
+    throttleConsumed(`loadgen stub-embed: throttle: consumed arm-10 ${digest}`, 0, "arm-1", digest)
+  ).toBe(false);
+  // The line is the stub's own (its arms, and its test, are in loadtest/stubembed.go).
+  expect(readFileSync(join(import.meta.dir, "../loadtest/stubembed.go"), "utf8")).toContain(
+    's.lg.Printf("throttle: consumed %s %s", one.id, one.digest)'
+  );
+});
+
+test("R17 5: a cancellation is recorded as the stub answered it, cancelled, or the arm already consumed, expired or cancelled, else failed; a drive whose arm may still stand leaves its writer unproven", () => {
+  const answer = (status: number, state: string, arm = "arm-3") => ({
+    status,
+    answer: { arm, sha256: "d".repeat(64), state },
+  });
+  expect(throttleCancel("arm-3", answer(200, "cancelled"))).toEqual({
+    state: "cancelled",
+    detail: "the stub cancelled the arm",
+  });
+  expect(throttleCancel("arm-3", answer(409, "consumed")).state).toBe("consumed");
+  expect(throttleCancel("arm-3", answer(409, "expired")).state).toBe("expired");
+  expect(throttleCancel("arm-3", answer(409, "cancelled")).state).toBe("cancelled");
+  // The undo control: round 16 marked an arm cancelled whatever its DELETE answered.
+  expect(
+    throttleCancel("arm-3", { status: 404, answer: { error: { code: "no_such_arm" } } })
+  ).toEqual({ state: "failed", detail: 'the stub answered 404 {"error":{"code":"no_such_arm"}}' });
+  expect(throttleCancel("arm-3", answer(200, "cancelled", "arm-4")).state).toBe("failed");
+  expect(throttleCancel("arm-3", answer(409, "armed")).state).toBe("failed");
+  expect(throttleCancel("arm-3", new Error("connect ECONNREFUSED"))).toEqual({
+    state: "failed",
+    detail: "connect ECONNREFUSED",
+  });
+  const arm = (change: Partial<ThrottleArm>): ThrottleArm => ({
+    id: "arm-3",
+    digest: "d".repeat(64),
+    armed_us: 3 * S,
+    consumed_us: null,
+    cancel: null,
+    ...change,
+  });
+  expect(
+    armLeftStanding(
+      writerDrive({
+        throttle_arms: [
+          arm({ consumed_us: 4 * S }),
+          arm({ id: "arm-4", cancel: { state: "expired", detail: "the arm was already expired" } }),
+        ],
+      })
+    )
+  ).toBeNull();
+  const failed = writerDrive({
+    throttle_arms: [arm({ cancel: { state: "failed", detail: "connect ECONNREFUSED" } })],
+  });
+  const standing =
+    "the meaning-retry-try drive could not cancel its throttle arms (arm-3: connect ECONNREFUSED), so an arm may have stood past the drive";
+  expect(armLeftStanding(failed)).toBe(standing);
+  expect(armLeftStanding(writerDrive({ throttle_arms: [arm({})] }))).toContain(
+    "arm-3: no cancellation was answered"
+  );
+  const owners: LivenessOwner[] = MAIN_WAITS_TRY_SITES.map((site) => ({
+    site,
+    owner: `issue/${site}`,
+    source: "B5",
+    history: livenessHistory([0, "refused"], [2, "written"]),
+    tokens: ['{"captured":true}'],
+    completed_us: 3 * S,
+    observed_us: 1000 * S,
+  }));
+  expect(livenessCase(owners, {}, [], MEANING_INVOCATION).verdict).toBe("pass");
+  expect(livenessCase(owners, {}, [], MEANING_INVOCATION, {}, { retry: standing })).toMatchObject({
+    verdict: "unproven",
+    reasons: [`the retry writer is unproven: ${standing}`],
+  });
+});
+
+test("R17 6: a failed read belongs to the owed period it read for, with its time: the backlog judges only an owner's periods refused in the window, so a later period's failed read leaves an earlier proven write standing, and the liveness record judges each period by its own reads", () => {
+  const failure = (period: number, atUs: number, clearedUs: number | null = null): ReadError => ({
+    period,
+    at_us: atUs,
+    error: "canceling statement due to statement timeout",
+    cleared_us: clearedUs,
+  });
+  const record = flatBacklog(WINDOW_START - S, WINDOW_END + 3 * S);
+  record.owners = [
+    {
+      site: "claim",
+      owner: "issue/A-2",
+      history: [
+        { at_us: WINDOW_START + S, what: "refused" },
+        { at_us: WINDOW_START + 2 * S, what: "written" },
+        { at_us: WINDOW_END + S, what: "refused" },
+      ],
+      tokens: ['{"captured":true}'],
+      read_errors: [failure(1, WINDOW_END + 2 * S)],
+    },
+    {
+      site: "commit",
+      owner: "issue/A-1",
+      history: [{ at_us: WINDOW_START + S, what: "refused" }],
+      tokens: ['{"captured":true}'],
+      read_errors: [failure(0, WINDOW_START + 2 * S, WINDOW_START + 3 * S)],
+    },
+  ];
+  const section = refusalBacklogSection(record, WINDOW_START, WINDOW_END);
+  // The undo control: round 16 read the owner's latest error and every period's token, so the
+  // later period's failed read made the window's written debt unread and failed the head.
+  expect(section.refused.map((one) => [one.site, one.debt, one.written_at !== null])).toEqual([
+    ["claim", "owed", true],
+    ["commit", "owed", false],
+  ]);
+  expect(section.failures).toEqual([]);
+  const standing = flatBacklog(WINDOW_START - S, WINDOW_END + 3 * S);
+  standing.owners = [
+    {
+      site: "commit",
+      owner: "issue/A-1",
+      history: [{ at_us: WINDOW_START + S, what: "refused" }],
+      tokens: ['{"captured":true}'],
+      read_errors: [failure(0, WINDOW_START + 2 * S)],
+    },
+  ];
+  expect(refusalBacklogSection(standing, WINDOW_START, WINDOW_END).failures).toEqual([
+    expect.stringMatching(
+      /^commit issue\/A-1 was refused 1 times in the window \(.*\), and its debt could not be read: the latest read of its period refused at .* failed at .*: canceling statement due to statement timeout$/
+    ),
+  ]);
+  expect(standingReadError({ read_errors: [failure(0, 5, 6)] }, 0)).toBeUndefined();
+  expect(standingReadError({ read_errors: [failure(0, 5)] }, 1)).toBeUndefined();
+  expect(standingReadError({ read_errors: [failure(1, 5)] }, 1)).toEqual(failure(1, 5));
+  const owners: LivenessOwner[] = MAIN_WAITS_TRY_SITES.map((site) => ({
+    site,
+    owner: `issue/${site}`,
+    source: "B5",
+    history: livenessHistory([0, "refused"], [2, "written"]),
+    tokens: ['{"captured":true}'],
+    completed_us: 3 * S,
+    observed_us: 1000 * S,
+  }));
+  const retry = owners.find((one) => one.site === "retry") as LivenessOwner;
+  retry.history = livenessHistory([0, "refused"], [2, "written"], [5, "refused"]);
+  retry.read_errors = [failure(1, 6 * S)];
+  const judged = livenessCase(owners, {}, [], MEANING_INVOCATION);
+  expect(judged.reasons).toEqual([
+    expect.stringMatching(
+      /^retry issue\/retry \(B5\), refused at 1970-01-01T00:00:05\.000Z, had its latest read fail at 1970-01-01T00:00:06\.000Z \(canceling statement due to statement timeout\), so its write is not judged$/
+    ),
+  ]);
+  expect(judged.witness).toMatchObject({ sites: { retry: { written_in_time: 1 } } });
+});
+
+test("R17 7: under continuous writes a new project must get its partition and all its vectors within the attach interval and one repair pass; a repair that never runs, a backlog that grows, or an attach or repair transaction of 2.5 s or more fails it", () => {
+  const project = "STATTACH1";
+  const owners = ["STATTACH1-1", "STATTACH1-2", "STATTACH1-3"];
+  const at = (s: number) => new Date(s * 1000).toISOString();
+  const line = (s: number, level: string, msg: string, fields: string) =>
+    `time=${at(s)} level=${level} msg="${msg}" ${fields}`;
+  const threshold = line(
+    1,
+    "INFO",
+    "dispatch: transaction evidence threshold",
+    "threshold_ms=2500"
+  );
+  const listening = line(1, "INFO", "dispatch: listening", "addr=127.0.0.1:1");
+  const rolled = line(
+    70,
+    "WARN",
+    ATTACH_ROLLED_BACK_LINE,
+    `project=${project} statement="move of the project's rows" bound=900ms rows=0 error="canceling statement due to statement timeout"`
+  );
+  const attached = line(
+    75,
+    "INFO",
+    ATTACH_ATTACHED_LINE,
+    `project=${project} rows=0 duration=1.25s`
+  );
+  const repair = line(
+    90,
+    "INFO",
+    OWNER_REPAIR_LINE,
+    `owner=issue/${owners[0]} phase=insert changed=3`
+  );
+  const log = [threshold, listening, rolled, attached, repair].join("\n");
+  const sample = (s: number, attachedNow: boolean, missing: number, backlog: number) => ({
+    at_us: s * S,
+    attached: attachedNow,
+    vectors: 3,
+    missing,
+    backlog,
+  });
+  const writes: AttachWrites = {
+    writers: 3,
+    count: 9000,
+    failed: 0,
+    first_error: null,
+    first_us: 10 * S,
+    last_us: 91 * S,
+    uncovered_ms: 0,
+  };
+  const run = (
+    samples: AttachSample[],
+    change: Partial<AttachLivenessRun> = {}
+  ): AttachLivenessRun => ({
+    project,
+    owners,
+    span: { started_us: 10 * S, ended_us: 145 * S },
+    samples,
+    writes,
+    ...change,
+  });
+  const settled = [sample(20, false, 3, 3), sample(76, true, 3, 3), sample(91, true, 0, 0)];
+  const judged = attachLivenessCase(run(settled), log, MEANING_INVOCATION);
+  expect(judged).toMatchObject({ id: "meaning-attach-liveness", verdict: "pass", reasons: [] });
+  expect(judged.witness).toMatchObject({
+    attached_us: 76 * S,
+    done_us: 91 * S,
+    repaired: true,
+    attempts: [
+      { outcome: "rolled back", bound: "900ms" },
+      { outcome: "attached", duration_ms: 1250 },
+    ],
+  });
+  // The undo control: a partition attached with a vector still uncopied at the span's end fails.
+  const stuck = [sample(20, false, 3, 3), sample(76, true, 3, 3), sample(145, true, 1, 0)];
+  expect(attachLivenessCase(run(stuck), log, MEANING_INVOCATION)).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      `${project} did not get its partition and all its vectors within the attach interval and one repair pass (135 s): at ${at(145)} its partition was attached, 1 of its 3 vectors had no copy and 0 owner repairs were queued`,
+    ],
+  });
+  // A repair that never ran: repairs still queued at the end, and no repair line since the attach.
+  const unrepaired = attachLivenessCase(
+    run([sample(20, false, 3, 3), sample(76, true, 3, 3), sample(145, true, 3, 3)]),
+    [threshold, listening, attached].join("\n"),
+    MEANING_INVOCATION
+  );
+  expect(unrepaired.verdict).toBe("fail");
+  expect(unrepaired.reasons).toContain(
+    `the owner repair of ${project}'s vectors never ran: its partition was attached at ${at(76)}, 3 repairs were still queued at ${at(145)}, and no "${OWNER_REPAIR_LINE}" line names one of its issues since`
+  );
+  // A backlog that grew after the attach fails it, whatever was copied at last.
+  expect(
+    attachLivenessCase(
+      run([sample(76, true, 3, 3), sample(80, true, 3, 5), sample(91, true, 0, 0)]),
+      log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([
+    `${project}'s owner repair backlog grew after its partition was attached at ${at(76)}: from 3 to 5 at ${at(80)}`,
+  ]);
+  // An attach or repair transaction R3 proved open 2.5 s or more fails it; another path's does not.
+  const evidence = (s: number, path: string) =>
+    line(
+      s,
+      "INFO",
+      "dispatch: transaction open past the evidence threshold",
+      `tx=41@1797000000#5/9 age_ms=2600 threshold_ms=2500 initiating_path="${path}"`
+    );
+  const store = "github.com/sjawhar/envoy/internal/dispatch/store";
+  expect(
+    attachLivenessCase(
+      run(settled),
+      [
+        log,
+        evidence(72, `${store}.(*Store).attachMeaningVectorPartition`),
+        evidence(88, `${store}.RepairMeaningVectorOwners`),
+        evidence(89, `${store}.(*Store).CommitEmbeddings`),
+      ].join("\n"),
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([
+    `an attach transaction (41@1797000000#5/9) was open 2600 ms at ${at(72)}, 2.5 s or more (R3's evidence line)`,
+    `an owner repair transaction (41@1797000000#5/9) was open 2600 ms at ${at(88)}, 2.5 s or more (R3's evidence line)`,
+  ]);
+  // With no evidence threshold, a stretch with no write open, a failed write or no write, a pass is
+  // unproven.
+  expect(
+    attachLivenessCase(run(settled), [listening, attached, repair].join("\n"), MEANING_INVOCATION)
+  ).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      "the server's log holds no transaction evidence threshold of 2500 ms, so no attach or repair transaction is shown open under 2.5 s",
+    ],
+  });
+  expect(
+    attachLivenessCase(
+      run(settled, { writes: { ...writes, uncovered_ms: 12 } }),
+      log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([`${project}'s writes left 12 ms with no write open, so they were not continuous`]);
+  expect(
+    attachLivenessCase(
+      run(settled, { writes: { ...writes, failed: 2, first_error: "deadlock detected" } }),
+      log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([`2 of ${project}'s vector writes failed (first: deadlock detected)`]);
+  expect(
+    attachLivenessCase(run(settled, { writes: { ...writes, count: 0 } }), log, MEANING_INVOCATION)
+      .reasons
+  ).toEqual([`${project} received no vector write`]);
+  expect(
+    uncoveredMs([
+      [0, 30_000],
+      [10_000, 40_000],
+      [52_000, 80_000],
+    ])
+  ).toBe(12);
+  expect(ATTACH_PROJECT_STATE).toContain("public.meaning_vectors_owner_repairs r");
+  expect(ATTACH_EMBEDDING_WRITE).toContain("update public.embeddings");
+  expect([goDurationMs("1m2.5s"), goDurationMs("850µs"), goDurationMs("12ms")]).toEqual([
+    62_500, 0.85, 12,
+  ]);
+  expect(goDurationMs("1.5x")).toBeNaN();
+  expect(MEANING_CASE_IDS).toContain("meaning-attach-liveness");
 });

@@ -11531,10 +11531,10 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
  * cold reset and settling reads past it; B2's copy and graph build, each under its own bound, its
  * cold reset, its PATCH and the wait for its write; B6's cold reset and span; B4's control hold,
  * its drive's reach and hold past it, the wait for the write and the PATCH's own timeout; B3's
- * cold reset and span; B5's span with the longest writer's bound past it and the commit's for the
- * last write to come through; for each of the twelve statement logs, its open's and its close's
- * reload of 10 s and its settling reads; and 30 statement bounds of slack for the reads and writes
- * between them.
+ * cold reset and span; B5's span (B7 runs beside it, within it) with the longest writer's bound
+ * past it and the commit's for the last write to come through; for each of the twelve statement
+ * logs, its open's and its close's reload of 10 s and its settling reads; and 30 statement bounds
+ * of slack for the reads and writes between them.
  */
 export function meaningCasesLimitS(): number {
   const statement = MEANING_STATEMENT_LIMIT_S;
@@ -27045,6 +27045,7 @@ export const MEANING_CASE_IDS = [
   "meaning-commit-graphs",
   "meaning-attach-wait",
   "meaning-attach-move",
+  "meaning-attach-liveness",
   "meaning-repair-cold",
   "meaning-liveness",
 ];
@@ -27166,7 +27167,7 @@ function boundJudgement(
   if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log bounds`);
   if (unstarted > 0)
     unproven.push(
-      `${unstarted} ${noun} have no start the activity sampler proves (no sampler, or a gap in it past its ${ACTIVITY_INTERVAL_MS} ms interval during the case)`
+      `${unstarted} ${noun} have no start the activity sampler proves (its reads did not bracket the case's transactions at most ${ACTIVITY_INTERVAL_MS} ms apart: meaning-cases.json activity_sampler.cases says why)`
     );
   if (uncounted > 0)
     unproven.push(
@@ -27683,7 +27684,8 @@ export type LivenessHistory = { at_us: number; what: "refused" | "written" }[];
  * observed_us is when its follower last read its debt. released_us is when a staged drive let go
  * of its hold: the hold kept the writer out until then, so its recovery is timed from it, the
  * refusal staying the witness that the writer was reached; a refusal B5 met has none and is timed
- * from the refusal.
+ * from the refusal. read_errors are its follower's failed reads (ReadError), each of the owed
+ * period it read for.
  */
 export interface LivenessOwner {
   site: string;
@@ -27694,7 +27696,42 @@ export interface LivenessOwner {
   completed_us: number | null;
   observed_us: number;
   released_us?: number;
-  probe_error?: string;
+  read_errors?: ReadError[];
+}
+
+/**
+ * ReadError is one failed read of an owner's debt or completion: the owed period it read for (its
+ * index in owedPeriods), when it failed and why, and when a later read of that period succeeded
+ * (cleared_us), null while none has.
+ */
+export interface ReadError {
+  period: number;
+  at_us: number;
+  error: string;
+  cleared_us: number | null;
+}
+
+/** standingReadError is the failed read of an owner's owed period no later read of it cleared. */
+export function standingReadError(
+  one: { read_errors?: ReadError[] },
+  period: number
+): ReadError | undefined {
+  return (one.read_errors ?? []).findLast(
+    (error) => error.period === period && error.cleared_us === null
+  );
+}
+
+/** readFailed records a failed read of an owner's owed period, now. */
+function readFailed(one: { read_errors?: ReadError[] }, period: number, error: unknown): void {
+  one.read_errors ??= [];
+  one.read_errors.push({ period, at_us: nowMicros(), error: messageOf(error), cleared_us: null });
+}
+
+/** readSucceeded clears each standing failed read of an owner's owed period, now. */
+function readSucceeded(one: { read_errors?: ReadError[] }, period: number): void {
+  const at = nowMicros();
+  for (const error of one.read_errors ?? [])
+    if (error.period === period && error.cleared_us === null) error.cleared_us = at;
 }
 
 /**
@@ -27730,28 +27767,40 @@ export function owedPeriods(
  * written later, or one still open whose bound had passed when its follower last read it
  * (observed_us), fails, as does a project whose partition never attached; one whose bound had
  * not passed is listed as not yet due. A period whose debt no read captured is listed and judged
- * neither way. Each writer must have at least one period refused and then written in time: a writer
- * with none, its refusals all ownerless (ownerless, by site, whose debt no read can follow) or none
- * at all, leaves the case unproven with why its drive staged none (unstaged), as does an owner
- * whose debt could not be read. Apart from those transitions, the end-to-end check: an owner of an
- * embedding writer whose latest period was written must have had its embedding come all the way
- * through by its last read (completed_us), or the case is unproven.
+ * neither way, as is one not written whose latest read failed (standingReadError): a failed read
+ * belongs to the period it read for, so it leaves a period written before it standing. Each
+ * writer must have at least one period refused and then written in time: a writer with none, its
+ * refusals all ownerless (ownerless, by site, whose debt no read can follow) or none at all,
+ * leaves the case unproven with why its drive staged none (unstaged); a writer whose drive may
+ * have left a throttle arm standing (standing, armLeftStanding) leaves it unproven whatever its
+ * periods show. Apart from those transitions, the end-to-end check: an owner of an embedding
+ * writer whose latest period was written must have had its embedding come all the way through by
+ * its last read (completed_us), or the case is unproven.
  */
 export function livenessCase(
   owners: LivenessOwner[],
   ownerless: Record<string, number>,
   unattached: string[],
   invocation: SmallCase["invocation"],
-  unstaged: Record<string, string> = {}
+  unstaged: Record<string, string> = {},
+  standing: Record<string, string> = {}
 ): SmallCase {
   const periods = owners.flatMap((one) =>
-    owedPeriods(one.history).map((period, index) => ({
-      one,
-      period,
-      token: index < one.tokens.length ? (one.tokens[index] ?? null) : undefined,
-      boundUs: (WRITER_BOUNDS[one.site as TrySite]?.bound_s ?? LONGEST_WRITER_BOUND_S) * 1_000_000,
-      fromUs: Math.max(period.first_us, one.released_us ?? period.first_us),
-    }))
+    owedPeriods(one.history).map((period, index) => {
+      const failed = period.written_us === null ? standingReadError(one, index) : undefined;
+      return {
+        one,
+        period,
+        failed,
+        token:
+          failed === undefined && index < one.tokens.length
+            ? (one.tokens[index] ?? null)
+            : undefined,
+        boundUs:
+          (WRITER_BOUNDS[one.site as TrySite]?.bound_s ?? LONGEST_WRITER_BOUND_S) * 1_000_000,
+        fromUs: Math.max(period.first_us, one.released_us ?? period.first_us),
+      };
+    })
   );
   const captured = periods.filter(
     (one): one is (typeof periods)[number] & { token: string } => typeof one.token === "string"
@@ -27831,17 +27880,16 @@ export function livenessCase(
       ({ one, period }) =>
         `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, owed nothing a read captured, so its write is not judged`
     ),
-    ...unread.map(
-      ({ one, period }) =>
-        `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, had no read of its debt succeed, so its write is not judged`
+    ...unread.map(({ one, period, failed }) =>
+      failed === undefined
+        ? `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, had no read of its debt succeed, so its write is not judged`
+        : `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, had its latest read fail at ${isoOf(failed.at_us)} (${failed.error}), so its write is not judged`
     ),
-    ...incomplete.map(
-      (one) =>
-        `${named(one)} (${one.source}) was written but its embedding was not read come all the way through (completionProbe)`
-    ),
-    ...owners
-      .filter((one) => one.probe_error !== undefined)
-      .map((one) => `${named(one)}'s debt could not be read: ${one.probe_error}`),
+    ...incomplete.map((one) => {
+      const failed = standingReadError(one, owedPeriods(one.history).length - 1);
+      return `${named(one)} (${one.source}) was written but its embedding was not read come all the way through (completionProbe)${failed === undefined ? "" : `: its latest read failed at ${isoOf(failed.at_us)} (${failed.error})`}`;
+    }),
+    ...Object.entries(standing).map(([site, why]) => `the ${site} writer is unproven: ${why}`),
   ];
   return {
     id: "meaning-liveness",
@@ -27991,41 +28039,46 @@ async function readCompleted(
 }
 
 /** A refused owner as its follower reads its debt (B5, the refusal sampler). */
-type FollowedDebt = Pick<LivenessOwner, "site" | "owner" | "history" | "tokens" | "probe_error">;
+type FollowedDebt = Pick<LivenessOwner, "site" | "owner" | "history" | "tokens" | "read_errors">;
 
 /**
  * followDebt reads one refused owner's debt once: where its latest owed period has no token yet it
  * captures one (readToken), as that period's first refusal left it; where that open period has a
  * token it reads the site's own transition of it (readWritten) and records the write. A failed read
- * is kept as probe_error, and the next follow reads again.
+ * is recorded against that period, when it failed (readFailed), and the next follow reads again;
+ * one that succeeds clears the period's failed reads (readSucceeded).
  */
 async function followDebt(sql: SQL, one: FollowedDebt): Promise<void> {
   const periods = owedPeriods(one.history);
   if (periods.at(-1)?.written_us !== null) return;
+  const period = periods.length - 1;
   try {
     if (one.tokens.length < periods.length)
       one.tokens.push(await readToken(sql, one.site, one.owner));
-    const token = one.tokens[periods.length - 1] ?? null;
+    const token = one.tokens[period] ?? null;
     if (token !== null && (await readWritten(sql, one.site, one.owner, token)))
       one.history.push({ at_us: nowMicros(), what: "written" });
-    delete one.probe_error;
+    readSucceeded(one, period);
   } catch (error) {
-    one.probe_error = messageOf(error);
+    readFailed(one, period, error);
   }
 }
 
 /**
  * followCompletion reads once whether a followed owner whose latest period was written has had its
- * embedding come all the way through since that period's first refusal (readCompleted).
+ * embedding come all the way through since that period's first refusal (readCompleted); a failed
+ * read is recorded against that period, as followDebt records its own.
  */
 async function followCompletion(sql: SQL, one: LivenessOwner): Promise<void> {
-  const last = owedPeriods(one.history).at(-1);
+  const periods = owedPeriods(one.history);
+  const last = periods.at(-1);
   if (one.completed_us !== null || last === undefined || last.written_us === null) return;
   try {
     if (await readCompleted(sql, one.site, one.owner, last.first_us))
       one.completed_us = nowMicros();
+    readSucceeded(one, periods.length - 1);
   } catch (error) {
-    one.probe_error = messageOf(error);
+    readFailed(one, periods.length - 1, error);
   }
 }
 
@@ -28368,7 +28421,8 @@ const BUDGET_ATTEMPTS = 3;
 /**
  * StubControl is how a throttled drive reaches the stub embedder's throttle control
  * (loadtest/stubembed.go -throttle-control, its /throttle route): its URL, its api-key, its
- * certificate and its log, whose lines name each arm's consumption, expiry and cancellation.
+ * certificate and its log, whose lines name each arm's consumption, expiry and cancellation by the
+ * arm's id.
  */
 export interface StubControl {
   url: string;
@@ -28387,40 +28441,95 @@ export const OWED_TEXT_DIGEST = `select encode(sha256(convert_to(
   from issues i where i.key = $1`;
 
 /**
- * ThrottleArm is one arm a throttled drive set for its target's own text (digest): when it armed,
- * when it found the stub's log line of that arm consumed by a batch, null where it did not, and
- * whether it cancelled the arm unconsumed.
+ * ThrottleArm is one arm a throttled drive set for its target's own text (digest): the id the stub
+ * answered for it, when it armed, when the drive found the stub's log line of that arm consumed by
+ * a batch, null where it did not, and the outcome of its cancellation, null where it sent none.
  */
 export interface ThrottleArm {
+  id: string;
   digest: string;
   armed_us: number;
   consumed_us: number | null;
-  cancelled: boolean;
+  cancel: ThrottleCancel | null;
 }
 
 /**
- * throttleControl sends one request to the stub's throttle control for digest: POST arms the 429
- * for the next batch carrying that text, once, for 120 s; DELETE cancels the arm. It answers the
- * status.
+ * ThrottleCancel is the outcome of a DELETE of an arm: cancelled, or the state the arm had already
+ * reached (consumed, expired), each as the stub answered it; failed where the request failed or
+ * the stub answered anything else, the arm then possibly still standing until it expires.
+ */
+export interface ThrottleCancel {
+  state: "cancelled" | "consumed" | "expired" | "failed";
+  detail: string;
+}
+
+/**
+ * throttleControl sends one request to the stub's throttle control: POST with a digest arms the
+ * 429 for the next batch carrying that text, once, for 120 s, and answers the arm's id; DELETE with
+ * an arm's id cancels it, or answers the state it had reached. It answers the status and the body.
  */
 async function throttleControl(
   control: StubControl,
   method: "POST" | "DELETE",
-  digest: string
-): Promise<number> {
+  body: { sha256: string } | { arm: string }
+): Promise<{ status: number; answer: unknown }> {
   const response = await fetch(`${control.url}/throttle`, {
     method,
     headers: { "api-key": control.key, "content-type": "application/json" },
-    body: JSON.stringify({ sha256: digest }),
+    body: JSON.stringify(body),
     tls: { ca: control.ca },
   });
-  await response.arrayBuffer();
-  return response.status;
+  return { status: response.status, answer: parseJSON(await response.text()) };
 }
 
-/** throttleConsumed is whether the stub's log since offset names digest's arm consumed. */
-export function throttleConsumed(log: string, offset: number, digest: string): boolean {
-  return log.slice(offset).includes(`throttle: consumed ${digest}`);
+/**
+ * throttleCancel reads the stub's answer to a DELETE of an arm, or the error that kept it from
+ * answering: 200 naming the arm cancelled is a cancellation; 409 naming the arm's state is that
+ * state (consumed, expired, or cancelled already), none of which leaves the arm standing;
+ * anything else failed.
+ */
+export function throttleCancel(
+  id: string,
+  answered: { status: number; answer: unknown } | Error
+): ThrottleCancel {
+  if (answered instanceof Error) return { state: "failed", detail: answered.message };
+  const state = member(answered.answer, "state");
+  const named = member(answered.answer, "arm") === id;
+  if (named && answered.status === 200 && state === "cancelled")
+    return { state: "cancelled", detail: "the stub cancelled the arm" };
+  if (
+    named &&
+    answered.status === 409 &&
+    (state === "consumed" || state === "expired" || state === "cancelled")
+  )
+    return { state, detail: `the arm was already ${state}` };
+  return {
+    state: "failed",
+    detail: `the stub answered ${answered.status} ${JSON.stringify(answered.answer)}`,
+  };
+}
+
+/**
+ * throttleConsumed is whether the stub's log since offset holds the line of arm id's consumption:
+ * a line of its own id, so an earlier arm of the same text consumed proves nothing of it (the
+ * digest after the id ends the id, so arm-1 is never arm-10).
+ */
+export function throttleConsumed(log: string, offset: number, id: string, digest: string): boolean {
+  return log.slice(offset).includes(`throttle: consumed ${id} ${digest}`);
+}
+
+/**
+ * armLeftStanding is why a drive's writer is unproven for its arms, null where none: an arm the
+ * drive never saw consumed whose cancellation failed, or was never answered, may still stand, and
+ * refuse a later call of the same text, until it expires.
+ */
+export function armLeftStanding(drive: WriterDrive): string | null {
+  const standing = drive.throttle_arms.filter(
+    (one) => one.consumed_us === null && (one.cancel === null || one.cancel.state === "failed")
+  );
+  return standing.length === 0
+    ? null
+    : `the ${drive.id} drive could not cancel its throttle arms (${standing.map((one) => `${one.id}: ${one.cancel?.detail ?? "no cancellation was answered"}`).join("; ")}), so an arm may have stood past the drive`;
 }
 
 /**
@@ -28604,13 +28713,14 @@ async function stageBudgetClaim(
  * own call, once the token budget's debt (stageBudgetClaim) is refilled, meets it and nothing else
  * can; the holder takes its lock. At the writer's refusal naming the owner the drive captures its
  * debt (readToken, the held row alone), holds past 5 s and lets go; a retry's refusal counts only
- * where the stub logged that very arm consumed. The writer's transition then needs its next run:
- * the renewal's next one in the same wait; a retry's next call, once the claim the refusal left
- * lapses and a scan claims the target again, for which the drive arms the same text again. Every
- * arm a staging did not see consumed is cancelled (a DELETE on the control), and every arm
- * expires in 120 s, so none reaches a later case. A staging that missed is made again,
- * BUDGET_ATTEMPTS times at most; a writer whose transition the drive could not stage is unstaged
- * with why, and so never judged late.
+ * where the stub logged that very arm consumed, by the id the stub answered for it. The writer's
+ * transition then needs its next run: the renewal's next one in the same wait; a retry's next
+ * call, once the claim the refusal left lapses and a scan claims the target again, for which the
+ * drive arms the same text again, under a new id. Every arm a staging did not see consumed is
+ * cancelled (a DELETE on the control naming its id), whose answer is recorded (throttleCancel),
+ * and every arm expires in 120 s, so none reaches a later case. A staging that missed is made
+ * again, BUDGET_ATTEMPTS times at most; a writer whose transition the drive could not stage is
+ * unstaged with why, and so never judged late.
  */
 async function budgetDrive(
   sessions: DriveSessions,
@@ -28650,15 +28760,19 @@ async function budgetDrive(
     if (
       one.consumed_us === null &&
       control !== null &&
-      throttleConsumed(readFileSync(control.log, "utf8"), offset, one.digest)
+      throttleConsumed(readFileSync(control.log, "utf8"), offset, one.id, one.digest)
     )
       one.consumed_us = nowMicros();
     return one.consumed_us !== null;
   };
   const cancel = async (one: ThrottleArm) => {
-    if (control === null || one.cancelled || consumed(one)) return;
-    await throttleControl(control, "DELETE", one.digest).catch(() => 0);
-    one.cancelled = true;
+    if (control === null || one.cancel !== null || consumed(one)) return;
+    one.cancel = throttleCancel(
+      one.id,
+      await throttleControl(control, "DELETE", { arm: one.id }).catch((error: unknown) =>
+        error instanceof Error ? error : new Error(String(error))
+      )
+    );
   };
   // Arms the stub for the target's text as it stands: answers the arm, or why it could not.
   const arm = async (): Promise<ThrottleArm | string> => {
@@ -28666,10 +28780,11 @@ async function budgetDrive(
     const rows: { digest: string }[] = await watch.unsafe(digestRead, spec.target_args);
     const digest = rows[0]?.digest;
     if (digest === undefined) return `the target ${spec.owner} has no text to throttle`;
-    const status = await throttleControl(control, "POST", digest);
-    if (status !== 202)
-      return `the stub's throttle control answered ${status}, so no call of the target was refused`;
-    const one: ThrottleArm = { digest, armed_us: nowMicros(), consumed_us: null, cancelled: false };
+    const { status, answer } = await throttleControl(control, "POST", { sha256: digest });
+    const id = member(answer, "arm");
+    if (status !== 202 || typeof id !== "string" || id === "")
+      return `the stub's throttle control answered ${status} ${JSON.stringify(answer)} and no arm, so no call of the target was refused`;
+    const one: ThrottleArm = { id, digest, armed_us: nowMicros(), consumed_us: null, cancel: null };
     arms.push(one);
     return one;
   };
@@ -28962,9 +29077,11 @@ interface ColdTools {
 }
 
 /**
- * ColdReset is one cold reset: whether its hint applied to every file, whether it qualified (every
- * target kept at most COLD_KEPT_FRACTION of its pages, coldQualification), why not where it did not,
- * and its record.
+ * ColdReset is one cold reset: whether its hint applied to every file, whether it qualified
+ * (coldQualification: each planning catalog, its indexes, its TOAST and the TOAST's index kept no
+ * page, each other target at most COLD_KEPT_FRACTION of its pages), why not where it did not, and
+ * its record. A qualification of the reset, within its limits (COLD_RESET_LIMITS); no proof that
+ * planning ran cold.
  */
 export interface ColdReset {
   applied: boolean;
@@ -28975,8 +29092,9 @@ export interface ColdReset {
 
 /**
  * The system catalogs a measured statement's planning reads through the catalog caches: each is a
- * target of every cold reset, with its indexes, so a plan the reset left warm is no cold plan. A
- * backend's own catalog caches stay warm, as in a running server: only their pages are reset.
+ * target of every cold reset, with its indexes, its TOAST relation and that relation's index, and
+ * must keep no page for the reset to qualify. A backend's own catalog caches stay warm, as in a
+ * running server: only their pages are reset.
  */
 export const PLANNING_CATALOGS = [
   "pg_catalog.pg_class",
@@ -29005,32 +29123,51 @@ export const PLANNING_CATALOGS = [
   "pg_catalog.pg_policy",
 ];
 
-/** The most of a target's pages a qualifying cold reset leaves resident, page cache or buffers. */
+/**
+ * The most of a target's pages, other than a planning catalog's, a qualifying cold reset leaves
+ * resident, page cache or buffers; a planning catalog's target may keep none.
+ */
 export const COLD_KEPT_FRACTION = 0.01;
 
-/** ColdTarget is one target relation of a cold reset as read right after it. */
+/**
+ * What a qualifying cold reset shows and what it does not: the record and the README name it a
+ * qualification of the reset, never proof that planning ran cold.
+ */
+export const COLD_RESET_LIMITS =
+  "a qualification of the reset, read right after it: each planning catalog, its indexes, its TOAST and the TOAST's index kept no page in shared buffers or the page cache, and each other target at most 1% of its pages; not proof that planning ran cold, since each backend's own catalog caches stay warm, as in a running server, and a page read back after the reading is not seen";
+
+/**
+ * ColdTarget is one target relation of a cold reset as read right after it; catalog marks a
+ * planning catalog, one of its indexes, its TOAST relation or that relation's index.
+ */
 export interface ColdTarget {
   relation: string;
   filenode: string;
   pages: number;
+  catalog: boolean;
   buffers_left: number;
   page_cache: PageCacheTally | null;
 }
 
 /**
  * coldQualification is why a cold reset does not qualify, empty where it does: its hint did not
- * apply to every file, or a target kept more than COLD_KEPT_FRACTION of its pages in shared buffers
- * or in the page cache right after it, or a target's page-cache residency could not be read.
+ * apply to every file, or right after it a planning catalog's target kept any page, or another
+ * target more than COLD_KEPT_FRACTION of its pages, in shared buffers or in the page cache, or a
+ * target's page-cache residency could not be read.
  */
 export function coldQualification(applied: boolean, targets: ColdTarget[]): string[] {
-  const kept = (count: number, pages: number) => count > pages * COLD_KEPT_FRACTION;
   return [
     ...(applied ? [] : ["the page-cache hint did not apply to every file"]),
     ...targets.flatMap((one) => {
+      const kept = (count: number, pages: number) =>
+        one.catalog ? count > 0 : count > pages * COLD_KEPT_FRACTION;
+      const allowed = one.catalog ? "a planning catalog's target may keep none" : "";
       const tally = one.page_cache;
       return [
         ...(kept(one.buffers_left, one.pages)
-          ? [`${one.relation} kept ${one.buffers_left} of its ${one.pages} pages in shared buffers`]
+          ? [
+              `${one.relation} kept ${one.buffers_left} of its ${one.pages} pages in shared buffers${allowed === "" ? "" : ` (${allowed})`}`,
+            ]
           : []),
         ...(tally === null
           ? one.pages === 0
@@ -29042,7 +29179,7 @@ export function coldQualification(applied: boolean, targets: ColdTarget[]): stri
               ]
             : kept(tally.resident_after, tally.pages)
               ? [
-                  `${one.relation} kept ${tally.resident_after} of its ${tally.pages} pages in the page cache`,
+                  `${one.relation} kept ${tally.resident_after} of its ${tally.pages} pages in the page cache${allowed === "" ? "" : ` (${allowed})`}`,
                 ]
               : []),
       ];
@@ -29107,18 +29244,56 @@ const BUFFERS_LEFT = `select b.relfilenode::text as filenode, count(*)::float8 a
   group by 1`;
 
 /**
+ * The read of a cold reset's targets: each relation $1 names, a partitioned one as its leaves,
+ * with every index of each; each planning catalog $2 names, with every index of it, its TOAST
+ * relation and that relation's index, each marked catalog; and each relation $3 names as it is.
+ * Each with its filenode and its main fork's pages.
+ */
+export const COLD_TARGETS = `with targets as (
+    select t.rel::oid as rel, true as indexes, false as catalog from unnest($1::regclass[]) as t(rel)
+    union all
+    select t.rel::oid, true, true from unnest($2::regclass[]) as t(rel)
+    union all
+    select t.rel::oid, false, false from unnest($3::regclass[]) as t(rel)
+  ),
+  leaves as (
+    select coalesce(p.relid, t.rel) as relid, t.indexes, t.catalog
+    from targets t left join lateral pg_partition_tree(t.rel::regclass) p on true
+    where p.relid is null or p.isleaf
+  ),
+  toasted as (
+    select relid, indexes, catalog from leaves
+    union all
+    select c.reltoastrelid, true, true from leaves l join pg_class c on c.oid = l.relid
+    where l.catalog and c.reltoastrelid <> 0
+  ),
+  named as (
+    select relid, catalog from toasted
+    union
+    select i.indexrelid, t.catalog from pg_index i join toasted t on t.indexes and i.indrelid = t.relid
+  )
+  select c.oid::regclass::text as relation, pg_relation_filenode(c.oid)::text as filenode,
+         (pg_relation_size(c.oid) / current_setting('block_size')::int)::float8 as pages,
+         bool_or(n.catalog) as catalog
+  from named n join pg_class c on c.oid = n.relid
+  where pg_relation_filenode(c.oid) is not null
+  group by 1, 2, 3
+  order by 1`;
+
+/**
  * makeCold makes the run's copy cold as the cold phase does, under the running server: every
  * shared buffer evicted (pg_buffercache_evict_all, which writes a dirty one back first and skips a
  * pinned one), then the database's files written back and dropped from the page cache in
  * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running). Its targets
- * are each relation withIndexes names, a partitioned one as its leaves, with every index of each,
- * each relation alone names as it is, and the catalogs planning reads (PLANNING_CATALOGS) with their
- * indexes. Right after the hint, before the case starts, it reads what each target kept, its
- * buffers in shared buffers (BUFFERS_LEFT, run once before the reset so its own planning reads
- * nothing after it) and its pages in the page cache (the hint's own mincore reading); the reset
- * qualifies only where the hint applied to every file and each target kept at most
- * COLD_KEPT_FRACTION of its pages (coldQualification), and a case whose reset did not qualify
- * cannot pass (requireCold).
+ * (COLD_TARGETS) are each relation withIndexes names, a partitioned one as its leaves, with every
+ * index of each, each relation alone names as it is, and the catalogs planning reads
+ * (PLANNING_CATALOGS) with their indexes, their TOAST relations and those relations' indexes.
+ * Right after the hint, before the case starts, it reads what each target kept, its buffers in
+ * shared buffers (BUFFERS_LEFT, run once before the reset so its own planning reads nothing after
+ * it) and its pages in the page cache (the hint's own mincore reading); the reset qualifies only
+ * where the hint applied to every file, each planning catalog's target kept no page and each other
+ * target at most COLD_KEPT_FRACTION of its pages (coldQualification), and a case whose reset did
+ * not qualify cannot pass (requireCold). A qualification of the reset, within COLD_RESET_LIMITS.
  */
 async function makeCold(
   sql: SQL,
@@ -29127,28 +29302,12 @@ async function makeCold(
   alone: string[]
 ): Promise<ColdReset> {
   try {
-    const relations: { relation: string; filenode: string; pages: number }[] = await sql`
-      with targets as (
-        select t.rel::oid as rel, true as indexes
-        from unnest(${pgTextArray([...withIndexes, ...PLANNING_CATALOGS])}::regclass[]) as t(rel)
-        union all
-        select t.rel::oid, false from unnest(${pgTextArray(alone)}::regclass[]) as t(rel)
-      ),
-      leaves as (
-        select coalesce(p.relid, t.rel) as relid, t.indexes
-        from targets t left join lateral pg_partition_tree(t.rel::regclass) p on true
-        where p.relid is null or p.isleaf
-      ),
-      named as (
-        select relid from leaves
-        union
-        select i.indexrelid from pg_index i join leaves l on l.indexes and i.indrelid = l.relid
-      )
-      select c.oid::regclass::text as relation, pg_relation_filenode(c.oid)::text as filenode,
-             (pg_relation_size(c.oid) / current_setting('block_size')::int)::float8 as pages
-      from named n join pg_class c on c.oid = n.relid
-      where pg_relation_filenode(c.oid) is not null
-      order by 1`;
+    const relations: { relation: string; filenode: string; pages: number; catalog: boolean }[] =
+      await sql.unsafe(COLD_TARGETS, [
+        pgTextArray(withIndexes),
+        pgTextArray(PLANNING_CATALOGS),
+        pgTextArray(alone),
+      ]);
     const oid: { oid: string }[] =
       await sql`select oid::text from pg_database where datname = current_database()`;
     const databaseOid = oid[0]?.oid ?? "";
@@ -29186,9 +29345,14 @@ async function makeCold(
       qualified: why.length === 0,
       detail:
         why.length === 0
-          ? `every shared buffer evicted and the database's files dropped from the page cache; each of ${relations.length} targets, the planning catalogs among them, kept at most ${COLD_KEPT_FRACTION * 100}% of its pages`
+          ? `the reset qualified: every shared buffer evicted and the database's files dropped from the page cache; of ${relations.length} targets, the ${relations.filter((one) => one.catalog).length} of the planning catalogs (their indexes and TOAST among them) kept no page and each other at most ${COLD_KEPT_FRACTION * 100}% of its pages; ${COLD_RESET_LIMITS}`
           : `${why.join("; ")}${applied ? "" : `: ${run.stderr.toString().trim().slice(-300) || "no record"}`}`,
-      record: { evicted: evicted[0] ?? null, page_cache: record, residency },
+      record: {
+        evicted: evicted[0] ?? null,
+        page_cache: record,
+        residency,
+        qualification: COLD_RESET_LIMITS,
+      },
     };
   } catch (error) {
     return {
@@ -29210,144 +29374,323 @@ export const ACTIVITY_INTERVAL_MS = 100;
 /** How often the sampler reads: twice an interval, so a read that comes late keeps within it. */
 const ACTIVITY_CADENCE_MS = 50;
 
+/** How long a case log waits for its sampler's first answer before it opens the log. */
+const ACTIVITY_FIRST_READ_MS = 10_000;
+
 /**
- * ActivitySightings are what the meaning cases' activity sampler saw: each backend's transaction
- * starts it found open (xact_start, in microseconds, by pid), each stretch between two of its reads
- * longer than ACTIVITY_INTERVAL_MS (gaps, a failed read's stretch included), and when it read first
- * and last.
+ * ActivityRead is one read of the sampler: its interval on the server's clock, from the start of
+ * its first statement (statement_timestamp) to the end of its last (clock_timestamp), within which
+ * both its snapshots were taken.
  */
-export interface ActivitySightings {
-  seen: Map<number, number[]>;
-  gaps: { from_us: number; to_us: number }[];
-  started_us: number;
-  last_us: number;
+export interface ActivityRead {
+  from_us: number;
+  to_us: number;
 }
 
-/** The sampler's read: its own time and every open transaction's backend and start. */
-const ACTIVITY_READ = `select (extract(epoch from clock_timestamp()) * 1e6)::float8 as at_us,
-    coalesce(json_agg(json_build_array(pid, (extract(epoch from xact_start) * 1e6)::float8))
-      filter (where xact_start is not null), '[]')::text as open
-  from pg_stat_activity`;
+/**
+ * ActivitySighting is one transaction the sampler found open: its backend (pid), that backend's
+ * session start (backend_start, which the log's %c holds in whole seconds), its virtual
+ * transaction (the log's %v) and its xact_start; with the first and the last read that found it.
+ */
+export interface ActivitySighting {
+  pid: number;
+  backend_start_us: number;
+  vxid: string;
+  xact_start_us: number;
+  first_seen: ActivityRead;
+  last_seen: ActivityRead;
+}
 
 /**
- * startActivitySampler reads pg_stat_activity through sql every ACTIVITY_CADENCE_MS until stopped,
- * keeping each backend's open transaction starts and each gap past ACTIVITY_INTERVAL_MS between
- * two reads; stop ends it with the stretch since its last read counted.
+ * ActivityRecord is what a case log's sampler saw, finalized at its stop: every transaction it
+ * found open (sightings), its first and last successful reads, each stretch longer than
+ * ACTIVITY_INTERVAL_MS between two successful reads or from the last one to the stop (gaps, from
+ * the earlier read's start to the later one's end), how many reads succeeded and failed, and when
+ * it started and stopped.
  */
-export function startActivitySampler(sql: SQL): {
-  sightings: ActivitySightings;
-  stop: () => Promise<void>;
-} {
+export interface ActivityRecord {
+  started_us: number;
+  stopped_us: number;
+  first_read: ActivityRead | null;
+  last_read: ActivityRead | null;
+  reads: number;
+  failed_reads: number;
+  gaps: { from_us: number; to_us: number }[];
+  sightings: ActivitySighting[];
+}
+
+/**
+ * The sampler's first statement of a read: each backend's own virtual transaction lock (pg_locks
+ * virtualxid, granted ExclusiveLock), with the statement's start. It is read before the activity,
+ * so a backend whose transaction changed between the two pairs the newer xact_start with the
+ * older vxid, which no logged transaction of that vxid can take (sampledStarts).
+ */
+export const ACTIVITY_LOCKS = `select (extract(epoch from statement_timestamp()) * 1e6)::float8 as from_us,
+    coalesce(json_agg(json_build_array(pid, virtualxid)), '[]')::text as held
+  from pg_locks
+  where locktype = 'virtualxid' and granted and mode = 'ExclusiveLock' and pid is not null`;
+
+/**
+ * The sampler's second statement of a read: every open transaction's backend, its session start
+ * and its xact_start, with the time the statement ended.
+ */
+export const ACTIVITY_OPEN = `select (extract(epoch from clock_timestamp()) * 1e6)::float8 as to_us,
+    coalesce(json_agg(json_build_array(pid, (extract(epoch from backend_start) * 1e6)::float8,
+      (extract(epoch from xact_start) * 1e6)::float8)) filter (where xact_start is not null), '[]')::text as open
+  from pg_stat_activity`;
+
+/** ActivitySampler reads pg_stat_activity until it is stopped (startActivitySampler). */
+export interface ActivitySampler {
+  /** Waits until the sampler's first successful read, or byMs passes. */
+  firstRead: (byMs: number) => Promise<void>;
+  /** Stops it and answers its record, finalized; a later call answers the same record. */
+  stop: () => Promise<ActivityRecord>;
+}
+
+/**
+ * startActivitySampler reads pg_stat_activity through sql every ACTIVITY_CADENCE_MS until stopped:
+ * each read pairs every open transaction (ACTIVITY_OPEN) with its backend's virtual transaction
+ * (ACTIVITY_LOCKS), and a read either statement of which failed counts as no read. Its stop
+ * finalizes the record, the stretch since the last read counted.
+ */
+export function startActivitySampler(sql: SQL): ActivitySampler {
   const startedUs = nowMicros();
-  const sightings: ActivitySightings = {
-    seen: new Map(),
-    gaps: [],
-    started_us: startedUs,
-    last_us: startedUs,
-  };
-  const mark = (atUs: number) => {
-    if (atUs - sightings.last_us > ACTIVITY_INTERVAL_MS * 1000)
-      sightings.gaps.push({ from_us: sightings.last_us, to_us: atUs });
-    sightings.last_us = atUs;
+  const sightings = new Map<string, ActivitySighting>();
+  const gaps: ActivityRecord["gaps"] = [];
+  let first: ActivityRead | null = null;
+  let last: ActivityRead | null = null;
+  let reads = 0;
+  let failed = 0;
+  const answered = Promise.withResolvers<void>();
+  const gap = (from: ActivityRead, toUs: number) => {
+    if (toUs - from.from_us > ACTIVITY_INTERVAL_MS * 1000)
+      gaps.push({ from_us: from.from_us, to_us: toUs });
   };
   let running = true;
   const loop = (async () => {
     while (running) {
       const due = performance.now() + ACTIVITY_CADENCE_MS;
       try {
-        const rows: { at_us: number; open: string }[] = await sql.unsafe(ACTIVITY_READ);
-        const read = rows[0];
-        if (read !== undefined) {
-          for (const [pid, xactUs] of JSON.parse(read.open) as [number, number][]) {
-            const starts = sightings.seen.get(pid) ?? [];
-            if (!starts.includes(xactUs)) starts.push(xactUs);
-            sightings.seen.set(pid, starts);
-          }
-          mark(read.at_us);
+        const locks: { from_us: number; held: string }[] = await sql.unsafe(ACTIVITY_LOCKS);
+        const open: { to_us: number; open: string }[] = await sql.unsafe(ACTIVITY_OPEN);
+        const [held, seen] = [locks[0], open[0]];
+        if (held === undefined || seen === undefined) throw new Error("a read answered no row");
+        const read = { from_us: held.from_us, to_us: seen.to_us };
+        const vxids = new Map(JSON.parse(held.held) as [number, string][]);
+        for (const [pid, backendStartUs, xactUs] of JSON.parse(seen.open) as [
+          number,
+          number,
+          number,
+        ][]) {
+          const vxid = vxids.get(pid) ?? "";
+          const key = `${pid}|${backendStartUs}|${vxid}|${xactUs}`;
+          const known = sightings.get(key);
+          if (known === undefined)
+            sightings.set(key, {
+              pid,
+              backend_start_us: backendStartUs,
+              vxid,
+              xact_start_us: xactUs,
+              first_seen: read,
+              last_seen: read,
+            });
+          else known.last_seen = read;
         }
+        if (last !== null) gap(last, read.to_us);
+        first ??= read;
+        last = read;
+        reads++;
+        answered.resolve();
       } catch {
-        // A failed read is a stretch with no read: the next one counts it as a gap.
+        failed++;
       }
       await Bun.sleep(Math.max(0, due - performance.now()));
     }
   })();
+  let stopped: Promise<ActivityRecord> | null = null;
   return {
-    sightings,
-    stop: async () => {
-      running = false;
-      await loop;
-      mark(nowMicros());
+    firstRead: async (byMs) => {
+      await Promise.race([answered.promise, Bun.sleep(byMs)]);
+    },
+    stop: () => {
+      stopped ??= (async () => {
+        running = false;
+        await loop;
+        const stoppedUs = nowMicros();
+        if (last !== null) gap(last, stoppedUs);
+        return {
+          started_us: startedUs,
+          stopped_us: stoppedUs,
+          first_read: first,
+          last_read: last,
+          reads,
+          failed_reads: failed,
+          gaps,
+          sightings: [...sightings.values()],
+        };
+      })();
+      return stopped;
     },
   };
 }
 
 /**
- * sampledStarts proves each transaction's start (proven_start_ms) from the activity sampler, for a
- * case whose statement log ran fromUs to toUs, its logged start (started_ms) kept for selecting it:
- * where the sampler saw the transaction open (its backend's xact_start at or before its first
- * logged message, and after that backend's previous transaction in the log), that xact_start
- * (start_by "sampled"); where it did not, its first logged message less ACTIVITY_INTERVAL_MS
- * (start_by "interval"). A gap in the sampler past its interval within the case leaves every start
- * unproven (no start_by), since a transaction it hid may have begun anywhere in it.
+ * ActivityCoverage is whether a case log's finalized sampler record covered its transactions:
+ * from the earliest start they take (begin_us) to the latest end (end_us), and why not where it
+ * did not.
  */
-export function sampledStarts(
-  transactions: ServerTransaction[],
-  sightings: ActivitySightings,
-  fromUs: number,
-  toUs: number
-): ServerTransaction[] {
-  const covered =
-    sightings.started_us <= fromUs &&
-    !sightings.gaps.some((gap) => gap.to_us > fromUs && gap.from_us < toUs);
-  if (!covered) return transactions.map(({ start_by: _, proven_start_ms: __, ...tx }) => tx);
-  return transactions.map((tx) => {
-    const before = transactions
-      .filter((other) => other.pid === tx.pid && other.last_ms < tx.started_ms)
-      .reduce((latest, other) => Math.max(latest, other.last_ms), -Infinity);
-    const seen = (sightings.seen.get(tx.pid) ?? []).filter(
-      (xactUs) => xactUs <= (tx.started_ms + 1) * 1000 && xactUs >= before * 1000
-    );
-    return seen.length > 0
-      ? { ...tx, proven_start_ms: Math.max(...seen) / 1000, start_by: "sampled" as const }
-      : {
-          ...tx,
-          proven_start_ms: tx.started_ms - ACTIVITY_INTERVAL_MS,
-          start_by: "interval" as const,
-        };
-  });
+export interface ActivityCoverage {
+  begin_us: number | null;
+  end_us: number | null;
+  covered: boolean;
+  why: string | null;
 }
 
 /**
- * openCaseLog opens a case's statement log (openWitnessLog): SMALL_CASE_LOG's settings, with each
+ * activityGap is why a finalized sampler record does not cover beginUs to endUs, null where it
+ * does: a successful read must have ended at or before beginUs and one begun at or after endUs,
+ * with no gap between successful reads past ACTIVITY_INTERVAL_MS, the stretch from the last read
+ * to the stop included, overlapping them.
+ */
+export function activityGap(
+  activity: ActivityRecord,
+  beginUs: number,
+  endUs: number
+): string | null {
+  if (activity.first_read === null || activity.last_read === null)
+    return `the sampler had no successful read (${activity.failed_reads} failed)`;
+  if (activity.first_read.to_us > beginUs)
+    return `the sampler's first read ended at ${isoOf(activity.first_read.to_us)}, after the case's first transaction began at ${isoOf(beginUs)}`;
+  if (activity.last_read.from_us < endUs)
+    return `the sampler's last read began at ${isoOf(activity.last_read.from_us)}, before the case's last transaction ended at ${isoOf(endUs)}`;
+  const gap = activity.gaps.find((one) => one.to_us > beginUs && one.from_us < endUs);
+  return gap === undefined
+    ? null
+    : `the sampler had no read for ${Math.round((gap.to_us - gap.from_us) / 1000)} ms from ${isoOf(gap.from_us)} to ${isoOf(gap.to_us)}, past its ${ACTIVITY_INTERVAL_MS} ms interval`;
+}
+
+/**
+ * sampledStarts proves each transaction's start (proven_start_ms) from a case log's finalized
+ * sampler record, its logged start (started_ms) kept for selecting it. A transaction takes a
+ * sighting's xact_start (start_by "sampled") only where the sighting is of its own backend session
+ * (pid, and backend_start in the whole seconds of the log's %c), of its own virtual transaction
+ * (%v), and its xact_start is at or after the end of that session's previous transaction in the
+ * log and at or before its own first logged message; else its start is that message less
+ * ACTIVITY_INTERVAL_MS (start_by "interval"). The starts stand only where the record covers the
+ * transactions, from the earliest start they take to the latest end (activityGap); else every
+ * start is unproven (no start_by), since a transaction a gap hid may have begun anywhere in it.
+ */
+export function sampledStarts(
+  transactions: ServerTransaction[],
+  activity: ActivityRecord
+): { transactions: ServerTransaction[]; coverage: ActivityCoverage } {
+  const started = transactions.map((tx): ServerTransaction & { proven_start_ms: number } => {
+    const before = transactions
+      .filter(
+        (other) =>
+          other.pid === tx.pid &&
+          other.session_start_s === tx.session_start_s &&
+          other.last_ms < tx.started_ms
+      )
+      .reduce((latest, other) => Math.max(latest, other.last_ms), -Infinity);
+    const seen = activity.sightings
+      .filter(
+        (one) =>
+          one.pid === tx.pid &&
+          Math.floor(one.backend_start_us / 1_000_000) === tx.session_start_s &&
+          one.vxid === tx.vxid &&
+          one.xact_start_us >= before * 1000 &&
+          one.xact_start_us <= (tx.started_ms + 1) * 1000
+      )
+      .map((one) => one.xact_start_us);
+    return seen.length > 0
+      ? { ...tx, proven_start_ms: Math.min(...seen) / 1000, start_by: "sampled" }
+      : { ...tx, proven_start_ms: tx.started_ms - ACTIVITY_INTERVAL_MS, start_by: "interval" };
+  });
+  if (started.length === 0)
+    return {
+      transactions,
+      coverage: { begin_us: null, end_us: null, covered: true, why: null },
+    };
+  const beginUs = Math.min(...started.map((tx) => tx.proven_start_ms * 1000));
+  const endUs = Math.max(...started.map((tx) => ((tx.ended_ms ?? tx.last_ms) + 1) * 1000));
+  const why = activityGap(activity, beginUs, endUs);
+  return {
+    transactions:
+      why === null
+        ? started
+        : transactions.map(({ start_by: _, proven_start_ms: __, ...tx }) => tx),
+    coverage: { begin_us: beginUs, end_us: endUs, covered: why === null, why },
+  };
+}
+
+/**
+ * CaseSampling is how case logs sample activity: the connection each case log's sampler reads
+ * through, and each case log's finalized sampler record with its coverage, as meaning-cases.json
+ * writes them.
+ */
+interface CaseSampling {
+  sql: SQL;
+  records: {
+    case: string;
+    activity: Omit<ActivityRecord, "sightings">;
+    sightings: number;
+    coverage: ActivityCoverage;
+  }[];
+}
+
+/** CaseLog is a case's statement log with the activity sampler that runs for as long as it. */
+interface CaseLog extends WitnessLog {
+  label: string;
+  sampler: ActivitySampler;
+  sampling: CaseSampling;
+}
+
+/**
+ * openCaseLog starts a case's activity sampler (startActivitySampler, through sampling's
+ * connection; stopped by readCaseLog, or by the case's cleanups), waits for its first answer, and
+ * then opens the case's statement log (openWitnessLog): SMALL_CASE_LOG's settings, with each
  * statement's plan, its rows, its blocks read and their time (auto_explain at 0 ms), each parse and
  * bind with its duration (log_min_duration_statement 0), whose start a transaction's start is read
  * from (serverTransactions), and each new backend's disconnection, the last line that bounds its
  * last transaction's end.
  */
-function openCaseLog(stage: SQL, cleanups: SiteResources["cleanups"]): Promise<WitnessLog> {
-  return openWitnessLog(stage, cleanups, {
+async function openCaseLog(
+  stage: SQL,
+  cleanups: SiteResources["cleanups"],
+  sampling: CaseSampling,
+  label: string
+): Promise<CaseLog> {
+  const sampler = startActivitySampler(sampling.sql);
+  cleanups.push(async () => {
+    await sampler.stop();
+  });
+  await sampler.firstRead(ACTIVITY_FIRST_READ_MS);
+  const log = await openWitnessLog(stage, cleanups, {
     ...SMALL_CASE_LOG,
     "auto_explain.log_min_duration": "0",
     log_min_duration_statement: "0",
     log_disconnections: "on",
   });
+  return { ...log, label, sampler, sampling };
 }
 
 /**
  * readCaseLog reads a case's statement log as the server's own transactions (none of the recipe's
  * short-transactions sessions), again MEANING_LOG_SETTLE_MS apart, three times at most, while
- * settled does not hold of them, and closes the log. Each transaction's start is then the activity
- * sampler's (sampledStarts, over the log's span). Then, through sql, after the case: each
- * committed transaction with an xid ends at its commit timestamp (withCommitTimes, which needs
- * track_commit_timestamp on, as the diagnostic's PostgreSQL starts); each nested plan of an AFTER
- * trigger's function is marked (markAfterTriggers, the functions from pg_trigger); and each
- * utility statement is charged its relations' pages as they stand now (sizeUtility).
+ * settled does not hold of them, and closes the log. It then stops the case's sampler, whose
+ * finalized record, with its coverage, it adds to the case sampling's records, and takes each
+ * transaction's start from it (sampledStarts): none is judged before the sampler stopped. Then,
+ * through sql, after the case: each committed transaction with an xid ends at its commit timestamp
+ * (withCommitTimes, which needs track_commit_timestamp on, as the diagnostic's PostgreSQL starts);
+ * each nested plan of an AFTER trigger's function is marked (markAfterTriggers, the functions from
+ * pg_trigger); and each utility statement is charged its relations' pages as they stand now
+ * (sizeUtility).
  */
 async function readCaseLog(
-  log: WitnessLog,
+  log: CaseLog,
   settled: (transactions: ServerTransaction[]) => boolean,
-  sql: SQL,
-  sightings: ActivitySightings
+  sql: SQL
 ): Promise<ServerTransaction[]> {
   const server = async () =>
     serverTransactions(await log.read()).filter((tx) => !tx.app.startsWith("short-transactions"));
@@ -29361,7 +29704,15 @@ async function readCaseLog(
   } finally {
     await log.close();
   }
-  transactions = sampledStarts(transactions, sightings, log.opened_us, nowMicros());
+  const { sightings, ...activity } = await log.sampler.stop();
+  const sampled = sampledStarts(transactions, { ...activity, sightings });
+  log.sampling.records.push({
+    case: log.label,
+    activity,
+    sightings: sightings.length,
+    coverage: sampled.coverage,
+  });
+  transactions = sampled.transactions;
   const xids = [...new Set(transactions.flatMap((tx) => (tx.xid === null ? [] : [tx.xid])))];
   const times: { xid: string; at_ms: number | null }[] =
     xids.length === 0
@@ -29547,14 +29898,14 @@ export const SOURCE_COPIED = `select exists (
  * the fill again, and reads the server's batches of the hold and after it from the statement log.
  */
 async function fillTryDrive(
-  sessions: { stage: SQL; holder: SQL; watch: SQL; gate: SQL; activity: ActivitySightings },
-  log: WitnessLog,
+  sessions: { stage: SQL; holder: SQL; watch: SQL; gate: SQL },
+  log: CaseLog,
   serverLogs: string,
   take: string,
   args: string[],
   row: { kind: string; id: string }
 ): Promise<TryDrive> {
-  const { stage, holder, watch, gate, activity } = sessions;
+  const { stage, holder, watch, gate } = sessions;
   const refusalsOf = logRefusals(serverLogs);
   let held = false;
   let gated = false;
@@ -29627,12 +29978,7 @@ async function fillTryDrive(
       transactions.filter(
         (tx) => tx.started_ms * 1000 >= heldFromUs && fillBatchOf(tx, row.kind) !== null
       );
-    const transactions = await readCaseLog(
-      log,
-      (all) => allEnded(ownBatches(all)),
-      stage,
-      activity
-    );
+    const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
     // Batches are told apart by their logged start, the hold's own clock; their figures (lengths)
     // run from the start the activity sampler proves.
     const loggedStart = new Map(transactions.map((tx) => [tx.key, tx.started_ms]));
@@ -29972,9 +30318,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     SQL,
     SQL,
   ];
-  // Every case's transactions take their start from this sampler's reads (sampledStarts).
+  // Each case log runs an activity sampler of its own through this connection (openCaseLog),
+  // from whose finalized record its transactions take their start (sampledStarts).
   const sampling = connect(admin);
-  const activity = startActivitySampler(sampling);
+  const caseSampling: CaseSampling = { sql: sampling, records: [] };
   const cleanups: SiteResources["cleanups"] = [];
   const cases: SmallCase[] = [];
   const spanStartUs = nowMicros();
@@ -30095,9 +30442,9 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       try {
         const row = await firstRow();
         const { take, args } = hold(row);
-        const log = await openCaseLog(stage, cleanups);
+        const log = await openCaseLog(stage, cleanups, caseSampling, id);
         const drive = await fillTryDrive(
-          { stage, holder, watch, gate: keyHolder, activity: activity.sightings },
+          { stage, holder, watch, gate: keyHolder },
           log,
           serverLogs,
           take,
@@ -30168,7 +30515,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           ["public.embeddings", "public.embeddings_pkey"]
         );
         b1Colds.push(cold);
-        const log = await openCaseLog(stage, cleanups);
+        const log = await openCaseLog(stage, cleanups, caseSampling, `meaning-fill-batch ${kind}`);
         const resumedUs = nowMicros();
         await stage`
           update public.meaning_vectors_fill set kind = ${kind}, id = '', done = false, paused = false
@@ -30211,8 +30558,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         const transactions = await readCaseLog(
           log,
           (all) => allEnded(own(all).map((one) => one.tx)),
-          stage,
-          activity.sightings
+          stage
         );
         noteBuilds("meaning-fill-batch", transactions);
         batches.push(...own(transactions).map((one) => one.batch));
@@ -30291,7 +30637,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       };
       const issue = await embeddedIssue(stage, project);
       const cold = await makeCold(stage, tools, [`public."${part}"`, "public.embeddings"], []);
-      const log = await openCaseLog(stage, cleanups);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-commit-graphs");
       const patchedUs = nowMicros();
       const patch = await call(
         url,
@@ -30306,8 +30652,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const transactions = await readCaseLog(
         log,
         (all) => allEnded(commitsOf(all, issue.key, patchedUs)),
-        stage,
-        activity.sightings
+        stage
       );
       noteBuilds("meaning-commit-graphs", transactions);
       const commits = commitsOf(transactions, issue.key, patchedUs);
@@ -30390,7 +30735,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         [`public."${ownerPart[0]?.part ?? ""}"`, "public.meaning_vectors_owner_repairs"],
         ["public.embeddings", "public.embeddings_pkey"]
       );
-      const log = await openCaseLog(stage, cleanups);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-repair-cold");
       const queuedUs = nowMicros();
       await stage`insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (${owner.kind}, ${owner.owner})`;
       const by = performance.now() + MEANING_REPAIR_SPAN_S * 1000;
@@ -30415,12 +30760,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
                 (statement.params ?? "").includes(`$2 = ${quoted(owner.owner)}`)
             )
         );
-      const transactions = await readCaseLog(
-        log,
-        (all) => allEnded(ownBatches(all)),
-        stage,
-        activity.sightings
-      );
+      const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
       noteBuilds("meaning-repair-cold", transactions);
       const repairs = ownBatches(transactions);
       const lines = (readIfPresent(serverLog) ?? "")
@@ -30521,7 +30861,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       // issue's copy, which the project's missing partition routes to the default partition.
       const issue = await embeddedIssue(stage, project);
       const refusalsOf = logRefusals(serverLogs);
-      const log = await openCaseLog(stage, cleanups);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-attach-wait");
       await holder.unsafe("begin");
       await holder.unsafe(MEANING_HOLDS["meaning-default"]);
       const heldFromUs = nowMicros();
@@ -30602,8 +30942,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const transactions = await readCaseLog(
         log,
         (all) => allEnded([...probesOf(all), ...all.filter((tx) => waits.has(tx.key))]),
-        stage,
-        activity.sightings
+        stage
       );
       noteBuilds("meaning-attach-wait", transactions);
       const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
@@ -30686,7 +31025,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         []
       );
       const refusalsOf = logRefusals(serverLogs);
-      const log = await openCaseLog(stage, cleanups);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-attach-move");
       const releasedUs = nowMicros();
       await keyHolder`select pg_advisory_unlock_all()`;
       const by = performance.now() + MEANING_ATTACH_SPAN_S * 1000;
@@ -30726,12 +31065,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
               (statement) => PARTITION_ATTACH_STATEMENT.exec(statement.text)?.[1] === part
             )
         );
-      const transactions = await readCaseLog(
-        log,
-        (all) => allEnded(attachesOf(all)),
-        stage,
-        activity.sightings
-      );
+      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)), stage);
       noteBuilds("meaning-attach-move", transactions);
       const attaches = attachesOf(transactions);
       const figures = attaches.map((tx) =>
@@ -30784,6 +31118,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     // and back, each on an owner of its own. A writer whose drive staged nothing stays unproven
     // with why (writerDriveReason).
     const unstaged: Record<string, string> = {};
+    const standing: Record<string, string> = {};
     const writerDrives: WriterDrive[] = [];
     const used: string[] = [];
     const settledRow = async (issue: boolean): Promise<{ kind: string; id: string }> => {
@@ -30877,8 +31212,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       stageOwners(drive.id, drive.refusals, writerDriveProof(drive), drive.observed_us);
       const reason = writerDriveReason(drive);
       if (reason !== null) unstaged[drive.site] = reason;
+      const left = armLeftStanding(drive);
+      if (left !== null) standing[drive.site] = left;
     }
 
+    // B7, meaning-attach-liveness, runs beside B5 and is judged on its own (attachLivenessDrive).
+    const attachLiveness = attachLivenessDrive(stage, admin, url, bearer, serverLog);
     // B5: the liveness of every converted writer, from the staged drives and B5's span together.
     // Every hold is released before it. Each refusal logged in its span opens or extends its owner's
     // owed period, whose debt is captured at its first refusal and followed to its writer's own
@@ -30955,7 +31294,8 @@ async function runMeaningCases(flags: Flags): Promise<number> {
             `the staged drives, ${MEANING_LIVENESS_SPAN_S} s of the server's passes under the load (the longest writer's bound), and each refused owner's own bound past it`,
             b5Started
           ),
-          unstaged
+          unstaged,
+          standing
         )
       );
     } catch (error) {
@@ -30968,7 +31308,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         )
       );
     }
+    cases.push(await attachLiveness);
     await pause();
+    // Every case log's sampler stops here at the latest, so the record holds only finalized ones.
+    await closeLogs();
     const graphsAtEnd = await graphIndexes();
     writeFileSync(
       out,
@@ -30989,10 +31332,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         activity_sampler: {
           interval_ms: ACTIVITY_INTERVAL_MS,
           cadence_ms: ACTIVITY_CADENCE_MS,
-          started_us: activity.sightings.started_us,
-          last_us: activity.sightings.last_us,
-          gaps: activity.sightings.gaps,
-          backends_seen: activity.sightings.seen.size,
+          cases: caseSampling.records,
         },
       })
     );
@@ -31005,7 +31345,6 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     try {
       await closeLogs();
     } finally {
-      await activity.stop();
       await Promise.all([
         stage.close(),
         holder.close(),
@@ -31014,6 +31353,462 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         sampling.close(),
       ]);
     }
+  }
+}
+
+// --- meaning-attach-liveness (B7): a new project's partition and vectors under its writes ----
+
+/**
+ * B7's bound from its project's issues' creation: the partition pass's interval and one attach,
+ * then one owner repair pass, which copies the vectors written before the attach (WRITER_BOUNDS).
+ */
+const MEANING_ATTACH_LIVENESS_SPAN_S = WRITER_BOUNDS.attach.bound_s + WRITER_BOUNDS.repair.bound_s;
+
+/**
+ * B7's writers, one issue of the project each: each holds its write's transaction open
+ * MEANING_ATTACH_HOLD_MS and starts the next at once, and the writers start
+ * MEANING_ATTACH_HOLD_MS / MEANING_ATTACH_WRITERS apart, so one starts its write before another's
+ * commits and a write is always open.
+ */
+const MEANING_ATTACH_WRITERS = 3;
+const MEANING_ATTACH_HOLD_MS = 30;
+
+/**
+ * B7's one write of issue $1's vector, as the queue's commit writes one: a vector of $2 in every
+ * place, the deployment's model ($3), settled at its own text. A write of a project with no
+ * partition queues an owner repair (the architect's decision of 2026-12-16), and one after the
+ * attach copies its vector at once.
+ */
+export const ATTACH_EMBEDDING_WRITE = `update public.embeddings
+  set embedding = array_fill($2::real, array[1536])::public.vector(1536), model = $3,
+      embedded_hash = content_hash, embedded_at = now()
+  where kind = 'issue' and id = $1`;
+
+/**
+ * The read of B7's project ($1) and its issues ($2): whether its partition is attached, how many
+ * of its issues hold a vector, how many of those have no copy of that vector and model in
+ * meaning_vectors under the project, and how many owner repairs of its issues are queued.
+ */
+export const ATTACH_PROJECT_STATE = `select
+    exists (select 1 from pg_inherits h join pg_class c on c.oid = h.inhrelid
+      join pg_namespace n on n.oid = c.relnamespace
+      where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
+        and c.relname = public.meaning_vectors_partition_name($1)) as attached,
+    (count(*) filter (where e.embedding is not null and e.model is not null))::int as vectors,
+    (count(*) filter (where e.embedding is not null and e.model is not null and not exists (
+      select 1 from public.meaning_vectors v where v.project_key = $1 and v.kind = e.kind
+        and v.id = e.id and v.model = e.model and v.embedding = e.embedding::public.halfvec(1536))))::int as missing,
+    (select count(*) from public.meaning_vectors_owner_repairs r
+      where r.kind = 'issue' and r.owner_id = any($2::text[]))::int as backlog
+  from public.embeddings e where e.kind = 'issue' and e.id = any($2::text[])`;
+
+/**
+ * The server's line of an owner repair's committed batch, with its owner (`kind/id`): the line B7
+ * reads for a repair that ran (store/meaning_vectors_owner_repair.go, meaningVectorOwnerRepairProgress).
+ */
+export const OWNER_REPAIR_LINE = "dispatch: meaning vector owner repair batch committed";
+
+/** The server's line of an attach rolled back at a statement's bound (store, WARN). */
+export const ATTACH_ROLLED_BACK_LINE =
+  "dispatch: a meaning vector partition attach passed its statement bound and rolled back";
+
+/** The server's line of an attach that committed (store, INFO). */
+export const ATTACH_ATTACHED_LINE = "dispatch: a meaning vector partition was attached";
+
+/** The server's line of an attach that failed otherwise (store, ERROR). */
+export const ATTACH_FAILED_LINE = "dispatch: meaning vector partition attach failed";
+
+/**
+ * AttachAttempt is one attach of a project's partition as the server's log writes it: rolled back
+ * at a statement's bound (its statement, its bound, the rows of the project the default partition
+ * held under the attach's lock, -1 where it stopped before counting them, and the error), refused
+ * at a NOWAIT lock (MAIN_WAITS_REFUSAL, site attach), failed otherwise, or attached (the rows it
+ * moved and how long it took). A pass that did nothing (the partition attached, or another attach
+ * holding the key) writes no line, and is no attempt.
+ */
+export interface AttachAttempt {
+  at_us: number;
+  outcome: "rolled back" | "refused" | "failed" | "attached";
+  statement: string | null;
+  bound: string | null;
+  rows: number | null;
+  duration_ms: number | null;
+  error: string | null;
+}
+
+/**
+ * goDurationMs reads a Go duration as time.Duration's String writes it ("1.5s", "850µs",
+ * "1m2.5s"), in milliseconds; NaN where it is none.
+ */
+export function goDurationMs(text: string): number {
+  const units: Record<string, number> = {
+    h: 3_600_000,
+    m: 60_000,
+    s: 1000,
+    ms: 1,
+    us: 0.001,
+    µs: 0.001,
+    μs: 0.001,
+    ns: 0.000_001,
+  };
+  if (text === "0s") return 0;
+  let total = 0;
+  let rest = text;
+  if (rest === "") return Number.NaN;
+  while (rest !== "") {
+    const part = /^(\d+(?:\.\d+)?)(h|ms|m|s|us|µs|μs|ns)/.exec(rest);
+    if (part === null) return Number.NaN;
+    total += Number(part[1]) * (units[part[2] ?? ""] ?? Number.NaN);
+    rest = rest.slice(part[0].length);
+  }
+  return total;
+}
+
+/** attachAttempts reads every attach attempt of project's partition from a server's log, in order. */
+export function attachAttempts(log: string, project: string): AttachAttempt[] {
+  return log
+    .split("\n")
+    .flatMap((line): AttachAttempt[] => {
+      const msg = slogField(line, "msg");
+      const at = rfc3339Micros(slogField(line, "time") ?? "");
+      if (Number.isNaN(at)) return [];
+      const number = (key: string) => {
+        const value = slogField(line, key);
+        return value === null || value === "" ? null : Number(value);
+      };
+      const attempt = {
+        at_us: at,
+        statement: null,
+        bound: null,
+        rows: null,
+        duration_ms: null,
+        error: slogField(line, "error"),
+      };
+      if (msg === MAIN_WAITS_REFUSAL)
+        return slogField(line, "site") === "attach" && slogField(line, "owner") === project
+          ? [{ ...attempt, outcome: "refused" }]
+          : [];
+      if (slogField(line, "project") !== project) return [];
+      if (msg === ATTACH_ROLLED_BACK_LINE)
+        return [
+          {
+            ...attempt,
+            outcome: "rolled back",
+            statement: slogField(line, "statement"),
+            bound: slogField(line, "bound"),
+            rows: number("rows"),
+          },
+        ];
+      if (msg === ATTACH_ATTACHED_LINE) {
+        const duration = goDurationMs(slogField(line, "duration") ?? "");
+        return [
+          {
+            ...attempt,
+            outcome: "attached",
+            rows: number("rows"),
+            duration_ms: Number.isNaN(duration) ? null : duration,
+          },
+        ];
+      }
+      return msg === ATTACH_FAILED_LINE ? [{ ...attempt, outcome: "failed" }] : [];
+    })
+    .sort((a, b) => a.at_us - b.at_us);
+}
+
+/** AttachEvidence is one attach transaction R3 proved open at least its evidence threshold. */
+export interface AttachEvidence {
+  at_us: number;
+  tx: string | null;
+  age_ms: number | null;
+  path: "attach" | "repair";
+}
+
+/**
+ * attachEvidence reads each R3 evidence line (EVIDENCE_MESSAGE) of a server's log within span
+ * whose opening stack (initiating_path) runs through the store's attach or its owner repair: a
+ * transaction of either that a read of PostgreSQL's view proved open EVIDENCE_AFTER_MS or more.
+ */
+export function attachEvidence(
+  log: string,
+  span: { started_us: number; ended_us: number }
+): AttachEvidence[] {
+  return log.split("\n").flatMap((line): AttachEvidence[] => {
+    if (slogField(line, "msg") !== EVIDENCE_MESSAGE) return [];
+    const at = rfc3339Micros(slogField(line, "time") ?? "");
+    if (Number.isNaN(at) || at < span.started_us || at > span.ended_us) return [];
+    const opened = slogField(line, "initiating_path") ?? "";
+    const path = opened.includes("attachMeaningVectorPartition")
+      ? "attach"
+      : opened.includes("RepairMeaningVectorOwners")
+        ? "repair"
+        : null;
+    if (path === null) return [];
+    const age = Number(slogField(line, "age_ms") ?? "");
+    return [{ at_us: at, tx: slogField(line, "tx"), age_ms: Number.isNaN(age) ? null : age, path }];
+  });
+}
+
+/**
+ * AttachWrites is what B7's writers did: how many, their writes and failures, when they wrote first
+ * and last, and how long no write of theirs was open between those (uncovered_ms).
+ */
+export interface AttachWrites {
+  writers: number;
+  count: number;
+  failed: number;
+  first_error: string | null;
+  first_us: number | null;
+  last_us: number | null;
+  uncovered_ms: number;
+}
+
+/** uncoveredMs is how long, between the first span's start and the last end, no span was open. */
+export function uncoveredMs(spans: [number, number][]): number {
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  let until = sorted[0]?.[1] ?? 0;
+  let uncovered = 0;
+  for (const [from, to] of sorted.slice(1)) {
+    if (from > until) uncovered += from - until;
+    until = Math.max(until, to);
+  }
+  return uncovered / 1000;
+}
+
+/** AttachSample is one read of B7's project (ATTACH_PROJECT_STATE), when it was read. */
+export interface AttachSample {
+  at_us: number;
+  attached: boolean;
+  vectors: number;
+  missing: number;
+  backlog: number;
+}
+
+/** AttachLivenessRun is what B7 drove and read: its project, its issues, its span, its reads. */
+export interface AttachLivenessRun {
+  project: string;
+  owners: string[];
+  span: { started_us: number; ended_us: number };
+  samples: AttachSample[];
+  writes: AttachWrites;
+}
+
+/**
+ * attachLivenessCase is B7, meaning-attach-liveness: a new project under continuous writes of its
+ * issues' vectors (run.writes, no instant without a write open) must get its partition and all its
+ * vectors in meaning_vectors (a sample with its partition attached and no vector of its issues
+ * without its copy) within the attach interval and one owner repair pass of its issues' creation
+ * (run.span). It fails where none did; where its partition was attached and its owner repairs were
+ * still queued at the last read with no OWNER_REPAIR_LINE naming one of its issues after the
+ * attach (a repair that never ran); where its repair backlog grew after the attach; and where R3
+ * proved an attach or owner repair transaction open EVIDENCE_AFTER_MS (2.5 s) or more within the
+ * span (attachEvidence). It is unproven where the log holds no evidence threshold of
+ * EVIDENCE_AFTER_MS, where no write was made, where a write failed, or where its writes left a
+ * stretch with none open. The attach attempts the log holds (attachAttempts) are recorded.
+ */
+export function attachLivenessCase(
+  run: AttachLivenessRun,
+  log: string,
+  invocation: SmallCase["invocation"]
+): SmallCase {
+  const { project, owners, span, samples, writes } = run;
+  const last = samples.at(-1);
+  const attachedAt = samples.find((one) => one.attached);
+  const done = samples.find(
+    (one) => one.attached && one.missing === 0 && one.vectors > 0 && one.at_us <= span.ended_us
+  );
+  const grew =
+    attachedAt === undefined
+      ? undefined
+      : samples.find((one) => one.at_us > attachedAt.at_us && one.backlog > attachedAt.backlog);
+  const repaired =
+    attachedAt !== undefined &&
+    log.split("\n").some((line) => {
+      if (slogField(line, "msg") !== OWNER_REPAIR_LINE) return false;
+      const at = rfc3339Micros(slogField(line, "time") ?? "");
+      return (
+        at >= attachedAt.at_us &&
+        owners.includes((slogField(line, "owner") ?? "").replace(/^issue\//, ""))
+      );
+    });
+  const evidence = attachEvidence(log, span);
+  const accepted = transactionEvidence([{ name: "server", text: log }]).accepted;
+  const spanS = Math.round((span.ended_us - span.started_us) / 1_000_000);
+  const failures = [
+    ...(done === undefined
+      ? [
+          last === undefined
+            ? `${project} was never read`
+            : `${project} did not get its partition and all its vectors within the attach interval and one repair pass (${spanS} s): at ${isoOf(last.at_us)} its partition was ${last.attached ? "attached" : "not attached"}, ${last.missing} of its ${last.vectors} vectors had no copy and ${last.backlog} owner repairs were queued`,
+        ]
+      : []),
+    ...(attachedAt !== undefined && last !== undefined && last.backlog > 0 && !repaired
+      ? [
+          `the owner repair of ${project}'s vectors never ran: its partition was attached at ${isoOf(attachedAt.at_us)}, ${last.backlog} repairs were still queued at ${isoOf(last.at_us)}, and no "${OWNER_REPAIR_LINE}" line names one of its issues since`,
+        ]
+      : []),
+    ...(attachedAt !== undefined && grew !== undefined
+      ? [
+          `${project}'s owner repair backlog grew after its partition was attached at ${isoOf(attachedAt.at_us)}: from ${attachedAt.backlog} to ${grew.backlog} at ${isoOf(grew.at_us)}`,
+        ]
+      : []),
+    ...evidence.map(
+      (one) =>
+        `an ${one.path === "attach" ? "attach" : "owner repair"} transaction (${one.tx ?? "no tx"}) was open ${one.age_ms ?? "?"} ms at ${isoOf(one.at_us)}, ${EVIDENCE_AFTER_MS / 1000} s or more (R3's evidence line)`
+    ),
+  ];
+  const unproven = [
+    ...(accepted
+      ? []
+      : [
+          `the server's log holds no transaction evidence threshold of ${EVIDENCE_AFTER_MS} ms, so no attach or repair transaction is shown open under ${EVIDENCE_AFTER_MS / 1000} s`,
+        ]),
+    ...(writes.count === 0 ? [`${project} received no vector write`] : []),
+    ...(writes.failed > 0
+      ? [`${writes.failed} of ${project}'s vector writes failed (first: ${writes.first_error})`]
+      : []),
+    ...(writes.uncovered_ms > 0
+      ? [
+          `${project}'s writes left ${writes.uncovered_ms} ms with no write open, so they were not continuous`,
+        ]
+      : []),
+  ];
+  return {
+    id: "meaning-attach-liveness",
+    fixture_state: `the diagnostic's own copy, beside B5: new project ${project} made through the server, ${owners.length} of its issues' vectors written by ${writes.writers} writers with a write always open while the server's partition pass attaches it and its owner repair copies them`,
+    invocation,
+    witness: {
+      ...run,
+      attached_us: attachedAt?.at_us ?? null,
+      done_us: done?.at_us ?? null,
+      repaired,
+      attempts: attachAttempts(log, project),
+      evidence,
+      evidence_threshold_accepted: accepted,
+    },
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
+  };
+}
+
+/**
+ * attachLivenessDrive runs B7 beside B5: it makes a project through the server (POST
+ * /api/v1/projects) and MEANING_ATTACH_WRITERS issues of it, then writes each issue's vector
+ * (ATTACH_EMBEDDING_WRITE) on a writer of its own, each write's transaction held
+ * MEANING_ATTACH_HOLD_MS, and reads the project (ATTACH_PROJECT_STATE) every second until it has
+ * its partition and all its vectors or MEANING_ATTACH_LIVENESS_SPAN_S passes; then it stops the
+ * writers and judges the run with the server's log (attachLivenessCase).
+ */
+async function attachLivenessDrive(
+  stage: SQL,
+  admin: Parameters<typeof connect>[0],
+  url: string,
+  bearer: Parameters<typeof call>[3],
+  serverLog: string
+): Promise<SmallCase> {
+  const startedUs = nowMicros();
+  const what = (detail: string): SmallCase["invocation"] => ({
+    what: `${MEANING_ATTACH_WRITERS} writers of a new project's vectors, a write always open, until its partition and every vector stood, within ${MEANING_ATTACH_LIVENESS_SPAN_S} s`,
+    started_us: startedUs,
+    ended_us: nowMicros(),
+    status: null,
+    detail,
+  });
+  const writers = Array.from({ length: MEANING_ATTACH_WRITERS }, () => connect(admin));
+  let writing = true;
+  try {
+    const project = `ST${Date.now().toString(36).toUpperCase().slice(-8)}`;
+    const known: { login: string; model: string | null }[] = await stage`
+      select (select default_assignee from public.projects order by key limit 1) as login,
+             (select model from public.embeddings where model is not null limit 1) as model`;
+    const created = await call(url, "POST", "/api/v1/projects", bearer, {
+      key: project,
+      name: `Short transactions attach ${project}`,
+      default_assignee: known[0]?.login ?? "",
+      actor: actor(LOCK_WAIT_SESSION),
+    });
+    if (created.status !== 201)
+      throw new Error(
+        `the project's POST answered ${created.status}: ${created.text.slice(0, 200)}`
+      );
+    const owners: string[] = [];
+    for (let n = 0; n < MEANING_ATTACH_WRITERS; n++) {
+      const issue = await call(url, "POST", "/api/v1/issues", bearer, {
+        project,
+        title: `Short transactions attach ${project} ${n}`,
+        force: true,
+        actor: actor(LOCK_WAIT_SESSION),
+      });
+      const key = member(parseJSON(issue.text), "key");
+      if (issue.status !== 201 || typeof key !== "string")
+        throw new Error(`issue ${n}'s POST answered ${issue.status}: ${issue.text.slice(0, 200)}`);
+      owners.push(key);
+    }
+    const createdUs = nowMicros();
+    const endUs = createdUs + MEANING_ATTACH_LIVENESS_SPAN_S * 1_000_000;
+    const spans: [number, number][] = [];
+    const writes: AttachWrites = {
+      writers: MEANING_ATTACH_WRITERS,
+      count: 0,
+      failed: 0,
+      first_error: null,
+      first_us: null,
+      last_us: null,
+      uncovered_ms: 0,
+    };
+    const loops = writers.map(async (writer, index) => {
+      await Bun.sleep((index * MEANING_ATTACH_HOLD_MS) / MEANING_ATTACH_WRITERS);
+      for (let n = 0; writing; n++) {
+        const beganUs = nowMicros();
+        try {
+          await writer.unsafe("begin");
+          await writer.unsafe(ATTACH_EMBEDDING_WRITE, [
+            owners[index],
+            ((n % 100) + 1) / 1000,
+            known[0]?.model,
+          ]);
+          await writer.unsafe(`select pg_sleep(${MEANING_ATTACH_HOLD_MS / 1000})`);
+          await writer.unsafe("commit");
+          spans.push([beganUs, nowMicros()]);
+          writes.count++;
+        } catch (error) {
+          await writer.unsafe("rollback").catch(() => undefined);
+          writes.failed++;
+          writes.first_error ??= messageOf(error);
+        }
+      }
+    });
+    const samples: AttachSample[] = [];
+    for (;;) {
+      const rows: Omit<AttachSample, "at_us">[] = await stage.unsafe(ATTACH_PROJECT_STATE, [
+        project,
+        pgTextArray(owners),
+      ]);
+      const row = rows[0];
+      if (row !== undefined) samples.push({ at_us: nowMicros(), ...row });
+      const now = nowMicros();
+      if ((row?.attached && row.missing === 0 && row.vectors > 0) || now >= endUs) break;
+      await Bun.sleep(1000);
+    }
+    writing = false;
+    await Promise.all(loops);
+    writes.first_us = Math.min(...spans.map(([from]) => from));
+    writes.last_us = Math.max(...spans.map(([, to]) => to));
+    writes.uncovered_ms = uncoveredMs(spans);
+    return attachLivenessCase(
+      { project, owners, span: { started_us: createdUs, ended_us: endUs }, samples, writes },
+      readFileSync(serverLog, "utf8"),
+      what("")
+    );
+  } catch (error) {
+    return unrun(
+      "meaning-attach-liveness",
+      "a new project's vectors written while its partition attaches",
+      what(""),
+      error
+    );
+  } finally {
+    writing = false;
+    await Promise.all(writers.map((one) => one.close()));
   }
 }
 
@@ -31494,16 +32289,17 @@ export interface BacklogCohort {
 
 /**
  * RefusedOwner is one row or owner a turned try refused, as the sampler followed it: its history,
- * each refusal line's time and each transition to its own debt written after one, and each owed
+ * each refusal line's time and each transition to its own debt written after one, each owed
  * period's debt as its first refusal left it (followDebt, read at every sample while its latest
- * period is open; none for a refusal naming no owner).
+ * period is open; none for a refusal naming no owner), and each failed read, against the period it
+ * read for and when (ReadError).
  */
 export interface RefusedOwner {
   site: string;
   owner: string;
   history: LivenessHistory;
   tokens: (string | null)[];
-  probe_error?: string;
+  read_errors?: ReadError[];
 }
 
 /**
@@ -31512,7 +32308,7 @@ export interface RefusedOwner {
  * the serving processes logged meanwhile; and each refused row or owner with its history.
  */
 export interface RefusalBacklogRecord {
-  schema: "short-transactions/refusal-backlog/v4";
+  schema: "short-transactions/refusal-backlog/v5";
   every_s: number;
   started_us: number;
   ended_us: number;
@@ -31685,7 +32481,7 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
     }
     await read();
     const record: RefusalBacklogRecord = {
-      schema: "short-transactions/refusal-backlog/v4",
+      schema: "short-transactions/refusal-backlog/v5",
       every_s: everyS,
       started_us: startedUs,
       ended_us: nowMicros(),
@@ -31731,8 +32527,10 @@ export interface RefusalBacklogSection {
     written_at: string | null;
     age_s: number;
     /**
-     * What its follower found of its debt: owed (a read captured it), none (every owed period's
-     * read succeeded and found nothing), unread (a read failed or none succeeded), or ownerless.
+     * What its follower found of the debt of its owed periods refused in the window: owed (a read
+     * captured it), none (each such period's read succeeded and found nothing), unread (no read of
+     * such a period succeeded, or one not written by the window's end had its latest read fail),
+     * or ownerless.
      */
     debt: "owed" | "none" | "unread" | "ownerless";
   }[];
@@ -31749,15 +32547,17 @@ export interface RefusalBacklogSection {
  * its counts, and its cohort, the rows it owed at the first sample, each by its identity and debt
  * generation, judged by what the endpoint's own cohort reads observed (left_sample), a row whose
  * generation the endpoint first found gone having drained. Each row or owner refused in the window
- * is listed with its refusals in it, what its follower found of its debt, and the first write of
- * its own debt after its latest one in the window, a later refusal leaving that write standing. Its
- * failures, which the head counts, are a missing record, a backlog not read at both ends, one that
- * grew from start to end, a cohort not identified or still owing the same generation of any row at
- * the endpoint, a named owner refused in the window whose debt could not be read (its last read
- * failed, or no read of an owed period succeeded), however few its refusals and whatever it had
+ * is listed with its refusals in it, what its follower found of the debt of the owed periods those
+ * refusals opened or extended (its in-window periods; a period opened after the window, and a read
+ * of it, are not judged), and the first write of its own debt after its latest one in the window,
+ * a later refusal leaving that write standing. Its failures, which the head counts, are a missing
+ * record, a backlog not read at both ends, one that grew from start to end, a cohort not
+ * identified or still owing the same generation of any row at the endpoint, a named owner whose
+ * in-window debt could not be read (no read of an in-window period succeeded, or the latest read
+ * of one not written failed: standingReadError), however few its refusals and whatever it had
  * captured, and a row or owner refused STUCK_REFUSALS times or more in the window, its debt
- * captured, whose debt no read found written after its latest refusal there by the window's end. A
- * cohort larger than BACKLOG_COHORT_LIMIT is unproven. A refusal naming no owner, or one whose
+ * captured, whose debt no read found written after its latest refusal there by the window's end.
+ * A cohort larger than BACKLOG_COHORT_LIMIT is unproven. A refusal naming no owner, or one whose
  * owner's reads all succeeded and found no debt, has no debt a read can follow: it is listed and
  * counted, never stuck.
  */
@@ -31780,7 +32580,7 @@ export function refusalBacklogSection(
   const empty = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => [figure, nothing])
   ) as RefusalBacklogSection["backlog"];
-  if (record === null || record.schema !== "short-transactions/refusal-backlog/v4")
+  if (record === null || record.schema !== "short-transactions/refusal-backlog/v5")
     return {
       every_s: null,
       refusals_by_site: refusalsBySite,
@@ -31880,15 +32680,22 @@ export function refusalBacklogSection(
         (event) => event.what === "written" && event.at_us >= latest && event.at_us <= toUs
       )?.at_us ?? null;
     const refusedAt = inWindow.map((at) => isoOf(at));
-    const unread =
-      owner.owner !== "" &&
-      (owner.probe_error !== undefined || owner.tokens.length < owedPeriods(owner.history).length);
+    const periods = owedPeriods(owner.history);
+    const judged = [
+      ...new Set(inWindow.map((at) => periods.findLastIndex((period) => period.first_us <= at))),
+    ];
+    const failed = judged.flatMap((index) => {
+      const error =
+        periods[index]?.written_us === null ? standingReadError(owner, index) : undefined;
+      return error === undefined ? [] : [{ index, error }];
+    });
+    const uncaptured = judged.filter((index) => index >= owner.tokens.length);
     const debt: RefusalBacklogSection["refused"][number]["debt"] =
       owner.owner === ""
         ? "ownerless"
-        : unread
+        : failed.length > 0 || uncaptured.length > 0
           ? "unread"
-          : owner.tokens.some((token) => token !== null)
+          : judged.some((index) => (owner.tokens[index] ?? null) !== null)
             ? "owed"
             : "none";
     refused.push({
@@ -31902,7 +32709,7 @@ export function refusalBacklogSection(
     const named = `${owner.site} ${owner.owner}`;
     if (debt === "unread") {
       failures.push(
-        `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and its debt could not be read: ${owner.probe_error ?? "no read of an owed period succeeded"}`
+        `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and its debt could not be read: ${failed.map(({ index, error }) => `the latest read of its period refused at ${isoOf(periods[index]?.first_us ?? 0)} failed at ${isoOf(error.at_us)}: ${error.error}`).join("; ") || "no read of an owed period succeeded"}`
       );
       continue;
     }

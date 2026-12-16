@@ -246,22 +246,37 @@ func TestStubEmbedThrottlesAnArmedTextOnce(t *testing.T) {
 	}
 }
 
-// TestStubEmbedThrottleArmsExpireAndCancel: an arm no batch met within stubThrottleArmLife
-// expires and throttles nothing, a DELETE cancels an arm before its batch, and the arm a batch
-// meets is logged as consumed, each line naming its digest. The control: an arm within its life
-// throttles its batch.
+// TestStubEmbedThrottleArmsExpireAndCancel: each arming answers an id of its own, and each line
+// of an arm's life names it: an arm no batch met within stubThrottleArmLife expires and throttles
+// nothing; a DELETE of a standing arm cancels it; a DELETE of an arm already expired, cancelled or
+// consumed answers 409 with that state, and of an id the stub never made 404; and arming the same
+// text again gets a new id, whose consumption is a line of its own. The control: an arm within
+// its life throttles its batch.
 func TestStubEmbedThrottleArmsExpireAndCancel(t *testing.T) {
 	const target = "short-transactions throttle target"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
 	var logged bytes.Buffer
 	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	stub := &stubEmbedder{key: "stub-key", throttleControl: true, lg: log.New(&logged, "", 0), now: func() time.Time { return now }}
-	control := func(method string) int {
-		request := httptest.NewRequest(method, stubThrottleRoute, strings.NewReader(fmt.Sprintf(`{"sha256":%q}`, digest)))
+	control := func(method, body string) (int, stubThrottleAnswer) {
+		request := httptest.NewRequest(method, stubThrottleRoute, strings.NewReader(body))
 		request.Header.Set(stubEmbedKeyHeader, "stub-key")
 		answer := httptest.NewRecorder()
 		stub.ServeHTTP(answer, request)
-		return answer.Code
+		var state stubThrottleAnswer
+		_ = json.Unmarshal(answer.Body.Bytes(), &state)
+		return answer.Code, state
+	}
+	arm := func() string {
+		status, armed := control(http.MethodPost, fmt.Sprintf(`{"sha256":%q}`, digest))
+		if status != http.StatusAccepted || armed.Arm == "" || armed.State != stubArmArmed || armed.SHA256 != digest {
+			t.Fatalf("arming answered %d %+v, want 202 with an id", status, armed)
+		}
+		return armed.Arm
+	}
+	cancel := func(id string) (int, string) {
+		status, answer := control(http.MethodDelete, fmt.Sprintf(`{"arm":%q}`, id))
+		return status, answer.State
 	}
 	embedTarget := func() int {
 		payload, err := json.Marshal(stubEmbedRequest{Input: []string{target}, InputType: "document", Dimensions: stubEmbedDimension})
@@ -274,35 +289,63 @@ func TestStubEmbedThrottleArmsExpireAndCancel(t *testing.T) {
 		stub.ServeHTTP(answer, request)
 		return answer.Code
 	}
-	if status := control(http.MethodPost); status != http.StatusAccepted {
-		t.Fatalf("arming answered %d, want 202", status)
-	}
+	saw := func(line string) bool { return strings.Contains(logged.String(), line+"\n") }
+
+	expired := arm()
 	now = now.Add(stubThrottleArmLife + time.Second)
 	if status := embedTarget(); status != http.StatusOK {
 		t.Errorf("a batch after the arm's life answered %d, want 200", status)
 	}
-	if !strings.Contains(logged.String(), "throttle: expired "+digest) {
-		t.Errorf("the expired arm was not logged by its digest:\n%s", logged.String())
+	if !saw("throttle: expired " + expired + " " + digest) {
+		t.Errorf("the expired arm was not logged by its id:\n%s", logged.String())
 	}
-	control(http.MethodPost)
-	if status := control(http.MethodDelete); status != http.StatusOK {
-		t.Fatalf("cancelling answered %d, want 200", status)
+	if status, state := cancel(expired); status != http.StatusConflict || state != stubArmExpired {
+		t.Errorf("cancelling the expired arm answered %d %q, want 409 expired", status, state)
+	}
+
+	cancelled := arm()
+	if cancelled == expired {
+		t.Fatalf("arming the same text again answered the old id %s", expired)
+	}
+	if status, state := cancel(cancelled); status != http.StatusOK || state != stubArmCancelled {
+		t.Fatalf("cancelling a standing arm answered %d %q, want 200 cancelled", status, state)
 	}
 	if status := embedTarget(); status != http.StatusOK {
 		t.Errorf("a batch after the cancellation answered %d, want 200", status)
 	}
-	if !strings.Contains(logged.String(), "throttle: cancelled "+digest+" (armed true)") {
-		t.Errorf("the cancellation was not logged by its digest:\n%s", logged.String())
+	if !saw("throttle: cancelled " + cancelled + " " + digest) {
+		t.Errorf("the cancellation was not logged by its id:\n%s", logged.String())
 	}
-	control(http.MethodPost)
+	if status, state := cancel(cancelled); status != http.StatusConflict || state != stubArmCancelled {
+		t.Errorf("cancelling the arm again answered %d %q, want 409 cancelled", status, state)
+	}
+
+	consumed := arm()
 	now = now.Add(stubThrottleArmLife - time.Second)
 	if status := embedTarget(); status != http.StatusTooManyRequests {
 		t.Errorf("a batch within the arm's life answered %d, want 429", status)
 	}
-	if !strings.Contains(logged.String(), "throttle: consumed "+digest) {
-		t.Errorf("the consumed arm was not logged by its digest:\n%s", logged.String())
+	if !saw("throttle: consumed " + consumed + " " + digest) {
+		t.Errorf("the consumed arm was not logged by its id:\n%s", logged.String())
 	}
-	if status := control(http.MethodPut); status != http.StatusMethodNotAllowed {
+	if status, state := cancel(consumed); status != http.StatusConflict || state != stubArmConsumed {
+		t.Errorf("cancelling the consumed arm answered %d %q, want 409 consumed", status, state)
+	}
+
+	again := arm()
+	if saw("throttle: consumed " + again + " " + digest) {
+		t.Fatalf("the new arm %s took the consumption of %s:\n%s", again, consumed, logged.String())
+	}
+	if status := embedTarget(); status != http.StatusTooManyRequests {
+		t.Errorf("a batch within the new arm's life answered %d, want 429", status)
+	}
+	if !saw("throttle: consumed " + again + " " + digest) {
+		t.Errorf("the new arm's consumption was not logged by its id:\n%s", logged.String())
+	}
+	if status, _ := cancel("arm-0"); status != http.StatusNotFound {
+		t.Errorf("cancelling an id the stub never made answered %d, want 404", status)
+	}
+	if status, _ := control(http.MethodPut, "{}"); status != http.StatusMethodNotAllowed {
 		t.Errorf("a PUT to the control answered %d, want 405", status)
 	}
 }

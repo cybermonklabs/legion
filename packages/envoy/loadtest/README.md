@@ -1332,9 +1332,12 @@ can hash, which is faster than that pace, so a seed waits on Dispatch's queue an
 server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
 queue's throttle path without a real quota. `-throttle-control` also serves `POST /throttle` on the
 same listener (the api-key required, body `{"sha256": "<hex>"}`), which arms a 429 for the next
-batch carrying one text of that SHA-256, once, for 120 s, and `DELETE /throttle` with the same
-body, which cancels that arm; the stub logs each arm's consumption, expiry and cancellation by its
-digest (`throttle: consumed <hex>`). Armed by nothing, the stub answers every batch as without it.
+batch carrying one text of that SHA-256, once, for 120 s, and answers `202` with the arm's own id
+(`{"arm": "arm-N", "sha256": ..., "state": "armed"}`); arming the same text again gets a new id.
+`DELETE /throttle` with `{"arm": "<id>"}` cancels a standing arm (`200`, state `cancelled`), answers
+`409` with the state an arm had already reached (`consumed`, `expired`, `cancelled`), and `404` for
+an id it never made. The stub logs each arm's consumption, expiry and cancellation by its id and
+digest (`throttle: consumed arm-N <hex>`). Armed by nothing, the stub answers every batch as without it.
 The transaction recipe's diagnostic starts its stub with it, and its retry drives arm it for their
 own target's unique text alone.
 
@@ -5620,13 +5623,25 @@ and judges each transaction the database ran for it from a statement log opened 
 (every statement under the witness prefix `%m %p %c %v %x`, with its duration, every parse and bind
 with its own (`log_min_duration_statement` 0), auto_explain's plan at 0 ms and each backend's
 disconnection), keyed by backend, session and virtual transaction: its start, its two ends, its
-outcome, its rows and its pages. Its start is the activity sampler's: a session of the case reads
-`pg_stat_activity` every 50 ms through the meaning cases (`activity_sampler` in the record), and
-where it saw the transaction open its `xact_start` is the start; where it did not, the transaction
+outcome, its rows and its pages. Its start is the activity sampler's: each case log runs a sampler
+of its own from just before the log opens (it waits for the sampler's first answer) until the log
+is read, and each read is two statements, `pg_locks` (each backend's own virtual transaction)
+then `pg_stat_activity`, every 50 ms, its interval the first's `statement_timestamp()` to the
+second's `clock_timestamp()`. Each sighting keeps its backend's pid, `backend_start`, virtual
+transaction and `xact_start`, with the reads that saw it. A transaction takes a sighting's
+`xact_start` only where the sighting is of its own session (pid, and `backend_start` in the whole
+seconds of `%c`), of its own virtual transaction (`%v`), and the `xact_start` is at or after that
+session's previous transaction's end in the log and at or before its own first logged message; so
+no earlier transaction of a reused backend lends it a start. Where none does, the transaction
 cannot have been open longer than the sampler's 100 ms interval before its first logged message (a
 parse's or a bind's completion line less the duration it logs, or an execute's or a simple query's
-own line), so the start is that message less 100 ms. A gap between two of the sampler's reads past
-100 ms during a case leaves each of its transactions with no proven start, and the case unproven.
+own line), so the start is that message less 100 ms. The starts stand only where the sampler,
+stopped before the case is judged, had a successful read that ended at or before the earliest
+start and one that began at or after the latest end, with no stretch past 100 ms between
+successful reads, the stretch from its last read to its stop included; else every transaction of
+the case has no proven start and the case is unproven. The record keeps each case log's finalized
+sampler (`activity_sampler.cases`: its reads, failed reads, gaps, sightings and coverage, with why
+where it did not cover).
 Its upper end is the next line its backend logged, another transaction's or its disconnection;
 its lower end is the later of its own last line and its commit timestamp
 (`pg_xact_commit_timestamp`, read after the case: the diagnostic's PostgreSQL starts with
@@ -5638,7 +5653,7 @@ are each top plan's (which hold its nested statements'), each nested plan no top
 AFTER trigger's, its function read from `pg_trigger`, and a DO block's), and one full scan of each
 relation a utility statement names and of its indexes (an attach also scans its parent's default
 partition). auto_explain reports no planning buffers, so planning's reads are not in the estimate:
-the elapsed length, measured from the proven start under the case's qualifying cold reset, carries
+the elapsed length, measured from the proven start after the case's qualifying cold reset, carries
 them. One whose lower end or estimate is at or past the bound fails; one passes only where its
 upper end came within the bound from a proven start; one whose upper end came later, with no end,
 no buffer count or a utility statement the recipe cannot size leaves the case unproven. A refusal
@@ -5649,10 +5664,13 @@ the database's files from the page cache in PostgreSQL's own container (`postgre
 --running true`), and right after, before the case starts, reads each target's buffers left and
 its pages left in the page cache. The targets are the relations the case names, with their
 indexes, and the catalogs planning reads (`pg_class`, `pg_attribute`, `pg_index`, `pg_statistic`
-and the rest of `PLANNING_CATALOGS`), with theirs. The reset qualifies only where the hint applied
-to every file and each target kept at most 1% of its pages in either; a case whose reset did not
-qualify is unproven. A backend's own catalog caches stay warm, as in a running server: the reset
-reaches the catalogs' pages, not the caches a backend already holds. The
+and the rest of `PLANNING_CATALOGS`), with their indexes, their TOAST relations and those
+relations' indexes. The reset qualifies only where the hint applied to every file, each planning
+catalog's target kept no page and each other target at most 1% of its pages, in either; a case
+whose reset did not qualify is unproven. This is a qualification of the reset, as the record says
+(`qualification`), not proof that planning ran cold: a backend's own catalog caches stay warm, as
+in a running server, so the reset reaches the catalogs' pages and not the caches a backend already
+holds, and a page read back after the reading is not seen. The
 fill stays paused between the cases that resume it. In order: three try drives each arm a holder
 of, past 5 s, what the fill's batch tries (an owner's key, the fill's row, an uncommitted copy)
 before the server's fill resumes at a source row whose batch's copies the case removed (for the
@@ -5685,7 +5703,26 @@ its bound (one bounded only past it is unproven); the issue's copy must be writt
 within 200 s of the release. Its control is main's commit run by the case under the same hold,
 which waits there; a control that does not wait proves nothing. `meaning-attach-move` (B3) gives
 the attach key back after a cold reset and judges the server's own attach of that project's
-partition, bound 5 s (2.5 s inside a failover window). Then the writer drives stage each queue and
+partition, bound 5 s (2.5 s inside a failover window). `meaning-attach-liveness` (B7) runs beside
+B5 and is judged on its own. It makes a project through the server (`POST /api/v1/projects`) and
+three of its issues, and writes each issue's vector, as the queue's commit writes one, on a writer
+of its own: each write's transaction held 30 ms, the writers 10 ms apart, so one starts its write
+before another's commits and a write is always open. A write of a project with no partition
+copies nothing into the default partition and queues an owner repair, which copies the project's
+vectors once the attach has made its partition. Every second it reads whether the partition is
+attached, how many of the issues' vectors have no copy of that vector and model in
+`meaning_vectors`, and how many owner repairs of them are queued. It fails where the project did
+not get its partition and all its vectors within the attach interval and one repair pass (135 s,
+`WRITER_BOUNDS`' attach and repair) of its issues' creation; where its partition was attached and
+repairs were still queued at the last read with no repair line (`OWNER_REPAIR_LINE`) naming one of
+its issues since (a repair that never ran); where its repair backlog grew after the attach; and
+where R3's evidence line (`dispatch: transaction open past the evidence threshold`, 2.5 s) names
+an attach or owner repair transaction, by its opening stack, within the span. It is unproven where
+the log holds no evidence threshold of 2,500 ms, where no write was made, where a write failed, or
+where the writes left a stretch with none open. The record keeps each attach attempt the server's
+log holds for the project: rolled back at a statement's bound (the WARN line's statement, bound and
+rows), refused at a NOWAIT lock (`site=attach`), failed otherwise, or attached (the INFO line's
+rows and duration). Then the writer drives stage each queue and
 coverage writer on an owner of its own, each holder armed before its writer's pass: the claim (a
 due row with a blank text and a vector, its owner's key held), the owed write (an issue owed a
 text its row does not hold: the queue's owed claim clears an owed text the row already holds,
@@ -5697,8 +5734,10 @@ owed retry (the target given a unique text the drive writes, a row's text or an 
 the stub's throttle control, `loadtest/stubembed.go -throttle-control`, armed for that text's
 SHA-256 before the claim, so the claimed call alone meets it; its row held FOR SHARE or its owner's
 key held through the refused retry, a refusal counting only where the stub's log names that very
-arm consumed, and the same text armed again for its next call; an arm the drive did not see
-consumed is cancelled, `DELETE /throttle`, and every arm expires after 120 s), and the
+arm consumed by the id the stub answered for it, and the same text armed again, under a new id,
+for its next call; an arm the drive did not see consumed is cancelled by its id, `DELETE /throttle`,
+whose answer is recorded (`cancelled`, already `consumed` or `expired`, or `failed`), and every
+arm expires after 120 s), and the
 project-key fill, staged by `key-fill-drive` before a head diagnostic's first boot (one row
 unlabelled, the fill's cursor before it, its owner's key held until the boot's fill is refused).
 A drive that stages nothing names why (no claim, no refusal, no debt captured, no consumed arm, no
@@ -5733,11 +5772,14 @@ is an assumption the record names, no pass having been timed: a longer one makes
 timed from its first refusal, or from the drive's release where a staged hold kept the writer out
 past it (the refusal stays the witness that the writer was reached). One written later, or not at
 all, fails it, as does a project whose partition never attached; a period whose reads all
-succeeded and found no debt is listed and not judged, and one no read of which succeeded leaves the
-case unproven. Apart from the transitions, each written owner of an embedding writer must have its
-embedding come all the way through (`completionProbe`), or the case is unproven. A writer never
-seen refused and then written in time leaves it unproven; a refusal naming no owner is counted by
-site, never followed.
+succeeded and found no debt is listed and not judged, and one no read of which succeeded, or one
+not written whose latest read failed, leaves the case unproven. A failed read belongs to the owed
+period it read for and is recorded with its time (`read_errors`), so it never touches a period
+written before it. Apart from the transitions, each written owner of an embedding writer must have
+its embedding come all the way through (`completionProbe`), or the case is unproven. A writer never
+seen refused and then written in time leaves it unproven, as does one whose drive could not cancel
+a throttle arm (its cancellation failed or was never answered), whatever its periods show; a
+refusal naming no owner is counted by site, never followed.
 The record lists apart, as A2 does, each `CREATE` or
 `DROP INDEX CONCURRENTLY` of a meaning vector partition the server ran from B1 on and each graph
 that stood at the end and not at B1's start (`concurrent_index_builds`); none is counted. The
@@ -8096,18 +8138,20 @@ writes `analysis.json` and `analysis.md`:
   55P03 of the writers that take their rows NOWAIT (issue-title-patch, comment-delete,
   message-delete) by writer, read from the server's own line of each; each backlog's reads and
   its cohort; and each row or owner refused in the window with its refusals there, what its
-  follower found of its debt (`debt`: owed, none where every read succeeded and found none,
-  unread, or ownerless), when its debt was written after the latest of them and how long it
-  stayed owed. The head fails where the record is missing, a backlog was not read at both ends of
-  the window, one grew from the window's start to its end, its cohort was not named or a row of it
-  still owed the same generation at the endpoint (the first sample at or after the window's end,
-  judged by what that sample's own cohort reads saw), its cohort was too large to follow
-  (unproven, counted against the head), a named owner refused in the window had its debt unread
-  (its last read failed, or no read of an owed period succeeded), however few its refusals and
-  whatever it had captured, or a named owner refused 3 times or more in the window, its debt
-  captured, was not found written after its latest refusal there before the window's end. A
-  refusal naming no owner, or one whose owner's reads all succeeded and found no debt, is listed,
-  never stuck.
+  follower found of the debt of the owed periods those refusals opened or extended (`debt`: owed,
+  none where every read of them succeeded and found none, unread, or ownerless; a period opened
+  after the window, and its reads, are not judged), when its debt was written after the latest of
+  them and how long it stayed owed. The head fails where the record is missing, a backlog was not
+  read at both ends of the window, one grew from the window's start to its end, its cohort was not
+  named or a row of it still owed the same generation at the endpoint (the first sample at or
+  after the window's end, judged by what that sample's own cohort reads saw), its cohort was too
+  large to follow (unproven, counted against the head), a named owner refused in the window had
+  its in-window debt unread (no read of such a period succeeded, or the latest read of one not
+  written failed, each failed read kept against its period with its time), however few its
+  refusals and whatever it had captured, or a named owner refused 3 times or more in the window,
+  its debt captured, was not found written after its latest refusal there before the window's
+  end. A refusal naming no owner, or one whose owner's reads all succeeded and found no debt, is
+  listed, never stuck.
 - **The paths.** Each path is an R1 group, a moved lock wait or a path of the census. The R1
   groups are the coverage recount (its window statement, and at the head the recount of its
   window parts, `search_coverage_window_parts`), the block index's window write, the embedding
