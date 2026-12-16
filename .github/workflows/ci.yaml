@@ -619,6 +619,10 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          # The legs' tests analyse many Go repositories, so each gets more of its analysis back
+          # than the larger restore costs. The anchor is the setup of test-arm64, test-x86_64 and
+          # test-browser, so the fill saves an entry for each platform.
+          repo-contents: 'true'
       - &postgres-settings
         name: Read the service's settings back
         if: steps.restores.outputs.empty != 'true'
@@ -702,6 +706,9 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          # This call is leg 1's whole Bazel setup when its part is empty, and the graph checks
+          # analyse the tree, so it gains as the legs do.
+          repo-contents: 'true'
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
