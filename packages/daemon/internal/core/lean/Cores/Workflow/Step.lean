@@ -301,7 +301,8 @@ def oweFreshFrom (effects : List Effect) («from» : Nat) (id : String) :
 
 /-- Go's `rerunTells`, design row 4: where the step at `t`'s place ran `again`, the deployment's
 `rerunFreshAfter` H is above 0 and `t.reruns` reaches H, the run again starts a fresh agent and its owner is
-told (the controller, where the owner works the step); where it reaches 2H, the controller is told. -/
+told; where it reaches 2H, the controller is told. Where the owner works the step, the controller is told at
+H instead, and nothing more at 2H (LEGION's call; the sheet's settled question 6). -/
 def rerunTells (s : State) (t : Task) (again : Bool) : Bool × List Effect :=
   let h := s.rerunFreshAfter
   let step := (stepAt t t.«at»).1
@@ -314,7 +315,7 @@ def rerunTells (s : State) (t : Task) (again : Bool) : Bool × List Effect :=
   else if t.reruns == h then
     if step.owner then (true, [notice "" NoticeRerunController fresh])
     else (true, [notice s.owner NoticeRerunFresh fresh])
-  else if t.reruns == 2 * h then (false, [notice "" NoticeRerunController still])
+  else if t.reruns == 2 * h && !step.owner then (false, [notice "" NoticeRerunController still])
   else (false, [])
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`

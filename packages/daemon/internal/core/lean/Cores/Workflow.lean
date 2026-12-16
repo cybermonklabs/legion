@@ -74,6 +74,25 @@ import Cores.Workflow.Rows.CapDoc
 import Cores.Workflow.Rows.OpenSpec
 import Cores.Workflow.Faults.HeadFailedIgnored
 import Cores.Workflow.Faults.WaitingHoldsChange
+import Cores.Workflow.Rows.EnterExact
+import Cores.Workflow.Rows.HeadFailedBranches
+import Cores.Workflow.Rows.RunEnd
+import Cores.Workflow.Rows.Rerun
+import Cores.Workflow.Faults.ReviewReturnWholeSol
+import Cores.Workflow.Faults.ReviewReturnOrderSol
+import Cores.Workflow.Faults.ReviewReturnRefused2
+import Cores.Workflow.Faults.ReviewReturnExactRefused
+import Cores.Workflow.Faults.ReviewHeadWholeSol
+import Cores.Workflow.Faults.ReviewHeadInputFrameSol
+import Cores.Workflow.Faults.ReviewHeadFailedRefused2
+import Cores.Workflow.Faults.DefectRecordedTwice
+import Cores.Workflow.Faults.ReviewReportFrameSol
+import Cores.Workflow.Faults.ReviewReportInputSol
+import Cores.Workflow.Faults.ReviewReportRefused
+import Cores.Workflow.Faults.RerunIgnored
+import Cores.Workflow.Faults.RerunNeverResets
+import Cores.Workflow.Faults.RerunEveryMultiple
+import Cores.Workflow.Faults.RerunWrongWords
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
