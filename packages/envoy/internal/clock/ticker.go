@@ -98,6 +98,13 @@ func (t *Ticker) Took() time.Time {
 // tick that fell due while the work ran is not armed: it is on C at once, with the moment it fell
 // due, the clock read now less the time since (now plus a wait of zero or less, which Real
 // measures on the monotonic reading, as Go's runtime measures the lateness it subtracts).
+//
+// It arms the tick for its grid moment (Timer.ResetAt), not for its wait from the reading above
+// (Reset): a Reset reads the clock again to place the wait, and on a clocktest.Fake a move that
+// lands between the two readings would place the tick past its grid moment by the move's span. On
+// Real, ResetAt is that Reset (time.Until), so nothing changes there. A ticker started at start
+// makes its timer at its first Next, and arms that timer for the grid moment the same way once it
+// has made it, so the first arm, which reads the clock again, does not decide where the tick lands.
 func (t *Ticker) Next() {
 	now := t.clock.Now()
 	wait := t.due.Sub(now)
@@ -108,9 +115,8 @@ func (t *Ticker) Next() {
 	}
 	if t.timer == nil {
 		t.timer = t.clock.NewTimer(wait)
-	} else {
-		t.timer.Reset(wait)
 	}
+	t.timer.ResetAt(t.due)
 	t.c = t.timer.C()
 }
 
