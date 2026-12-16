@@ -512,12 +512,12 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	}
 }
 
-// shippingRun is reconcile passes over deploy run 900 of acme/widgets, which ships #501 on
-// TestReconcileWritesTheDeployedEvent's fixture, and the GitHub they read: nothing new but the run
-// (answerGitHub), the deploy workflow's listing holding the run as list last set it, the run's
-// jobs listing holding the jobs list last set, and the compare answering that the run's commit
-// holds #501's merge. listings counts the reads of the run's jobs listing, each the read of its
-// first page.
+// shippingRun is reconcile passes over deploy run 900 of acme/widgets, which ships pull request
+// acme/widgets#501 on TestReconcileWritesTheDeployedEvent's fixture, and the GitHub they read:
+// nothing new but the run (answerGitHub), the deploy workflow's listing holding the run as list
+// last set it, the run's jobs listing holding the jobs list last set, and the compare answering
+// that the run's commit holds that pull request's merge. listings counts the reads of the run's
+// jobs listing, each the read of its first page.
 type shippingRun struct {
 	t         *testing.T
 	ctx       context.Context
@@ -670,11 +670,11 @@ func requireStoredRunJob(t *testing.T, ctx context.Context, pool *store.Pool, ru
 }
 
 // TestAReconcilePassReadsTheJobsOfAShippedDeployRunOnce: the pass that lists deploy run 900
-// concluded reads its jobs, records its deploy and writes #501's issue.deployed. The next pass lists
-// the same attempt concluded and reads its jobs no more, since the first read them after the
-// attempt ended. A re-run keeps the run's id, so a later pass lists attempt 2 of the same run: once
-// attempt 2 has concluded, that pass reads the run's jobs again and moves the deploy to attempt 2's
-// production job, and the pass after it reads none.
+// concluded reads its jobs, records its deploy and writes acme/widgets#501's issue.deployed. The
+// next pass lists the same attempt concluded and reads its jobs no more, since the first read them
+// after the attempt ended. A re-run keeps the run's id, so a later pass lists attempt 2 of the same
+// run: once attempt 2 has concluded, that pass reads the run's jobs again and moves the deploy to
+// attempt 2's production job, and the pass after it reads none.
 func TestAReconcilePassReadsTheJobsOfAShippedDeployRunOnce(t *testing.T) {
 	t.Parallel()
 	run := newShippingRun(t)
@@ -752,7 +752,7 @@ func TestAFinalListingProvesOnlyTheJobsItsWriteLeftAsListed(t *testing.T) {
 // production job failed, and a pass reads its jobs. Attempt 2 re-runs it, and a pass stores the run
 // as attempt 2 while it runs, so the stored run names attempt 2 while its stored jobs are attempt
 // 1's. The pass that lists attempt 2 concluded reads the run's jobs, records the deploy of attempt
-// 2's production job and writes #501's issue.deployed; the pass after it reads none.
+// 2's production job and writes acme/widgets#501's issue.deployed; the pass after it reads none.
 func TestAReconcilePassReadsARerunItStoredRunningOnceItEnds(t *testing.T) {
 	t.Parallel()
 	run := newShippingRun(t)
@@ -784,8 +784,8 @@ func TestAReconcilePassReadsARerunItStoredRunningOnceItEnds(t *testing.T) {
 // its production job failed, and attempt 2 re-runs it while a pass reads attempt 1's jobs: the
 // intake stores attempt 2's start before the pass stores that listing, every job of which has
 // finished. The listing is attempt 1's, so the pass that lists attempt 2 concluded reads the run's
-// jobs, records the deploy of attempt 2's production job and writes #501's issue.deployed; the
-// pass after it reads none.
+// jobs, records the deploy of attempt 2's production job and writes acme/widgets#501's
+// issue.deployed; the pass after it reads none.
 func TestAReconcilePassReadsARerunThatOvertookItsListing(t *testing.T) {
 	t.Parallel()
 	run := newShippingRun(t)
@@ -826,7 +826,7 @@ func TestAReconcilePassReadsARerunThatOvertookItsListing(t *testing.T) {
 // names two jobs in all (total_count) while its pages hold build alone. That listing holds no
 // production job and is no whole listing of the run's jobs, whatever the pass made of it, so a
 // later pass reads the jobs again: once GitHub lists both, that pass stores the production job,
-// records its deploy and writes #501's issue.deployed, and the pass after it reads none.
+// records its deploy and writes acme/widgets#501's issue.deployed, and the pass after it reads none.
 func TestAShortJobsListingOfAConcludedRunIsReadAgain(t *testing.T) {
 	t.Parallel()
 	run := newShippingRun(t)
@@ -857,8 +857,8 @@ func TestAShortJobsListingOfAConcludedRunIsReadAgain(t *testing.T) {
 // the run runs among them, and a replica of it may still write during a roll. Deploy run 900's
 // build finishes while the run runs, and such a write stores build and the mark before GitHub has
 // created the production job. The pass that lists the run concluded reads its jobs, stores the
-// production job, records its deploy and writes #501's issue.deployed; the pass after it reads
-// none.
+// production job, records its deploy and writes acme/widgets#501's issue.deployed; the pass after
+// it reads none.
 func TestThePreviousReleasesJobsMarkLeavesAConcludedRunToBeRead(t *testing.T) {
 	t.Parallel()
 	run := newShippingRun(t)
@@ -910,7 +910,7 @@ func TestThePreviousReleasesJobsMarkLeavesAConcludedRunToBeRead(t *testing.T) {
 // listing holding a job another attempt ran (as one of a re-run that ran some jobs again does), a
 // job GitHub names no attempt for, or one job twice proves nothing, so each later pass reads the
 // run's jobs again, until GitHub lists attempt 2's own jobs: that pass reads them once, records the
-// deploy and writes #501's issue.deployed, and the pass after it reads none.
+// deploy and writes acme/widgets#501's issue.deployed, and the pass after it reads none.
 func TestAJobsListingThatProvesNoFinalListingIsReadAgain(t *testing.T) {
 	t.Parallel()
 	production := productionJob(2, "2024-01-01T02:20:00Z", "2024-01-01T02:29:00Z", "success")
