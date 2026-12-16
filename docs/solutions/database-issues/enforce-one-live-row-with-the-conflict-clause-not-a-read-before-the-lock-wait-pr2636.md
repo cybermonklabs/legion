@@ -32,9 +32,11 @@ the world as it was before the concurrent writer committed.
 - **An insert that falls back to the row that beat it reads that row in a statement of its own.**
   `with inserted as (insert … on conflict do nothing returning …) select … from inserted union all
   select … from t where <key>` reads the table at the statement's snapshot. Where the insert waited
-  on a row another transaction then committed, that read finds no row, or the row that transaction
-  deleted. A read in the next statement finds the row that holds the key; where it finds none, that
-  row was deleted since, so insert again.
+  on another transaction's uncommitted insert or delete at the key, that read finds no row where
+  that transaction inserted one, and the deleted row where it deleted one and another row took the
+  key before the insert went on. A read in the next statement, at read committed, finds the row
+  that holds the key; where it finds none, that row was deleted since, so insert again. Name read
+  committed on that transaction: at repeatable read the insert that waited fails to serialize.
 - **Before trusting a fix here, write the test that holds the other transaction open** across the
   lock wait. A concurrency invariant that no test interleaves is an assertion, not a guarantee.
 - **A revoke may reach its rows by more than one path.** Enumerate them before claiming what a
@@ -69,7 +71,8 @@ The daemon's record of its fenced status writes (`RecordOwnWriteAsker`,
 `packages/daemon/internal/record/own_write_askers.go`) ran that one-statement insert-or-read. A
 second identical `set_status` whose insert waited on the first call's uncommitted row read no row,
 matched no write and was refused `409 ISSUE_CHANGED` with nothing sent. The fix reads the row in a
-second statement. `TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey` (api)
-and `TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn` (record) hold the other
-transaction open until `pg_blocking_pids` shows the insert waiting on it; both fail on the
-one-statement form.
+second statement, in a transaction that names read committed (`intake.WriteOwnStatus`).
+`TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey` (api) and
+`TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn` (record) hold the other
+transaction open until `pg_blocking_pids` shows a backend blocked by it (nothing else runs in the
+test's own database); both fail on the one-statement form.

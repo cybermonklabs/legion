@@ -79,13 +79,13 @@ func (s *Postgres) RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker Own
 	case asker.Operation == "":
 		return OwnWriteAsker{}, false, fmt.Errorf("record the asker of the status write of %s at sequence %d: it names no operation", asker.Issue, asker.ReadingSeq)
 	}
-	// The insert, and where a row holds the reading, a read of that row in a statement of its own.
-	// An insert that meets a row another transaction has not committed waits for that transaction,
-	// and yields to the row that holds the reading once it ends; a read in the insert's own
-	// statement would read the rows as they stood when the insert began, before that commit, which
-	// can be no row, or a row deleted since. The read after the insert begins once the insert has
-	// ended (read committed), so it reads the row that holds the reading then, or none where that row
-	// has been deleted since, and the insert is made again.
+	// An insert that meets another transaction's uncommitted insert or delete at the reading waits
+	// for that transaction, and yields to the row that holds the reading once it ends. A read in the
+	// insert's own statement would read the rows as they stood when the insert began, before that
+	// commit: no row where that transaction recorded one, or a row deleted since. So the row is read
+	// in a statement after the insert, which at read committed begins once the insert has ended and
+	// reads the row that holds the reading then; where that row has been deleted since, it reads
+	// none, and the insert is made again.
 	scan := func(row pgx.Row) (OwnWriteAsker, error) {
 		var held OwnWriteAsker
 		var requester string

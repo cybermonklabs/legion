@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -149,8 +150,8 @@ func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
 // deleted while the insert waited: here one transaction replaces the reading's row, deleting it and
 // recording another write at that reading, while a third write's record waits on it. Once it
 // commits, the record answers the replacement, and that it recorded nothing. One statement that
-// inserts, or else reads the row that stood when it began, read the deleted row here, since the
-// replacement committed after that read began.
+// inserts, or else reads the row that stood when it began, reads the deleted row here, since the
+// replacement commits after that read begins.
 func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing.T) {
 	ctx := testwait.Context(t)
 	st := migratedStore(t)
@@ -196,5 +197,63 @@ func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing
 	must(t, replacer.Commit(ctx))
 	if got := testwait.Receive(t, "the third write's record", answered); got.err != nil || got.recorded || !reflect.DeepEqual(got.held, replacement) {
 		t.Fatalf("the record of %+v = %+v, %t, %v; want the replacement %+v, and nothing recorded", asking, got.held, got.recorded, got.err, replacement)
+	}
+}
+
+// dropBeforeRead is a transaction whose first read (a select) runs only after drop, a delete in a
+// transaction of its own that commits: so the row an insert of it yielded to is gone by that read.
+type dropBeforeRead struct {
+	pgx.Tx
+	drop    func()
+	dropped bool
+}
+
+func (tx *dropBeforeRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if !tx.dropped && strings.HasPrefix(strings.TrimSpace(sql), "select") {
+		tx.dropped = true
+		tx.drop()
+	}
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
+// A write's record whose insert yields to a row at its reading, and whose read of that row then
+// finds none, records its own row: the row was deleted between the insert and the read, so no row
+// holds the reading any more, and the insert is made again. Here the row is dropped, in a
+// transaction of its own that commits, just before the record reads it. A record that answered
+// that empty read, as the zero row or as an error, would record nothing.
+func TestARecordWhoseRowIsDeletedBeforeItsReadRecordsItsOwn(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	deleted := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:rerun_child:ACME-1:deleted"}
+	asking := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:asking"}
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, recorded, err := records.RecordOwnWriteAsker(ctx, tx, deleted); err != nil || !recorded {
+			t.Fatalf("record %+v = %t, %v; want it recorded", deleted, recorded, err)
+		}
+	})
+	var reading *dropBeforeRead
+	inTx(t, st, func(tx pgx.Tx) {
+		reading = &dropBeforeRead{Tx: tx, drop: func() {
+			inTx(t, st, func(other pgx.Tx) { must(t, records.DropOwnWriteAsker(ctx, other, deleted)) })
+		}}
+		held, recorded, err := records.RecordOwnWriteAsker(ctx, reading, asking)
+		if err != nil || !recorded || !reflect.DeepEqual(held, asking) {
+			t.Fatalf("the record of %+v = %+v, %t, %v; want it recorded: the row its insert yielded to was deleted before its read", asking, held, recorded, err)
+		}
+	})
+	if !reading.dropped {
+		t.Fatal("the record never read the row its insert yielded to, so the test deleted nothing")
+	}
+	const rows = `select row(status, requester, operation)::text from own_write_askers where issue = 'ACME-1' order by reading_seq`
+	var held []string
+	inTx(t, st, func(tx pgx.Tx) {
+		read, err := tx.Query(ctx, rows)
+		must(t, err)
+		held, err = pgx.CollectRows(read, pgx.RowTo[string])
+		must(t, err)
+	})
+	if want := []string{"(todo,controller,legion:set_status:ACME-1:asking)"}; !reflect.DeepEqual(held, want) {
+		t.Fatalf("the rows of ACME-1 = %q, want the asking write's alone, %q", held, want)
 	}
 }

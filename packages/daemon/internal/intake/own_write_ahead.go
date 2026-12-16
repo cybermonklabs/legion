@@ -52,9 +52,12 @@ func (e *OwnWriteHeld) Error() string {
 // until WriteOwnStatus returns, after any delete of its row, so an event of its issue that would
 // take its asker waits for its answer. Its row is recorded in a transaction of its own that commits
 // before the write goes (record.Store.RecordOwnWriteAsker), so the write's event takes no asker
-// another writer recorded below it. Send's answer that the write never lands deletes the row
-// (record.Store.DropOwnWriteAsker); every other answer keeps it for the write's event. A nil pool
-// (a test's server) records and tracks nothing and sends the write as recorded.
+// another writer recorded below it. That transaction names read committed rather than taking the
+// database's default level: the record reads the row its insert waited on in a statement after the
+// insert, which sees that row only with a snapshot of its own, and at repeatable read the insert
+// fails to serialize once that row commits. Send's answer that the write never lands deletes the
+// row (record.Store.DropOwnWriteAsker); every other answer keeps it for the write's event. A nil
+// pool (a test's server) records and tracks nothing and sends the write as recorded.
 func WriteOwnStatus(ctx context.Context, pool *store.Pool, records record.Store, write OwnWrite) error {
 	var inFlight *store.InFlight
 	if pool != nil {
@@ -63,7 +66,7 @@ func WriteOwnStatus(ctx context.Context, pool *store.Pool, records record.Store,
 	defer inFlight.Begin(write.Asker.Operation)()
 	row, recorded := write.Asker, true
 	if pool != nil {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			row, recorded, err = records.RecordOwnWriteAsker(ctx, tx, write.Asker)
 			return err
