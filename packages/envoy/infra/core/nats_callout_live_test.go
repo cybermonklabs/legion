@@ -139,26 +139,30 @@ func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) 
 
 // connectService connects the auth service's user to server, with options (connectWhenUp),
 // subscribes it to the server's authorization requests in queue, through answering's handler, and
-// returns once the server holds the subscription. A queue of "" is no queue group:
-// nats.go's QueueSubscribe with no queue is its Subscribe. It is answering's one caller, and it
-// connects first, because t's cleanups run last registered first: answering's cleanup, which waits
-// until no callback is held, then runs before the connection's Close, which does not wait for a
-// running handler.
-func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) {
+// returns once the server holds the subscription, with the count of the requests this connection
+// alone has answered: a test that runs two replicas reads which of them answered (the rig's own
+// count, requests, is every replica's). A queue of "" is no queue group: nats.go's QueueSubscribe
+// with no queue is its Subscribe. It is answering's one caller, and it connects first, because t's
+// cleanups run last registered first: answering's cleanup, which waits until no callback is held,
+// then runs before the connection's Close, which does not wait for a running handler.
+func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) *atomic.Int64 {
 	t.Helper()
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
-	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answerDelay))
+	answered := new(atomic.Int64)
+	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answerDelay, answered))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	return answered
 }
 
 // answering is the auth service's handler for t: it prepares each response immediately and targets
 // its publish at callback entry plus answerDelay. Preparation that overruns that target adds no
-// further wait. The cleanup waits until no callback is held before the service's connection closes,
-// including each callback's timing and error reports: the server can refuse a client before the
-// callback returns, and nats.go's Close does not wait for a running handler. A request that arrives
-// once the cleanup has begun is not answered.
-func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.MsgHandler {
+// further wait. Each answer it sends counts in answered as well as in the rig's requests. The
+// cleanup waits until no callback is held before the service's connection closes, including each
+// callback's timing and error reports: the server can refuse a client before the callback returns,
+// and nats.go's Close does not wait for a running handler. A request that arrives once the cleanup
+// has begun is not answered.
+func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration, answered *atomic.Int64) natsgo.MsgHandler {
 	var mu sync.Mutex
 	held, ending := 0, false
 	t.Cleanup(func() {
@@ -200,6 +204,9 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 			time.Sleep(time.Until(callbackEntry.Add(answerDelay)))
 		}
 		err = r.answer(m, sealed)
+		if err == nil {
+			answered.Add(1)
+		}
 		if answerDelay > 0 {
 			publishReturned := time.Now()
 			phase := "publish-queued"
