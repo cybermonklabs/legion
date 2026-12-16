@@ -181,7 +181,7 @@ func seedXidTemplate(t *testing.T, key string, database *store.Store, seeding te
 	t.Helper()
 	started := time.Now()
 	seeding.store = database
-	handler, deps, stop := newStoppableTestServer(t, seeding)
+	handler, deps, _, stop := newStoppableTestServer(t, seeding)
 	defer stop()
 	issue := createInteractionIssue(t, handler, xidProject, "Large spec under review", spec)
 	seed := xidSeed{issueKey: issue.Key, specID: issue.PrimaryArtifactID}
