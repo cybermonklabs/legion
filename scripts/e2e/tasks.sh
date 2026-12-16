@@ -247,7 +247,7 @@ control_edit() {
       # another agent's instead: the outbox suspends the live claim for that agent's step
       # (prepareClaimForStep), and the resume leaves its session behind for a new one (supervise's
       # revive).
-      edit_file=packages/daemon/internal/workflow/effects.go edit_function=started
+      edit_file=packages/daemon/internal/workflow/effects_start_requests.go edit_function=started
       edit_old=$'\tstart := startRequest(s, role, worker, task, entry, marks)'
       edit_new=$'\tstart := startRequest(s, role, worker, task, entry, marks)\n\tif role == claim.RoleTester && entry > 1 && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\tstart.Agent += "#fresh-session"\n\t}'
       ;;
@@ -292,7 +292,7 @@ control_edit() {
     joined-merger-start-lost)
       # workflow's started, which enqueues every start of a phase worker: no merger's start of a
       # plan of several tasks is enqueued, while the move into merging is written as before.
-      edit_file=packages/daemon/internal/workflow/effects.go edit_function=started
+      edit_file=packages/daemon/internal/workflow/effects_start_requests.go edit_function=started
       edit_old=$'\tstart.StartAt = startAtOf(s)'
       edit_new=$'\tstart.StartAt = startAtOf(s)\n\tif role == claim.RoleMerger && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\treturn nil\n\t}'
       ;;

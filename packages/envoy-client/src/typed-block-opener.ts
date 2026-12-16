@@ -3,12 +3,10 @@
 // (packages/envoy/internal/dispatch/pmdoc/directive.go). The server keeps one reader of this
 // grammar, and this module is this package's one copy of it: the reader of the frame of that line
 // (the fence, the name, the `{` and the `}` that ends the line but for spaces and tabs after it),
-// and the reader of the attributes between the two braces. The ask gate (askgate-new-asks.ts)
-// gives typedOpenerAt to the block reader in @legion/contracts (readAskBlocks), so an ask block
-// opens only where the server opens one, and it reads a line here to name the block by the id the
-// server reads. The stored-spelling check (dispatch-commands/stored-spelling.ts) reads a line here
-// to find each attribute as written. So the two read a line alike, and alike with the server: each
-// rule here is the server's, and a line the server refuses opens nothing.
+// and the reader of the attributes between the two braces. The stored-spelling check
+// (dispatch-commands/stored-spelling.ts) reads a line here to find each attribute as written and
+// the block's id, so it reads a line as the server does: each rule here is the server's, and a
+// line the server refuses opens nothing.
 
 import { directiveNameChar, runOf, TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts";
 

@@ -536,9 +536,7 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 }
 
 // decisionBlockInsert is a row of testdata/decision-block-inserts.json: markdown an edit inserts,
-// and the ids of the ask blocks the server adds for it, in document order. pi-envoy's AskGate
-// counts a write's new asks with the same table (packages/pi-envoy/extensions/askgate/new-asks.ts),
-// so its reading of inserted markdown is held to the server's.
+// and the ids of the ask blocks the server adds for it, in document order.
 type decisionBlockInsert struct {
 	Name     string   `json:"name"`
 	Markdown string   `json:"markdown"`
