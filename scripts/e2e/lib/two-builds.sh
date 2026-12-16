@@ -1,12 +1,13 @@
 # shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
-# The harness the two live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh and
-# scripts/e2e/dispatch-search-two-builds.sh, each of which runs the `envoy-dispatch` binary of an
-# older commit beside this checkout's against one PostgreSQL, the way a rolling release serves
-# both at once. Everything here belongs to both of them — the --base-commit argument, the sweep
-# of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both
-# binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server
-# — so a fix to the loopback guard or to the reset lands in one place. Each proof keeps its own
-# header, its own ports, its own seed and its own cases.
+# The harness the three live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh,
+# scripts/e2e/dispatch-search-two-builds.sh and scripts/e2e/dispatch-historical-search-two-builds.sh,
+# each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against
+# one PostgreSQL, the way a rolling release serves both at once. Everything here belongs to all of
+# them — the --base-commit argument, the sweep of what a pane exports, the teardown, the HTTP call,
+# the prerequisites, the build of both binaries (which the historical-search proof replaces with a
+# build of its own that stamps each commit), the reset of the database's `public` schema, the fake
+# Envoy and the start of a server — so a fix to the loopback guard or to the reset lands in one
+# place. Each proof keeps its own header, its own ports, its own seed and its own cases.
 #
 # Each build presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
 # Envoy, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
@@ -46,8 +47,7 @@ call_seconds=20
 
 # two_builds_setup LABEL ARGUMENT... reads the run's arguments and its database URL, drops what no
 # process the run starts may inherit, and arms the teardown. LABEL is the run's name in cleanup's
-# last line ("dispatch two builds e2e"), which is the one thing the two proofs' teardown differs
-# in.
+# last line ("dispatch two builds e2e"), which is the one thing the proofs' teardowns differ in.
 two_builds_setup() {
   run_label=$1
   shift
@@ -181,7 +181,7 @@ json_field() {
   bun -e 'const field = process.argv[1]; let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const value = JSON.parse(data)[field]; if (typeof value !== "string" || value === "") { console.error(`no ${field} in ${data}`); process.exit(1); } console.log(value); });' "$1"
 }
 
-# two_builds_prerequisites REFUSAL [CHECK...] makes every check the two proofs share, in the order
+# two_builds_prerequisites REFUSAL [CHECK...] makes every check the proofs share, in the order
 # they make them. REFUSAL is what a run with no --base-commit is told, which each proof says in
 # its own terms. CHECK, when given, is the proof's own prerequisite, run after the shared ones and
 # before the two notes below, so what it notes lands where it did.
@@ -248,7 +248,7 @@ two_builds_build() {
 
 # two_builds_reset_database empties the database's public schema. Empty, migrations included: the
 # base build migrates the new schema at boot, and this build migrates it forward, which is the
-# upgrade both proofs are about. empty_public_schema (lib/loopback-dsn.sh) says what goes and why
+# upgrade every proof is about. empty_public_schema (lib/loopback-dsn.sh) says what goes and why
 # the schema's extensions stay.
 two_builds_reset_database() {
   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
@@ -279,7 +279,7 @@ two_builds_identity() {
 # nothing else: identity is the production cookie, minted at the dev sign-in route with a signing
 # key the process generates for itself, HOME and the XDG directories name nothing, and both
 # processes share one agent token, so a session's bearer is good against either. Each VARIABLE
-# given is set beside them, which is where the two proofs differ: the search proof passes
+# given is set beside them, which is where the proofs differ: the two search proofs pass
 # DISPATCH_DEV_EMBEDDER=1, which embeds in this process and calls no model service, and the
 # reference-grammar proof passes none.
 start_server() {
