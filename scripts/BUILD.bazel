@@ -373,7 +373,7 @@ filegroup(
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
 # the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
 # pack writes into its manifest (daemon-contract.sh); the image builds that copy them too
-# (//packages/daemon:worker_image, //packages/envoy:smoke_image).
+# (//packages/daemon:worker_image_context, //packages/envoy:smoke_image).
 exports_files(
     [
         "bundled-dependencies.ts",
@@ -391,13 +391,6 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
     ],
-)
-
-# The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
-# LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness.
-exports_files(
-    ["daemon-contract-order.sh"],
-    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -421,7 +414,7 @@ exports_files(
 )
 
 # The apt installer and its parser, which each apt RUN of the worker image binds beside its locks,
-# for that image's target (//packages/daemon:worker_image).
+# for that image's context (//packages/daemon:worker_image_context).
 exports_files(
     [
         "apt-install-locked.sh",
@@ -437,7 +430,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The scripts the image targets' builds copy (//packages/daemon:worker_image,
+# The scripts the image targets' builds copy (//packages/daemon:worker_image_context,
 # //packages/envoy:merge_window_image, //packages/envoy:smoke_image), with the tool module of
 # go-licenses that go-third-party-notices.sh reads beside itself, and the notices script the
 # notices check runs (//.github/scripts:go_release_notices).

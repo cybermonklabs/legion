@@ -579,6 +579,18 @@ exports_files(
     ],
 )
 
+# The daemon API's contract entries, whose ids the worker image's build links in id order
+# (//packages/daemon:worker_image_contract_order, packages/daemon/contract_order.bzl).
+# keep
+filegroup(
+    name = "contract_entries",
+    srcs = glob(
+        ["contract_*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # The sources of this package's test binary and of everything it imports, which
 # packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
 # host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.

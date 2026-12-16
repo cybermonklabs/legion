@@ -299,8 +299,8 @@ exports_files(
 )
 
 # The names of the skills this package ships, one for each entry of skills/, for
-# //packages/daemon:worker_image, whose build writes each skills/<name> link from its name rather
-# than read it: Bazel keys a link by the file it reaches, never by its target text. A glob's
+# //packages/daemon:worker_image_archive, whose build writes each skills/<name> link from its name
+# rather than read it: Bazel keys a link by the file it reaches, never by its target text. A glob's
 # directory listing is an input, so adding, removing or renaming a link changes the value.
 make_variables(
     name = "skill_names",
