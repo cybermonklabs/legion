@@ -1971,9 +1971,10 @@ check "the tag push, a passing engine: exits 0 and origin holds the tag" \
 # The pin push puts the branch's name and the commit's message on GitHub, both of which name the tag.
 leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
 git -C "$pp/a" tag "$leak_pin_tag" "$release"
+pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
 push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
-check "the pin push, refused over the branch name and message: exits 1, and no push ran" \
-  "$(is "$rc|$calls|$seen|$(git -C "$pp/origin.git" branch --list "release-pin")" "1|||")"
+check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
+  "$(is "$rc|$calls|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1|||$pin_head_before")"
 push_pin "$leak_pin_tag"
 check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
