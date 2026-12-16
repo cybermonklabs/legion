@@ -465,6 +465,7 @@ packages/envoy:
     cmd/ci-report: envoy-go-build
     cmd/dispatch-readme-guard: envoy-go-build
     listenerwire: envoy-go-build
+    envelope: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
     modelreplay/fixturelock: formal-models

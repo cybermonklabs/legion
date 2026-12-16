@@ -27,7 +27,7 @@ import (
 )
 
 // sourceRefusalOtherSources is every source of the envelope's schema (EnvelopeSchema in
-// packages/contracts/src/envelope.ts, listenerwire.Envelope.Validate) but dispatch and github:
+// packages/contracts/src/envelope.ts, envelope.Envelope.Validate) but dispatch and github:
 // the sources both routes take from any caller, as before.
 var sourceRefusalOtherSources = []string{"agent", "human", "envoy", "slack", "whatsapp", "ghostwispr"}
 

@@ -81,9 +81,9 @@ go_library(
         "dispatch_tool_dispatch_whoami_generated.go",
         "dispatch_tools.go",
         "dispatch_tools_head_generated.go",
+        "expects_reply.go",
         "generated.go",
         "github_authority_event.go",
-        "listenerwire.go",
         "message_envelope.go",
         "normalize.go",
         "plan_rating.go",
@@ -94,8 +94,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/envelope",
         "//packages/envoy/internal/id",
-        "//packages/envoy/listenerwire",
     ],
 )
 

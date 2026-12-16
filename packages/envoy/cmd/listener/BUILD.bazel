@@ -70,6 +70,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/envelope",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",

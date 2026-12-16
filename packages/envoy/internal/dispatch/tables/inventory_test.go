@@ -78,7 +78,7 @@ var sharedFiles = []string{
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
 	"internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
-	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
+	"internal/contracts/expects_reply.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
 	"internal/contracts/approval_frame_test.go",

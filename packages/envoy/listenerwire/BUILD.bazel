@@ -4,13 +4,15 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "listenerwire",
     srcs = [
-        "envelope_generated.go",
-        "expects_reply.go",
         "listenerwire.go",
+        "topic_warning_generated.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/envelope",
+        "//packages/envoy/httpoutage",
+    ],
 )
 
 go_test(
@@ -18,7 +20,6 @@ go_test(
     srcs = [
         "clients_test.go",
         "deps_test.go",
-        "expects_reply_test.go",
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
@@ -48,7 +49,7 @@ go_test(
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = ["envelope_generated.go"],
+    srcs = ["topic_warning_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
 )
 

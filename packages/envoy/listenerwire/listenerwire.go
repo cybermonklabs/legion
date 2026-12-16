@@ -37,6 +37,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/sjawhar/envoy/envelope"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -222,7 +223,7 @@ type MessageBody struct {
 	Urgency        *string `json:"urgency,omitempty"`
 	// ExpectsReply arrives as the JSON literal false, "optional" or "required" (and, until no
 	// deployment pins a plugin build old enough to write it, the old string "none"), so it is
-	// read raw and parsed by ParseExpectsReply rather than decoded as one Go type.
+	// read raw and parsed by envelope.ParseExpectsReply rather than decoded as one Go type.
 	ExpectsReply json.RawMessage `json:"expects_reply,omitempty"`
 	ExpiresAt    *int64          `json:"expires_at,omitempty"`
 	// Handoff false keeps the message from being handed to a stopped Legion agent's daemon (the
@@ -352,7 +353,7 @@ type DispatchPost struct {
 // nothing for a repeat the stream already held. Absent means false, which is what an older
 // listener's answer reads as.
 type SendResponse struct {
-	Envelope
+	envelope.Envelope
 	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the
 	// dialect the request spoke where the two agree (the listener's expectsReplyAnswer). It
 	// shadows the embedded envelope's own field: of two fields sharing one JSON name
@@ -403,7 +404,7 @@ type SendResponse struct {
 // key-taken answer or the envelope built for the request for a copy another sender kept under the
 // same key (SendResponse).
 type KeptSendResponse struct {
-	Envelope
+	envelope.Envelope
 	// ExpectsReply is this answer's expects_reply: the kept copy's, written in the dialect the
 	// request spoke where the two agree, shadowing the embedded envelope's own field exactly as
 	// SendResponse.ExpectsReply does.
@@ -457,7 +458,7 @@ type NoLiveSessionRefusal struct {
 // a role send carries no recipient count and a publish to a topic the stream captures carries the
 // envelope and its counts alone, and Duplicate where the stream already held the message.
 type PublishResponse struct {
-	Envelope
+	envelope.Envelope
 	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the
 	// dialect the request spoke where the two agree, shadowing the embedded envelope's own field
 	// exactly as SendResponse.ExpectsReply does.
@@ -1034,11 +1035,11 @@ type LegionProject struct {
 // reader is to decode; no daemon reads it yet, and the daemon's own notices opt out of the
 // hand-off (MessageBody.Handoff), so they wait for a live holder instead.
 type LegionHandoff struct {
-	OriginalTopic string   `json:"original_topic"`
-	TargetSession string   `json:"target_session"`
-	RoleToken     string   `json:"role_token"`
-	Project       string   `json:"project"`
-	Envelope      Envelope `json:"envelope"`
+	OriginalTopic string            `json:"original_topic"`
+	TargetSession string            `json:"target_session"`
+	RoleToken     string            `json:"role_token"`
+	Project       string            `json:"project"`
+	Envelope      envelope.Envelope `json:"envelope"`
 }
 
 // LegionHandoffSubject is the subject the listener publishes a LegionHandoff for session on,

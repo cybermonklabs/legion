@@ -392,6 +392,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/envelope",
         "//packages/envoy/githubrate",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",

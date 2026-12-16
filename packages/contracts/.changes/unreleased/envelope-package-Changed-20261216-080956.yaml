@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `bun run gen:go` writes the envelope's Go mirror into `packages/envoy/envelope/envelope_generated.go`,
+  package `envelope`, and the listener's warning for a topic no stream subject captures into
+  `packages/envoy/listenerwire/topic_warning_generated.go`, instead of both into
+  `packages/envoy/listenerwire/envelope_generated.go`. `internal/contracts/generated.go` names the
+  envelope types as aliases of the new package.
+time: 2026-12-16T08:09:56Z
+custom:
+  Issue: envelope-package

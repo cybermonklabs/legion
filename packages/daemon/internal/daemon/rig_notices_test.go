@@ -29,7 +29,7 @@ type rigNotice struct {
 
 // noticeIn finds the daemon's notice in a stored envelope: the first object, at any depth and
 // inside any field that holds JSON text, that carries a non-empty `kind`. The envelope is the
-// listener's, which carries the payload as JSON text (listenerwire.Envelope.Payload), and the
+// listener's, which carries the payload as JSON text (envelope.Envelope.Payload), and the
 // payload the daemon's (record.Notice), which this reads by its wire names alone. It answers
 // false for data that is no JSON and for an envelope that holds no such object. The time, the
 // sequence and the data are the stream's, which the caller sets.

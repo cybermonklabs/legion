@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/envoy/envelope"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -304,7 +304,7 @@ func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigI
 		t.Fatalf("held role message = %d %s, want 202 kept beside the listener's wake report: no live session may hold the role of %s",
 			status, body, issue.key)
 	}
-	var event listenerwire.Envelope
+	var event envelope.Envelope
 	idleRigEventually(t, "the listener's actual wake report for "+issue.key, func() bool {
 		msg, err := sub.NextMsg(100 * time.Millisecond)
 		if err != nil {

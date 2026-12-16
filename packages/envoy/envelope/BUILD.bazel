@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["envelope_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+go_library(
+    name = "envelope",
+    srcs = [
+        "envelope_generated.go",
+        "expects_reply.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/envelope",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envelope_test",
+    srcs = ["expects_reply_test.go"],
+    embed = [":envelope"],
+)

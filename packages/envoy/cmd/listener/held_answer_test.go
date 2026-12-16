@@ -92,7 +92,7 @@ func (a heldAnswer) requireKeyTaken(t *testing.T, what string, status int, kept 
 
 // requireOwnEnvelope fails unless the answer is status with duplicate and the envelope the
 // request built: an event_id that is not kept's, the asker's session and its own words asked,
-// whole by the envelope schema every client release parses (listenerwire.Envelope.Validate, which
+// whole by the envelope schema every client release parses (envelope.Envelope.Validate, which
 // @legion/contracts' EnvelopeSchema mirrors), and none of what kept's sender wrote (words); and
 // unless the request's record line names kept's event_id and the asker's session without text.
 // This is the answer a caller that does not read the key-taken answer gets for repeating another

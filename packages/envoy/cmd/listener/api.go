@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/envelope"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -558,7 +559,7 @@ func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, stat
 // field it is about, and returns the body's parsed expects_reply so the envelope's message
 // (listenerMessage) takes the value this parse already read instead of parsing the same bytes
 // again. A refused body returns the unset value, which no caller reads.
-func validateMessageBody(body listenerwire.MessageBody) (string, string, listenerwire.ExpectsReply) {
+func validateMessageBody(body listenerwire.MessageBody) (string, string, envelope.ExpectsReply) {
 	for _, field := range []struct {
 		name  string
 		value *string
@@ -567,17 +568,17 @@ func validateMessageBody(body listenerwire.MessageBody) (string, string, listene
 		{"supersedes", body.Supersedes},
 	} {
 		if field.value != nil && strings.TrimSpace(*field.value) == "" {
-			return field.name + " must not be empty", field.name, listenerwire.ExpectsReplyUnset
+			return field.name + " must not be empty", field.name, envelope.ExpectsReplyUnset
 		}
 	}
 	if body.Urgency != nil {
 		if *body.Urgency == "" || (*body.Urgency != "low" && *body.Urgency != "med" && *body.Urgency != "high" && *body.Urgency != "blocking") {
-			return "urgency must be one of low, med, high, blocking", "urgency", listenerwire.ExpectsReplyUnset
+			return "urgency must be one of low, med, high, blocking", "urgency", envelope.ExpectsReplyUnset
 		}
 	}
-	expectsReply, err := listenerwire.ParseExpectsReply(body.ExpectsReply)
+	expectsReply, err := envelope.ParseExpectsReply(body.ExpectsReply)
 	if err != nil {
-		return "expects_reply must be one of " + listenerwire.ExpectsReplyVocabulary, "expects_reply", listenerwire.ExpectsReplyUnset
+		return "expects_reply must be one of " + envelope.ExpectsReplyVocabulary, "expects_reply", envelope.ExpectsReplyUnset
 	}
 	return "", "", expectsReply
 }
@@ -628,13 +629,13 @@ func listenerMessage(body listenerwire.MessageBody, expectsReply contracts.Expec
 // is reported unconfirmed and re-sent, and its publish throws. Such a plugin re-sends the body it
 // sent, so a repeat of its own reads back its own word. The echo is the answer's alone - every
 // envelope this listener puts on the bus carries the one new vocabulary - and it goes with the
-// leniency itself, on the same count listenerwire.ParseExpectsReply's comment names: once no
+// leniency itself, on the same count envelope.ParseExpectsReply's comment names: once no
 // deployment pins a plugin build old enough to write "none".
 func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsReply) json.RawMessage {
 	if answered == contracts.ExpectsReplyUnset {
 		return nil
 	}
-	if spoken, err := listenerwire.ParseExpectsReply(requested); err == nil && spoken == answered {
+	if spoken, err := envelope.ParseExpectsReply(requested); err == nil && spoken == answered {
 		return requested
 	}
 	written, err := json.Marshal(answered)

@@ -12,13 +12,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/envelope"
 )
 
-// The envelope and the types of its object properties are listenerwire's
-// (listenerwire/envelope_generated.go), named here as well.
-type Envelope = listenerwire.Envelope
-type EnvelopeSender = listenerwire.EnvelopeSender
+// The envelope and the types of its object properties are the envelope package's
+// (envelope/envelope_generated.go), named here as well.
+type Envelope = envelope.Envelope
+type EnvelopeSender = envelope.EnvelopeSender
 
 func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage

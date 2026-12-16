@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The envelope's Go types, `Envelope`, `EnvelopeSender`, `ExpectsReply` with its values,
+  `ExpectsReplyVocabulary` and `ParseExpectsReply`, are in the package
+  `github.com/sjawhar/envoy/envelope` instead of `github.com/sjawhar/envoy/listenerwire`, which
+  imports them. A change to the listener's wire bodies no longer rebuilds and retests every package
+  that reads an envelope. Go code that named them through `listenerwire` names them through
+  `envelope`.
+time: 2026-12-16T08:09:56Z
+custom:
+  Issue: envelope-package

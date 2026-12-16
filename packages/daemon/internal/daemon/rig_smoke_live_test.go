@@ -721,7 +721,7 @@ func rigCards(path, text string) []string {
 	return cards
 }
 
-// rigEventID is the listener's event id of a stored envelope (listenerwire.Envelope's event_id),
+// rigEventID is the listener's event id of a stored envelope (envelope.Envelope's event_id),
 // and "" for data that names none.
 func rigEventID(data []byte) string {
 	var envelope struct {

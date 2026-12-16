@@ -5,7 +5,11 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
-const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
+const envelopeOutput = resolve(import.meta.dir, "../../envoy/envelope/envelope_generated.go");
+const topicWarningOutput = resolve(
+  import.meta.dir,
+  "../../envoy/listenerwire/topic_warning_generated.go"
+);
 const dispatchToolsOutput = [
   ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
     resolve(import.meta.dir, "../../envoy/internal/contracts")
@@ -35,6 +39,7 @@ const historicalTreeShapesOutput = resolve(
 const generated = [
   output,
   envelopeOutput,
+  topicWarningOutput,
   ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
@@ -122,10 +127,11 @@ describe.skipIf(skip)("gen-go", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
 
-    // The envelope's Go mirror is the listener's wire package's, where its clients read it
-    // without a server package, and internal/contracts names the same types.
+    // The envelope's Go mirror is its own package, which imports the standard library alone, so
+    // the listener's clients read it without a server package, and internal/contracts names the
+    // same types.
     const envelope = await Bun.file(envelopeOutput).text();
-    expect(envelope).toContain(`package listenerwire`);
+    expect(envelope).toContain(`package envelope`);
     expect(envelope).toContain(`type EnvelopeSender struct {
 \tSessionID string   \`json:"session_id"\`
 \tMachine   string   \`json:"machine,omitempty"\`
@@ -135,8 +141,8 @@ describe.skipIf(skip)("gen-go", () => {
 }`);
     expect(envelope).toContain(`func (e Envelope) Validate() error {`);
     const source = await Bun.file(output).text();
-    expect(source).toContain(`type Envelope = listenerwire.Envelope`);
-    expect(source).toContain(`type EnvelopeSender = listenerwire.EnvelopeSender`);
+    expect(source).toContain(`type Envelope = envelope.Envelope`);
+    expect(source).toContain(`type EnvelopeSender = envelope.EnvelopeSender`);
     expect(source).not.toContain(`type Envelope struct`);
     expect(await Bun.file(questionSchema).exists()).toBe(false);
   }, 120_000);
