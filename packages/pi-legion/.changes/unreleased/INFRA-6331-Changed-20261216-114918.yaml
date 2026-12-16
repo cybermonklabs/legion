@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `skill://legion-pr-state`'s merge of the base fetches and merges the branch of the task's `Working copy:` line, in its directory, so a task on its own branch merges its own branch.
+time: 2026-12-16T11:49:18Z
+custom:
+    Issue: INFRA-6331

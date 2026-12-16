@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In the one pass after the third round, the implementer, the tester and the reviewer keep their turns short and end a turn to wait for another's answer, since the daemon holds the other roles' phase tasks while one role of the issue is in a turn.
+  The first-commit procedure and the reviewer's cleanup push, head check and review directory use the branch and directory of the task's `Working copy:` line, so a task on its own branch no longer pushes to the issue's branch.
+time: 2026-12-16T11:49:18Z
+custom:
+    Issue: INFRA-6331

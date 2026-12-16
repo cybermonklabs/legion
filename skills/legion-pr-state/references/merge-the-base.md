@@ -6,8 +6,9 @@ Read it when you make a merge of the base for a trigger of `skill://legion-pr-st
    Keep unpublished commits and inherited working-copy edits.
    Before you change the shared working copy, tell the role at work in it, on its role topic.
    Use the issue's bookmark, never `@`, as a merge parent.
-2. **Fetch the issue branch and the base by exact name:**
-   `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:legion/<issue>' --branch 'exact:<base>'`.
+2. **Fetch the task's branch and the base by exact name.**
+   `<branch>` and `<copy>` are the branch and the directory that your task's `Working copy:` line names: for the issue's own task, `legion/<issue>`, and where the line names no directory, `"$LEGION_WORKSPACE"`.
+   `jj -R <copy> git fetch --remote origin --branch 'exact:<branch>' --branch 'exact:<base>'`.
    Compare the local and fetched issue heads and every current parent of `@`.
    Select the sole newest comparable issue head.
    If histories diverge or a parent holds work that selection would omit, stop before committing or merging.
@@ -17,7 +18,7 @@ Read it when you make a merge of the base for a trigger of `skill://legion-pr-st
 3. **Follow the forward-merge procedure that guide names,** including any procedure for a structural move.
    Do not replace a failed repository procedure with a plain merge.
    Where it names none, make the plain merge from the sole issue head and the base:
-   `jj -R "$LEGION_WORKSPACE" new 'exactly(heads(bookmarks(exact:"legion/<issue>") | remote_bookmarks(exact:"legion/<issue>", exact:"origin")), 1)' '"<base>"@origin' -m '<message>'`.
+   `jj -R <copy> new 'exactly(heads(bookmarks(exact:"<branch>") | remote_bookmarks(exact:"<branch>", exact:"origin")), 1)' '"<base>"@origin' -m '<message>'`.
    Use the repository's commit convention for the message.
    A refused operation stops this procedure: report its output and the heads, not a fallback.
 4. **Resolve in the merge commit.** Keep the intent of both sides. Where the base changed code that the change uses, make the change fit it, also where no text conflict shows.
