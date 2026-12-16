@@ -78,7 +78,7 @@ func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *tes
 	if len(messages) != 1 {
 		t.Fatalf("the issue was written %q, want one message that its pod went", messages)
 	}
-	for _, want := range []string{"The pod that ran this issue's roles is gone", "implementer (ready)", "reviewer (suspended)"} {
+	for _, want := range []string{"The pod that ran this issue's roles is gone", "implementer (ready)", "reviewer (queued)"} {
 		if !strings.Contains(messages[0], want) {
 			t.Errorf("the message does not say %q:\n%s", want, messages[0])
 		}

@@ -401,7 +401,7 @@ func (k memberKind) woken() memberKind {
 // for none.
 func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
 	t.Parallel()
-	const launching, ready, suspended = "implementer (launching)", "implementer (ready)", "implementer (suspended)"
+	const launching, ready, suspended = "implementer (launching)", "implementer (ready)", "implementer (queued)"
 	for _, row := range []struct {
 		end   roundPodEnd
 		kind  memberKind

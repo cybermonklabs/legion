@@ -553,7 +553,7 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	wantField(t, line, "notWaitedFor", claim.RolePlanner)
 	wantField(t, line, "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 
-	wantToldTaken(t, rig, "implementer (launching)", "planner (suspended)")
+	wantToldTaken(t, rig, "implementer (launching)", "planner (queued)")
 }
 
 // toldTakenRoles is the sentence of the issue's architect's workspace-taken notice that names the
@@ -607,7 +607,7 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner},
 				recordedRead{work: tc.work, err: tc.failed}, false, repositoryMove{})
-			if want := toldTakenRoles + "planner (suspended)."; !strings.Contains(notice, want) {
+			if want := toldTakenRoles + "planner (queued)."; !strings.Contains(notice, want) {
 				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
 			}
 		})

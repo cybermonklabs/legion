@@ -446,8 +446,13 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				t.Fatalf("the reviewer holds %+v after its news task's result and acknowledgement, want nothing", held)
 			}
 			if tc.pause {
+				// The pause's end answered ErrInTurn in the turn and changed nothing; its row asks
+				// again once the turn is over, which ends the session now that the result is in.
+				if err := reviewer.Handle(r.ctx, supervise.RequestEnd{Claim: token}); err != nil {
+					t.Fatalf("the pause's end asked again after the result: %v", err)
+				}
 				if state := reviewer.Claim().State; state != supervise.StateQueued {
-					t.Fatalf("reviewer state after the result = %s, want suspended by the held pause stop", state)
+					t.Fatalf("reviewer state after the pause's end = %s, want queued with its session kept", state)
 				}
 				var pending bool
 				if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from pending_task_deliveries where claim_token = $1)`, token).Scan(&pending); err != nil {
