@@ -341,33 +341,20 @@ type commentReadQuery struct {
 	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
-// projectOfCommentedDocument and projectOfAskedDocument resolve the comment or the ask the {id} of
-// a read by id names as the lists of its owner are held: a document's lists to the document's
-// project (withinSeenDocument), and an issue's lists to no project, so a row an issue owns resolves
-// to none.
-var (
-	projectOfCommentedDocument = projectOfOwningDocument("comments")
-	projectOfAskedDocument     = projectOfOwningDocument("asks")
-)
-
-// projectOfOwningDocument resolves a row of table by the {id} of the path to the project of the
-// document that owns it, read by artifactProject as a document's own routes read it. A row an issue
-// owns, and an id no row holds, resolve to no project, which leaves the handler to answer them.
-func projectOfOwningDocument(table string) projectResolver {
-	statement := `select artifact_id::text from public.` + table + ` where id = $1`
-	return func(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-		var document *string
-		err := q.QueryRow(ctx, statement, r.PathValue("id")).Scan(&document)
-		switch {
-		case unaddressed(err):
-			return "", false, nil
-		case err != nil:
-			return "", false, err
-		case document == nil:
-			return "", false, nil
-		}
-		return artifactProject(ctx, q, *document)
+// readsOwningDocument holds a comment or an ask a read by id found to the rule its owner's lists
+// are held to: a row of a document to the document's project, through readsDocumentProjectOf as the
+// document's own routes are held, and a row of an issue to none. It takes the document from the
+// row the handler already read, so a row of an issue costs no statement and a row of a document
+// only the reads of its project and the caller's access; a caller who does not read the project
+// gets the answer of an id no row holds (writeNoRow), the same bytes as a missing row.
+func (s *server) readsOwningDocument(w http.ResponseWriter, r *http.Request, document *string) bool {
+	if document == nil {
+		return true
 	}
+	_, ok := s.readsDocumentProjectOf(w, r, func(ctx context.Context, q queryer, _ *http.Request) (string, bool, error) {
+		return artifactProject(ctx, q, *document)
+	}, s.writeNoRow)
+	return ok
 }
 
 // writeNoRow writes what a read by id answers an id no row holds, so a row of a document the
@@ -380,15 +367,20 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	r, seen := s.readsDocumentProjectOf(w, r, projectOfCommentedDocument, s.writeNoRow)
-	if !seen {
-		return
-	}
+	r = s.withResolvedCaller(r)
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	comment, replies, err := s.readCommentThreadRows(r.Context(), s.deps.Store.Pool, who, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !s.readsOwningDocument(w, r, comment.ArtifactID) {
+		return
+	}
+	read, err := s.shapeCommentThread(r.Context(), comment, replies, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
