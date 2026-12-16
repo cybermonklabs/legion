@@ -405,14 +405,14 @@ theorem SettleStartRunsEnd.at_newSettleStart {f : State → Event → State × L
 theorem step_settleStart_at (s : State) (t : Core.Time) (starting : StartPlace) :
     step s (NewSettleStart t starting.task starting.place) = settleStart s t starting := by
   simp [step, NewSettleStart, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+    EventAwaitAgent, EventSettle]
 
 /-- The copy's `step` answers every event of kind `SettleStart` with `settleStart` at the event's time and start,
 reading no other field. -/
 theorem step_settleStart_kind {s : State} {e : Event} (he : e.kind = EventSettleStart) :
     step s e = settleStart s e.«at» e.starting := by
   simp [step, he, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+    EventAwaitAgent, EventSettle]
 
 /-- The copy's `step` meets `SettleStartRunsEnd`. -/
 theorem settle_start_runs_end_step : SettleStartRunsEnd step := fun s e he => by

@@ -135,11 +135,6 @@
       "test": "TestLean_good_agentAvailable"
     },
     {
-      "name": "Workflow.good_agentWaitsWithdrawn",
-      "module": "Cores.Workflow.C5",
-      "test": "TestLean_good_agentWaitsWithdrawn"
-    },
-    {
       "name": "Workflow.start_open_coverage",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_start_open_coverage"
@@ -688,11 +683,6 @@
       "name": "Workflow.await_agent_holds_start",
       "module": "Cores.Workflow.C5Answers",
       "test": "TestLean_await_agent_holds_start"
-    },
-    {
-      "name": "Workflow.withdrawal_moots_starts",
-      "module": "Cores.Workflow.C5Answers",
-      "test": "TestLean_withdrawal_moots_starts"
     },
     {
       "name": "Workflow.stale_agent_available_is_quiet",
@@ -4548,24 +4538,14 @@
       "valid_test": "TestLean_Faults_QueueReversed_unchanged"
     },
     {
-      "id": "c5-withdrawal-silent",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.WithdrawalSilent",
-      "refutes": "Workflow.withdrawal_moots_starts",
-      "witness": "Workflow.Faults.WithdrawalSilent.refutes_withdrawal",
-      "test": "TestLean_Faults_WithdrawalSilent_refutes_withdrawal",
-      "valid": "Workflow.Faults.WithdrawalSilent.unchanged",
-      "valid_test": "TestLean_Faults_WithdrawalSilent_unchanged"
-    },
-    {
       "id": "c5-stale-agent-available-moves",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.WithdrawalSilent",
+      "module": "Cores.Workflow.Faults.StaleDropsStarts",
       "refutes": "Workflow.stale_agent_available_is_quiet",
-      "witness": "Workflow.Faults.WithdrawalSilent.refutes_stale",
-      "test": "TestLean_Faults_WithdrawalSilent_refutes_stale",
-      "valid": "Workflow.Faults.WithdrawalSilent.unchanged",
-      "valid_test": "TestLean_Faults_WithdrawalSilent_unchanged"
+      "witness": "Workflow.Faults.StaleDropsStarts.refutes",
+      "test": "TestLean_Faults_StaleDropsStarts_refutes",
+      "valid": "Workflow.Faults.StaleDropsStarts.unchanged",
+      "valid_test": "TestLean_Faults_StaleDropsStarts_unchanged"
     },
     {
       "id": "c5-delivered-discards",

@@ -451,12 +451,11 @@ theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effec
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
   simp [step, NewSettle, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent]
+    EventAwaitAgent]
 
 /-- The copy's `step` answers every event of kind `Settle` with `settle` at the event's time, reading no other field. -/
 theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
-  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent]
+  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
 /-- The copy's `step` meets `SettlePassesAt`. -/
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by

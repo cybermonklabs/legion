@@ -12,17 +12,16 @@ keeps the assumption, creates and closes an obligation of each kind". Each run h
 - `one_run_each_kind`: from the empty table, a `start` obligation made and closed `started`, and a
   `step` obligation made and closed `delivered`, its only point event at the time asked.
 - one witness for each event of the workflow core the composed step takes besides a report, a
-  delivery and a work point: `await_agent_routed`, `agent_available_routed`,
-  `agent_waits_withdrawn_routed`, `settle_routed`, `settle_run_end_routed`,
-  `settle_start_routed` and `merge_routed` (a pull request's merge).
+  delivery and a work point: `await_agent_routed`, `agent_available_routed`, `settle_routed`,
+  `settle_run_end_routed`, `settle_start_routed` and `merge_routed` (a pull request's merge).
 - `workflow_outage_new_item_coverage`: an outage item ends, and the next outage point opens a new
   one.
 
 R9's run with "an owner whose session starts briefly and stops before a turn" needs sessions, which
 no core of this slice holds: it is a gap of this entry.
 
-`one_run_each_kind`, `await_agent_routed`, `agent_available_routed`, `agent_waits_withdrawn_routed`
-and `settle_routed` start from the empty table; `settle_run_end_routed`, `settle_start_routed` and
+`one_run_each_kind`, `await_agent_routed`, `agent_available_routed` and `settle_routed` start from
+the empty table; `settle_run_end_routed`, `settle_start_routed` and
 `merge_routed` from a table the table's own step made (`WorkflowWitness.owedTable`, `mergeTable`).
 Each issue state is built for its event, as the workflow core's own witnesses are (`C5.lean`
 `C5Witness`, `PullRequestMergeWitness.lean`); the settle's is `SettlePasses.settleState`'s, written
@@ -113,21 +112,6 @@ theorem agent_available_routed :
       [(partWorkflow, EffectOweTask), (partTable, "ask_point"), (partTable, "ask_point"),
        (partTable, "ask_point")] ∧
     held availableRun 3 = [stepRef] := by
-  decide +kernel
-
-def withdrawnA : WorkflowEvent :=
-  workflowCoreEvent Faults.WorkflowStart.issueKey (NewAgentWaitsWithdrawn 5100 3 Core.Backlog)
-
-def withdrawnRun : List WorkflowEvent := [Faults.WorkflowStart.implemented, withdrawnA]
-
-/-- From the empty table: a withdrawal of the generation's held starts by a backlog move moots
-`a`'s start; the table drops the `start` obligation and answers nothing. -/
-theorem agent_waits_withdrawn_routed :
-    held withdrawnRun 1 = [startRef] ∧
-    (answer (wfStateAt stepWorkflow defaultLimits start0 withdrawnRun 1) withdrawnA).any
-      (fun f => f.kind == EffectMoot && mootID f.moot == startRef && f.moot.by_ == Core.Backlog) ∧
-    wfEffectsAt stepWorkflow defaultLimits start0 withdrawnRun 1 = [] ∧
-    held withdrawnRun 2 = [] := by
   decide +kernel
 
 /-- `SettlePasses.settleState`: task `a` is held for its children at its retro, place 2, with no
@@ -251,8 +235,6 @@ end Daemon.WorkflowWitness
 #guard_msgs in #print axioms Daemon.WorkflowWitness.await_agent_routed
 /-- info: 'Daemon.WorkflowWitness.agent_available_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Daemon.WorkflowWitness.agent_available_routed
-/-- info: 'Daemon.WorkflowWitness.agent_waits_withdrawn_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.agent_waits_withdrawn_routed
 /-- info: 'Daemon.WorkflowWitness.settle_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Daemon.WorkflowWitness.settle_routed
 /-- info: 'Daemon.WorkflowWitness.settle_run_end_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/

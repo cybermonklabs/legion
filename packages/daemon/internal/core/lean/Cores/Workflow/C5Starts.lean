@@ -993,15 +993,6 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
     | (refine keptBy_of (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
-theorem keptBy_agentWaitsWithdrawn (s : State) (at_ : Core.Time) (g : Int64) (by_ : Core.Withdrawal) :
-    KeptBy s (agentWaitsWithdrawn s at_ g by_) := by
-  unfold agentWaitsWithdrawn
-  split
-  · exact keptBy_same rfl
-  · simp only [Id.run_bind]
-    refine keptBy_of (a := { s, effects := [], «at» := at_ }) ?_ rfl
-    repeat' keeps_step
-
 theorem keptBy_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint) :
     KeptBy s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -1052,25 +1043,22 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  by_cases h5 : (e.kind == EventAgentWaitsWithdrawn) = true
-  · simp only [h1, h2, h3, h4, h5, Bool.false_eq_true, ↓reduceIte]
-    exact keptBy_agentWaitsWithdrawn _ _ _ _
   by_cases h7 : (e.kind == EventAwaitAgent) = true
-  · simp only [h1, h2, h3, h4, h5, h7, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_awaitAgent _ _ _
   by_cases h8 : (e.kind == EventSettle) = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact keptBy_of (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
       (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
     exact keptBy_of (KeepsStarts.endOverRuns (KeepsStarts.refl _)) rfl
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/

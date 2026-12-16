@@ -15,8 +15,6 @@ from `doc.go`:
   `await_agent`'s start obligation for the issue's architect, with the start bound. The held start waits from the
   Since of the task's kept wait of no episode at that place and generation, or from the event's time where none is,
   and is the only wait of its task the step leaves.
-- `WithdrawalMootsStarts` (`withdrawal_moots_starts`, `doc.go:386-387`): at a word that withdraws, every core-owned
-  held start of the named generation is mooted by that word.
 - `StaleAgentAvailableIsQuiet` (`stale_agent_available_is_quiet`, `doc.go:235`): an agent-available fact of another
   generation changes nothing.
 - `DeliveredCloses` (`delivered_closes`, `doc.go:372-373`): a `Delivered` closes, as delivered, the step obligation of
@@ -340,17 +338,6 @@ theorem step_delivered_eq {s : State} {e : Event} (he : e.kind = EventDelivered)
       (closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered).effects) := by
   simp [step, he, EventReport, EventDelivered]
 
-/-- C5 at a withdrawal of held starts (`doc.go:386-387`, "AgentWaitsWithdrawn moots the named generation's
-core-owned starts on an actual run end, backlog or project pause"): at a word that withdraws, every core-owned held
-start of the named generation is mooted, by that word, as a start. -/
-def WithdrawalMootsStarts (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventAgentWaitsWithdrawn →
-    (e.agentWithdrawal = Core.RunEnd ∨ e.agentWithdrawal = Core.Backlog ∨
-      e.agentWithdrawal = Core.ProjectPause) →
-    ∀ w ∈ s.agentWaiters, w.episode ≠ 0 → w.generation = e.agentGeneration →
-      ∃ f ∈ (stepFn s e).2, f.kind = EffectMoot ∧ f.moot.kind = "start" ∧ f.moot.episode = w.episode ∧
-        f.moot.by_ = e.agentWithdrawal
-
 /-- C5 at an agent-available fact of another generation (`doc.go:235`, "a stale generation does nothing"): the step
 changes nothing and emits nothing. -/
 def StaleAgentAvailableIsQuiet (stepFn : State → Event → State × List Effect) : Prop :=
@@ -366,95 +353,6 @@ theorem stale_agent_available_is_quiet : StaleAgentAvailableIsQuiet step := by
   rw [step_agentAvailable_eq he]
   unfold agentAvailable
   simp only [Id.run_bind, Id.run_pure, bne_iff_ne, ne_eq, hg, not_false_eq_true, ↓reduceIte]
-
-theorem step_agentWaitsWithdrawn_eq {s : State} {e : Event} (he : e.kind = EventAgentWaitsWithdrawn) :
-    step s e = agentWaitsWithdrawn s e.«at» e.agentGeneration e.agentWithdrawal := by
-  simp [step, he, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn]
-
-/-- Each pass of the withdrawal's loop keeps: the waiters still to read are the input's from `n` on, the ones read
-and kept are not of the named generation, and every core-owned start of that generation already read has its moot,
-by the word, among the effects. -/
-def WithdrawnSoFar (s : State) (gen : Int64) (by_ : Core.Withdrawal) (n : Nat) (b : Stepping × Nat) : Prop :=
-  b.1.s.agentWaiters = (s.agentWaiters.take n).filter (fun w => !(w.episode != 0 && w.generation == gen)) ++
-      s.agentWaiters.drop n ∧
-    b.2 = ((s.agentWaiters.take n).filter (fun w => !(w.episode != 0 && w.generation == gen))).length ∧
-    b.1.s.issue = s.issue ∧
-    ∀ w ∈ s.agentWaiters.take n, w.episode ≠ 0 → w.generation = gen →
-      ∃ f ∈ b.1.effects, f.kind = EffectMoot ∧ f.moot.kind = "start" ∧ f.moot.episode = w.episode ∧
-        f.moot.by_ = by_
-
-theorem withdrawal_moots_starts : WithdrawalMootsStarts step := by
-  intro s e he hby w hw hep hgen
-  rw [step_agentWaitsWithdrawn_eq he]
-  unfold agentWaitsWithdrawn
-  have hword : ¬ (e.agentWithdrawal != Core.RunEnd && e.agentWithdrawal != Core.Backlog &&
-      e.agentWithdrawal != Core.ProjectPause) = true := by
-    rcases hby with h | h | h <;> rw [h] <;> decide
-  simp only [Id.run_bind, hword, Bool.false_eq_true, ↓reduceIte]
-  refine SettleFrame.forIn_pos s.agentWaiters ({ s, effects := [], «at» := e.«at» }, 0) _
-    (WithdrawnSoFar s e.agentGeneration e.agentWithdrawal)
-    ⟨by simp, by simp, rfl, by simp⟩ ?step |>.2.2.2 w ?mem hep hgen
-  case mem => rwa [List.take_length]
-  case step =>
-    intro n hn b hb
-    obtain ⟨hlist, hidx, hissue, hmoots⟩ := hb
-    have hsplit : s.agentWaiters.take (n + 1) = s.agentWaiters.take n ++ [s.agentWaiters.getD n default] := by
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn, Option.getD_some]
-      exact (List.take_succ_eq_append_getElem hn)
-    have hdrop : s.agentWaiters.drop n = s.agentWaiters.getD n default :: s.agentWaiters.drop (n + 1) := by
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn, Option.getD_some]
-      exact List.drop_eq_getElem_cons hn
-    have hat : b.1.s.agentWaiters.getD b.2 default = s.agentWaiters.getD n default := by
-      rw [hlist, hidx, hdrop]
-      simp
-    rw [hat]
-    by_cases hc : ((s.agentWaiters.getD n default).episode != 0 &&
-        (s.agentWaiters.getD n default).generation == e.agentGeneration) = true
-    · refine ⟨_, by simp only [hc, ↓reduceIte]; rfl, ?_, ?_, ?_, ?_⟩
-      · unfold mootAgentWait removeAgentWait
-        simp only [emit_eq, hlist, hidx, hdrop, hsplit, List.filter_append, List.filter_cons, hc,
-          Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.filter_nil, List.append_nil]
-        simp [List.take_left', List.drop_left']
-      · unfold mootAgentWait removeAgentWait
-        simp only [emit_eq, hidx, hsplit, List.filter_append, List.filter_cons, hc, Bool.not_true,
-          Bool.false_eq_true, ↓reduceIte, List.filter_nil, List.append_nil]
-      · unfold mootAgentWait removeAgentWait
-        simpa only [emit_eq] using hissue
-      · intro x hx hxe hxg
-        rw [hsplit, List.mem_append] at hx
-        rcases hx with hx | hx
-        · obtain ⟨f, hf, hr⟩ := hmoots x hx hxe hxg
-          refine ⟨f, ?_, hr⟩
-          unfold mootAgentWait removeAgentWait
-          simp only [emit_eq]
-          exact List.mem_append_left _ hf
-        · rw [List.mem_singleton] at hx
-          subst hx
-          refine ⟨{ (default : Effect) with
-              kind := EffectMoot,
-              moot := { kind := "start", subject := agentWaitSubject b.1.s.issue (s.agentWaiters.getD n default),
-                        episode := (s.agentWaiters.getD n default).episode, by_ := e.agentWithdrawal },
-              id := b.1.s.lastEffect + 1 }, ?_, rfl, rfl, rfl, rfl⟩
-          unfold mootAgentWait removeAgentWait
-          simp only [emit_eq, hat]
-          exact List.mem_append_right _ List.mem_cons_self
-    · have hc' : ((s.agentWaiters.getD n default).episode != 0 &&
-          (s.agentWaiters.getD n default).generation == e.agentGeneration) = false := by
-        simpa using hc
-      refine ⟨(b.1, b.2 + 1), by simp only [hc', Bool.false_eq_true, ↓reduceIte], ?_, ?_, hissue, ?_⟩
-      · rw [hlist, hsplit, hdrop, List.filter_append, List.filter_cons, hc']
-        simp [List.append_assoc]
-      · rw [hidx, hsplit, List.filter_append, List.filter_cons, hc']
-        simp
-      · intro x hx hxe hxg
-        rw [hsplit, List.mem_append] at hx
-        rcases hx with hx | hx
-        · exact hmoots x hx hxe hxg
-        · rw [List.mem_singleton] at hx
-          subst hx
-          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, not_and, Decidable.not_not] at hc
-          exact absurd hxg (hc hxe)
 
 theorem delivered_closes : DeliveredCloses step := by
   intro s e he
@@ -505,8 +403,6 @@ theorem delivered_closes_coverage :
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.withdrawal_moots_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms withdrawal_moots_starts
 /--
 info: 'Workflow.stale_agent_available_is_quiet' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
