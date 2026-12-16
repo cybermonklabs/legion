@@ -775,19 +775,6 @@ func issueKeysHiddenFrom(ctx context.Context, q store.Queryer, viewer model.View
 	return hidden, nil
 }
 
-// issueKeyHiddenSQL is whether the issue key keyExpr names what the viewer bound at viewerParam
-// may not read: an issue the database holds in a project that viewer does not see
-// (access.IssueProjectClause), or, where no issue holds the key, a project the database holds and
-// that viewer does not see that the key's prefix names, the text before its last `-` as an issue
-// key reads it (access.ProjectClause), since the key names that project. Any other key no issue
-// holds, the empty key of a project's own observation among them, is hidden from no viewer.
-func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
-	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
-		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
-		else exists (select 1 from projects named
-			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
-}
-
 // priorityFromSeen is a resolved priority and the issue it comes from (refs.IssuePriorityTerms'
 // priority_from) as a caller reads them who sees the issues seen holds (issueKeysSeenBy): both nil
 // where that issue is one seen does not hold, as the issue read answers a priority that comes from
