@@ -179,3 +179,49 @@ func TestATickerArmsItsNextTickOnTheGridWhenTheClockMovesWhileNextArms(t *testin
 		})
 	}
 }
+
+// firesAfterCreate is a fake whose NewTimer and NewTimerAt, once move is set, move the fake on by
+// move right after they make the timer, once: a move that lands, and fires that timer, between the
+// timer's making and whatever the caller does with it next.
+type firesAfterCreate struct {
+	*clocktest.Fake
+	move time.Duration
+}
+
+func (c *firesAfterCreate) moved() {
+	if move := c.move; move != 0 {
+		c.move = 0
+		c.Fake.Advance(move)
+	}
+}
+
+func (c *firesAfterCreate) NewTimer(d time.Duration) clock.Timer {
+	timer := c.Fake.NewTimer(d)
+	c.moved()
+	return timer
+}
+
+func (c *firesAfterCreate) NewTimerAt(at time.Time) clock.Timer {
+	timer := c.Fake.NewTimerAt(at)
+	c.moved()
+	return timer
+}
+
+// A ticker started at start hands its second tick the moment it fell due, its grid moment, even
+// when the timer its first Next makes fires before that Next returns: here the fake moves past the
+// tick's moment the instant the timer is made. Made with NewTimer and then set again for the grid
+// moment, the timer would fire, and the second arm would take that firing back and send the
+// fake's later present in its place, a moment off the grid.
+func TestATickerStartedAtStartHandsItsSecondTickItsGridMomentWhenItFiresAsNextMakesIt(t *testing.T) {
+	fake := &firesAfterCreate{Fake: clocktest.New(gridStart)}
+	ticks := clock.NewTicker(fake, time.Minute, true)
+	defer ticks.Stop()
+	requireFired(t, "the first tick", sent(t, ticks, "the first tick"), gridStart)
+	ticks.Took()
+	fake.move = time.Minute + time.Second
+	ticks.Next()
+	if !fake.Now().Equal(at(1, 51)) {
+		t.Fatalf("the fake stands at %s after Next, want 12:01:51: the move after the timer's making did not happen", fake.Now().Format(time.TimeOnly))
+	}
+	requireFired(t, "the second tick, fired as Next made its timer", sent(t, ticks, "the second tick"), at(1, 50))
+}
