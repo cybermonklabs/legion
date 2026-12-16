@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -434,6 +435,61 @@ func TestJournalLocalSyncErrorDoesNotReachSink(t *testing.T) {
 	journalAppend(t, j, journalFrame("next"))
 	if got := j.Records(); len(got) != 1 || got[0].Seq != 1 || got[0].ID != "next" {
 		t.Fatalf("records after a failed local write = %+v", got)
+	}
+}
+
+// A rewrite of the journal's own that renamed its file over the journal but whose directory sync
+// failed leaves the rename able to vanish at a power loss, and with it every record appended to
+// the renamed file, which with no store nothing else holds. The journal logs that failure once,
+// and refuses each later append, writing nothing, until the sync of the directory it tries first
+// succeeds.
+func TestJournalAFailedDirectorySyncAfterARewriteRefusesAppendsUntilOneSucceeds(t *testing.T) {
+	t.Parallel()
+	failing := errors.New("directory sync failed")
+	var mu sync.Mutex
+	var fail error
+	succeeded := 0
+	setFail := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		fail, succeeded = err, 0
+	}
+	var logged bytes.Buffer
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), rewriteEvery: 2, Log: log.New(&logged, "", 0),
+		Holds: func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil },
+		syncDir: func(dir string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if fail != nil {
+				return fail
+			}
+			succeeded++
+			return syncJournalDir(dir)
+		}}
+	j := journalOpen(t, opts)
+	setFail(failing)
+	journalAppend(t, j, journalFrame("settled"), JournalRecord{Kind: JournalTake, ID: "settled", UUID: "attempt-settled", Evidence: JournalEvidenceRow, RowFound: true})
+	for _, id := range []string{"refused-1", "refused-2"} {
+		if err := j.Append(journalFrame(id)); !errors.Is(err, ErrJournalNotWritten) || !errors.Is(err, failing) {
+			t.Fatalf("an append after a rewrite whose directory sync failed returned %v, want ErrJournalNotWritten with the sync's error", err)
+		}
+	}
+	if got := journalKinds(journalRead(t, opts.Path)); !slices.Equal(got, []JournalKind{JournalCheckpoint}) {
+		t.Fatalf("the file holds %v, want the rewrite's checkpoint alone", got)
+	}
+	if n := strings.Count(logged.String(), failing.Error()); n != 1 {
+		t.Fatalf("the journal logged the failed directory sync %d times, want once: %q", n, logged.String())
+	}
+	setFail(nil)
+	journalAppend(t, j, journalFrame("after"))
+	mu.Lock()
+	synced := succeeded
+	mu.Unlock()
+	if synced != 1 {
+		t.Fatalf("the append after the failure synced the directory %d times, want once before it wrote", synced)
+	}
+	if got := j.Records(); len(got) != 1 || got[0].ID != "after" || got[0].Seq != 4 {
+		t.Fatalf("records once the directory synced = %+v, want the later append alone at seq 4", got)
 	}
 }
 

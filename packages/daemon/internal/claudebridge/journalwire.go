@@ -784,7 +784,7 @@ func (b *bridge) openJournalNow(ctx context.Context) journalOpened {
 
 func (b *bridge) journalOptions(path string) JournalOptions {
 	cfg := b.cfg
-	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) }, Mark: b.rows.mark,
+	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) }, Mark: b.rows.mark, Log: b.log,
 		openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
 }
 
