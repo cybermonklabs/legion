@@ -23,14 +23,17 @@
     },
     "observer_delay_ms": {
       "format": "int64",
+      "minimum": 0,
       "type": "integer"
     },
     "retirement_after_s": {
       "format": "int64",
+      "minimum": 0,
       "type": "integer"
     },
     "store_delay_ms": {
       "format": "int64",
+      "minimum": 0,
       "type": "integer"
     }
   },

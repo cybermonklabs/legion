@@ -49,17 +49,17 @@ type Settings struct {
 	FailNextAppend string `json:"fail_next_append"`
 	// StoreDelayMS is how long, in milliseconds, each store of a room's edits waits before it
 	// runs.
-	StoreDelayMS int64 `json:"store_delay_ms"`
+	StoreDelayMS int64 `json:"store_delay_ms" minimum:"0"`
 	// ObserverDelayMS is how long, in milliseconds, a room's persistence observer waits after the
 	// room applies an update.
-	ObserverDelayMS int64 `json:"observer_delay_ms"`
+	ObserverDelayMS int64 `json:"observer_delay_ms" minimum:"0"`
 	// HoldOffArtifact is the id of the one document whose sockets receive each document message
 	// without waiting for its edits to be stored; empty holds every document.
 	HoldOffArtifact string `json:"hold_off_artifact"`
 	// RetirementAfterS is how long, in seconds, the fleet must have served one dashboard build
 	// alone before a page of another build is retired, in place of production's hour; 0 keeps the
 	// hour.
-	RetirementAfterS int64 `json:"retirement_after_s"`
+	RetirementAfterS int64 `json:"retirement_after_s" minimum:"0"`
 }
 
 // Set makes s hold settings, every switch at once, so a member settings leaves out turns its check
