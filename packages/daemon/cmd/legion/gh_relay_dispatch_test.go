@@ -211,35 +211,99 @@ func TestADispatchWhoseLostAnswerNoRunAnswersIsAnsweredUnknownAndNotSentAgain(t 
 	}
 }
 
-// GitHub answers a dispatch with the run it started where the dispatch asks for it
-// (return_run_details), as gh's own `gh workflow run` does and a `gh api` dispatch need not. So
-// the relay asks for it on every keyed dispatch, and gh gets the run GitHub returned, its
-// workflow_run_id, run_url and html_url, with no read of the workflow's runs. A relay that sent the
-// body as the agent wrote it would hand gh GitHub's 204, and leave the agent to find its run in a
-// list that lags.
-func TestADispatchGitHubAnswersIsAnsweredWithTheRunGitHubReturned(t *testing.T) {
+// gh can go away while the relay looks for a lost dispatch's run: a tool's time limit, a SIGTERM,
+// a pane closing. gh then reads no answer, so the relay sends nothing and settles nothing: the
+// attempt stays open, and the next run of the same command looks for the run again and answers
+// with it. A relay that settled the attempt of a call gh had left would send that next run as a
+// new dispatch, which could start a second run.
+func TestADispatchLookCutShortLeavesItsAttemptOpen(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	ghRelayWorkflowAt(proxy, true)
 	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"}}`})
-	const run = `{"workflow_run_id":916,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/916","html_url":"https://github.com/acme/widgets/actions/runs/916"}`
-	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Status: 200, Details: true, Body: run})
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Close: true},
+		ghRelayReply{Status: 200, Details: true, Body: `{"workflow_run_id":919,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/919","html_url":"https://github.com/acme/widgets/actions/runs/919"}`})
+	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
 
-	dispatched := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatalf("the dispatch whose answer was lost exited 0: stdout %q", run.stdout)
+	}
+	sent := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
+	if len(sent) != 1 {
+		t.Fatalf("the first run dispatched %d times, want once", len(sent))
+	}
+	id := ghRelayDispatchInputs(t, sent[0])["request_id"]
 
-	seen := proxy.relayTake()
-	posts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
-	if lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"); len(posts) != 1 || len(lists) != 0 {
-		t.Fatalf("the dispatch sent %d dispatches and listed the workflow's runs %d times, want one dispatch and no list", len(posts), len(lists))
+	// The lost send is past the bound of the look, so the cut run reads once, and GitHub answers
+	// that read after gh's own 20 s wait: gh goes away while the relay reads.
+	ghRelayAgeJournal(t, env, ghKeyedLag+5*time.Second)
+	named := fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":901,"display_title":"E2E proofs · %s",`+
+		`"url":"https://api.github.com/repos/acme/widgets/actions/runs/901","html_url":"https://github.com/acme/widgets/actions/runs/901"}]}`, id)
+	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242/runs?*",
+		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`, Delay: 25 * time.Second}, ghRelayReply{Status: 200, Body: named})
+	cut := ghRelayRun(t, env, args...)
+
+	if posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath); len(posts) != 0 || cut.code == 0 {
+		t.Fatalf("the cut run dispatched %d times and exited %d, want no dispatch and a failure: gh went away before any answer", len(posts), cut.code)
 	}
-	if dispatched.code != 0 || strings.TrimSpace(dispatched.stdout) != run {
-		t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and the run GitHub returned, %s", dispatched.code, dispatched.stdout, dispatched.stderr, run)
+	if attempt := ghRelayJournalAttempt(t, env); attempt.Answered {
+		t.Fatalf("the attempt after the cut run = %+v, want it still open: gh read no answer", attempt)
 	}
-	if inputs := ghRelayDispatchInputs(t, posts[0]); len(inputs) != 2 || inputs["script"] != "child-adoption" || inputs["request_id"] == "" {
-		t.Fatalf("the dispatch's inputs = %v, want its own input and the attempt's request_id", inputs)
+
+	rerun := ghRelayRun(t, env, args...)
+
+	if posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath); len(posts) != 0 || rerun.code != 0 || !strings.Contains(rerun.stdout, `"workflow_run_id":901`) {
+		t.Fatalf("the run after the cut one dispatched %d times and = exit %d, stdout %q; want no dispatch and the run whose title holds the key, 901",
+			len(posts), rerun.code, rerun.stdout)
 	}
-	if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
-		t.Fatalf("the attempt = %+v, want it answered: GitHub returned its run", attempt)
+}
+
+// GitHub answers a dispatch with the run it started where the dispatch asks for it
+// (return_run_details), as gh's own `gh workflow run` does and a `gh api` dispatch need not. So
+// the relay asks for it on every keyed dispatch in API version 2022-11-28, which GitHub takes for
+// a request that names no version, whatever the agent's body asked, and gh gets the run GitHub
+// returned, its workflow_run_id, run_url and html_url, with no read of the workflow's runs. A
+// relay that sent the body as the agent wrote it would hand gh GitHub's 204, and leave the agent
+// to find its run in a list that lags.
+func TestADispatchGitHubAnswersIsAnsweredWithTheRunGitHubReturned(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body    string
+		headers http.Header
+		version string
+	}{
+		"gh's body asks for nothing":       {body: `{"ref":"main","inputs":{"script":"child-adoption"}}`, version: ghRunDetailsVersion},
+		"the request names no API version": {body: `{"ref":"main","inputs":{"script":"child-adoption"}}`, headers: http.Header{"X-Github-Api-Version": nil}},
+		"the agent's body asks for no run": {body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":false}`, version: ghRunDetailsVersion},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, proxy := ghRelayRig(t)
+			ghRelayWorkflowAt(proxy, true)
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: tc.body, Headers: tc.headers})
+			const run = `{"workflow_run_id":916,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/916","html_url":"https://github.com/acme/widgets/actions/runs/916"}`
+			proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Status: 200, Details: true, Body: run})
+
+			dispatched := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
+
+			seen := proxy.relayTake()
+			posts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
+			if lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"); len(posts) != 1 || len(lists) != 0 {
+				t.Fatalf("the dispatch sent %d dispatches and listed the workflow's runs %d times, want one dispatch and no list", len(posts), len(lists))
+			}
+			if version := posts[0].headers.Get("X-GitHub-Api-Version"); version != tc.version {
+				t.Fatalf("%s the dispatch reached GitHub in API version %q, want %q", ghRelayHarnessError, version, tc.version)
+			}
+			if dispatched.code != 0 || strings.TrimSpace(dispatched.stdout) != run {
+				t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and the run GitHub returned, %s", dispatched.code, dispatched.stdout, dispatched.stderr, run)
+			}
+			if inputs := ghRelayDispatchInputs(t, posts[0]); len(inputs) != 2 || inputs["script"] != "child-adoption" || inputs["request_id"] == "" {
+				t.Fatalf("the dispatch's inputs = %v, want its own input and the attempt's request_id", inputs)
+			}
+			if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
+				t.Fatalf("the attempt = %+v, want it answered: GitHub returned its run", attempt)
+			}
+		})
 	}
 }
 
