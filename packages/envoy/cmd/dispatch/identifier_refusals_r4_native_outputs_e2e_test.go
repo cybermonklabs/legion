@@ -1481,14 +1481,9 @@ func r4NativeCaseOutputsNoRoute(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness) {
-	head := h.ensureHeadStack(t)
-	warn := r4NativeEnsureWarningStack(t, h)
-	var base *identifierRoleStack
-	if h.Inputs.Mode == idRefModeComplete {
-		base = h.ensureBaseStack(t)
-	}
-
-	createAsk := func(s *identifierRoleStack) string {
+	hRole := h.Inputs.Head.Role
+	createAsk := func(t *testing.T, s *identifierRoleStack) string {
+		t.Helper()
 		issue := r4NativeCreateIssue(t, s, "D08 successor link")
 		askBody, _ := json.Marshal(map[string]any{"question": "D08 ask?"})
 		askAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
@@ -1505,13 +1500,6 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		return askOut.ID
 	}
 
-	hAsk := createAsk(head)
-	wAsk := createAsk(warn)
-	var bAsk string
-	if base != nil {
-		bAsk = createAsk(base)
-	}
-
 	const (
 		wantUnfilled = `</api/v2>; rel="successor-version"; title="PUT /api/v2/asks/{id}/followers/{session_id}"`
 		// parseAskID refuses an {id} that is no uuid before any build reads {session_id}
@@ -1523,23 +1511,26 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		obs r4Observation
 		log map[string]r4OutputsRequestLog
 	}
-	follow := func(t *testing.T, s *identifierRoleStack, ask, sess, label string) (sent, []string) {
+	follow := func(t *testing.T, role string, s *identifierRoleStack, ask, sess, label string) (sent, []string) {
 		t.Helper()
 		ans, observed, lines, log := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v1/asks/" + ask + "/followers/" + url.PathEscape(sess),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-" + label + "-" + strings.ToLower(s.Role)),
 		})
-		out := sent{ans: ans, obs: r4Observation{Role: s.Role, Answers: map[string]identifierObservedAnswer{"foll": observed}}, log: map[string]r4OutputsRequestLog{"foll": log}}
+		out := sent{ans: ans, obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"foll": observed}}, log: map[string]r4OutputsRequestLog{"foll": log}}
 		r4OutputsObserveRequestLogs(&out.obs, out.log)
 		return out, lines
 	}
 	filled := func(ask, sess string) string {
 		return fmt.Sprintf(`</api/v2/asks/%s/followers/%s>; rel="successor-version"`, ask, url.PathEscape(sess))
 	}
-	// pair is the comparison of l's answer with r's, each to its own ask; toHead is r being the head.
-	pair := func(l, r sent, lAsk, rAsk string, compat []identifierCompatibilityRule, perms []r4PermittedTransform, toHead bool) r4ComparisonConfig {
+	// pair is the comparison of l's answer with r's, each to its own ask on its own stack; toHead is r
+	// being the head.
+	pair := func(t *testing.T, l, r sent, lStack, rStack *identifierRoleStack, lAsk, rAsk string, compat []identifierCompatibilityRule, perms []r4PermittedTransform, toHead bool) r4ComparisonConfig {
+		t.Helper()
 		binder := newIdentifierIDBinder()
 		_ = binder.BindPair(lAsk, rAsk, "asks.id")
+		fieldRowBindAskScope(t, lStack, rStack, lAsk, rAsk, binder)
 		cfg := r4ComparisonConfig{IDBinder: binder, CompatRules: compat, Permitted: perms}
 		r4OutputsRequestLogConfig(&cfg, l.log, r.log, toHead)
 		return cfg
@@ -1554,10 +1545,30 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		{"control/mixed", "SUCMXAA\rSUCMXMID\r\nSUCMXBB"},
 	} {
 		t.Run(form.name, func(t *testing.T) {
+			// Each form starts every side from an empty database with an issue and ask of its own: the
+			// lone-CR form's follower, which W and B keep and H refuses, would otherwise move every
+			// later form's event ids and seq on W and B, and a stack other cases wrote to numbers its
+			// issues apart from the other build's.
+			hEph := r4NativeStartProbeStack(t, h, hRole+"-d08", h.Inputs.Head)
+			defer hEph.stop(t)
+			wEph := r4NativeStartProbeStack(t, h, "W-r4-d08", h.Inputs.Warning)
+			defer wEph.stop(t)
+			head, warn := hEph.Stack, wEph.Stack
+			var base *identifierRoleStack
+			if h.Inputs.Mode == idRefModeComplete {
+				bEph := r4NativeStartProbeStack(t, h, "B-d08", h.Inputs.Base)
+				defer bEph.stop(t)
+				base = bEph.Stack
+			}
+			hAsk, wAsk := createAsk(t, head), createAsk(t, warn)
+			var bAsk string
+			if base != nil {
+				bAsk = createAsk(t, base)
+			}
 			caseID := "r4/outputs/successor-link/" + form.name
 			hasCR := r4NativeHoldsLoneCR(form.sess)
 			tokens := r4NativeLoneCRTokens("session_id", form.sess)
-			hOut, hLines := follow(t, head, hAsk, form.sess, "foll")
+			hOut, hLines := follow(t, hRole, head, hAsk, form.sess, "foll")
 			if hasCR {
 				// H refuses the lone CR itself, which no earlier build refuses: this answer and its
 				// line have no B counterpart, so they bind to H's own request.
@@ -1572,14 +1583,14 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			} else if got := hOut.ans.header.Get("Link"); got != filled(hAsk, form.sess) {
 				t.Errorf("H %s Link=%q, want %q", form.name, got, filled(hAsk, form.sess))
 			}
-			wOut, _ := follow(t, warn, wAsk, form.sess, "foll")
+			wOut, _ := follow(t, "W-r4", warn, wAsk, form.sess, "foll")
 			sides := []struct {
 				role, ask string
 				out       sent
 			}{{"W", wAsk, wOut}}
 			var bOut sent
 			if base != nil {
-				bOut, _ = follow(t, base, bAsk, form.sess, "foll")
+				bOut, _ = follow(t, "B", base, bAsk, form.sess, "foll")
 				sides = append(sides, struct {
 					role, ask string
 					out       sent
@@ -1596,15 +1607,15 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			compat := []identifierCompatibilityRule{wb2UnkeyedNoPreferVary()}
 			switch {
 			case base != nil && hasCR:
-				if res := compareR4WToB(wOut.obs, bOut.obs, pair(wOut, bOut, wAsk, bAsk, compat, nil, false)); !res.Equal {
+				if res := compareR4WToB(wOut.obs, bOut.obs, pair(t, wOut, bOut, warn, base, wAsk, bAsk, compat, nil, false)); !res.Equal {
 					t.Errorf("%s W-to-B complete comparison failed: %s", caseID, strings.Join(res.Differences, "; "))
 				}
 			case base != nil:
-				wb, bh := pair(wOut, bOut, wAsk, bAsk, compat, nil, false), pair(bOut, hOut, bAsk, hAsk, nil, nil, true)
+				wb, bh := pair(t, wOut, bOut, warn, base, wAsk, bAsk, compat, nil, false), pair(t, bOut, hOut, base, head, bAsk, hAsk, nil, nil, true)
 				r4NativeAssertCompareTriple(t, caseID, &wOut.obs, &bOut.obs, hOut.obs, wb, bh)
 				r4OutputsLogControls(t, caseID, bOut.log, hOut.log, bh.IDBinder)
 			case !hasCR:
-				wh := pair(wOut, hOut, wAsk, hAsk, compat, nil, true)
+				wh := pair(t, wOut, hOut, warn, head, wAsk, hAsk, compat, nil, true)
 				r4NativeAssertCompareTriple(t, caseID, &wOut.obs, nil, hOut.obs, r4ComparisonConfig{}, wh)
 				r4OutputsLogControls(t, caseID, wOut.log, hOut.log, wh.IDBinder)
 			}
@@ -1613,7 +1624,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			}
 			// The v1 refusal every build gives with this {session_id}: B fills its successor Link with
 			// the escaped value, H answers the route's unfilled one.
-			hRef, hRefLines := follow(t, head, malformedAsk, form.sess, "foll-ask-id")
+			hRef, hRefLines := follow(t, hRole, head, malformedAsk, form.sess, "foll-ask-id")
 			if code, _ := r4NativeJSONErrorField(t, hRef.ans.body); hRef.ans.status != http.StatusBadRequest || code != "ASK_ID_INPUT" {
 				t.Errorf("H %s malformed-ask refusal status=%d code=%q, want 400 ASK_ID_INPUT", form.name, hRef.ans.status, code)
 			}
@@ -1621,22 +1632,22 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 				t.Errorf("H %s malformed-ask refusal Link=%q, want exact unfilled %q", form.name, got, wantUnfilled)
 			}
 			r4NativeAssertNoLeakOnH(t, caseID+"/ask-id-refusal", hRef.ans.body, hRef.ans.header, hRefLines, tokens, nil)
-			wRef, _ := follow(t, warn, malformedAsk, form.sess, "foll-ask-id")
+			wRef, _ := follow(t, "W-r4", warn, malformedAsk, form.sess, "foll-ask-id")
 			unfilled := []r4PermittedTransform{
 				{RuleID: "D08", Location: r4HeaderLocation("foll", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: wantUnfilled},
 			}
 			if base == nil {
 				r4OutputsRequireRequestLog(t, "H "+caseID+"/ask-id-refusal", hRef.log["foll"])
-				wh := pair(wRef, hRef, wAsk, hAsk, nil, unfilled, true)
+				wh := pair(t, wRef, hRef, warn, head, wAsk, hAsk, nil, unfilled, true)
 				r4NativeAssertCompareTriple(t, caseID+"/ask-id-refusal", &wRef.obs, nil, hRef.obs, r4ComparisonConfig{}, wh)
 				r4OutputsLogControls(t, caseID+"/ask-id-refusal", wRef.log, hRef.log, wh.IDBinder)
 				return
 			}
-			bRef, _ := follow(t, base, malformedAsk, form.sess, "foll-ask-id")
+			bRef, _ := follow(t, "B", base, malformedAsk, form.sess, "foll-ask-id")
 			if got := bRef.ans.header.Get("Link"); got != filled(malformedAsk, form.sess) {
 				t.Errorf("B %s malformed-ask refusal Link=%q, want %q", form.name, got, filled(malformedAsk, form.sess))
 			}
-			wb, bh := pair(wRef, bRef, wAsk, bAsk, nil, nil, false), pair(bRef, hRef, bAsk, hAsk, nil, unfilled, true)
+			wb, bh := pair(t, wRef, bRef, warn, base, wAsk, bAsk, nil, nil, false), pair(t, bRef, hRef, base, head, bAsk, hAsk, nil, unfilled, true)
 			r4NativeAssertCompareTriple(t, caseID+"/ask-id-refusal", &wRef.obs, &bRef.obs, hRef.obs, wb, bh)
 			r4OutputsLogControls(t, caseID+"/ask-id-refusal", bRef.log, hRef.log, bh.IDBinder)
 		})
@@ -2183,11 +2194,16 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	})
 
-	head := h.ensureHeadStack(t)
+	// The fresh-key steps run on probe stacks of their own: the clean follow-up is an issue
+	// creation, whose rows and server-computed values no own-write check explains, so it is compared
+	// with the same request on the other build, and each side starting from an empty database
+	// generates the same issue key and event ids.
+	hEph := r4NativeStartProbeStack(t, h, "H-d12-fresh", h.Inputs.Head)
+	head := hEph.Stack
 	head.openWindow(t, "r4/outputs/keyed-fresh-bad")
 	freshBefore := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"issues", "request_keys"})
-	// Every request of this case is one H refuses and no earlier build does (an approved refusal), or
-	// its clean follow-up: each line binds to H's own request rather than to a B line.
+	// keyed-fresh-bad is one H refuses and no earlier build does (an approved refusal): its line binds
+	// to H's own request rather than to a B line.
 	freshReq := identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues", Body: string(body),
 		Credential: credPersonalPerson, IdempotencyKey: freshKey,
@@ -2212,15 +2228,53 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 	cleanReq := identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues", Body: string(cleanBody),
 		Credential: credPersonalPerson, IdempotencyKey: freshKey,
-		UserAgent: h.nextUserAgent("d12-h-fresh-clean"),
 	}
-	cleanWindow := beginR4Window(t, head.Pool, "H keyed fresh clean")
-	cleanAns, cleanWin, cleanLogs := head.sendBuilt(t, cleanReq)
-	r4RequireOwnWrites(t, "r4/outputs/keyed-fresh-clean", head, cleanReq, cleanAns, cleanWindow.end(t), false)
-	r4OutputsRequireRequestLog(t, "H outputs/keyed-fresh-clean", r4OutputsRequestLogOf(t, "H", cleanReq, cleanAns, cleanWin, cleanLogs))
-	if cleanAns.status != http.StatusCreated {
-		t.Errorf("H D12 clean retry under unheld key status=%d, want 201 (not 422 KEY_REUSED)", cleanAns.status)
+	type cleanObs struct {
+		stack *identifierRoleStack
+		ans   httpAnswer
+		logs  map[string]r4OutputsRequestLog
+		obs   r4Observation
 	}
+	clean := func(t *testing.T, role string, s *identifierRoleStack) cleanObs {
+		t.Helper()
+		req := cleanReq
+		req.UserAgent = h.nextUserAgent("d12-fresh-clean-" + strings.ToLower(role))
+		ans, observed, _, log := r4OutputsSendLogged(t, s, req)
+		if ans.status != http.StatusCreated {
+			t.Errorf("%s D12 clean request under unheld key status=%d, want 201 (not 422 KEY_REUSED)", role, ans.status)
+		}
+		observed.Sent = s.sentRequest(req, "/api/v1/issues")
+		out := cleanObs{
+			stack: s, ans: ans, logs: map[string]r4OutputsRequestLog{"clean": log},
+			obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"clean": observed}},
+		}
+		r4OutputsObserveRequestLogs(&out.obs, out.logs)
+		return out
+	}
+	hClean := clean(t, "H", head)
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	complete := h.Inputs.Mode == idRefModeComplete
+	leftRole, leftInput := "W", h.Inputs.Warning
+	if complete {
+		leftRole, leftInput = "B", h.Inputs.Base
+	}
+	lEph := r4NativeStartProbeStack(t, h, leftRole+"-d12-fresh", leftInput)
+	left := clean(t, leftRole, lEph.Stack)
+	built := cleanReq
+	built.IDPaths, built.TimestampPaths = map[string]string{}, map[string]identifierTimestampBinding{}
+	bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+	fieldRowBindIssueAfterComparison(t, &built, left.stack, hClean.stack, left.ans, hClean.ans, bh.IDBinder)
+	lEph.stop(t)
+	hEph.stop(t)
+	bh.AnswerConfigs = map[string]identifierComparisonConfig{"clean": {IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths}}
+	r4OutputsRequestLogConfig(&bh, left.logs, hClean.logs, true)
+	if complete {
+		r4NativeAssertCompareTriple(t, "r4/outputs/keyed-fresh-clean", nil, &left.obs, hClean.obs, r4ComparisonConfig{}, bh)
+	} else {
+		r4NativeAssertCompareTriple(t, "r4/outputs/keyed-fresh-clean", &left.obs, nil, hClean.obs, r4ComparisonConfig{}, bh)
+		r4OutputsRequireRequestLog(t, "H outputs/keyed-fresh-clean", hClean.logs["clean"])
+	}
+	r4OutputsLogControls(t, "r4/outputs/keyed-fresh-clean", left.logs, hClean.logs, bh.IDBinder)
 
 	upgradeDB := storetest.Empty(t)
 	wEph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
