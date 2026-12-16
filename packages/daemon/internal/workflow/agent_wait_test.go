@@ -968,9 +968,6 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 				SubmittedAt: raised.Add(2 * time.Hour)}, decides: "approved"},
 		} {
 			t.Run(shape.name+"/"+tc.name, func(t *testing.T) {
-				if shape.name == "a tester-first join" {
-					joinsOff(t)
-				}
 				t.Parallel()
 				pool := migratedPool(t)
 				engine, _ := waitEngine()

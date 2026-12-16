@@ -50,7 +50,6 @@ func completedLinkedJoinReview(t *testing.T, reviewerFirst bool) (*pgxpool.Pool,
 // A stored join keeps the task's whole review round: a linked pull request needs its own
 // approval, and its request for changes returns the join only after the tester reports.
 func TestAStoredJoinReviewsEachLinkedPullRequest(t *testing.T) {
-	joinsOff(t)
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
 		for _, decision := range []string{"approved", "changes_requested"} {
@@ -113,7 +112,6 @@ func TestAStoredJoinReviewsEachLinkedPullRequest(t *testing.T) {
 // another run. A tester's fail returns the task at once, with both reports: the approval that waits
 // on GitHub is no rejected review, and counts no review round.
 func TestAStoredJoinKeepsACompletedReviewWhileGitHubDecidesTheSameHeads(t *testing.T) {
-	joinsOff(t)
 	t.Parallel()
 	type sameHeadWait struct {
 		name      string
@@ -266,7 +264,6 @@ func TestAStoredJoinKeepsACompletedReviewWhileGitHubDecidesTheSameHeads(t *testi
 // mergeWait (api.MergeWaitView), which the CLI's merge-waits line reads: the engine and the state
 // read one meaning of an open round (record.Issue.ReviewRoundOpen), and no worker owes a report.
 func TestAStoredTesterFirstJoinServesItsGitHubWaitInTheState(t *testing.T) {
-	joinsOff(t)
 	t.Parallel()
 	pool, engine, root := joinRoot(t)
 	apply := applyFacts(t, pool, engine)
@@ -301,7 +298,6 @@ func TestAStoredTesterFirstJoinServesItsGitHubWaitInTheState(t *testing.T) {
 // the new head arrives, and then both steps restart on that head: no task runs a step again on
 // the head the push left.
 func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *testing.T) {
-	joinsOff(t)
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
 		for _, changed := range []string{"linked-head", "linked-decision", "own-head/synchronize-first", "own-head/push-first"} {
@@ -403,7 +399,6 @@ func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *te
 }
 
 func TestAStoredJoinReopensAReviewWhoseLinkedHeadMoved(t *testing.T) {
-	joinsOff(t)
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reviewer-first=%t", reviewerFirst), func(t *testing.T) {

@@ -22,7 +22,6 @@ import (
 // tester's fail with returnTo and the reviewer's request for changes. Its control is
 // backwardRefusal without its case for a step of a join, under which the move is taken at once.
 func TestAStepOfAJoinSendsTheWorkBackWithItsReportAlone(t *testing.T) {
-	joinsOff(t)
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
 		for _, requester := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
