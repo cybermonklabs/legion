@@ -167,9 +167,9 @@ func (p heldSendPanic) Unwrap() error {
 // result.inbox is the inbox of a send the publish had begun, which the caller owns and ends
 // (leave).
 func (s *heldSend) wait(requestCtx context.Context) (result heldResult, answered, unsent bool) {
-	budget, stop := lockWaitContext(context.WithoutCancel(requestCtx))
+	_, stop := lockWaitContext(context.WithoutCancel(requestCtx))
 	defer stop()
-	spent, publishing := budget.Done(), s.publishing
+	spent, publishing := (<-chan struct{})(nil), s.publishing
 	for {
 		select {
 		case result = <-s.result:
