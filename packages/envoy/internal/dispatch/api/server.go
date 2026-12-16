@@ -1253,8 +1253,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// and the sight gate reads what that cookie's person sees (browserViewer).
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer,
-				s.refuseUnstorableParameters(pattern, websocket.ServeHTTP)))), s.clock(), s.deps.Logger))
+			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
