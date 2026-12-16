@@ -827,8 +827,8 @@ func (b *bridge) gone(d delivery) bool {
 //     a new row id of the bridge's own with no announcement: such a client never acknowledges a
 //     rehand line, and keys nothing by the line's uuid. claude-envoy 7.3.0 and 9.0.x link a
 //     person's row by its words and no card's row, and answer a line by its id; the current
-//     claude-envoy marks every person's Send, so its unmarked line is an agent's message, whose
-//     answer and receipts lines name its own uuid alone (namedRow).
+//     claude-envoy marks every person's Send, so its unmarked line is an agent's message or a
+//     relay's notice, whose answer and receipts lines name its own uuid alone (namedRow).
 //   - Where it left it and d's line is marked, d goes to Claude Code again under a row id of the
 //     bridge's own: a new id where it has none or Claude Code read a line under the one it has. The
 //     bridge writes the rehand line on each receipts connection that reads rehand and has not had
