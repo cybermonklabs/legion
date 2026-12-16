@@ -291,6 +291,7 @@ packages/envoy:
       - internal/serverwait
       - internal/testnats/cmd/natsd
       - internal/testnats/cmd/natsimage
+      - internal/testnats/cmd/natsimage/helper
       - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient

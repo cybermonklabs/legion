@@ -1,4 +1,4 @@
-package main
+package helper
 
 import (
 	"context"
@@ -18,7 +18,8 @@ import (
 )
 
 // roleEnv makes this test binary, started by one of its tests, play a part instead of running its
-// tests: "helper" runs this command's run with fakeStart over its standard input and output, and
+// tests: "helper" runs run with fakeStart over its standard input and output, writing dir/closed
+// once its removal begins, and
 // "parent" starts a helper as a test binary does and calls Helper.Start on it, until it is
 // killed. dirEnv names the directory their markers are in.
 const (
@@ -29,18 +30,19 @@ const (
 func TestMain(m *testing.M) {
 	switch os.Getenv(roleEnv) {
 	case "helper":
-		os.Exit(run(fakeStart(os.Getenv(dirEnv))))
+		dir := os.Getenv(dirEnv)
+		os.Exit(run(fakeStart(dir), func() { _ = os.WriteFile(filepath.Join(dir, "closed"), nil, 0o644) }))
 	case "parent":
 		os.Exit(runParent(os.Getenv(dirEnv)))
 	}
 	os.Exit(m.Run())
 }
 
-// fakeStart is a starter with no Docker: a container is the file dir/container, which it writes
+// fakeStart is a Starter with no Docker: a container is the file dir/container, which it writes
 // first, as Docker creates a container before the server in it is ready. It then writes
 // dir/starting and waits, ignoring ctx as a start already under way at Docker would, until the
 // test writes dir/proceed. Its termination removes dir/container.
-func fakeStart(dir string) starter {
+func fakeStart(dir string) Starter {
 	return func(_ context.Context, _ StartArgs, _ *os.File) (StartReply, func() error, error) {
 		ctr := filepath.Join(dir, "container")
 		if err := os.WriteFile(ctr, nil, 0o644); err != nil {
@@ -49,7 +51,7 @@ func fakeStart(dir string) starter {
 		if err := os.WriteFile(filepath.Join(dir, "starting"), nil, 0o644); err != nil {
 			return StartReply{}, nil, errors.Join(err, os.Remove(ctr))
 		}
-		for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
 			if _, err := os.Stat(filepath.Join(dir, "proceed")); err == nil {
 				break
 			}
@@ -109,11 +111,10 @@ func runParent(dir string) int {
 	return 2
 }
 
-// waitFor waits up to five minutes for path to exist, failing t naming why when it does not: each
-// child of this binary pays testcontainers-go's package init before it reaches the starter.
+// waitFor waits up to a minute for path to exist, failing t naming why when it does not.
 func waitFor(t *testing.T, path, why string) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
@@ -180,9 +181,9 @@ func TestASignalledHelperRemovesTheContainerOfAStartStillRunning(t *testing.T) {
 	if err := helper.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	// The signal ends the helper's serving at once and starts its removal; the start ends after.
-	// Without the wait, the helper exits within this pause and leaves the container.
-	time.Sleep(500 * time.Millisecond)
+	// The start ends only after the helper's removal began (dir/closed): without the wait for it,
+	// the helper has already exited by then and left the container.
+	waitFor(t, filepath.Join(dir, "closed"), "the signalled helper never began its removal")
 	if err := os.WriteFile(filepath.Join(dir, "proceed"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
