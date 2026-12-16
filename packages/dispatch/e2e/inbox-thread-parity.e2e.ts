@@ -19,6 +19,7 @@ import {
   baseUrl,
   createArtifactComment,
   createComment,
+  createIssue,
   createMessage,
   createProject,
   deleteComment,
@@ -34,6 +35,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { nextFrames } from "./frames";
 import { goFile, linesOf } from "./github-snippet-sources";
 import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import {
@@ -63,12 +65,12 @@ import {
   watchUpdate,
   writeParity,
 } from "./inbox-thread-parity-snapshot";
-import { asSession, holdReadMarks, THREAD_SESSION } from "./inbox-threads";
+import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { navigateInApp } from "./sends";
-import { settledValue } from "./settled";
+import { navigateInApp, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
+import { settledState, settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser, signIn } from "./users";
 
@@ -371,8 +373,8 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
     if ((await selectedRow(page).getAttribute("data-inbox-row")) !== thread.row)
       await selectRow(page, thread.row);
     // The first open reads the snippets, and the page keeps the answers: the recorded open draws
-    // the figures from them before the reopened bodies first paint (in a candidate, just after the
-    // open's renewal of each body), so the open completes with the lines drawn.
+    // the figures from them as each reopened body is built, before that body first paints, so the
+    // open completes with the lines drawn.
     for (const { id, lines } of replies)
       await expect(figures(id).locator("pre code")).toHaveText(lines.join("\n"));
     const marks = PARITY_BUILD === "candidate" ? await watchOpenMarks(page, thread.row) : undefined;
@@ -1064,4 +1066,406 @@ test("a stopped turn withdraws exactly its reported messages live; no-answer and
   } finally {
     await writeParity(info, records);
   }
+});
+
+/** The R4 row's two anchors, each in a section of its own of the spec, so thread A and thread B
+ *  stand in one document. */
+const REOPEN_QUOTES = [
+  "the first reopen anchor stands here",
+  "the second reopen anchor stands here",
+] as const;
+
+const REOPEN_SPEC = [
+  "# Reopen runbook",
+  "",
+  ...REOPEN_QUOTES.flatMap((quote, section) => [
+    ...Array.from({ length: 10 }, (_, note) => [
+      `Section ${section + 1}, note ${note + 1}: the runbook keeps its words in order.`,
+      "",
+    ]).flat(),
+    `The runbook says ${quote} in this section.`,
+    "",
+  ]),
+].join("\n");
+
+const REOPEN_ROOT = "The root of thread A holds the words the reader selects before placement.";
+const REOPEN_DRAFT = "Half a reply for the reopen";
+const REOPEN_SENT = "A send held across the reopen.";
+
+/** From the page's first script on, records each write of an `elementtiming` value to an element
+ *  in the page, and each timed element's words as they stood when it went into the page, before
+ *  the paint that follows. An owner tags what it builds before it goes on the page and attaches a
+ *  holder's words whole, so while every timed element is its owner's no write is recorded, and
+ *  each timed element holds the words it went in with. Answers the read of both for the timed
+ *  elements inside `scope`. */
+async function recordTimedElements(
+  page: Page
+): Promise<(scope: string) => Promise<{ writes: string[]; changed: string[] }>> {
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    const words = new WeakMap<Element, string>();
+    const wordsOf = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ");
+    Reflect.set(window, "__timed", { words, wordsOf, writes });
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "childList") {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            const tagged = node.hasAttribute("elementtiming") ? [node] : [];
+            for (const element of [...tagged, ...node.querySelectorAll("[elementtiming]")]) {
+              words.set(element, wordsOf(element));
+            }
+          }
+          continue;
+        }
+        if (!(record.target instanceof Element)) continue;
+        const now = record.target.getAttributeNode("elementtiming")?.value ?? null;
+        writes.push(`${record.target.localName}: ${record.oldValue} -> ${now}`);
+      }
+    }).observe(document, {
+      attributeFilter: ["elementtiming"],
+      attributeOldValue: true,
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+  });
+  return (scope) =>
+    page.evaluate((scope) => {
+      const timed = Reflect.get(window, "__timed") as {
+        words: WeakMap<Element, string>;
+        wordsOf: (element: Element) => string;
+        writes: string[];
+      };
+      return {
+        changed: [...document.querySelectorAll(`${scope} [elementtiming]`)]
+          .filter((element) => timed.words.get(element) !== timed.wordsOf(element))
+          .map((element) => `${element.localName}: ${timed.wordsOf(element).slice(0, 60)}`),
+        writes: timed.writes,
+      };
+    }, scope);
+}
+
+/** Samples, at every frame in which thread `thread` stands placed in the column, how far the turn
+ *  the reader read at the frame before has moved in the column: the content-relative reading
+ *  position's move. Answers the read that stops the sampling and gives every move. */
+async function sampleReadingPlace(page: Page, thread: string): Promise<() => Promise<number[]>> {
+  await page.evaluate((thread) => {
+    const moves: number[] = [];
+    let stopped = false;
+    let anchor: Element | null = null;
+    let anchorTop = 0;
+    Reflect.set(window, "__readingMoves", moves);
+    Reflect.set(window, "__stopReading", () => {
+      stopped = true;
+    });
+    const read = () => {
+      const column = document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
+      const host = document.querySelector(
+        `[data-inbox-placed="${thread}"] [data-inbox-thread="${thread}"]`
+      );
+      const placed = host?.getBoundingClientRect();
+      if (
+        column === undefined ||
+        host == null ||
+        placed === undefined ||
+        placed.bottom <= column.top ||
+        placed.top >= column.bottom
+      ) {
+        anchor = null;
+      } else {
+        if (anchor?.isConnected === true) {
+          moves.push(Math.abs(anchor.getBoundingClientRect().top - column.top - anchorTop));
+        }
+        anchor =
+          [...host.querySelectorAll("[data-inbox-thread-turn]")].find(
+            (turn) => turn.getBoundingClientRect().bottom > column.top
+          ) ?? host;
+        anchorTop = anchor.getBoundingClientRect().top - column.top;
+      }
+      if (!stopped) requestAnimationFrame(read);
+    };
+    requestAnimationFrame(read);
+  }, thread);
+  return () =>
+    page.evaluate(() => {
+      (Reflect.get(window, "__stopReading") as () => void)();
+      return Reflect.get(window, "__readingMoves") as number[];
+    });
+}
+
+// SLOW(>=2s): two anchored threads of one spec; A is opened with its document held, drawn, read, edited live, sent to and reopened three times.
+test("R4: a reopen in one document keeps the composer's draft, focus, caret and selection, the selected row, the reading position, the fold, the pending and the refused send, the read marks and the delivery target, and every timed element is its owner's", async ({
+  page,
+}) => {
+  test.skip(
+    PARITY_BUILD === "base",
+    "the row holds the candidate to R4's states and to its owners' timed elements, which the base draws none of"
+  );
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "REOPEN", name: "Reopen in one document" });
+  const issue = await createIssue({ project: "REOPEN", spec: REOPEN_SPEC, title: "Reopen" });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: REOPEN_QUOTES[0] },
+    body: REOPEN_ROOT,
+  });
+  const bodies = [
+    "Read reply 1.",
+    "Read reply 2.",
+    "Read reply 3.",
+    "Read reply 4.",
+    [
+      "Reply five holds a wide code block.",
+      "",
+      "```go",
+      `const route = "${"wide/".repeat(40)}"`,
+      "```",
+    ].join("\n"),
+    [
+      "Reply six draws a diagram and code.",
+      "",
+      "```mermaid",
+      "graph TD",
+      "  Start[Start] --> Finish[Finish]",
+      "```",
+      "",
+      "```ts",
+      "const drawn = true;",
+      "```",
+    ].join("\n"),
+    "Reply seven, which a live edit changes.",
+  ];
+  const replies: { id: string; created_at: string }[] = [];
+  for (const body of bodies) {
+    replies.push(await createComment(issue.key, { body, reply_to: root.id }, asSession()));
+  }
+  const other = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: REOPEN_QUOTES[1] },
+    body: "The root of thread B.",
+  });
+  await createComment(issue.key, { body: "Thread B's reply.", reply_to: other.id }, asSession());
+  await sql(
+    `update user_threads set read_through = ${sqlLiteral(replies[3].created_at)} where login = 'alice' and thread_id = ${sqlLiteral(root.id)}::uuid`
+  );
+  await expect
+    .poll(async () => {
+      const listed = (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? [];
+      return [root.id, other.id].every((id) => listed.some((row) => row.thread_id === id));
+    })
+    .toBe(true);
+  const artifact = root.anchor?.artifact_id;
+  expect(artifact, "thread A anchors to a block of the spec").toBeTruthy();
+  const rowA = replyRowId(root.id);
+  const rowB = replyRowId(other.id);
+  const readMarks: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      new URL(request.url()).pathname === `/api/v1/me/threads/${root.id}/read`
+    ) {
+      const mark: unknown = request.postDataJSON();
+      readMarks.push(
+        mark !== null && typeof mark === "object" && "read_through" in mark
+          ? String(mark.read_through)
+          : JSON.stringify(mark)
+      );
+    }
+  });
+  await enableOpenMarks(page);
+  const timedElements = await recordTimedElements(page);
+  const documentRead = Promise.withResolvers<void>();
+  await page.route(`**/api/v1/artifacts/${artifact}`, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await documentRead.promise;
+    return route.fallback();
+  });
+  await page.goto("/?assignee=everyone");
+  const pane = inboxPane(page);
+  const threadA = `[data-inbox-thread="${root.id}"]`;
+  const placedA = pane.locator(`[data-inbox-placed="${root.id}"] ${threadA}`);
+  const rowOf = (row: string) => inboxList(page).locator(`[data-inbox-row="${row}"]`);
+  const where = await settledState("the selection the column makes by itself", [
+    ["on A", rowOf(rowA).and(page.locator('[data-inbox-selected="true"]'))],
+    ["elsewhere", selectedRow(page).and(page.locator(`:not([data-inbox-row="${rowA}"])`))],
+  ]);
+  if (where === "elsewhere") await selectRow(page, rowA);
+
+  // A first open whose reader selects words of a body in the early stage, before placement.
+  await expect(pane.locator(`[data-inbox-pane-early] ${threadA}`)).toContainText(REOPEN_ROOT);
+  const earlyWords = await page.evaluate(
+    ({ root, thread }) => {
+      const words = document.querySelector(
+        `[data-inbox-pane-early] ${thread} [data-inbox-thread-turn="${root}"] p`
+      )?.firstChild;
+      if (words == null) throw new Error("thread A's root shows no words in the early stage");
+      getSelection()?.setBaseAndExtent(words, 4, words, 26);
+      Reflect.set(window, "__heldWords", words);
+      return getSelection()?.toString() ?? "";
+    },
+    { root: root.id, thread: threadA }
+  );
+  const heldSelection = () =>
+    page.evaluate(() => {
+      const selection = getSelection();
+      const words = Reflect.get(window, "__heldWords");
+      return {
+        kept:
+          words instanceof Node &&
+          words.isConnected &&
+          selection?.anchorNode === words &&
+          selection.focusNode === words,
+        text: selection?.toString() ?? "",
+      };
+    });
+  documentRead.resolve();
+  await expect(placedA).toBeVisible();
+  expect(await heldSelection(), "the early stage's selection after placement").toEqual({
+    kept: true,
+    text: earlyWords,
+  });
+
+  // A real Mermaid and code draw, and the unread replies crossing their read-mark dwell.
+  await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
+  await expect(placedA.locator("pre > code .proof-code-token").first()).toBeAttached();
+  await expect
+    .poll(() => readMarks.length, {
+      message: "the unread replies in view cross their read-mark dwell",
+      timeout: 15_000,
+    })
+    .toBeGreaterThan(0);
+  const fold = placedA.getByRole("button", { name: /^Show \d+ earlier repl/ });
+  await expect(fold, "cannot decide: thread A draws no folded reply group").toBeVisible();
+
+  // A scroller give-back: the wide code block stops overflowing once the column widens.
+  const wide = placedA.locator(`[data-inbox-thread-turn="${replies[4].id}"] pre`);
+  await expect(
+    wide,
+    "cannot decide: the wide code block is not named as a scroller"
+  ).toHaveAttribute("data-named-scroller", /.*/);
+  await page.setViewportSize({ height: 720, width: 2400 });
+  await expect(wide, "cannot decide: the wide code block was never given back").not.toHaveAttribute(
+    "data-named-scroller",
+    /.*/
+  );
+  await page.setViewportSize({ height: 720, width: 1280 });
+  await expect(wide).toHaveAttribute("data-named-scroller", /.*/);
+  const offset = await wide.evaluate((element) => {
+    element.scrollLeft = 64;
+    return element.scrollLeft;
+  });
+  expect(offset, "cannot decide: the code block does not scroll sideways").toBeGreaterThan(0);
+
+  // A live edit to one body while the reader holds a selection in another.
+  const rootWords = await page.evaluate(
+    ({ root, thread }) => {
+      const words = document.querySelector(
+        `${thread} [data-inbox-thread-turn="${root}"] p`
+      )?.firstChild;
+      if (words == null) throw new Error("thread A's root shows no words");
+      getSelection()?.setBaseAndExtent(words, 0, words, 12);
+      Reflect.set(window, "__heldWords", words);
+      return getSelection()?.toString() ?? "";
+    },
+    { root: root.id, thread: threadA }
+  );
+  await editComment(replies[6].id, { body: "Reply seven, changed by a live edit." }, asSession());
+  await expect(placedA.getByText("Reply seven, changed by a live edit.")).toBeVisible();
+  expect(
+    await heldSelection(),
+    "the selection in the root after a live edit of reply seven"
+  ).toEqual({
+    kept: true,
+    text: rootWords,
+  });
+
+  // Each reopen goes to B and back to A in the page's own history, as a reader's back and
+  // forward do, so no press moves the focus out of the composer.
+  const reopen = async () => {
+    await navigateInApp(page, `/?assignee=everyone&item=${encodeURIComponent(rowB)}`);
+    await expect(rowOf(rowB)).toHaveAttribute("data-inbox-selected", "true");
+    await expect(pane.locator(`[data-inbox-thread="${other.id}"]`)).toBeVisible();
+    await navigateInApp(page, `/?assignee=everyone&item=${encodeURIComponent(rowA)}`);
+    await expect(rowOf(rowA), "the selected row after the reopen").toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    await expect(placedA).toBeVisible();
+  };
+
+  // A pending send survives a reopen, and so does its refusal.
+  const comments = `**/api/v1/issues/${issue.key}/comments`;
+  const refuse = await refusePosts(page, comments);
+  const field = await showReplyBox(page);
+  await field.fill(REOPEN_SENT);
+  await pane.getByRole("button", { exact: true, name: "Send" }).click();
+  await expect(field, "the send is out").toBeDisabled();
+  await reopen();
+  await expect(field, "the pending send after the reopen").toBeDisabled();
+  await expect(field).toHaveValue(REOPEN_SENT);
+  refuse();
+  await expect(pane.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
+  await expect(field).toBeEnabled();
+  await reopen();
+  await expect(pane.getByText(WRITE_REFUSED_TEXT), "the refusal after the reopen").toBeVisible();
+  await expect(field).toHaveValue(REOPEN_SENT);
+  await page.unroute(comments);
+
+  // The draft, the focus, the caret and the selection survive a reopen, and the reading position
+  // moves by no more than a pixel in any frame from the reopen until the open settles.
+  await field.fill(REOPEN_DRAFT);
+  await field.evaluate((box) => {
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error("the reply box is no textarea");
+    box.focus();
+    box.setSelectionRange(2, 6, "backward");
+    Reflect.set(window, "__composer", box);
+  });
+  const readingMoves = await sampleReadingPlace(page, root.id);
+  await reopen();
+  await expect(placedA.locator("[data-markdown-pending]")).toHaveCount(0);
+  await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
+  await nextFrames(page);
+  await nextFrames(page);
+  const moves = await readingMoves();
+  expect(
+    moves.length,
+    "cannot decide: no frame showed thread A placed after the reopen"
+  ).toBeGreaterThan(0);
+  expect(
+    moves.filter((move) => move > 1),
+    "frames in which the content-relative reading position moved by more than a pixel"
+  ).toEqual([]);
+  expect(
+    await page.evaluate(() => {
+      const box = Reflect.get(window, "__composer") as HTMLTextAreaElement;
+      return {
+        caret: [box.selectionStart, box.selectionEnd, box.selectionDirection],
+        connected: box.isConnected,
+        focused: document.activeElement === box,
+        value: box.value,
+      };
+    }),
+    "the composer after the reopen: the same element, its draft, focus, caret and selection"
+  ).toEqual({ caret: [2, 6, "backward"], connected: true, focused: true, value: REOPEN_DRAFT });
+  await expect(fold, "the folded reply group after the reopen").toBeVisible();
+  expect(
+    await wide.evaluate((element) => element.scrollLeft),
+    "the code block's sideways offset after the reopen"
+  ).toBe(offset);
+  expect(readMarks, "the read marks the page sent, which never move back").toEqual(
+    [...readMarks].sort()
+  );
+
+  // A reply sent after the reopen lands under thread A's root, on the issue.
+  await pane.getByRole("button", { exact: true, name: "Send" }).click();
+  await expect(placedA.getByText(REOPEN_DRAFT)).toBeVisible();
+  const stored = (await getComment(root.id)).replies?.find((reply) => reply.body === REOPEN_DRAFT);
+  expect(stored, "the reply sent after the reopen, as Dispatch stored it").toMatchObject({
+    ask_id: null,
+    issue_key: issue.key,
+    reply_to: root.id,
+  });
+  expect(
+    await timedElements(threadA),
+    "writes of elementtiming to elements in the page, and thread A's timed elements whose words changed after they went in"
+  ).toEqual({ changed: [], writes: [] });
 });

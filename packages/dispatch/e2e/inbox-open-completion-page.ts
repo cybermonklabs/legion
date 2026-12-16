@@ -1,0 +1,1072 @@
+/** What `inbox-open-completion.e2e.ts` puts on a page and reads back from it: a record, kept from
+ *  the page's first script on, of every Element Timing entry, every insertion into the page,
+ *  every write of an `elementtiming` value to an element in the page and every Inbox open mark,
+ *  with the open's result read in the call that makes its mark; the judge that reads that record
+ *  with the application's own end rule (`web/src/lib/inbox-open-end.ts`); and the seeds, holds and
+ *  samplers its rows share. */
+import { deflateSync } from "node:zlib";
+import type { Page, WebSocketRoute } from "@playwright/test";
+
+import {
+  type InboxOpenEnd,
+  type InboxOpenEntry,
+  inboxOpenDemanded,
+  inboxOpenEnd,
+  inboxOpenInView,
+  inboxOpenLatestInsertion,
+} from "../web/src/lib/inbox-open-end";
+import { PRESS_LIMIT_MS, TIMING_MARK } from "../web/src/lib/timing-contract";
+import { setLiveSessions } from "./agents";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  listMyReplies,
+  putProjectDefaultRepository,
+  uploadIssueFile,
+} from "./api";
+import { seedFakeGithub } from "./fake-github-helpers";
+import { goFile } from "./github-snippet-sources";
+import { inboxList, selectedRow, selectRow } from "./inbox-pane";
+import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { isLiveSocketUrl } from "./live-socket-watch";
+import { settledState } from "./settled";
+import { expect } from "./test";
+
+/** How far apart the mark's end and the end rule's may be. Both are `renderTime`s of one entry;
+ *  the mark takes its press from the event's own time, and the record reads the same event. */
+const END_TOLERANCE_MS = 1;
+/** How long past the press's bound the row waits for the page's own mark. */
+const MARK_GRACE_MS = 3_000;
+/** How many frames after a mark the record is read, so a slice attached after the mark would be
+ *  in it. */
+const FRAMES_AFTER_MARK = 10;
+
+/** A rectangle in the window's coordinates, as Chromium measured it. */
+export interface Rect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** One Element Timing entry as the page's own observer received it. */
+export interface SeenEntry {
+  readonly identifier: string;
+  /** The record's number for the entry's element (`CompletionState.elements`), null where
+   *  Chromium named none. */
+  readonly element: number | null;
+  readonly tag: string | null;
+  readonly renderTime: number;
+  readonly paintTime: number | null;
+  readonly rect: Rect | null;
+  /** When the page received it. */
+  readonly arrival: number;
+}
+
+/** An element of the open's result that the record found in view and demanded at the mark. */
+export interface ShownElement {
+  readonly element: number;
+  readonly identifier: string;
+  readonly tag: string;
+  readonly textBox: boolean;
+  readonly words: string;
+  /** The latest time it, or an element around it, was put into the page, by the record's own
+   *  mutation records (`inboxOpenLatestInsertion`). */
+  readonly inserted: number | null;
+  /** The names of the row's `OpenTarget.kinds` whose selector matches it or an element around it. */
+  readonly kinds: readonly string[];
+  /** Whether it held, when it last went into the page, the words it holds at the mark: a holder
+   *  attached whole, whose one entry shows all its words. */
+  readonly whole: boolean;
+}
+
+/** The open's result as the record read it inside the call that made the open's mark. */
+export interface Decision {
+  readonly moment: number;
+  /** `inbox-open:<newest generation>:<thread>:`, or null where no element carried the thread's
+   *  identifier at all. */
+  readonly prefix: string | null;
+  readonly shown: readonly ShownElement[];
+  /** Whether the result still held a body that formats later, or a byline still naming. */
+  readonly pending: boolean;
+  readonly naming: boolean;
+  readonly active: number | null;
+  readonly scrollTop: number | null;
+}
+
+export interface SeenMark {
+  readonly at: number;
+  readonly item: string | null;
+  readonly context: Record<string, unknown>;
+  readonly decision: Decision | null;
+}
+
+export interface SeenInput {
+  readonly type: string;
+  readonly at: number;
+}
+
+/** A write of an `elementtiming` value to an element that was in the page. */
+export interface TagWrite {
+  readonly at: number;
+  readonly element: number;
+  readonly old: string | null;
+  readonly value: string | null;
+}
+
+/** An element of `OpenTarget.firstWords` as it stood when the record saw it put into the page,
+ *  before the paint that showed it, and as it stands when the record is read. */
+export interface Words {
+  readonly element: number;
+  readonly first: string;
+  readonly now: string;
+  readonly connected: boolean;
+}
+
+interface CompletionState {
+  target: OpenTarget | null;
+  readonly inputs: SeenInput[];
+  readonly entries: SeenEntry[];
+  readonly marks: SeenMark[];
+  readonly tagWrites: TagWrite[];
+  readonly words: Map<number, string>;
+  readonly elements: Element[];
+  idOf: (element: Element) => number;
+  insertedAt: (node: Node) => number | undefined;
+  /** The latest time `node` or a node around it was put into the page. */
+  latestOf: (node: Node) => number | undefined;
+  inView: (element: Element) => boolean;
+  flush: () => void;
+  decide: () => Decision | null;
+}
+
+declare global {
+  interface Window {
+    __completion?: CompletionState;
+  }
+}
+
+/** What the record reads an open by: the row the press opens, the thread or ask its identifiers
+ *  name, and the result's own elements. `kinds` names selectors a row asks about each shown
+ *  element; `firstWords` selects elements whose words the record keeps as they were put in. */
+export interface OpenTarget {
+  readonly row: string;
+  readonly threadId: string;
+  readonly scope: string;
+  readonly kinds?: Readonly<Record<string, string>>;
+  readonly firstWords?: string;
+  /** The body whose slices the record counts (`OpenEvidence.insertionMoments`); the whole result
+   *  where not given. */
+  readonly slices?: string;
+}
+
+/** Everything the record holds of one open, read some frames after its mark. */
+export interface OpenEvidence {
+  readonly target: OpenTarget;
+  readonly mark: SeenMark | null;
+  readonly inputs: readonly SeenInput[];
+  readonly entries: readonly SeenEntry[];
+  readonly tagWrites: readonly TagWrite[];
+  /** Tagged elements of `OpenTarget.slices` put into the page after the mark, read
+   *  `FRAMES_AFTER_MARK` frames later: a slice that attached after the open was marked. */
+  readonly insertedAfterMark: number;
+  /** How many distinct moments put the tagged elements of `OpenTarget.slices` into the page. */
+  readonly insertionMoments: number;
+  readonly words: readonly Words[];
+}
+
+/** Where the record stood when a row aimed it at an open. */
+export interface Aim {
+  readonly marks: number;
+  readonly inputs: number;
+  readonly tagWrites: number;
+  readonly at: number;
+}
+
+export function threadTarget(
+  root: string,
+  extra: Pick<OpenTarget, "firstWords" | "kinds" | "slices"> = {}
+): OpenTarget {
+  return {
+    row: replyRowId(root),
+    scope: `[data-inbox-thread="${root}"]`,
+    threadId: root,
+    ...extra,
+  };
+}
+
+export function askTarget(ask: string, extra: Pick<OpenTarget, "kinds"> = {}): OpenTarget {
+  return {
+    row: ask,
+    scope: `:is([data-ask-card="${ask}"], [data-ask-record="${ask}"], [data-inbox-decision="${ask}"], [data-inbox-decision-footer="${ask}"], [data-testid="thread-${ask}"])`,
+    threadId: ask,
+    ...extra,
+  };
+}
+
+/**
+ * Before the page's first navigation, puts the record on it. It reads the application's end
+ * rule's own in-view and demanded tests and its insertion walk from their source text, so the
+ * page judges with the module the application's watcher calls, not a copy.
+ */
+export async function instrument(page: Page): Promise<void> {
+  await page.addInitScript(
+    ({ demandedSource, inViewSource, latestSource, mark }) => {
+      const load = <T>(source: string): T => new Function(`return (${source});`)() as T;
+      const inView = load<(element: Element) => boolean>(inViewSource);
+      const demanded = load<(element: Element) => boolean>(demandedSource);
+      const latest =
+        load<
+          (node: Node, at: (node: Node) => number | undefined, moment: number) => number | undefined
+        >(latestSource);
+      const elements: Element[] = [];
+      const numbers = new WeakMap<Element, number>();
+      const idOf = (element: Element): number => {
+        const known = numbers.get(element);
+        if (known !== undefined) return known;
+        numbers.set(element, elements.length);
+        elements.push(element);
+        return elements.length - 1;
+      };
+      const insertions = new WeakMap<Node, number>();
+      /** Each tagged element's words as they stood when it, or an element around it, last went
+       *  into the page, read before the paint that follows. */
+      const insertedWords = new WeakMap<Element, string>();
+      const allWordsOf = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ");
+      const timingOf = (element: Element) =>
+        element.getAttributeNode("elementtiming")?.value ?? null;
+      const wordsOf = (element: Element) =>
+        (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+      const state: CompletionState = {
+        decide: () => null,
+        elements,
+        entries: [],
+        flush: () => {},
+        idOf,
+        inputs: [],
+        inView,
+        insertedAt: (node) => insertions.get(node),
+        latestOf: (node) => latest(node, (inner) => insertions.get(inner), performance.now()),
+        marks: [],
+        tagWrites: [],
+        target: null,
+        words: new Map(),
+      };
+      window.__completion = state;
+      for (const type of ["pointerdown", "mousedown", "click", "keydown", "wheel"]) {
+        addEventListener(
+          type,
+          (event) => {
+            if (event.isTrusted) state.inputs.push({ at: event.timeStamp, type });
+          },
+          { capture: true, passive: true }
+        );
+      }
+      type ElementEntry = PerformanceEntry & {
+        element: Element | null;
+        identifier: string;
+        intersectionRect: DOMRectReadOnly | null;
+        paintTime?: number;
+        renderTime: number;
+      };
+      const takeEntries = (list: PerformanceEntry[]) => {
+        const arrival = performance.now();
+        for (const raw of list) {
+          const entry = raw as ElementEntry;
+          const rect = entry.intersectionRect;
+          state.entries.push({
+            arrival,
+            element: entry.element === null ? null : idOf(entry.element),
+            identifier: entry.identifier,
+            paintTime: typeof entry.paintTime === "number" ? entry.paintTime : null,
+            rect:
+              rect === null
+                ? null
+                : { height: rect.height, width: rect.width, x: rect.x, y: rect.y },
+            renderTime: entry.renderTime,
+            tag: entry.element?.localName ?? null,
+          });
+        }
+      };
+      const entryObserver = new PerformanceObserver((list) => takeEntries(list.getEntries()));
+      entryObserver.observe({ buffered: true, type: "element" });
+      const takeRecords = (records: MutationRecord[]) => {
+        const at = performance.now();
+        const watched = state.target?.firstWords;
+        for (const record of records) {
+          if (record.type === "attributes") {
+            if (!(record.target instanceof Element)) continue;
+            state.tagWrites.push({
+              at,
+              element: idOf(record.target),
+              old: record.oldValue,
+              value: timingOf(record.target),
+            });
+            continue;
+          }
+          for (const node of record.addedNodes) {
+            insertions.set(node, at);
+            if (!(node instanceof Element)) continue;
+            const tagged = node.hasAttribute("elementtiming") ? [node] : [];
+            for (const element of [...tagged, ...node.querySelectorAll("[elementtiming]")]) {
+              insertedWords.set(element, allWordsOf(element));
+            }
+            if (watched === undefined) continue;
+            const found = node.matches(watched) ? [node] : [...node.querySelectorAll(watched)];
+            for (const element of found) state.words.set(idOf(element), wordsOf(element));
+          }
+        }
+      };
+      const mutations = new MutationObserver(takeRecords);
+      mutations.observe(document, {
+        attributeFilter: ["elementtiming"],
+        attributeOldValue: true,
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+      state.flush = () => {
+        takeEntries(entryObserver.takeRecords());
+        takeRecords(mutations.takeRecords());
+      };
+      state.decide = () => {
+        const target = state.target;
+        if (target === null) return null;
+        state.flush();
+        const moment = performance.now();
+        const own = [...document.querySelectorAll("[elementtiming]")].flatMap((element) => {
+          const identifier = timingOf(element) ?? "";
+          if (!identifier.startsWith("inbox-open:")) return [];
+          const rest = identifier.slice("inbox-open:".length);
+          const cut = rest.indexOf(":");
+          if (!rest.slice(cut + 1).startsWith(`${target.threadId}:`)) return [];
+          return [{ element, generation: Number(rest.slice(0, cut)), identifier }];
+        });
+        const newest = Math.max(-1, ...own.map((tag) => tag.generation));
+        const kinds = Object.entries(target.kinds ?? {});
+        const scopes = [...document.querySelectorAll(target.scope)];
+        const active = document.activeElement;
+        return {
+          active: active === null ? null : idOf(active),
+          moment,
+          naming: scopes.some((scope) => scope.querySelector("[data-inbox-open-naming]") !== null),
+          pending: scopes.some(
+            (scope) =>
+              scope.matches("[data-markdown-pending]") ||
+              scope.querySelector("[data-markdown-pending]") !== null
+          ),
+          prefix: newest < 0 ? null : `inbox-open:${newest}:${target.threadId}:`,
+          scrollTop: document.querySelector("[data-inbox-pane-scroller]")?.scrollTop ?? null,
+          shown: own
+            .filter(({ element }) => demanded(element) && inView(element))
+            .map(({ element, identifier }) => ({
+              element: idOf(element),
+              identifier,
+              inserted: latest(element, (node) => insertions.get(node), moment) ?? null,
+              kinds: kinds
+                .filter(([, selector]) => element.closest(selector) !== null)
+                .map(([name]) => name),
+              tag: element.localName,
+              textBox: element.hasAttribute("data-inbox-open-text"),
+              whole: insertedWords.get(element) === allWordsOf(element),
+              words: wordsOf(element),
+            })),
+        };
+      };
+      // The RUM SDK sets `window.DD_RUM` once it loads; its `addAction` is the call every mark of
+      // the page makes (`rumMark`, `lib/rum.ts`), so the result is read in the call that marks.
+      let rum: unknown;
+      Object.defineProperty(window, "DD_RUM", {
+        configurable: true,
+        get: () => rum,
+        set: (value: { addAction: (name: string, context?: object) => void }) => {
+          const addAction = value.addAction.bind(value);
+          value.addAction = (name, context) => {
+            if (name === mark) {
+              state.marks.push({
+                at: performance.now(),
+                context: JSON.parse(JSON.stringify(context ?? {})),
+                decision: state.decide(),
+                item: new URL(location.href).searchParams.get("item"),
+              });
+            }
+            addAction(name, context);
+          };
+          rum = value;
+        },
+      });
+    },
+    {
+      demandedSource: inboxOpenDemanded.toString(),
+      inViewSource: inboxOpenInView.toString(),
+      latestSource: inboxOpenLatestInsertion.toString(),
+      mark: TIMING_MARK.inboxOpen,
+    }
+  );
+}
+
+/** Points the record at `target`, the open the next press makes. */
+export async function aim(page: Page, target: OpenTarget): Promise<Aim> {
+  await page.waitForFunction(() => window.DD_RUM !== undefined, undefined, { timeout: 30_000 });
+  return page.evaluate((target) => {
+    const state = window.__completion;
+    if (state === undefined) throw new Error("the completion record is not on this page");
+    state.flush();
+    state.target = target;
+    return {
+      at: performance.now(),
+      inputs: state.inputs.length,
+      marks: state.marks.length,
+      tagWrites: state.tagWrites.length,
+    };
+  }, target);
+}
+
+/** Waits for the mark of the open `aim` pointed the record at, and reads the record
+ *  `FRAMES_AFTER_MARK` frames later. A press that gives no mark within its bound and the grace
+ *  after it answers a record with no mark. */
+export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Promise<OpenEvidence> {
+  await page
+    .waitForFunction(
+      ({ from, row }) =>
+        window.__completion?.marks.slice(from.marks).some((mark) => mark.item === row) === true,
+      { from, row: target.row },
+      { polling: 50, timeout: PRESS_LIMIT_MS + MARK_GRACE_MS }
+    )
+    .catch((error: unknown) => {
+      if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+    });
+  return page.evaluate(
+    async ({ frames, from, target }) => {
+      const framesDone = Promise.withResolvers<void>();
+      let left = frames;
+      const next = () => {
+        left -= 1;
+        if (left <= 0) framesDone.resolve();
+        else requestAnimationFrame(next);
+      };
+      requestAnimationFrame(next);
+      await framesDone.promise;
+      const state = window.__completion;
+      if (state === undefined) throw new Error("the completion record is not on this page");
+      state.flush();
+      const mark = state.marks.slice(from.marks).find((seen) => seen.item === target.row) ?? null;
+      const moment = mark?.decision?.moment ?? Number.POSITIVE_INFINITY;
+      let after = 0;
+      const moments = new Set<number>();
+      for (const body of document.querySelectorAll(target.slices ?? target.scope)) {
+        for (const holder of body.querySelectorAll("[elementtiming]")) {
+          const at = state.latestOf(holder);
+          if (at === undefined) continue;
+          moments.add(at);
+          if (at > moment) after += 1;
+        }
+      }
+      return {
+        entries: state.entries,
+        inputs: state.inputs.slice(from.inputs),
+        insertedAfterMark: after,
+        insertionMoments: moments.size,
+        mark,
+        tagWrites: state.tagWrites.slice(from.tagWrites),
+        target,
+        words: [...state.words].map(([element, first]) => {
+          const now = state.elements[element];
+          return {
+            connected: now.isConnected,
+            element,
+            first,
+            now: (now.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200),
+          };
+        }),
+      };
+    },
+    { frames: FRAMES_AFTER_MARK, from, target }
+  );
+}
+
+/** Moves the column's selection off `row` where it stands on it, by a press on another row, since
+ *  a press on the row already selected opens nothing. */
+export async function leaveRow(page: Page, row: string): Promise<void> {
+  const where = await settledState(`the selection before ${row} is pressed`, [
+    ["on the row", page.locator(`[data-inbox-row="${row}"][data-inbox-selected="true"]`)],
+    ["elsewhere", selectedRow(page).and(page.locator(`:not([data-inbox-row="${row}"])`))],
+  ]);
+  if (where === "on the row") {
+    const away = inboxList(page).locator(`[data-inbox-row]:not([data-inbox-row="${row}"])`).first();
+    await away.locator("time").first().click();
+    await expect(away).toHaveAttribute("data-inbox-selected", "true");
+  }
+}
+
+/** Presses `target`'s row with the pointer and answers the record of the open it makes. */
+export async function openRow(page: Page, target: OpenTarget): Promise<OpenEvidence> {
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  return awaitMark(page, from, target);
+}
+
+/** The first Inbox page of a row: alice's Inbox, once the column has selected a row by itself. */
+export async function openInbox(page: Page): Promise<void> {
+  await page.goto("/?assignee=everyone");
+  await expect(selectedRow(page)).toHaveCount(1, { timeout: 60_000 });
+}
+
+/** The end rule's entry for each of the record's entries. */
+function ruleEntries(entries: readonly SeenEntry[], moment: number): InboxOpenEntry<number>[] {
+  return entries
+    .filter((entry) => entry.arrival <= moment)
+    .map((entry) => ({
+      element: entry.element,
+      identifier: entry.identifier,
+      renderTime: entry.renderTime,
+      ...(entry.paintTime === null ? {} : { paintTime: entry.paintTime }),
+      ...(entry.rect === null ? {} : { intersectionRect: entry.rect }),
+    }));
+}
+
+/** What the record says of one open, read with the application's end rule. */
+export interface Judgement {
+  readonly renderSource: unknown;
+  readonly missedPaint: unknown;
+  /** The press, from the input the mark's own `press_to_mark_ms` points at. */
+  readonly press: number | null;
+  /** The mark's end: its press and its `duration_ms`. */
+  readonly markEnd: number | null;
+  /** The end rule over the record: the demanded elements in view at the mark, their entries the
+   *  page had by then, and their insertions. */
+  readonly rule: InboxOpenEnd<number> | null;
+  /** The end rule over each shown element alone: its own latest valid entry, or why it has none. */
+  readonly own: Readonly<Record<number, InboxOpenEnd<number>>>;
+  readonly shown: readonly ShownElement[];
+  /** The shown elements whose own latest valid entry is the rule's end. */
+  readonly endedOn: readonly ShownElement[];
+}
+
+export function endOf(result: InboxOpenEnd<number> | null | undefined): number {
+  return result !== null && result !== undefined && "end" in result ? result.end : Number.NaN;
+}
+
+export function judge(evidence: OpenEvidence): Judgement {
+  const mark = evidence.mark;
+  const context = mark?.context ?? {};
+  const decision = mark?.decision ?? null;
+  const pressToMark = context.press_to_mark_ms;
+  const derived = mark !== null && typeof pressToMark === "number" ? mark.at - pressToMark : null;
+  const press =
+    derived === null
+      ? null
+      : (evidence.inputs.find((input) => Math.abs(input.at - derived) <= END_TOLERANCE_MS)?.at ??
+        derived);
+  const duration = context.duration_ms;
+  const shown = decision?.shown ?? [];
+  const inserted = new Map(shown.map((element) => [element.element, element.inserted]));
+  const read = (inView: readonly number[]): InboxOpenEnd<number> | null =>
+    decision === null || decision.prefix === null
+      ? null
+      : inboxOpenEnd({
+          entries: ruleEntries(evidence.entries, decision.moment),
+          inView,
+          latestInsertion: (element) => inserted.get(element) ?? undefined,
+          moment: decision.moment,
+          prefix: decision.prefix,
+        });
+  const rule = read(shown.map((element) => element.element));
+  const own: Record<number, InboxOpenEnd<number>> = {};
+  for (const element of shown) {
+    const alone = read([element.element]);
+    if (alone !== null) own[element.element] = alone;
+  }
+  return {
+    endedOn: shown.filter((element) => endOf(own[element.element]) === endOf(rule)),
+    markEnd: press !== null && typeof duration === "number" ? press + duration : null,
+    missedPaint: context.missed_paint ?? null,
+    own,
+    press,
+    renderSource: context.render_source ?? null,
+    rule,
+    shown,
+  };
+}
+
+/** Holds the open to the end the shared rule gives over the record: an element mark, and its end
+ *  at the rule's end. Answers the judgement for the row's own checks. */
+export function expectElementEnd(evidence: OpenEvidence, what: string): Judgement {
+  const judged = judge(evidence);
+  const record = JSON.stringify({ endedOn: judged.endedOn, missed: judged.missedPaint });
+  expect(evidence.mark, `${what}: the open's mark`).not.toBeNull();
+  expect(judged.renderSource, `${what}: what timed the mark (${record})`).toBe("element");
+  expect(judged.rule, `${what}: the end rule over the page's record`).toHaveProperty("end");
+  expect(
+    Math.abs((judged.markEnd ?? Number.NaN) - endOf(judged.rule)),
+    `${what}: the mark's end, against the end rule's over the page's record (${record})`
+  ).toBeLessThanOrEqual(END_TOLERANCE_MS);
+  return judged;
+}
+
+/** The shown elements of `kind`, each with its own latest valid entry. */
+export function shownOf(judged: Judgement, kind: string): { element: ShownElement; end: number }[] {
+  return judged.shown
+    .filter((element) => element.kinds.includes(kind))
+    .map((element) => ({ element, end: endOf(judged.own[element.element]) }));
+}
+
+/** Holds that an element of `kind` was in view at the mark with a valid entry of its own, counted
+ *  in the end, which is no earlier than that entry. */
+export function expectCounted(judged: Judgement, kind: string, what: string): number {
+  const found = shownOf(judged, kind);
+  expect(found.length, `${what}: an element of ${kind} in view at the mark`).toBeGreaterThan(0);
+  const ends = found.map(({ end }) => end).filter((end) => !Number.isNaN(end));
+  expect(
+    ends.length,
+    `${what}: a valid entry of an element of ${kind} (${JSON.stringify(found.map(({ element }) => [element.identifier, judged.own[element.element]]))})`
+  ).toBeGreaterThan(0);
+  expect(endOf(judged.rule), `${what}: the end against ${kind}'s paint`).toBeGreaterThanOrEqual(
+    Math.max(...ends)
+  );
+  return Math.max(...ends);
+}
+
+/** Holds every shown element of `kind` to all its words at its first paint: each held, when it
+ *  last went into the page, the words it holds at the mark, so its one entry shows all of them. */
+export function expectWholeHolders(judged: Judgement, kind: string, what: string): void {
+  expect(
+    judged.shown
+      .filter((element) => element.kinds.includes(kind) && !element.whole)
+      .map((element) => `${element.tag} ${element.words.slice(0, 60)}`),
+    `${what}: holders in view whose words changed after they went into the page`
+  ).toEqual([]);
+}
+
+/** Holds that the open ended on the paint of an element of `kind`. */
+export function expectEndedOn(judged: Judgement, kind: string, what: string): void {
+  expect(
+    judged.endedOn.some((element) => element.kinds.includes(kind)),
+    `${what}: the end is the paint of an element of ${kind}, not only of ${JSON.stringify(judged.endedOn.map((element) => [element.tag, element.words.slice(0, 40), element.kinds]))}`
+  ).toBe(true);
+}
+
+/** The application writes each `elementtiming` value as it builds the element, off the page: no
+ *  write reaches an element that is in the page. */
+export function expectTagsWrittenAtBuild(evidence: OpenEvidence, what: string): void {
+  expect(evidence.tagWrites, `${what}: writes of elementtiming to elements in the page`).toEqual(
+    []
+  );
+}
+
+/** One issue of project DONE, with `spec` as its spec where given, and the session live. */
+export async function seedIssue(spec?: string): Promise<string> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "DONE", name: "Inbox open completion" });
+  const issue = await createIssue({
+    project: "DONE",
+    title: "Completion",
+    ...(spec === undefined ? {} : { spec }),
+  });
+  return issue.key;
+}
+
+export type Author = "session" | "other" | "bob";
+
+export interface SeededThread {
+  readonly root: string;
+  readonly replies: readonly string[];
+  /** The id of the document the root's anchor stands in, for a thread anchored in the spec. */
+  readonly artifact: string | null;
+}
+
+/** A thread alice roots on `issue`, anchored to `quote` of its spec where given, with `replies`
+ *  written by the session unless each says another author. */
+export async function seedThread(
+  issue: string,
+  root: string,
+  replies: readonly { readonly body: string; readonly by?: Author }[],
+  quote?: string
+): Promise<SeededThread> {
+  const head = await createComment(issue, {
+    body: root,
+    ...(quote === undefined ? {} : { anchor: { artifact: "spec", quote } }),
+  });
+  const ids: string[] = [];
+  for (const { body, by = "session" } of replies) {
+    const options =
+      by === "bob" ? { login: "bob" } : asSession(by === "other" ? OTHER_SESSION : THREAD_SESSION);
+    ids.push((await createComment(issue, { body, reply_to: head.id }, options)).id);
+  }
+  return { artifact: head.anchor?.artifact_id ?? null, replies: ids, root: head.id };
+}
+
+/** Waits for alice's Inbox to list each thread of `roots`. */
+export async function awaitListed(roots: readonly string[]): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const rows = (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? [];
+        return roots.filter((root) => !rows.some((row) => row.thread_id === root));
+      },
+      { message: "alice's Inbox lists every seeded thread", timeout: 60_000 }
+    )
+    .toEqual([]);
+}
+
+/** A cyclic redundancy check of PNG's chunks (ISO 3309), by its table. */
+const CRC_TABLE = Array.from({ length: 256 }, (_, byte) => {
+  let crc = byte;
+  for (let bit = 0; bit < 8; bit += 1) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  return crc >>> 0;
+});
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  let crc = 0xffffffff;
+  for (const byte of body) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const check = Buffer.alloc(4);
+  check.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+  return Buffer.concat([length, body, check]);
+}
+
+/** A PNG of one colour, `width` by `height`: a picture Chromium paints at a size of its own. */
+export function solidPng(width: number, height: number): Uint8Array {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const row = Buffer.alloc(1 + width * 3);
+  for (let x = 0; x < width; x += 1) row.set([40, 110, 200], 1 + x * 3);
+  const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      pngChunk("IHDR", header),
+      pngChunk("IDAT", deflateSync(pixels)),
+      pngChunk("IEND", Buffer.alloc(0)),
+    ])
+  );
+}
+
+export interface SeededPicture {
+  /** The Markdown that embeds it at version 1. */
+  readonly markdown: string;
+  /** The path its bytes are read from. */
+  readonly bytes: string;
+  readonly slug: string;
+}
+
+/** Uploads a picture of `width` by `height` to `issue` as `name`. */
+export async function seedPicture(
+  issue: string,
+  name: string,
+  width: number,
+  height: number
+): Promise<SeededPicture> {
+  const uploaded = await uploadIssueFile(issue, {
+    bytes: solidPng(width, height),
+    contentType: "image/png",
+    name,
+  });
+  const slug = uploaded.artifact.slug;
+  return {
+    bytes: `/api/v1/issues/${issue}/artifacts/${slug}/versions/1`,
+    markdown: `![${name}](dispatch://${issue}/artifact/${slug}@v1)`,
+    slug,
+  };
+}
+
+/** The public repository and commit a snippet's line link names, answered by the fake GitHub. */
+export const SNIPPET_REPO = "acme/inbox-completion";
+const SNIPPET_COMMIT = "3826c0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7";
+const SNIPPET_PATH = "src/first.go";
+
+/** Seeds the fake GitHub with a file whose lines a link names, and a project that names its
+ *  repository, since the snippet route answers lines only to a reader who sees such a project.
+ *  Answers the link to lines `from` to `to`. */
+export async function seedSnippet(from: number, to: number): Promise<string> {
+  await seedFakeGithub({
+    [SNIPPET_REPO]: {
+      branches: ["main"],
+      commits: [SNIPPET_COMMIT],
+      contents: "read",
+      installation_id: 4901,
+      source_files: { [SNIPPET_PATH]: goFile(40) },
+      visibility: "PUBLIC",
+    },
+  });
+  await createProject({ key: "SNIP", name: "Snippet source" });
+  await putProjectDefaultRepository("SNIP", SNIPPET_REPO);
+  return `https://github.com/${SNIPPET_REPO}/blob/${SNIPPET_COMMIT}/${SNIPPET_PATH}#L${from}-L${to}`;
+}
+
+/** A gate on every `GET` whose path is `path`: each waits until `release`, then goes on. `seen`
+ *  counts the requests the gate holds or held. */
+export async function holdGets(
+  page: Page,
+  matches: (url: URL) => boolean
+): Promise<{ release: () => void; seen: () => number }> {
+  const gate = Promise.withResolvers<void>();
+  let seen = 0;
+  await page.route(matches, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    seen += 1;
+    await gate.promise;
+    return route.fallback();
+  });
+  return { release: gate.resolve, seen: () => seen };
+}
+
+/** Holds the Markdown engine's serializer chunk (`markdown-engine.ts`'s `loadEngine`, which every
+ *  page warms at boot) until `release`: every body the page draws until then is still parsing,
+ *  and each paints from a task of its own once the engine lands, as on a cold page. */
+export function holdMarkdownEngine(page: Page) {
+  return holdGets(page, (url) => /^\/assets\/markdown-serializer-[^/]+\.js$/.test(url.pathname));
+}
+
+/** Holds the agent registry's read of `session` until `release`, so a byline naming it stays
+ *  unsettled. */
+export function holdRegistry(page: Page, session: string) {
+  return holdGets(
+    page,
+    (url) =>
+      url.pathname === "/api/v1/agents/states" && url.searchParams.getAll("id").includes(session)
+  );
+}
+
+/** Taps the page's live socket, passing every frame through, so a row can hand the page an event
+ *  of its own: the page's withdrawal of every snippet it drew, as a GitHub authority event's
+ *  `github_repository.invalidated` makes it, which a stack without the GitHub event intake cannot
+ *  publish. */
+export async function tapLiveSocket(page: Page): Promise<{ withdrawSnippets: () => void }> {
+  let events: { socket: WebSocketRoute; sub: unknown } | undefined;
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((frame) => {
+      const parsed: unknown = JSON.parse(typeof frame === "string" ? frame : frame.toString());
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "type" in parsed &&
+        parsed.type === "events_start" &&
+        "sub" in parsed
+      ) {
+        events = { socket, sub: parsed.sub };
+      }
+      socket.send(frame);
+    });
+  });
+  return {
+    withdrawSnippets: () => {
+      if (events === undefined) throw new Error("the page's event feed never started");
+      events.socket.send(
+        JSON.stringify({
+          event: {
+            actor: { id: "github-events", kind: "system" },
+            created_at: new Date().toISOString(),
+            id: 0,
+            issue_key: null,
+            notify: false,
+            payload: { every_repository: true, repository_ids: [] },
+            seq: 0,
+            type: "github_repository.invalidated",
+          },
+          id: "e2e-snippet-withdrawal",
+          sub: events.sub,
+          type: "event",
+        })
+      );
+    },
+  };
+}
+
+/** Takes every `elementtiming` value the application writes off the page's elements before
+ *  they paint, as the build with the application's tags removed draws: the negative control. */
+export async function withoutApplicationTags(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const setAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (this: Element, name: string, value: string) {
+      if (name.toLowerCase() === "elementtiming") return;
+      setAttribute.call(this, name, value);
+    };
+    const strip = (node: Node) => {
+      if (!(node instanceof Element)) return;
+      node.removeAttribute("elementtiming");
+      for (const tagged of node.querySelectorAll("[elementtiming]")) {
+        tagged.removeAttribute("elementtiming");
+      }
+    };
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "attributes") strip(record.target);
+        else for (const node of record.addedNodes) strip(node);
+      }
+    }).observe(document, {
+      attributeFilter: ["elementtiming"],
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
+/** One checkpoint of guard (c)'s script: the pane as drawn, the identities of its text holders,
+ *  the mutation records inside the threads since the checkpoint before, and the reader's place. */
+export interface Checkpoint {
+  readonly name: string;
+  readonly dom: string;
+  readonly holders: readonly string[];
+  readonly records: readonly string[];
+  readonly selection: string;
+  readonly focus: string;
+  readonly scroll: readonly number[];
+}
+
+/** Before the page's first navigation, starts guard (c)'s record of the mutations inside every
+ *  thread the pane draws. Each record is named by what it touched, never by a position, so two
+ *  runs whose tasks fall in different batches still name the same records. */
+export async function recordDraws(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const named = (node: Node): string => {
+      if (!(node instanceof Element)) {
+        return `${node.nodeName}:${(node.nodeValue ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}`;
+      }
+      const parts = [node.localName];
+      for (const attribute of [
+        "elementtiming",
+        "data-inbox-thread",
+        "data-inbox-thread-turn",
+        "data-language",
+        "data-snippet-part",
+        "data-inbox-open-text",
+        "data-markdown-pending",
+        "role",
+        "class",
+      ]) {
+        const value = node.getAttributeNode(attribute)?.value;
+        if (value !== undefined) parts.push(`${attribute}=${value}`);
+      }
+      const turn = node.closest("[data-inbox-thread-turn]");
+      const inTurn = turn?.getAttributeNode("data-inbox-thread-turn")?.value;
+      if (inTurn !== undefined) parts.push(`in=${inTurn}`);
+      return parts.join(" ");
+    };
+    const records: string[] = [];
+    Reflect.set(window, "__draws", records);
+    new MutationObserver((batch) => {
+      for (const record of batch) {
+        const target =
+          record.target instanceof Element ? record.target : record.target.parentElement;
+        if (target?.closest('[data-testid="inbox-pane"] [data-inbox-thread]') == null) continue;
+        records.push(
+          JSON.stringify({
+            added: [...record.addedNodes].map(named),
+            attribute: record.attributeName,
+            removed: [...record.removedNodes].map(named),
+            target: named(record.target),
+            type: record.type,
+          })
+        );
+      }
+    }).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+  });
+}
+
+/** Takes one checkpoint of guard (c)'s script and starts the next record. */
+export function checkpoint(page: Page, name: string): Promise<Checkpoint> {
+  return page.evaluate((name) => {
+    const pane = document.querySelector('[data-testid="inbox-pane"]');
+    if (pane === null) throw new Error("the Inbox pane is absent at a checkpoint");
+    const serialize = (node: Node): string => {
+      if (node.nodeType === Node.TEXT_NODE) return JSON.stringify(node.nodeValue ?? "");
+      if (!(node instanceof Element)) return "";
+      if (node.localName === "time") return "<time>";
+      if (node.localName === "svg") {
+        return `<svg ${node.getAttributeNode("viewBox")?.value ?? ""} ${node.querySelectorAll("*").length}>`;
+      }
+      const attributes = [...node.attributes]
+        .map((attribute) => `${attribute.name}=${JSON.stringify(attribute.value)}`)
+        .sort()
+        .join(" ");
+      return `<${node.localName} ${attributes}>${[...node.childNodes].map(serialize).join("")}</${node.localName}>`;
+    };
+    const host = window as Window & { __drawSeq?: WeakMap<Element, number>; __drawNext?: number };
+    host.__drawSeq ??= new WeakMap();
+    const sequence = host.__drawSeq;
+    const holders = [...pane.querySelectorAll("[elementtiming]")].map((holder) => {
+      let number = sequence.get(holder);
+      if (number === undefined) {
+        number = host.__drawNext ?? 0;
+        host.__drawNext = number + 1;
+        sequence.set(holder, number);
+      }
+      return `${number} ${holder.localName} ${holder.getAttributeNode("elementtiming")?.value}`;
+    });
+    const path = (node: Node | null): string => {
+      const steps: number[] = [];
+      for (let at = node; at !== null && at !== pane; at = at.parentNode) {
+        const parent: Node | null = at.parentNode;
+        if (parent === null) return "outside the pane";
+        steps.unshift([...parent.childNodes].indexOf(at as ChildNode));
+      }
+      return steps.join("/");
+    };
+    const selection = getSelection();
+    const active = document.activeElement;
+    const records = (Reflect.get(window, "__draws") as string[]).splice(0);
+    return {
+      dom: serialize(pane),
+      focus:
+        active === null
+          ? "none"
+          : `${active.localName} ${active.getAttributeNode("aria-label")?.value ?? ""} ${path(active)}`,
+      holders,
+      name,
+      records: records.sort(),
+      scroll: [
+        ...pane.querySelectorAll(
+          "[data-inbox-pane-scroller], pre, table, .dispatch-mermaid-preview"
+        ),
+      ].flatMap((scroller) => [scroller.scrollTop, scroller.scrollLeft]),
+      selection:
+        selection === null || selection.rangeCount === 0
+          ? "none"
+          : JSON.stringify([
+              path(selection.anchorNode),
+              selection.anchorOffset,
+              path(selection.focusNode),
+              selection.focusOffset,
+              (selection as Selection & { direction?: string }).direction ?? "",
+              selection.toString(),
+            ]),
+    };
+  }, name);
+}
+
+/** Where two runs of guard (c)'s script part: each checkpoint's part that differs, with the first
+ *  place it differs. */
+export function checkpointDifferences(
+  first: readonly Checkpoint[],
+  second: readonly Checkpoint[]
+): string[] {
+  const parts = ["dom", "holders", "records", "selection", "focus", "scroll"] as const;
+  const found: string[] = [];
+  if (first.length !== second.length)
+    found.push(`${first.length} against ${second.length} checkpoints`);
+  for (const [index, one] of first.entries()) {
+    const other = second[index];
+    if (other === undefined) break;
+    for (const part of parts) {
+      const a = JSON.stringify(one[part]);
+      const b = JSON.stringify(other[part]);
+      if (a === b) continue;
+      let at = 0;
+      while (at < a.length && a[at] === b[at]) at += 1;
+      found.push(
+        `${one.name} ${part}: ${a.slice(Math.max(0, at - 60), at + 120)} | ${b.slice(Math.max(0, at - 60), at + 120)}`
+      );
+    }
+  }
+  return found;
+}
