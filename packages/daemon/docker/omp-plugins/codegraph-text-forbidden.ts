@@ -29,20 +29,34 @@ const FORBIDDEN_PATTERNS = [
   },
 ] as const;
 
-// Each line's matches of each pattern, in that order. Row I of codegraph-text.test.ts calls this
-// on every literal of the CodeGraph bundle (about 48,000), so it runs each global pattern with
-// exec from lastIndex 0 rather than matchAll, which clones the pattern for each call; the matches
-// are the same, and an empty match advances by one code unit as matchAll's does.
+// Each pattern with a copy that has no g flag: its test reads and writes no lastIndex, so a
+// module-level copy holds no state between calls.
+const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({
+  ...entry,
+  first: new RegExp(entry.pattern.source, entry.pattern.flags.replace("g", "")),
+}));
+
+// Each line's matches of each pattern, in that order, as line.matchAll(pattern) gives them. Row I
+// of codegraph-text.test.ts calls this on every literal of the CodeGraph bundle (about 48,000), and
+// matchAll copies the pattern for every line. Here a line is tested first with the stateless copy,
+// and only a line that matches gets a global copy of its own, local to this call, to step through
+// its matches. An empty match moves on by one code point under the u or v flag and by one code
+// unit otherwise, as matchAll does.
 export function findForbiddenMatches(text: string) {
   const matches: { id: number; name: string; lineNumber: number; line: string; match: string }[] =
     [];
   const lines = text.split(/\r?\n/);
   for (const [index, line] of lines.entries()) {
-    for (const { id, name, pattern } of FORBIDDEN_PATTERNS) {
-      pattern.lastIndex = 0;
-      for (let found = pattern.exec(line); found; found = pattern.exec(line)) {
+    for (const { id, name, pattern, first } of PATTERNS) {
+      if (!first.test(line)) continue;
+      const each = new RegExp(pattern);
+      const codePoints = /[uv]/.test(each.flags);
+      for (let found = each.exec(line); found; found = each.exec(line)) {
         matches.push({ id, name, lineNumber: index + 1, line, match: found[0] });
-        if (found[0] === "") pattern.lastIndex++;
+        if (found[0] === "") {
+          const at = each.lastIndex;
+          each.lastIndex = at + (codePoints && (line.codePointAt(at) ?? 0) > 0xffff ? 2 : 1);
+        }
       }
     }
   }
