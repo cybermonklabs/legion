@@ -235,9 +235,12 @@ command_status() {
 # runner, and linux-sandbox then stops whatever is left in the sandbox. So the signal goes on to the
 # command, and the runner waits for it: a command that cleans up on TERM, INT or HUP (the browser
 # groups' runner keeps its diagnostics) finishes before the run ends, and the run keeps its status.
-# The command starts with the default INT and QUIT, which bash would otherwise ignore in a job it
-# runs in the background, and which a command cannot trap once they are ignored.
-env --default-signal=INT,QUIT "${command[@]}" &
+# The command starts with the default INT and QUIT: bash ignores both in a job it runs in the
+# background, and a shell the command runs cannot trap a signal ignored when it started. perl sets
+# them back (POSIX sigaction, kept across exec) on Linux and macOS alike; GNU env's
+# --default-signal is not in macOS's env, and `set -m` would put the command in a process group of
+# its own, which a process-group kill (processwrapper-sandbox's timeout) would then miss.
+perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or die "runner.sh: cannot run $ARGV[0]: $!\n"' -- "${command[@]}" &
 command_pid=$!
 for signal in TERM INT HUP; do
   # shellcheck disable=SC2064 # The trap names this run's command and signal now.

@@ -511,13 +511,14 @@ DISPATCH_E2E_FILE_STORE_ENDPOINT), so every upload and download the dashboard ma
 through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
 container nor reach one, so that image's `weed` binary is baked into this job's image
-(.github/docker/browser.Dockerfile) and started by the shard wrapper in the background.
-A group target picks its own loopback ports for the master, filer, volume server, S3 gateway
-and their gRPC listeners with `packages/dispatch/e2e/dispatch-browser-ports.py`; it passes the
-master and filer ports to `one-collection.sh` and the S3 port to the harness. The helper also
-picks the stub static server's port. These sockets close before the servers bind, so a concurrent
-bind can still fail startup; the target must not reuse a server it did not start.
-The data directory and log go under the target's private $RUNNER_TEMP.
+(.github/docker/browser.Dockerfile). A real-stack group target names it as its service,
+`//bazel/seaweedfs:server` (`bazel/go/services.bzl`'s `seaweedfs`): svcinit starts one store
+for that test alone, assigns and holds its master, filer, volume server, S3 gateway and gRPC
+ports, health-checks the S3 gateway before the test runs and stops the store after it. It gives
+the test `TESTS3_ENDPOINT`, `TESTS3_MASTER`, `TESTS3_FILER` and `TESTS3_LOG`; the group passes the
+master and filer to `one-collection.sh` and the S3 endpoint to the harness. The stub static server
+binds port 0 and prints the port it got, which Playwright's `webServer.wait` reads.
+The store's data directory and log are the service's own, under the test's private directory.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -552,9 +553,9 @@ what makes the rule a read at bump time rather than a check on every run. Read i
 
 ## The file store's stop
 
-The target stops its store with SIGKILL once the no-growth check has read it, and waits for
-nothing: the store is the target's own, it goes with the target's runtime, and nothing reads it
-after the check.
+svcinit stops the store when the group's test ends, as it stops every service it started
+(`bazel/seaweedfs/BUILD.bazel`); the group's cleanup only reads it first, with the no-growth
+check. Why a SIGTERM stop of SeaweedFS 3.97 can take up to 30 s:
 
 A SIGTERM asks for SeaweedFS 3.97's graceful stop, and that stop can outlast any bound a leg can
 spare. `weed server`'s interrupt hooks run one after another (weed/util/grace), and the volume
@@ -574,22 +575,24 @@ held open that sent no request, 2 of 2 took 29.8 s; a SIGKILL took 0.1 s, 2 of 2
 
 ## Why the store's readiness wait writes, reads and deletes an object
 
-The readiness wait of the target that started the store. An anonymous PUT makes the bucket, as
+The preparation of a group's store (`.github/scripts/dispatch-browser-store-prepare.sh`), after
+svcinit's health check of its S3 gateway. An anonymous PUT makes the bucket, as
 each stack makes its own (dispatch-e2e-files-worker-N) with the same request
 (e2e/harness-pool.ts). Then an object is written, read back and deleted, because a
 bucket PUT is answered by the filer alone and says nothing about the volume server the
 objects land in: run 42404500479's job 128499619657 passed this wait with a bucket and
 then failed ten upload rows nineteen minutes later, every one of them a 502 from the
 Dispatch server's own PutObject. A store that cannot take an object now fails here
-with the log the shard wrapper redirected -- which is what a job in a
-container has in place of `docker logs`.
+with the store's log printed -- which is what a job in a container has in place of
+`docker logs`.
 
 One collection is grown before anything is written, so that no write the run makes grows a
 collection: packages/envoy/internal/tests3/one-collection.sh says why a write must not, and it
 is the one implementation of the rule, which the Go tests' SeaweedFS container (tests3.Start)
-runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) runs its
-`prepare` once the S3 port answers and before the first write, and its `check` after the
-readiness object; the target's cleanup runs `check` again over its prepared store.
+runs too. The preparation script runs its `prepare` before the first write and its `check`
+after the readiness object; the group's cleanup runs `check` again over its prepared store.
+`scripts/e2e/dispatch-github-verified.sh`, which starts its own store, runs the same script with
+`--wait <pid>`, which first waits for that store's S3 port.
 If the filer does not log the marker that follows its configuration change, `prepare`
 reissues that directory update at each poll within the same wait.
 This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.

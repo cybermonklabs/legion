@@ -1,3 +1,5 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 exports_files(
     [
         "build.sh",
@@ -5,6 +7,15 @@ exports_files(
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# runner.sh's stop signals: TERM, INT and HUP sent to the runner alone reach its command, which
+# finishes its cleanup before the runner returns with its status, under a macOS-style env that
+# refuses GNU options. Each case waits a second of the command's cleanup.
+harness_test(
+    name = "runner_signals_test",
+    src = "runner-signals.test.sh",
+    data = ["runner.sh"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
