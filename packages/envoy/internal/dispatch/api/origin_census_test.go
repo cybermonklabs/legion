@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ const (
 	// originConstructor names a text's origin: pmdoc.InputText, ServerText, FlatText, RenderedText
 	// or StoredText, a function or method of the module whose results hold a pmdoc.Text, in any
 	// container or type of the module that holds one (grammarModule), called or passed as the origin
-	// of a text a row may hold, or a function that wraps such a site (grammarWrapperKind).
+	// of a text a row may hold, or a function that wraps such a site (grammarWrapperOf).
 	originConstructor grammarKind = iota
 	// blockAskReference registers a copy of a block ask's text: askCopy with the askRef it passes,
 	// chosenLabels for an answer's labels, blockAsk and blockAskFields for its question and options,
@@ -33,11 +34,12 @@ const (
 	// cut, so only a parse or a comparison may take it.
 	renderingReadCall
 	// rawGrammarChoice chooses a grammar outside pmdoc, or reads or parses markdown in one, with no
-	// text's origin to carry the choice: a function of pmdoc that picks a grammar or takes one as a
-	// flag (grammarRawChoices), a pmdoc.RenderingRead literal that names its fields, a zero read or
-	// grammar returned beside an error (grammarReturnedBesideError), a read of markdown in the
-	// grammar it is called on (grammarDisplayReads), and a function of another package of the module
-	// that parses markdown in a grammar it picks (grammarDecidingFunctions).
+	// text's origin to carry the choice: a call of an exported function or method of pmdoc that takes
+	// or returns a grammar (grammarSignatures) or reads in the input grammar it picks
+	// (grammarInputReads), a pmdoc.RenderingRead literal that names its fields, a zero read or
+	// grammar returned beside an error (grammarReturnedBesideError), a function of another package of
+	// the module that parses markdown in a grammar it picks (grammarDecidingFunctions), or a function
+	// that wraps such a site.
 	rawGrammarChoice
 	// bareInputGrammar reads pmdoc.DisplayGrammarNow, which no entry may allow.
 	bareInputGrammar
@@ -54,31 +56,86 @@ func (kind grammarKind) refused() bool {
 	return kind == bareInputGrammar || kind == originlessText || kind == zeroGrammar
 }
 
-var grammarOrigins = map[string]bool{"InputText": true, "ServerText": true, "FlatText": true, "RenderedText": true, "StoredText": true}
-
-// grammarRawChoices are the functions of pmdoc that choose a grammar, or read or parse markdown in one
-// they pick themselves - this build's input grammar - or take as a math flag, a stamp or a grammar.
-// ParseTypedDirectiveOpen, ParseListItemQuote and ParseBlockPointerValue are left out: each reads one
-// line or one value, whose reading no grammar changes.
-var grammarRawChoices = map[string]bool{
-	"DisplayFlatTextGrammar": true, "DisplayRenderingGrammar": true, "FlatTextRead": true, "UnstampedRead": true,
-	"ReadForDisplay": true, "DisplayJSON": true, "DisplayJSONOf": true, "DisplayJSONWithout": true,
-	"DisplayTreeToStore": true, "PutStoredDisplayTree": true, "DisplayExact": true, "HeldDisplayExact": true,
-	"Parse": true, "ParseWithBlockIDs": true, "ParseRendering": true, "ParseRenderingWithBlockIDs": true,
-	"ParseWithSourceStarts": true, "ParseForWrite": true, "ParseWritten": true, "ParseWrittenAsReplacement": true,
-	"ParseFragment": true, "ParseFragmentHolding": true, "ParseRenderedFragment": true, "ParseFragmentInto": true,
-	"ParseInline": true, "ParseInlineHolding": true, "ParseRendered": true, "ParseStoredRendering": true,
-	"ParseContinuing": true, "ParseExchange": true, "RenderingOutline": true, "RenderingOf": true,
-	"RenderingLineFeeds": true, "CountTasksMarkdown": true, "WithStandInDefinitions": true, "InputGrammarText": true,
-	"SearchSnippet": true, "DisplaySnippetJSON": true, "DisplaySearchSnippetJSON": true, "DisplaySearchPiecesJSON": true,
+// rank orders the kinds a wrapper can wrap, for the kind a function wrapping several takes: a copy of
+// a block ask's text over a constructor, and a constructor over a raw choice.
+func (kind grammarKind) rank() int {
+	switch kind {
+	case blockAskReference:
+		return 2
+	case originConstructor:
+		return 1
+	}
+	return 0
 }
 
-// grammarDisplayReads are the methods of pmdoc.DisplayGrammar that read markdown in the grammar they
-// are called on, matched by name, as no other type has a method of one of these names. LineFeeds is
-// left out: pmdoc.Text has a method of that name, which reads in the text's own origin.
-var grammarDisplayReads = map[string]bool{
-	"ReadForDisplay": true, "DisplayJSON": true, "DisplayJSONOf": true, "DisplayJSONWithout": true,
-	"ContinuedDisplayJSON": true, "DisplayTreeToStore": true, "ReadTaskFormComments": true, "LoneCRLineFeeds": true,
+var grammarOrigins = map[string]bool{"InputText": true, "ServerText": true, "FlatText": true, "RenderedText": true, "StoredText": true}
+
+// grammarInputReads are the functions of pmdoc that read or parse markdown in a grammar they pick
+// themselves - this build's input grammar - with no grammar in their signature, so the census cannot
+// find them by signature as it finds every function that takes or returns one (grammarSignatures).
+// A call of one reads its markdown as request input. The census fails on a name here that is no
+// exported function of pmdoc, or that takes or returns a grammar and so is found by signature.
+var grammarInputReads = map[string]bool{
+	"Parse": true, "ParseWithBlockIDs": true, "ParseRendering": true, "ParseWithSourceStarts": true,
+	"ParseForWrite": true, "ParseWritten": true, "ParseWrittenAsReplacement": true, "ParseFragment": true,
+	"ParseFragmentHolding": true, "ParseFragmentInto": true, "ParseInline": true, "ParseInlineHolding": true,
+	"ParseContinuing": true, "ParseExchange": true, "ReadForDisplay": true, "DisplayJSON": true,
+	"DisplayJSONOf": true, "DisplayJSONWithout": true, "DisplayTreeToStore": true, "PutStoredDisplayTree": true,
+	"DisplayExact": true, "HeldDisplayExact": true,
+}
+
+// grammarParameterNames are the names pmdoc's exported functions and methods give a bool or *int
+// parameter that chooses a grammar: a math flag, flat, or a version's stamp. A bool or a *int is a
+// grammar by its name, never by its type alone, as a quote's occurrence is a *int too; a
+// RenderingRead, a DisplayGrammar or a pmdoc.Text is one by its type.
+var grammarParameterNames = map[string]bool{
+	"math": true, "readMath": true, "storedMath": true, "renderingMath": true, "previousMath": true,
+	"otherMath": true, "stampMath": true, "flat": true, "stamp": true, "rendererVersion": true,
+}
+
+// grammarOtherParameterNames are the names pmdoc's exported API gives a bool or *int parameter that
+// chooses no grammar, with what each chooses. The census fails on an exported parameter of either
+// type that neither list names, so a new parameter is weighed before the scope can drift, and on a
+// name of either list that no such parameter has.
+var grammarOtherParameterNames = map[string]string{
+	"after":         "places an insertion or a move after its target rather than before",
+	"cell":          "whether a formula's source is spelled for a table cell",
+	"checked":       "the state a task item is set to",
+	"creatable":     "whether a test hook stages a block as one this build creates",
+	"halves":        "whether a block replacement's read-back keeps the two halves of the textblock it lands in",
+	"holds":         "whether the renderer writes a textblock as holding a formula",
+	"near":          "the offset a quote's occurrence is sought near",
+	"occurrence":    "which occurrence of a quote or a heading is meant",
+	"opensDocument": "whether a written fragment opens its document, so may open with front matter",
+	"value":         "the value a generated block view sets its attribute to",
+}
+
+// grammarAmbiguousMethods are the names of methods of pmdoc.DisplayGrammar or pmdoc.RenderingRead,
+// or of methods that take a grammar, that another type of pmdoc or of the module declares too, with
+// why the census leaves their calls unkeyed: with no types it reads a method call by its name, and a
+// name two types share would key the other type's calls. The census fails on such a name it does not
+// list, and on a listed name no other type shares any longer.
+var grammarAmbiguousMethods = map[string]string{
+	"Cut": "pmdoc.Text.Cut cuts a text in its own origin; a grammar is cut only after a site that is keyed " +
+		"chose it (DisplayRenderingGrammar, FlatTextRead)",
+	"Grammar": "pmdoc.Text.Grammar hands on the grammar of the text's own origin, and a RenderingRead's " +
+		"Grammar a read a keyed site chose",
+	"LineFeeds": "pmdoc.Text.LineFeeds reads a text's line endings in its own origin",
+	"Parse": "goldmark's parsers inside pmdoc and parsers of other packages have Parse methods too; a " +
+		"RenderingRead is parsed only after a keyed site chose it (FlatTextRead, Text.RenderingRead)",
+}
+
+// grammarUnkeyedWrappers are the methods that wrap a site (grammarWrapperOf) whose name another type
+// of their package gives a method too, by package directory and name, with why their callers go
+// unkeyed: by name the census would key every call of the other types' methods. The census fails on
+// such a method it does not list, and on a listed one that no longer is one.
+var grammarUnkeyedWrappers = map[string]string{
+	"internal/dispatch/api read": "excerptWhole.read draws an excerpt's task-form comments in the grammar its " +
+		"caller passes, and its one caller, drawExcerptComments, is a wrapper keyed at its own callers",
+	"internal/dispatch/docs holds": "latestVersionRow.holds compares a rendering with the newest version in the " +
+		"grammar its caller passes; its callers pass the math their own read or stamp answered",
+	"internal/dispatch/docs readLive": "versionMatch.readLive matches live blocks in the grammar of the live " +
+		"read, and its one caller, closedVersionBlocks, is a wrapper keyed at its own callers",
 }
 
 // grammarDecidingFunctions are the functions of other packages of the module that parse markdown in a
@@ -195,10 +252,11 @@ func grammarCensusFile(source moduleSource) (string, bool) {
 }
 
 // grammarCensusFindings is every finding of the census over sources against census, sorted: a
-// refused call, a call no entry lists, an entry with no reason, and an entry no call answers.
+// refused call, a call no entry lists, an entry with no reason, an entry no call answers, and a
+// problem the census found in its own lists against pmdoc's API and the module's wrappers.
 func grammarCensusFindings(sources []moduleSource, census map[string]map[string]map[string]string) []string {
 	module := grammarModuleOf(sources)
-	var findings []string
+	findings := slices.Clone(module.problems)
 	answered := map[grammarSite]bool{}
 	for _, source := range sources {
 		file, read := grammarCensusFile(source)
@@ -235,40 +293,48 @@ func grammarCensusFindings(sources []moduleSource, census map[string]map[string]
 }
 
 // grammarModule is what the census knows of the module before it reads a call: each package's name
-// by its directory in packages/envoy; every type the census reads that holds a pmdoc.Text, by
-// directory and name (grammarHoldsText); every function and method the census reads whose results
-// hold one, by name and directory; and every function, method and function literal held in a struct
-// field that wraps a site, with the kind of the site it wraps (grammarWrapperKind). A call of such a
-// helper chooses or hands on a text's origin as a constructor's does, its arguments - a block flag
-// among them - in the constructor's place, and a call of a wrapper, or through a field that holds
-// one, passes the flag that decides its site, so each such call is a site as a constructor's is.
-// They are read from the sources themselves, so a helper or a wrapper added tomorrow is a site at its
-// first call.
+// by its directory in packages/envoy; pmdoc's exported functions and methods that take or return a
+// grammar (grammarSignatures); every type the census reads that holds a pmdoc.Text, by directory
+// and name (grammarHoldsText); every function and method the census reads whose results hold one,
+// by name and directory; every function, method and function literal held in a struct field that
+// wraps a site (grammarWrapperOf); the receivers of each method name each package declares, by
+// directory; and the problems the census found in its own lists. A call of such a helper chooses or
+// hands on a text's origin as a constructor's does, its arguments - a block flag among them - in the
+// constructor's place, and a call of a wrapper passes on what decides its site, so each such call is
+// a site as a constructor's is. They are read from the sources themselves, so a helper or a wrapper
+// added tomorrow is a site at its first call.
 type grammarModule struct {
 	names          map[string]string
+	signatures     *grammarSignatures
 	carriers       map[string]map[string]bool
 	functions      map[string]map[string]bool
 	methods        map[string]map[string]bool
-	wrappers       map[string]map[string]grammarKind
-	wrapperMethods map[string]map[string]grammarKind
-	wrapperFields  map[string]map[string]grammarKind
+	wrappers       map[string]map[string]grammarWrapper
+	wrapperMethods map[string]map[string]grammarWrapper
+	wrapperFields  map[string]map[string]grammarWrapper
+	receivers      map[string]map[string][]string
+	problems       []string
 }
 
 // grammarModuleOf is the module sources make. A type holds a text where a field, an element or a
-// result of it does, and a function wraps a site where the site it holds is a call of another
-// wrapper, so the types and the wrappers are each read again until a pass finds no new one. An
-// unexported method or field is a site only where its package calls a method or a field of its
-// name, as no other package can call it.
+// result of it does, so the types are read again until a pass finds no new one, and so are the
+// wrappers (grammarFindWrappers).
 func grammarModuleOf(sources []moduleSource) grammarModule {
 	module := grammarModule{
-		names: map[string]string{}, carriers: map[string]map[string]bool{},
+		names: map[string]string{}, signatures: &grammarSignatures{}, carriers: map[string]map[string]bool{},
 		functions: map[string]map[string]bool{}, methods: map[string]map[string]bool{},
-		wrappers: map[string]map[string]grammarKind{}, wrapperMethods: map[string]map[string]grammarKind{},
-		wrapperFields: map[string]map[string]grammarKind{},
+		wrappers: map[string]map[string]grammarWrapper{}, wrapperMethods: map[string]map[string]grammarWrapper{},
+		wrapperFields: map[string]map[string]grammarWrapper{}, receivers: map[string]map[string][]string{},
 	}
+	var pmdocFiles []*ast.File
 	for _, source := range sources {
-		if file, under := strings.CutPrefix(filepath.ToSlash(source.path), grammarSourcePrefix); under {
-			module.names[path.Dir(file)] = source.file.Name.Name
+		file, under := strings.CutPrefix(filepath.ToSlash(source.path), grammarSourcePrefix)
+		if !under {
+			continue
+		}
+		module.names[path.Dir(file)] = source.file.Name.Name
+		if path.Dir(file) == grammarPmdocDir {
+			pmdocFiles = append(pmdocFiles, source.file)
 		}
 	}
 	var scopes []grammarScope
@@ -299,26 +365,57 @@ func grammarModuleOf(sources []moduleSource) grammarModule {
 	}
 	var held []grammarHeldLiteral
 	for index, parsed := range files {
+		dir := scopes[index].dir
 		for _, declared := range parsed.Decls {
 			held = append(held, grammarHeldLiterals(declared, scopes[index])...)
 			function, ok := declared.(*ast.FuncDecl)
-			if !ok || !grammarFieldsHoldText(function.Type.Results, scopes[index]) {
+			if !ok {
+				continue
+			}
+			if receiver := grammarReceiverName(function); receiver != "" {
+				if module.receivers[dir] == nil {
+					module.receivers[dir] = map[string][]string{}
+				}
+				module.receivers[dir][function.Name.Name] = append(module.receivers[dir][function.Name.Name], receiver)
+			}
+			if !grammarFieldsHoldText(function.Type.Results, scopes[index]) {
 				continue
 			}
 			if function.Recv == nil {
-				addGrammarName(module.functions, scopes[index].dir, function.Name.Name)
+				addGrammarName(module.functions, dir, function.Name.Name)
 			} else {
-				addGrammarName(module.methods, function.Name.Name, scopes[index].dir)
+				addGrammarName(module.methods, function.Name.Name, dir)
 			}
 		}
 	}
-	for found := true; found; {
-		found = false
+	*module.signatures = grammarSignaturesOf(pmdocFiles, module.receivers)
+	grammarFindWrappers(module, files, scopes, held)
+	module.problems = append(slices.Clone(module.signatures.problems), grammarUnkeyedWrapperProblems(module)...)
+	return module
+}
+
+// grammarFindWrappers records in module every function, method and held function literal of files
+// that wraps a site (grammarWrapperOf). A function wraps a site where the site it holds is a call of
+// another wrapper, so the functions are read again until a pass records nothing new; a pass after
+// the first reads only the packages whose wrappers the last one changed and the packages that
+// import them, since only their calls can name a changed wrapper.
+func grammarFindWrappers(module grammarModule, files []*ast.File, scopes []grammarScope, held []grammarHeldLiteral) {
+	var changed map[string]bool
+	reads := func(scope grammarScope) bool {
+		return changed == nil || changed[scope.dir] || slices.ContainsFunc(slices.Collect(maps.Values(scope.imports)), func(dir string) bool {
+			return changed[dir]
+		})
+	}
+	for first := true; first || len(changed) > 0; first = false {
+		changing := map[string]bool{}
 		for index, parsed := range files {
 			scope := scopes[index]
+			if !reads(scope) {
+				continue
+			}
 			for _, declared := range parsed.Decls {
 				function, ok := declared.(*ast.FuncDecl)
-				if !ok || function.Body == nil {
+				if !ok || function.Body == nil || function.Type.Params.NumFields() == 0 {
 					continue
 				}
 				name := function.Name.Name
@@ -326,45 +423,105 @@ func grammarModuleOf(sources []moduleSource) grammarModule {
 				if function.Recv != nil {
 					outer, inner, helpers, wrappers = name, scope.dir, module.methods, module.wrapperMethods
 				}
-				flags := grammarFlags(function.Type)
-				if helpers[outer][inner] || len(flags) == 0 {
+				if helpers[outer][inner] {
 					continue
 				}
-				kind, wraps := grammarWrapperKind(flags, function.Body, scope, grammarClosures(function, scope))
-				if wraps && setGrammarWrapper(wrappers, outer, inner, kind) {
-					found = true
+				wrapper, wraps := grammarWrapperOf(function.Type.Params, function.Body, scope, grammarClosures(function, scope))
+				if wraps && setGrammarWrapper(wrappers, outer, inner, wrapper) {
+					changing[scope.dir] = true
 				}
 			}
 		}
 		for _, holding := range held {
-			kind, wraps := grammarWrapperKind(grammarFlags(holding.literal.Type), holding.literal.Body, holding.scope,
+			if !reads(holding.scope) {
+				continue
+			}
+			wrapper, wraps := grammarWrapperOf(holding.literal.Type.Params, holding.literal.Body, holding.scope,
 				grammarClosures(holding.declared, holding.scope))
-			if wraps && setGrammarWrapper(module.wrapperFields, holding.field, holding.scope.dir, kind) {
-				found = true
+			if wraps && setGrammarWrapper(module.wrapperFields, holding.field, holding.scope.dir, wrapper) {
+				changing[holding.scope.dir] = true
 			}
 		}
+		changed = changing
 	}
-	return module
 }
 
-// setGrammarWrapper records that inner under outer in wrappers wraps a site of kind, and reports
-// whether that is news: a wrapper not yet recorded, or one now found to wrap a block-ask reference
-// where it was recorded as wrapping only a constructor.
-func setGrammarWrapper(wrappers map[string]map[string]grammarKind, outer, inner string, kind grammarKind) bool {
-	if was, known := wrappers[outer][inner]; known && kind <= was {
-		return false
+// grammarWrapper is what a function that wraps a site passes on to it: the kind of the site; the
+// indexes of the parameters, of any type, whose argument reaches a grammar argument of pmdoc - a math
+// flag, a stamp, a read, a grammar or a text - directly or through another wrapper; and the indexes
+// of the flags, bool or *bool parameters, that decide the site otherwise: named in a constructor's,
+// a copy's or a helper's call, or in the condition of a branch that decides it.
+type grammarWrapper struct {
+	kind    grammarKind
+	grammar []int
+	flags   []int
+}
+
+// merged is wrapper with what other adds: other's kind where it ranks higher, and its parameters.
+func (wrapper grammarWrapper) merged(other grammarWrapper) grammarWrapper {
+	if other.kind.rank() > wrapper.kind.rank() {
+		wrapper.kind = other.kind
+	}
+	wrapper.grammar = grammarIndexes(wrapper.grammar, other.grammar)
+	wrapper.flags = slices.DeleteFunc(grammarIndexes(wrapper.flags, other.flags), func(index int) bool {
+		return slices.Contains(wrapper.grammar, index)
+	})
+	return wrapper
+}
+
+// grammarIndexes is the sorted union of two sets of indexes.
+func grammarIndexes(some, more []int) []int {
+	union := slices.Concat(some, more)
+	slices.Sort(union)
+	return slices.Compact(union)
+}
+
+// setGrammarWrapper records that inner under outer in wrappers wraps a site as wrapper says, and
+// reports whether that is news: a wrapper not yet recorded, or a kind or a parameter it was not
+// recorded with.
+func setGrammarWrapper(wrappers map[string]map[string]grammarWrapper, outer, inner string, wrapper grammarWrapper) bool {
+	if was, known := wrappers[outer][inner]; known {
+		wrapper = was.merged(wrapper)
+		if wrapper.kind == was.kind && slices.Equal(wrapper.grammar, was.grammar) && slices.Equal(wrapper.flags, was.flags) {
+			return false
+		}
 	}
 	if wrappers[outer] == nil {
-		wrappers[outer] = map[string]grammarKind{}
+		wrappers[outer] = map[string]grammarWrapper{}
 	}
-	wrappers[outer][inner] = kind
+	wrappers[outer][inner] = wrapper
 	return true
 }
 
+// grammarUnkeyedWrapperProblems are the problems of grammarUnkeyedWrappers against module: a method
+// that wraps a site and shares its name with another method of its package that the list does not
+// name, and a listed one that no longer is one.
+func grammarUnkeyedWrapperProblems(module grammarModule) []string {
+	var problems []string
+	for name, dirs := range module.wrapperMethods {
+		for dir := range dirs {
+			receivers := module.receivers[dir][name]
+			if _, listed := grammarUnkeyedWrappers[dir+" "+name]; len(receivers) > 1 && !listed {
+				problems = append(problems, fmt.Sprintf("`%s` in `%s` wraps a site, and %s each declare a method of "+
+					"that name, so the census cannot key its callers by name. Rename it, or list it in "+
+					"grammarUnkeyedWrappers with why its callers may go unkeyed.", name, dir, strings.Join(receivers, ", ")))
+			}
+		}
+	}
+	for listed := range grammarUnkeyedWrappers {
+		dir, name, _ := strings.Cut(listed, " ")
+		if _, wraps := module.wrapperMethods[name][dir]; !wraps || len(module.receivers[dir][name]) < 2 {
+			problems = append(problems, fmt.Sprintf("grammarUnkeyedWrappers lists `%s`, which is no method that wraps "+
+				"a site and shares its name with another method of its package: delete it, so its callers are keyed.", listed))
+		}
+	}
+	return problems
+}
+
 // grammarHeldLiteral is a function literal held in a struct field - set by its name in a composite
-// literal, or assigned to it through a selector - whose parameters hold a flag (grammarFlags), with
-// the declaration it stands in and the scope of its file. A call through the field calls the literal,
-// so where the literal wraps a site the call is a site, as a call of a declared wrapper is.
+// literal, or assigned to it through a selector - with the declaration it stands in and the scope
+// of its file. A call through the field calls the literal, so where the literal wraps a site the
+// call is a site, as a call of a declared wrapper is.
 type grammarHeldLiteral struct {
 	field    string
 	literal  *ast.FuncLit
@@ -372,12 +529,12 @@ type grammarHeldLiteral struct {
 	scope    grammarScope
 }
 
-// grammarHeldLiterals are the function literals declared, in a file of scope, holds in a struct field
-// (grammarHeldLiteral).
+// grammarHeldLiterals are the function literals with a parameter that declared, in a file of scope,
+// holds in a struct field (grammarHeldLiteral).
 func grammarHeldLiterals(declared ast.Decl, scope grammarScope) []grammarHeldLiteral {
 	var held []grammarHeldLiteral
 	hold := func(field string, value ast.Expr) {
-		if literal, ok := value.(*ast.FuncLit); ok && len(grammarFlags(literal.Type)) > 0 {
+		if literal, ok := value.(*ast.FuncLit); ok && literal.Type.Params.NumFields() > 0 {
 			held = append(held, grammarHeldLiteral{field: field, literal: literal, declared: declared, scope: scope})
 		}
 	}
@@ -400,6 +557,210 @@ func grammarHeldLiterals(declared ast.Decl, scope grammarScope) []grammarHeldLit
 		return true
 	})
 	return held
+}
+
+// grammarSignatures is what the census reads of pmdoc's own exported declarations, as it cannot
+// type-check the module and follow a call into pmdoc: each exported function that takes or returns
+// a grammar, by name, with the indexes of its grammar parameters (grammarParameterOf); each exported
+// method of an exported type that takes a grammar, or whose receiver is a DisplayGrammar or a
+// RenderingRead, the grammar it reads in, by name; the names among those methods that another type
+// declares too, with those types; and the problems the census found in its lists against them.
+type grammarSignatures struct {
+	functions map[string][]int
+	methods   map[string]grammarMethod
+	ambiguous map[string][]string
+	problems  []string
+}
+
+// grammarMethod is a method of pmdoc the census keys by its name: the indexes of its grammar
+// parameters, and whether its receiver is a grammar it reads in.
+type grammarMethod struct {
+	grammar  []int
+	receiver bool
+}
+
+// grammarTypes are pmdoc's types that are a grammar whatever a parameter of one is named.
+var grammarTypes = map[string]bool{"RenderingRead": true, "DisplayGrammar": true, "Text": true}
+
+// grammarParameterOf says how a parameter of type typ, written in pmdoc, may be a grammar: by its
+// type - a RenderingRead, a DisplayGrammar or a Text, or a pointer to or a slice of one - or by its
+// name, as a bool or a *int may be.
+func grammarParameterOf(typ ast.Expr) (byType, byName bool) {
+	switch typ := typ.(type) {
+	case *ast.Ident:
+		return grammarTypes[typ.Name], typ.Name == "bool"
+	case *ast.StarExpr:
+		if named, ok := typ.X.(*ast.Ident); ok && (named.Name == "int" || named.Name == "bool") {
+			return false, true
+		}
+		byType, _ = grammarParameterOf(typ.X)
+	case *ast.ArrayType:
+		byType, _ = grammarParameterOf(typ.Elt)
+	case *ast.Ellipsis:
+		byType, _ = grammarParameterOf(typ.Elt)
+	}
+	return byType, false
+}
+
+// grammarSignaturesOf reads the grammarSignatures of files, pmdoc's sources, against receivers, the
+// methods the census reads by package, and the census's lists of parameter names, input reads and
+// ambiguous methods.
+func grammarSignaturesOf(files []*ast.File, receivers map[string]map[string][]string) grammarSignatures {
+	signatures := grammarSignatures{functions: map[string][]int{}, methods: map[string]grammarMethod{}, ambiguous: map[string][]string{}}
+	named := map[string]bool{}
+	exported := map[string]bool{}
+	others := map[string][]string{}
+	for _, parsed := range files {
+		for _, declared := range parsed.Decls {
+			function, ok := declared.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			name, receiver := function.Name.Name, grammarReceiverName(function)
+			public := token.IsExported(name) && (function.Recv == nil || token.IsExported(receiver))
+			var grammar []int
+			index := 0
+			for _, field := range function.Type.Params.List {
+				byType, byName := grammarParameterOf(field.Type)
+				for at := range max(len(field.Names), 1) {
+					parameter := ""
+					if len(field.Names) > 0 {
+						parameter = field.Names[at].Name
+					}
+					_, other := grammarOtherParameterNames[parameter]
+					switch {
+					case byType:
+						grammar = append(grammar, index)
+					case !byName || !public || parameter == "" || parameter == "_":
+					case grammarParameterNames[parameter]:
+						named[parameter] = true
+						grammar = append(grammar, index)
+					case other:
+						named[parameter] = true
+					default:
+						signatures.problems = append(signatures.problems,
+							grammarUnlistedParameter(grammarDeclName(function), parameter, grammarCall(field.Type)))
+					}
+					index++
+				}
+			}
+			switch {
+			case function.Recv == nil && public:
+				exported[name] = true
+				returns := function.Type.Results != nil && slices.ContainsFunc(function.Type.Results.List, func(field *ast.Field) bool {
+					result, ok := field.Type.(*ast.Ident)
+					return ok && (result.Name == "RenderingRead" || result.Name == "DisplayGrammar")
+				})
+				if len(grammar) > 0 || returns {
+					signatures.functions[name] = grammar
+				}
+			case function.Recv != nil:
+				reads := receiver == "RenderingRead" || receiver == "DisplayGrammar"
+				if !public || len(grammar) == 0 && !reads {
+					others[name] = append(others[name], receiver)
+					continue
+				}
+				method := signatures.methods[name]
+				method.grammar = grammarIndexes(method.grammar, grammar)
+				method.receiver = method.receiver || reads
+				signatures.methods[name] = method
+			}
+		}
+	}
+	for name := range signatures.methods {
+		sharing := others[name]
+		for dir, names := range receivers {
+			for _, receiver := range names[name] {
+				sharing = append(sharing, dir+"."+receiver)
+			}
+		}
+		if len(sharing) > 0 {
+			slices.Sort(sharing)
+			signatures.ambiguous[name] = sharing
+			delete(signatures.methods, name)
+		}
+	}
+	for name, sharing := range signatures.ambiguous {
+		if _, listed := grammarAmbiguousMethods[name]; !listed {
+			signatures.problems = append(signatures.problems, fmt.Sprintf("pmdoc's method `%s` reads in a grammar or takes one, "+
+				"and %s declare a method of that name too, so the census cannot tell their calls apart by name. "+
+				"Rename one, or list it in grammarAmbiguousMethods with why its calls may go unkeyed.", name,
+				strings.Join(sharing, ", ")))
+		}
+	}
+	for name := range grammarAmbiguousMethods {
+		if _, ambiguous := signatures.ambiguous[name]; !ambiguous {
+			signatures.problems = append(signatures.problems, fmt.Sprintf("grammarAmbiguousMethods lists `%s`, which is no "+
+				"grammar method of pmdoc whose name another type shares: delete it, so its calls are keyed.", name))
+		}
+	}
+	for name := range grammarInputReads {
+		_, signed := signatures.functions[name]
+		switch {
+		case !exported[name]:
+			signatures.problems = append(signatures.problems, fmt.Sprintf("grammarInputReads lists `%s`, which is no "+
+				"exported function of pmdoc: delete it.", name))
+		case signed:
+			signatures.problems = append(signatures.problems, fmt.Sprintf("grammarInputReads lists `%s`, which takes or "+
+				"returns a grammar, so the census finds it by its signature: delete it from the list.", name))
+		}
+	}
+	for _, list := range []map[string]bool{grammarParameterNames, grammarOtherParameterNameSet()} {
+		for name := range list {
+			if !named[name] {
+				signatures.problems = append(signatures.problems, fmt.Sprintf("the census's parameter names list `%s`, "+
+					"which no exported bool or *int parameter of pmdoc is named: delete it.", name))
+			}
+		}
+	}
+	return signatures
+}
+
+// grammarUnlistedParameter is what the census says of a parameter of pmdoc's function, of type typ,
+// whose name neither list of names holds.
+func grammarUnlistedParameter(function, parameter, typ string) string {
+	return fmt.Sprintf("pmdoc's `%s` takes `%s %s`, a name neither grammarParameterNames nor "+
+		"grammarOtherParameterNames lists. Decide whether it chooses a grammar - a math flag, flat or a stamp - "+
+		"and list it where that is said, so the census keys or leaves its calls by what it is.", function, parameter, typ)
+}
+
+// grammarOtherParameterNameSet is the set of names grammarOtherParameterNames lists.
+func grammarOtherParameterNameSet() map[string]bool {
+	set := map[string]bool{}
+	for name := range grammarOtherParameterNames {
+		set[name] = true
+	}
+	return set
+}
+
+// grammarDeclName is a function's name as pmdoc's code names it: Type.method for a method.
+func grammarDeclName(function *ast.FuncDecl) string {
+	if receiver := grammarReceiverName(function); receiver != "" {
+		return receiver + "." + function.Name.Name
+	}
+	return function.Name.Name
+}
+
+// grammarReceiverName is the name of the type a method is declared on, its pointer and its type
+// parameters left out, and empty for a function.
+func grammarReceiverName(function *ast.FuncDecl) string {
+	if function.Recv == nil || len(function.Recv.List) == 0 {
+		return ""
+	}
+	receiver := function.Recv.List[0].Type
+	if pointer, ok := receiver.(*ast.StarExpr); ok {
+		receiver = pointer.X
+	}
+	switch generic := receiver.(type) {
+	case *ast.IndexExpr:
+		receiver = generic.X
+	case *ast.IndexListExpr:
+		receiver = generic.X
+	}
+	if named, ok := receiver.(*ast.Ident); ok {
+		return named.Name
+	}
+	return ""
 }
 
 // grammarHoldsText reports whether a value of typ, a type written in a file of scope, holds a
@@ -464,32 +825,45 @@ func addGrammarName(names map[string]map[string]bool, outer, inner string) {
 
 // grammarScope is what the census reads the calls of one file against: its package's directory,
 // the name it gives package pmdoc (empty where it imports none), each package of the module it
-// imports by the name it gives it, and the module's helpers.
+// imports by the name it gives it, the names it gives every package it imports, and the module.
 type grammarScope struct {
-	dir     string
-	pmdoc   string
-	imports map[string]string
-	module  grammarModule
+	dir      string
+	pmdoc    string
+	imports  map[string]string
+	packages map[string]bool
+	module   grammarModule
 }
 
-// grammarScopeOf is the scope of parsed, the file at file in packages/envoy.
+// grammarScopeOf is the scope of parsed, the file at file in packages/envoy. A package outside the
+// module is named by its path's last element, or the one before a major version's: the census needs
+// the names only to read `time.After` as no method of the module's, so a guess at a package that
+// names itself otherwise costs it only such a read.
 func grammarScopeOf(file string, parsed *ast.File, module grammarModule) grammarScope {
-	scope := grammarScope{dir: path.Dir(file), imports: map[string]string{}, module: module}
+	scope := grammarScope{dir: path.Dir(file), imports: map[string]string{}, packages: map[string]bool{}, module: module}
 	for _, spec := range parsed.Imports {
 		imported, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
 			continue
 		}
 		dir, inModule := strings.CutPrefix(imported, grammarModulePath+"/")
-		if !inModule {
-			continue
-		}
-		name := module.names[dir]
+		name := ""
 		switch {
 		case spec.Name != nil:
 			name = spec.Name.Name
-		case name == "":
-			name = path.Base(dir)
+		case inModule && module.names[dir] != "":
+			name = module.names[dir]
+		default:
+			elements := strings.Split(imported, "/")
+			name = elements[len(elements)-1]
+			if len(elements) > 1 && grammarMajorVersion.MatchString(name) {
+				name = elements[len(elements)-2]
+			}
+			name, _, _ = strings.Cut(name, ".")
+			name = strings.ReplaceAll(name, "-", "")
+		}
+		scope.packages[name] = true
+		if !inModule {
+			continue
 		}
 		scope.imports[name] = dir
 		if dir == grammarPmdocDir {
@@ -499,6 +873,9 @@ func grammarScopeOf(file string, parsed *ast.File, module grammarModule) grammar
 	return scope
 }
 
+// grammarMajorVersion matches the last element of a path that names a major version of a module.
+var grammarMajorVersion = regexp.MustCompile(`^v[0-9]+$`)
+
 // grammarSites is every call of parsed, the file at file in packages/envoy, that the census holds
 // to an entry or refuses.
 func grammarSites(file string, parsed *ast.File, module grammarModule) []grammarSite {
@@ -506,25 +883,59 @@ func grammarSites(file string, parsed *ast.File, module grammarModule) []grammar
 	var sites []grammarSite
 	for _, declared := range parsed.Decls {
 		function := grammarCensusFunction(declared)
-		grammarWalk(declared, scope, grammarClosures(declared, scope), func(kind grammarKind, keyed ast.Node, _ []ast.Node) {
-			sites = append(sites, grammarSite{kind: kind, file: file, function: function, call: grammarKey(keyed)})
+		grammarWalk(declared, scope, grammarClosures(declared, scope), func(found grammarFound, _ []ast.Node) {
+			sites = append(sites, grammarSite{kind: found.kind, file: file, function: function, call: grammarKey(found.keyed)})
 		})
 	}
 	return sites
 }
 
-// grammarWalk calls visit with every site under root, in a file of scope, with the node its call is
-// keyed by and the ancestors under root of the node it was found at. closures are the function
-// literals root binds to a name that wrap a site (grammarClosures).
-func grammarWalk(root ast.Node, scope grammarScope, closures map[string]grammarKind, visit func(kind grammarKind, keyed ast.Node, stack []ast.Node)) {
+// grammarFound is a site the census finds: its kind, the node its call is keyed by, the call itself
+// where the site is the function of one, and what decides it, for a wrapper of it to pass on
+// (grammarWrapperOf): the indexes of the arguments a parameter of any type decides it by, those only
+// a flag decides it by, whether the receiver of its method is the grammar it reads in, and whether a
+// flag named anywhere in its call decides it, as for a constructor, a copy of a block ask's text or
+// a helper.
+type grammarFound struct {
+	kind     grammarKind
+	keyed    ast.Node
+	call     *ast.CallExpr
+	grammar  []int
+	flags    []int
+	receiver bool
+	anywhere bool
+}
+
+// arguments are the arguments of found's call at indexes, and, where receiver says so, the receiver
+// of its method if found reads in it.
+func (found grammarFound) arguments(indexes []int, receiver bool) []ast.Expr {
+	if found.call == nil {
+		return nil
+	}
+	var arguments []ast.Expr
+	for _, at := range indexes {
+		if at < len(found.call.Args) {
+			arguments = append(arguments, found.call.Args[at])
+		}
+	}
+	if selector, ok := found.call.Fun.(*ast.SelectorExpr); ok && receiver && found.receiver {
+		arguments = append(arguments, selector.X)
+	}
+	return arguments
+}
+
+// grammarWalk calls visit with every site under root, in a file of scope, and the ancestors under
+// root of the node it was found at. closures are the function literals root binds to a name that
+// wrap a site (grammarClosures).
+func grammarWalk(root ast.Node, scope grammarScope, closures map[string]grammarWrapper, visit func(found grammarFound, stack []ast.Node)) {
 	var stack []ast.Node
 	ast.Inspect(root, func(node ast.Node) bool {
 		if node == nil {
 			stack = stack[:len(stack)-1]
 			return true
 		}
-		if kind, keyed, found := grammarSiteAt(node, stack, scope, closures); found {
-			visit(kind, keyed, stack)
+		if found, ok := grammarSiteAt(node, stack, scope, closures); ok {
+			visit(found, stack)
 		}
 		stack = append(stack, node)
 		return true
@@ -540,104 +951,116 @@ func grammarKey(keyed ast.Node) string {
 	return grammarCall(keyed)
 }
 
-// grammarSiteAt is the kind of the site node is, in a file of scope, and the node its call is keyed
-// by, where stack holds node's ancestors and closures the wrappers its declaration binds to a name.
-func grammarSiteAt(node ast.Node, stack []ast.Node, scope grammarScope, closures map[string]grammarKind) (grammarKind, ast.Node, bool) {
+// grammarSiteAt is the site node is, in a file of scope, where stack holds node's ancestors and
+// closures the wrappers its declaration binds to a name. With no types the census reads a method
+// call by its name: a method of pmdoc whose name no other type shares (grammarSignatures), a method
+// of the package that returns a text, and a method or a field of the package that wraps a site and
+// is called, whose name no other method of the package shares (grammarUnkeyedWrappers); a call of a
+// wrapper in another package is keyed only as a function, which its package names.
+func grammarSiteAt(node ast.Node, stack []ast.Node, scope grammarScope, closures map[string]grammarWrapper) (grammarFound, bool) {
 	var parent ast.Node
 	if len(stack) > 0 {
 		parent = stack[len(stack)-1]
+	}
+	called, _ := parent.(*ast.CallExpr)
+	if called != nil && called.Fun != node {
+		called = nil
+	}
+	found := func(kind grammarKind, wrapper grammarWrapper, anywhere bool) (grammarFound, bool) {
+		return grammarFound{
+			kind: kind, keyed: grammarCallOf(node, stack), call: called, grammar: wrapper.grammar, flags: wrapper.flags, anywhere: anywhere,
+		}, true
 	}
 	switch node := node.(type) {
 	case *ast.SelectorExpr:
 		name := node.Sel.Name
 		if receiver, ok := node.X.(*ast.Ident); ok {
 			if scope.pmdoc != "" && receiver.Name == scope.pmdoc {
-				return grammarPmdocSite(node, parent, stack)
+				return grammarPmdocSite(node, parent, called, stack, scope)
 			}
 			// A local name can shadow an imported package's, as a variable text does package text, so a
-			// selector of an imported name that names none of that package's helpers is read on as a
-			// method's.
+			// selector of a module package's name that names none of its helpers is read on as a
+			// method's; one of another package's name is read as that package's.
 			if dir, imported := scope.imports[receiver.Name]; imported {
 				if scope.module.functions[dir][name] {
-					return originConstructor, grammarCallOf(node, stack), true
+					return found(originConstructor, grammarWrapper{}, true)
 				}
-				if kind, wraps := scope.module.wrappers[dir][name]; wraps {
-					return kind, grammarCallOf(node, stack), true
+				if wrapper, wraps := scope.module.wrappers[dir][name]; wraps {
+					return found(wrapper.kind, wrapper, false)
 				}
 				if grammarDecidingFunctions[dir][name] {
-					return rawGrammarChoice, grammarCallOf(node, stack), true
+					return found(rawGrammarChoice, grammarWrapper{}, false)
 				}
+			} else if scope.packages[receiver.Name] {
+				return grammarFound{}, false
 			}
+		}
+		if name == "RenderingRead" {
+			return found(renderingReadCall, grammarWrapper{}, false)
+		}
+		if method, signed := scope.module.signatures.methods[name]; signed {
+			site, _ := found(rawGrammarChoice, grammarWrapper{grammar: method.grammar}, false)
+			site.receiver = method.receiver
+			return site, true
 		}
 		declaring := scope.module.methods[name]
 		switch {
-		case name == "RenderingRead":
-			return renderingReadCall, grammarCallOf(node, stack), true
-		case grammarDisplayReads[name]:
-			return rawGrammarChoice, grammarCallOf(node, stack), true
 		case scope.dir == grammarAPIDir && grammarAskReferences[name]:
-			return blockAskReference, grammarCallOf(node, stack), true
+			return found(blockAskReference, grammarWrapper{}, true)
 		case declaring[scope.dir] || token.IsExported(name) && len(declaring) > 0:
-			return originConstructor, grammarCallOf(node, stack), true
+			return found(originConstructor, grammarWrapper{}, true)
+		case called == nil:
+			return grammarFound{}, false
 		}
-		wrapping := scope.module.wrapperMethods[name]
-		if kind, wraps := wrapping[scope.dir]; wraps {
-			return kind, grammarCallOf(node, stack), true
+		if wrapper, wraps := scope.module.wrapperMethods[name][scope.dir]; wraps && len(scope.module.receivers[scope.dir][name]) < 2 {
+			return found(wrapper.kind, wrapper, false)
 		}
-		if token.IsExported(name) && len(wrapping) > 0 {
-			return slices.Max(slices.Collect(maps.Values(wrapping))), grammarCallOf(node, stack), true
-		}
-		// A field is matched only where it is called: a field of the same name that holds no function,
-		// as displayTreeReader.chosen holds the labels it registered, is no call.
-		if called, ok := parent.(*ast.CallExpr); ok && called.Fun == node {
-			holding := scope.module.wrapperFields[name]
-			if kind, wraps := holding[scope.dir]; wraps {
-				return kind, grammarCallOf(node, stack), true
-			}
-			if token.IsExported(name) && len(holding) > 0 {
-				return slices.Max(slices.Collect(maps.Values(holding))), grammarCallOf(node, stack), true
-			}
+		if wrapper, wraps := scope.module.wrapperFields[name][scope.dir]; wraps {
+			return found(wrapper.kind, wrapper, false)
 		}
 	case *ast.Ident:
-		kind, site := originConstructor, scope.module.functions[scope.dir][node.Name]
+		var wrapper grammarWrapper
+		kind, site, anywhere := originConstructor, scope.module.functions[scope.dir][node.Name], true
 		if !site {
-			kind, site = scope.module.wrappers[scope.dir][node.Name]
+			wrapper, site = scope.module.wrappers[scope.dir][node.Name]
+			kind, anywhere = wrapper.kind, false
 		}
 		if !site {
-			kind, site = closures[node.Name]
+			wrapper, site = closures[node.Name]
+			kind, anywhere = wrapper.kind, false
 		}
 		if !site {
-			return 0, nil, false
+			return grammarFound{}, false
 		}
 		switch parent := parent.(type) {
 		case *ast.FuncDecl, *ast.Field:
-			return 0, nil, false
+			return grammarFound{}, false
 		case *ast.SelectorExpr:
 			if parent.Sel == node {
-				return 0, nil, false
+				return grammarFound{}, false
 			}
 		case *ast.KeyValueExpr:
 			if parent.Key == node {
-				return 0, nil, false
+				return grammarFound{}, false
 			}
 		case *ast.AssignStmt:
 			if slices.Contains(parent.Lhs, ast.Expr(node)) {
-				return 0, nil, false
+				return grammarFound{}, false
 			}
 		case *ast.ValueSpec:
 			if slices.Contains(parent.Names, node) {
-				return 0, nil, false
+				return grammarFound{}, false
 			}
 		}
-		return kind, grammarCallOf(node, stack), true
+		return found(kind, wrapper, anywhere)
 	}
-	return 0, nil, false
+	return grammarFound{}, false
 }
 
-// grammarClosures are the function literals declared binds to a name that wrap a site, by name, with
-// the kind of the site each wraps (grammarWrapperKind). A call of one is a site of declared, as a
-// call of a declared wrapper is anywhere.
-func grammarClosures(declared ast.Node, scope grammarScope) map[string]grammarKind {
+// grammarClosures are the function literals declared binds to a name that wrap a site, by name
+// (grammarWrapperOf). A call of one is a site of declared, as a call of a declared wrapper is
+// anywhere.
+func grammarClosures(declared ast.Node, scope grammarScope) map[string]grammarWrapper {
 	literals := map[string]*ast.FuncLit{}
 	bind := func(names []ast.Expr, values []ast.Expr) {
 		if len(names) != len(values) {
@@ -646,7 +1069,7 @@ func grammarClosures(declared ast.Node, scope grammarScope) map[string]grammarKi
 		for index, named := range names {
 			name, isName := named.(*ast.Ident)
 			literal, isLiteral := values[index].(*ast.FuncLit)
-			if isName && isLiteral && len(grammarFlags(literal.Type)) > 0 {
+			if isName && isLiteral && literal.Type.Params.NumFields() > 0 {
 				literals[name.Name] = literal
 			}
 		}
@@ -664,13 +1087,20 @@ func grammarClosures(declared ast.Node, scope grammarScope) map[string]grammarKi
 		}
 		return true
 	})
-	closures := map[string]grammarKind{}
+	closures := map[string]grammarWrapper{}
 	for found := true; found; {
 		found = false
 		for name, literal := range literals {
-			kind, wraps := grammarWrapperKind(grammarFlags(literal.Type), literal.Body, scope, closures)
-			if was, known := closures[name]; wraps && (!known || kind > was) {
-				closures[name] = kind
+			wrapper, wraps := grammarWrapperOf(literal.Type.Params, literal.Body, scope, closures)
+			if !wraps {
+				continue
+			}
+			was, known := closures[name]
+			if known {
+				wrapper = was.merged(wrapper)
+			}
+			if !known || !wrapper.same(was) {
+				closures[name] = wrapper
 				found = true
 			}
 		}
@@ -678,87 +1108,148 @@ func grammarClosures(declared ast.Node, scope grammarScope) map[string]grammarKi
 	return closures
 }
 
-// grammarFlags are the named parameters of a function of type typ that are of type bool or *bool, by
-// name: the flags - block, head, flat, math and their like - that may decide which origin a text is
-// made in or which copy of a block ask's text is registered.
-func grammarFlags(typ *ast.FuncType) map[string]bool {
+// grammarWrapperOf is what a function with params and body, in a file of scope, passes on to the
+// sites it holds, and whether it wraps one. It wraps a site where a parameter of any type is named in
+// an argument the site takes as a grammar - a grammar argument of pmdoc, or of a wrapper - and where a
+// flag, a bool or *bool parameter, is named in an argument of a constructor's, a copy's or a helper's
+// call, in an argument a wrapper takes as a flag, or in the condition of a branch that decides the
+// site (grammarChoiceFlags). A parameter named only in a text whose Grammar or RenderingRead is taken
+// hands on that text's own origin and decides nothing (grammarIdents). A function that wraps sites of
+// more than one kind is of the kind that ranks highest.
+func grammarWrapperOf(params *ast.FieldList, body *ast.BlockStmt, scope grammarScope, closures map[string]grammarWrapper) (grammarWrapper, bool) {
+	indexes := map[string]int{}
 	flags := map[string]bool{}
-	for _, field := range typ.Params.List {
+	index := 0
+	for _, field := range params.List {
 		flag := field.Type
 		if pointer, ok := flag.(*ast.StarExpr); ok {
 			flag = pointer.X
 		}
-		if named, ok := flag.(*ast.Ident); ok && named.Name == "bool" {
-			for _, name := range field.Names {
-				if name.Name != "_" {
+		named, ok := flag.(*ast.Ident)
+		for _, name := range field.Names {
+			if name.Name != "_" {
+				indexes[name.Name] = index
+				if ok && named.Name == "bool" {
 					flags[name.Name] = true
 				}
 			}
+			index++
+		}
+		if len(field.Names) == 0 {
+			index++
 		}
 	}
-	return flags
-}
-
-// grammarWrapperKind is the kind of the site a function whose flags are flags and whose body is body
-// wraps, in a file of scope, and whether it wraps one. A function wraps an origin constructor or a
-// block-ask reference where one of its flags is named in that site's call or in the condition of a
-// branch that chooses between such sites (grammarChoiceNames): its caller's argument then decides the
-// site, so the census keys the caller's call too. A flag that only says whether a text is read at
-// all, in an if with no else, decides nothing and makes no wrapper. A function that wraps both kinds
-// is a block-ask reference.
-func grammarWrapperKind(flags map[string]bool, body *ast.BlockStmt, scope grammarScope, closures map[string]grammarKind) (grammarKind, bool) {
-	kind, wraps := originConstructor, false
-	if len(flags) == 0 || body == nil {
-		return kind, wraps
+	var wrapper grammarWrapper
+	if len(indexes) == 0 || body == nil {
+		return wrapper, false
 	}
-	grammarWalk(body, scope, closures, func(found grammarKind, keyed ast.Node, stack []ast.Node) {
-		if found != originConstructor && found != blockAskReference {
+	grammar, flagged := map[int]bool{}, map[int]bool{}
+	wraps := false
+	grammarWalk(body, scope, closures, func(found grammarFound, stack []ast.Node) {
+		if found.kind != originConstructor && found.kind != blockAskReference && found.kind != rawGrammarChoice {
 			return
 		}
-		if !grammarNames(keyed, flags) && !grammarChoiceNames(stack, scope, closures, flags) {
+		reached := false
+		for _, argument := range found.arguments(found.grammar, true) {
+			for name := range grammarIdents(argument) {
+				if at, parameter := indexes[name]; parameter {
+					grammar[at] = true
+					reached = true
+				}
+			}
+		}
+		if len(flags) == 0 {
+			if reached {
+				wraps, wrapper.kind = true, grammarRankedKind(wraps, wrapper.kind, found.kind)
+			}
 			return
 		}
-		wraps = true
-		kind = max(kind, found)
+		named := grammarChoiceFlags(found.kind, stack, scope, closures, flags)
+		for _, argument := range found.arguments(found.flags, false) {
+			maps.Copy(named, grammarIdents(argument))
+		}
+		if found.anywhere {
+			maps.Copy(named, grammarIdents(found.keyed))
+		}
+		for name := range named {
+			if flags[name] {
+				flagged[indexes[name]] = true
+				reached = true
+			}
+		}
+		if reached {
+			wraps, wrapper.kind = true, grammarRankedKind(wraps, wrapper.kind, found.kind)
+		}
 	})
-	return kind, wraps
+	wrapper.grammar = slices.Sorted(maps.Keys(grammar))
+	wrapper.flags = slices.DeleteFunc(slices.Sorted(maps.Keys(flagged)), func(at int) bool { return grammar[at] })
+	return wrapper, wraps
 }
 
-// grammarNames reports whether node names one of flags as a value: neither the field of a selector
-// nor the key of a composite literal's element.
-func grammarNames(node ast.Node, flags map[string]bool) bool {
-	named := false
+// grammarRankedKind is the kind of a wrapper that wraps a site of found, where it was of kind, if it
+// wrapped any site yet.
+func grammarRankedKind(wrapped bool, kind, found grammarKind) grammarKind {
+	if !wrapped || found.rank() > kind.rank() {
+		return found
+	}
+	return kind
+}
+
+// same reports whether wrapper and other pass on the same.
+func (wrapper grammarWrapper) same(other grammarWrapper) bool {
+	return wrapper.kind == other.kind && slices.Equal(wrapper.grammar, other.grammar) && slices.Equal(wrapper.flags, other.flags)
+}
+
+// grammarIdents are the names node uses as values: neither the field of a selector, nor the key of a
+// composite literal's element, nor a name inside a text whose Grammar or RenderingRead is taken,
+// which hands on the grammar of the text's own origin.
+func grammarIdents(node ast.Node) map[string]bool {
+	idents := map[string]bool{}
 	ast.Inspect(node, func(visited ast.Node) bool {
 		switch visited := visited.(type) {
+		case *ast.CallExpr:
+			selector, ok := visited.Fun.(*ast.SelectorExpr)
+			if ok && len(visited.Args) == 0 && (selector.Sel.Name == "Grammar" || selector.Sel.Name == "RenderingRead") {
+				return false
+			}
 		case *ast.SelectorExpr:
-			named = named || grammarNames(visited.X, flags)
+			maps.Copy(idents, grammarIdents(visited.X))
 			return false
 		case *ast.KeyValueExpr:
-			named = named || grammarNames(visited.Value, flags)
+			maps.Copy(idents, grammarIdents(visited.Value))
 			return false
 		case *ast.Ident:
-			named = named || flags[visited.Name]
+			idents[visited.Name] = true
 		}
-		return !named
+		return true
 	})
-	return named
+	return idents
 }
 
-// grammarChoiceNames reports whether a site whose ancestors stack holds stands in a branch that
-// chooses between sites - the body or the else of an if statement each of which holds an origin
-// constructor or a block-ask reference, or a case clause of a switch another clause of which holds
-// one - and the branch's condition names one of flags.
-func grammarChoiceNames(stack []ast.Node, scope grammarScope, closures map[string]grammarKind, flags map[string]bool) bool {
+// grammarChoiceFlags are the flags named in the condition of a branch, among the ancestors stack
+// holds, that decides a site of kind. A raw choice is decided by every if statement and switch case
+// it stands in: a flag that guards a parse decides whether the markdown is read in that grammar at
+// all, as parsePremortem's math does. A constructor or a copy is decided only by a branch that
+// chooses between such sites - an if statement whose body and else each hold one, or a case clause
+// of a switch another clause of which holds one: a flag that only guards one says whether a text is
+// read, not in what.
+func grammarChoiceFlags(kind grammarKind, stack []ast.Node, scope grammarScope, closures map[string]grammarWrapper, flags map[string]bool) map[string]bool {
+	named := map[string]bool{}
 	for index := 0; index+1 < len(stack); index++ {
 		inner := stack[index+1]
+		var conditions []ast.Node
 		switch outer := stack[index].(type) {
 		case *ast.IfStmt:
-			if outer.Else == nil || inner != outer.Body && inner != outer.Else {
+			if inner != outer.Body && (outer.Else == nil || inner != outer.Else) {
 				continue
 			}
-			named := grammarNames(outer.Cond, flags) || outer.Init != nil && grammarNames(outer.Init, flags)
-			if named && grammarHoldsSite(outer.Body, scope, closures) && grammarHoldsSite(outer.Else, scope, closures) {
-				return true
+			if kind != rawGrammarChoice && (outer.Else == nil || !grammarHoldsSite(outer.Body, scope, closures) ||
+				!grammarHoldsSite(outer.Else, scope, closures)) {
+				continue
+			}
+			conditions = append(conditions, outer.Cond)
+			if outer.Init != nil {
+				conditions = append(conditions, outer.Init)
 			}
 		case *ast.CaseClause:
 			if index < 2 || !slices.ContainsFunc(outer.Body, func(statement ast.Stmt) bool { return statement == inner }) {
@@ -768,41 +1259,56 @@ func grammarChoiceNames(stack []ast.Node, scope grammarScope, closures map[strin
 			if !ok {
 				continue
 			}
-			named := slices.ContainsFunc(outer.List, func(condition ast.Expr) bool { return grammarNames(condition, flags) }) ||
-				chooser.Tag != nil && grammarNames(chooser.Tag, flags)
-			other := slices.ContainsFunc(chooser.Body.List, func(clause ast.Stmt) bool {
+			if kind != rawGrammarChoice && !slices.ContainsFunc(chooser.Body.List, func(clause ast.Stmt) bool {
 				return clause != outer && slices.ContainsFunc(clause.(*ast.CaseClause).Body, func(statement ast.Stmt) bool {
 					return grammarHoldsSite(statement, scope, closures)
 				})
-			})
-			if named && other {
-				return true
+			}) {
+				continue
+			}
+			for _, condition := range outer.List {
+				conditions = append(conditions, condition)
+			}
+			if chooser.Tag != nil {
+				conditions = append(conditions, chooser.Tag)
+			}
+		}
+		for _, condition := range conditions {
+			for name := range grammarIdents(condition) {
+				if flags[name] {
+					named[name] = true
+				}
 			}
 		}
 	}
-	return false
+	return named
 }
 
 // grammarHoldsSite reports whether node holds an origin constructor or a block-ask reference.
-func grammarHoldsSite(node ast.Node, scope grammarScope, closures map[string]grammarKind) bool {
+func grammarHoldsSite(node ast.Node, scope grammarScope, closures map[string]grammarWrapper) bool {
 	held := false
-	grammarWalk(node, scope, closures, func(kind grammarKind, _ ast.Node, _ []ast.Node) {
-		held = held || kind == originConstructor || kind == blockAskReference
+	grammarWalk(node, scope, closures, func(found grammarFound, _ []ast.Node) {
+		held = held || found.kind == originConstructor || found.kind == blockAskReference
 	})
 	return held
 }
 
-// grammarPmdocSite is the kind of the site node is, a selector of package pmdoc whose parent is
-// parent and whose ancestors stack holds, and the node its call is keyed by.
-func grammarPmdocSite(node *ast.SelectorExpr, parent ast.Node, stack []ast.Node) (grammarKind, ast.Node, bool) {
+// grammarPmdocSite is the site node is, a selector of package pmdoc whose parent is parent, which
+// calls it where called is not nil, in a file of scope, and whose ancestors stack holds.
+func grammarPmdocSite(node *ast.SelectorExpr, parent ast.Node, called *ast.CallExpr, stack []ast.Node, scope grammarScope) (grammarFound, bool) {
 	name := node.Sel.Name
+	grammar, signed := scope.module.signatures.functions[name]
+	site := grammarFound{keyed: grammarCallOf(node, stack), call: called, grammar: grammar}
 	switch {
 	case grammarOrigins[name]:
-		return originConstructor, grammarCallOf(node, stack), true
-	case grammarRawChoices[name]:
-		return rawGrammarChoice, grammarCallOf(node, stack), true
+		site.kind, site.anywhere = originConstructor, true
+		return site, true
 	case name == "DisplayGrammarNow":
-		return bareInputGrammar, grammarCallOf(node, stack), true
+		site.kind = bareInputGrammar
+		return site, true
+	case signed || grammarInputReads[name]:
+		site.kind = rawGrammarChoice
+		return site, true
 	}
 	zero, zeroType := grammarZeroKinds[name]
 	switch parent := parent.(type) {
@@ -810,19 +1316,19 @@ func grammarPmdocSite(node *ast.SelectorExpr, parent ast.Node, stack []ast.Node)
 		switch {
 		case parent.Type != node:
 		case name == "RenderingRead" && len(parent.Elts) > 0:
-			return rawGrammarChoice, parent, true
+			return grammarFound{kind: rawGrammarChoice, keyed: parent}, true
 		case zero == zeroGrammar && grammarReturnedBesideError(parent, stack):
-			return rawGrammarChoice, parent, true
+			return grammarFound{kind: rawGrammarChoice, keyed: parent}, true
 		case zeroType:
-			return zero, parent, true
+			return grammarFound{kind: zero, keyed: parent}, true
 		}
 	case *ast.ValueSpec:
 		if parent.Type == node && zeroType {
-			return zero, parent, true
+			return grammarFound{kind: zero, keyed: parent}, true
 		}
 	case *ast.CallExpr:
 		if grammarBuiltin(parent, "new") && len(parent.Args) == 1 && parent.Args[0] == node && zeroType {
-			return zero, parent, true
+			return grammarFound{kind: zero, keyed: parent}, true
 		}
 	case *ast.ArrayType:
 		if name != "Text" || parent.Len != nil || len(stack) < 2 {
@@ -830,10 +1336,10 @@ func grammarPmdocSite(node *ast.SelectorExpr, parent ast.Node, stack []ast.Node)
 		}
 		if made, ok := stack[len(stack)-2].(*ast.CallExpr); ok && grammarBuiltin(made, "make") && len(made.Args) > 1 &&
 			made.Args[0] == parent && !grammarZeroLength(made.Args[1]) {
-			return originlessText, made, true
+			return grammarFound{kind: originlessText, keyed: made}, true
 		}
 	}
-	return 0, nil, false
+	return grammarFound{}, false
 }
 
 // grammarReturnedBesideError reports whether literal, last among the ancestors stack holds, is a
@@ -912,21 +1418,8 @@ func grammarCall(node ast.Node) string {
 func grammarCensusFunction(declared ast.Decl) string {
 	switch declared := declared.(type) {
 	case *ast.FuncDecl:
-		if declared.Recv == nil || len(declared.Recv.List) == 0 {
-			return declared.Name.Name
-		}
-		receiver := declared.Recv.List[0].Type
-		if pointer, ok := receiver.(*ast.StarExpr); ok {
-			receiver = pointer.X
-		}
-		switch generic := receiver.(type) {
-		case *ast.IndexExpr:
-			receiver = generic.X
-		case *ast.IndexListExpr:
-			receiver = generic.X
-		}
-		if named, ok := receiver.(*ast.Ident); ok {
-			return named.Name + "." + declared.Name.Name
+		if receiver := grammarReceiverName(declared); receiver != "" {
+			return receiver + "." + declared.Name.Name
 		}
 		return declared.Name.Name
 	case *ast.GenDecl:
@@ -952,15 +1445,25 @@ func grammarCensusFunction(declared ast.Decl) string {
 // names, for four kinds of call (grammarKind): a constructor that names an origin, or a call of a
 // function of the module that returns a pmdoc.Text or a value that holds one (grammarModule); a copy
 // of a block ask's text (askCopy, chosenLabels, blockAsk, blockAskFields); a text's rendering read;
-// and a grammar chosen, or markdown read or parsed in a grammar, with no text's origin. A call of a
-// function that passes its flag on to a constructor or a copy, or chooses between them by it, is a
-// site of that kind too (grammarWrapperKind), and so is a call through a struct field that holds such
-// a function literal (grammarHeldLiteral), so a flag a wrapper's caller flips is caught where it is
-// flipped. Each is keyed by its file, the function it stands in and the call as go/printer writes
-// it, with the Cut or Piece called on its result, never by a line or a comment, and a call no entry
-// lists fails, as does an entry no call answers. Three shapes fail with no entry that can allow them:
-// a bare pmdoc.DisplayGrammarNow, a pmdoc.Text with no origin, and a zero pmdoc.RenderingRead or
-// pmdoc.DisplayGrammar anywhere but beside an error.
+// and a grammar chosen, or markdown read or parsed in a grammar, with no text's origin: a call of
+// pmdoc that takes or returns a grammar, found by pmdoc's own signatures (grammarSignatures), or that
+// reads in the input grammar it picks (grammarInputReads). A call of a function whose parameter
+// reaches a grammar argument of such a site, or whose flag decides one, is a site of that kind too
+// (grammarWrapperOf), keyed at the caller with the argument it passes, and so is a call through a
+// struct field that holds such a function literal (grammarHeldLiteral), so a flag or a stamp a
+// wrapper's caller flips is caught where it is flipped. Each is keyed by its file, the function it
+// stands in and the call as go/printer writes it, with the Cut or Piece called on its result, never
+// by a line or a comment, and a call no entry lists fails, as does an entry no call answers. Three
+// shapes fail with no entry that can allow them: a bare pmdoc.DisplayGrammarNow, a pmdoc.Text with no
+// origin, and a zero pmdoc.RenderingRead or pmdoc.DisplayGrammar anywhere but beside an error. The
+// census fails too where its own lists drift from pmdoc's API or the module's wrappers: a bool or
+// *int parameter of pmdoc named on neither list of names, an ambiguous method name or a wrapper
+// method it does not list, and a listed name that no longer applies.
+//
+// It reads the module's syntax alone, with no type-checker: a hermetic load of the module's types
+// would need its dependencies' export data or sources, which a test run under Bazel does not hold.
+// So it reads pmdoc's signatures from pmdoc's declarations and a method call by its name, and lists
+// the names it cannot tell apart that way.
 //
 // It reads names, as the item-writer census does: a reason is prose that nothing compares with the
 // code, so a green census says that every such call was named with a reason, not that the reason
@@ -1012,6 +1515,17 @@ func TestEveryTextOriginIsOnTheGrammarCensus(t *testing.T) {
 	t.Run("a dropped Cut on a constructor's text fails", func(t *testing.T) {
 		requireReplacedGrammarCall(t, sources, baseline, originConstructor, "internal/dispatch/api/results.go", "server.readIssueChecks",
 			"pmdoc.ServerText(row.Observed).Cut()", "pmdoc.ServerText(row.Observed)")
+	})
+	t.Run("a flipped math flag in a call of a wrapper of a raw choice fails", func(t *testing.T) {
+		requireReplacedGrammarCall(t, sources, baseline, rawGrammarChoice, "internal/dispatch/docs/decision_convert.go", "issueRestore.keptAcrossRenderers",
+			"decisionCuts(version.markdown, storedMath)", "decisionCuts(version.markdown, false)")
+	})
+	t.Run("a pmdoc parameter of type bool named on neither list fails", func(t *testing.T) {
+		const file, function = "internal/dispatch/pmdoc/elements.go", "MeasureDocument"
+		findings := grammarCensusControl(t, sources, grammarCensus, file, function, func(source string, _ int) string {
+			return strings.Replace(source, "math bool", "grammarless bool", 1)
+		})
+		requireNewGrammarFinding(t, baseline, findings, grammarUnlistedParameter(function, "grammarless", "bool"))
 	})
 	t.Run("a reintroduced bare DisplayGrammarNow fails", func(t *testing.T) {
 		requireRefusedGrammarSite(t, sources, baseline, "_ = pmdoc.DisplayGrammarNow()", bareInputGrammar, "pmdoc.DisplayGrammarNow()")
@@ -1197,6 +1711,41 @@ const grammarAnswerReads = "Each answer's own text is the answerer's words, requ
 	"read apart by whether the ask row is a block ask (InBlock): a block ask's as copies of its options' flat " +
 	"text, any other ask's as request input."
 
+// grammarStampMath, grammarSpellsApart, grammarKeysGrammar, grammarReadsMathOf, grammarRendersIn,
+// grammarSlotGrammar, grammarPassesGrammar, grammarPassesFlag, grammarPassesEdit, grammarPassesRewrite,
+// grammarWeighsNew, grammarNativeText and grammarQuestionBlocks are the reasons most calls of pmdoc
+// that take a grammar, and most calls of their wrappers, share.
+const (
+	grammarStampMath = "Reads from a stored version's renderer stamp the grammar its renderer wrote it in " +
+		"(StampReadsMath, OtherRenderer, MaySpellOtherwise): the version's own grammar."
+	grammarSpellsApart = "Compares a text's reading in two grammars, each that of the version or render it was " +
+		"read from, to tell whether its spelling reads apart (ReadsApart, FragmentReadsAs)."
+	grammarKeysGrammar = "Keys a text by whether it reads apart in the math grammar, in the grammar of the " +
+		"version or render its math came from (GrammarOf)."
+	grammarReadsMathOf = "Reads whether a read its caller holds - one a version's stamp or a render chose - is " +
+		"the math grammar's, to pass that grammar on."
+	grammarRendersIn = "Renders or measures a tree in the grammar of the document it is stored in, the grammar " +
+		"its render writes (RenderWithBlockOffsetsIn, MeasureDocument)."
+	grammarSlotGrammar = "A slot keeps the grammar of the text registered in it (displayTreeReader.registered, " +
+		"text.Grammar()), so its tree is judged, held and stored in the grammar of that text's origin."
+	grammarPassesGrammar = "Passes on the grammar of the markdown it hands over - the stamp of the version it was " +
+		"read from, or the math its render or read answered beside it - to a function that reads or parses " +
+		"it in that grammar."
+	grammarPassesFlag = "The flag it passes says whether a version's blocks or kept text are read, each in the " +
+		"grammar its stamp names, not which grammar."
+	grammarPassesEdit = "Passes an edit of a block ask's text, whose QuestionRead - the read its question was " +
+		"read in - decides the grammar the edit is parsed and compared in."
+	grammarWeighsNew = "Weighs a new document against nothing before it (false) and, after, in the grammar its " +
+		"render writes (WritesMath)."
+	grammarNativeText = "A block ask's text from its document's rendering where it holds a formula there and " +
+		"matches the row, renderer-written, in the grammar that render wrote (AskTextRendering.Read); its " +
+		"wrapper passes the rendering on (nativeInto, nativeSearchPiece)."
+	grammarPassesRewrite = "Passes a rewrite of a block ask's options, which keepOptionLines compares with the " +
+		"options of the subject's block in the grammar the subject document's stamp names (LostOptionWords)."
+	grammarQuestionBlocks = "Reads a version's question blocks in the grammar its stamp names, or that of the " +
+		"render queued for it."
+)
+
 // grammarFootnoteSources is why a call of a helper that answers the sources of documents' blocks'
 // trees by their footnotes - calledFootnotes, footnotesCalledIn and the reads built on them - is in
 // the grammar its texts are.
@@ -1240,6 +1789,11 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"seed's generated Markdown, parsed in the input grammar and stored with no stamp, which reads in the " +
 				"base grammar; the generator writes no dollar, so the two grammars parse it alike.",
 		},
+		"seedRun.writeDocument": {
+			"docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown, nil)": "A seeded version carries no " +
+				"stamp, so its tasks are counted in the base grammar.",
+			"pmdoc.StampReadsMath(nil)": "The seed writes its versions with no stamp, so they read in the base grammar.",
+		},
 	},
 	"dispatchblocks/dispatchblocks.go": {
 		"Read": {
@@ -1248,6 +1802,14 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp))": "A parse, not a registration: a caller " +
 				"outside the module reads a stored version's typed blocks as the version route draws that version, in " +
 				"the grammar its stamp names; no display reader registers the text.",
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+		"GrammarOf": {
+			"pmdoc.GrammarOf(text, pmdoc.StampReadsMath(stamp))": grammarKeysGrammar,
+			"pmdoc.StampReadsMath(stamp)":                        grammarStampMath,
+		},
+		"RequirementIDs": {
+			"Read(markdown, stamp)": grammarPassesGrammar,
 		},
 	},
 	"dispatchbody/dispatchbody.go": {
@@ -1281,7 +1843,19 @@ var grammarCensus = map[string]map[string]map[string]string{
 	},
 	"internal/dispatch/api/artifact_changes.go": {
 		"readCutVersion": {
-			"pmdoc.ParseStoredRendering(markdown, stamp)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(markdown, stamp)":             grammarStampedParse,
+			"pmdoc.GrammarOf(units[index].text, layout.WritesMath())": grammarKeysGrammar,
+		},
+		"compareVersions": {
+			"pmdoc.ReadsApart(before, pmdoc.StampReadsMath(beforeStamp), pmdoc.StampReadsMath(afterStamp))": grammarSpellsApart,
+			"pmdoc.ReadsApart(earlier.text, earlier.math, later.math)":                                      grammarSpellsApart,
+			"pmdoc.StampReadsMath(afterStamp)":                                                              grammarStampMath,
+			"pmdoc.StampReadsMath(beforeStamp)":                                                             grammarStampMath,
+			"readCutVersion(after, afterStamp, reads)":                                                      grammarPassesGrammar,
+			"readCutVersion(before, beforeStamp, reads)":                                                    grammarPassesGrammar,
+		},
+		"server.writeArtifactChanges": {
+			"compareVersions(before, beforeStamp, after, afterStamp, nil)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/api/artifacts.go": {
@@ -1299,6 +1873,17 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.RenderedText(markdown, math)": "A stored version's markdown, read in the grammar its stamp names; with " +
 				"blocks, this build's own render of the version, whose stamp the answer rebuilds from that render " +
 				"(docs.VersionBlocks), so the text reads in the new render's grammar.",
+			"docs.VersionBlocks(markdown, stamp)": grammarPassesGrammar,
+			"pmdoc.StampReadsMath(stamp)":         grammarStampMath,
+		},
+		"server.getArtifactVersion": {
+			"s.serveArtifactVersion(w, r, artifact, number, download, withBlocks)": grammarPassesFlag,
+		},
+		"server.storeArtifact": {
+			"docs.CarryUploadedApproval(documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentRenderer, documentReadBack, s.deps.Origins)": grammarPassesGrammar,
+			"docs.MoveApprovalAsk(documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, documentRenderer, actor, false, s.deps.Origins)":                                                   grammarPassesGrammar,
+			"documentBlocksFor(documentReadBack, documentMarkdown, pmdoc.StampReadsMath(documentRenderer))":                                                                                                  grammarPassesGrammar,
+			"pmdoc.StampReadsMath(documentRenderer)": grammarStampMath,
 		},
 	},
 	"internal/dispatch/api/ask_answer_parts.go": {
@@ -1385,7 +1970,8 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"where its text there holds a formula and matches the row, and flat otherwise.",
 		},
 		"displayTreeReader.readDocumentAsks": {
-			"r.sources.versionAtTheCut(ctx, artifactID, false)": grammarVersionTexts,
+			"r.sources.versionAtTheCut(ctx, artifactID, false)":  grammarVersionTexts,
+			"docs.AskBlockRenderings(markdown, blockIDs, stamp)": grammarPassesGrammar,
 		},
 		"displayTreeReader.nativeInto": {
 			"pmdoc.RenderedText(native.Markdown, native.Read.Math)": "Where a block ask's text holds a formula in its " +
@@ -1407,10 +1993,18 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"cut of the row's flat question, read in the base grammar as a cut; no rendering of the document draws a " +
 				"head of the question.",
 		},
+		"displayTreeReader.resolveNativeAsks": {
+			"r.nativeInto(read.mode, option.description, native.Description)": grammarNativeText,
+			"r.nativeInto(read.mode, option.label, native.Label)":             grammarNativeText,
+			"r.nativeInto(read.mode, read.question, question)":                grammarNativeText,
+		},
 	},
 	"internal/dispatch/api/block_footnotes.go": {
 		"calledFootnotes": {
 			"footnotesCalledIn(parse, wanted, read.ReadsMath())": grammarFootnoteSources,
+			"footnoteParseOf(markdown, artifactID, read, version != 0 || len(ranged[artifactID]) > 0)": "Parses a document's " +
+				"footnotes in the read its version or live render gave (documentMarkdownAt).",
+			"read.ReadsMath()": grammarReadsMathOf,
 		},
 		"server.documentMarkdownAt": {
 			"pmdoc.RenderingRead{}": "Returned only beside an error - a failed version read, a missing version, a " +
@@ -1421,6 +2015,22 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.RenderingRead{Rendered: true, Math: pmdoc.StampReadsMath(row.stamp)}": "A parse, not a registration: a " +
 				"stored version's markdown is parsed to find the footnote definitions its blocks call, in the grammar " +
 				"that version's stamp names.",
+			"pmdoc.StampReadsMath(row.stamp)": grammarStampMath,
+		},
+		"footnoteParseOf": {
+			"nestedBlocks(markdown, tree, read.ReadsMath())": grammarPassesGrammar,
+			"read.ReadsMath()": grammarReadsMathOf,
+		},
+		"footnotesCalledIn": {
+			"pmdoc.KeyFootnoteLabels(parse.Defined, math)": "Keys the footnote labels a document defines in the grammar " +
+				"its parse read them in (footnoteParse).",
+		},
+		"nestedBlocks": {
+			"pmdoc.ReadsApart(markdown, layout.WritesMath(), readMath)": grammarSpellsApart,
+		},
+		"registerBlockTree": {
+			"builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, grammar)": "Builds a block's tree in the grammar of " +
+				"its source's own text (source.text.Grammar()).",
 		},
 	},
 	"internal/dispatch/api/broadcasts.go": {
@@ -1555,6 +2165,15 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.DisplayRenderingGrammar(where.blockMath)": "A parse, not a registration: a decision block's question at " +
 				"the page's version is the block's render, read in that render's grammar only to match a selection in " +
 				"its plain text.",
+			"shownText(part, grammar)": "Draws a part's plain text in the grammar definedText chose for it: the row's flat " +
+				"text or request input (UnstampedRead), or the render of the page's version (DisplayRenderingGrammar).",
+		},
+		"server.blockWordingAt": {
+			"docs.AskBlockWording(markdown, subject.BlockID, stamp)": grammarPassesGrammar,
+		},
+		"server.createDefinition": {
+			"s.definedText(ctx, where, record, person)": "Passes the Define subject, whose kind and block math choose the " +
+				"grammar each part is shown in (definedText).",
 		},
 	},
 	"internal/dispatch/api/display_trees.go": {
@@ -1718,10 +2337,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 	},
 	"internal/dispatch/api/document_as_of.go": {
 		"server.artifactTextAtTheCut": {
-			"s.versionAtTheCut(ctx, artifactID, blocks)": grammarVersionTexts,
+			"s.versionAtTheCut(ctx, artifactID, blocks)":                                 grammarVersionTexts,
+			`blocksAtTheCut(ctx, text.Markdown, text.Math, listed, recorded, "/blocks")`: grammarPassesGrammar,
 		},
 		"server.artifactBlocksAtTheCut": {
-			"s.versionAtTheCut(ctx, artifactID, true)": grammarVersionTexts,
+			"s.versionAtTheCut(ctx, artifactID, true)":                  grammarVersionTexts,
+			`blocksAtTheCut(ctx, rendered, math, blocks, recorded, "")`: grammarPassesGrammar,
+			"docs.VersionRenderingBlocks(markdown, stamp)":              grammarPassesGrammar,
 		},
 		"server.versionAtTheCut": {
 			"pmdoc.StoredText(text, stamp)": "The block index's text of a block of the version at the cut is a slice of " +
@@ -1730,6 +2352,12 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"blocksAtTheCut": {
 			"text.RenderingRead()": "A comparison, not a registration: a recorded block's text is matched to the version's " +
 				"untyped blocks by its text and the grammar it reads in.",
+			"keyOf(markdown[block.From:block.To], math)":                 grammarPassesGrammar,
+			"keyOf(markdown[blocks[index].From:blocks[index].To], math)": grammarPassesGrammar,
+			"keyOf(text.Markdown(), text.RenderingRead().ReadsMath())": "Keys a recorded text in the grammar of its own " +
+				"origin (text.RenderingRead()).",
+			"pmdoc.GrammarOf(text, math)":      grammarKeysGrammar,
+			"text.RenderingRead().ReadsMath()": grammarReadsMathOf,
 		},
 	},
 	"internal/dispatch/api/duplicates.go": {
@@ -1803,6 +2431,8 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"graphExcerptSource(edge.Node, *edge.Excerpt, blockTreeSource{})": "An edge's excerpt is checked for " +
 				"task-form comments in the source its drawing reads it with (graphExcerptSource), so the comments " +
 				"found are the ones that drawing leaves out; the empty source carries no labels.",
+			"drawExcerptComments(edge.Excerpt.Text, source.piece, source.text.Grammar(), list.wholeTextOf(index))": "Draws " +
+				"an excerpt's task-form comments in the grammar of its source's own text (source.text.Grammar()).",
 		},
 	},
 	"internal/dispatch/api/id_prefix.go": {
@@ -1817,6 +2447,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 	"internal/dispatch/api/issue_as_of.go": {
 		"server.tasksAtTheCut": {
 			"pmdoc.CountTasksMarkdown(markdown, stamp)": grammarTaskCount,
+		},
+	},
+	"internal/dispatch/api/issue_create.go": {
+		"server.createIssueFrom": {
+			"docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown, specRenderer)": grammarPassesGrammar,
+			"documentBlocksFor(documentReadBack, markdown, pmdoc.StampReadsMath(specRenderer))":                     grammarPassesGrammar,
+			"pmdoc.StampReadsMath(specRenderer)": grammarStampMath,
 		},
 	},
 	"internal/dispatch/api/issue_queries.go": {
@@ -1848,6 +2485,9 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"lens-kind-add: " + grammarRequestRule + ".",
 			"pmdoc.InputText(lens.Findings[index].Text)": "Each finding's text is request input from invokeLensFrom and " +
 				"addLensFinding.",
+		},
+		"lensReadNode": {
+			"pinnedBlockNode(ctx, q, who, document, node, false, id, ref)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/api/line_feeds.go": {
@@ -1907,6 +2547,15 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"premortem's verdict, cut from its stamped document and written into the input grammar before it is " +
 				"stored (inInputGrammar), is stored as a lens's verdict: " + grammarRequestRule + ".",
 		},
+		"ConvertPremortem": {
+			"document.inInputGrammar(source.math)": "Writes a pre-mortem's texts in the input grammar from the grammar of " +
+				"the version they were read in (source.math, its stamp's; InputGrammarText).",
+			"parsePremortem(source.markdown, source.math)": "Parses a pre-mortem document in the grammar of the version it " +
+				"was read from (source.math, its stamp's).",
+		},
+		"readPremortemSource": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
 	},
 	"internal/dispatch/api/priorities.go": {
 		"priorityAnswer": {
@@ -1964,6 +2613,15 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"server.readGraphFootnotes": {
 			"calledFootnotes(ctx, s, keys, texts, 0, &documents)":                                                               grammarFootnoteSources,
 			"calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)": grammarFootnoteSources,
+		},
+		"pinnedBlockNode": {
+			"pmdoc.ReadsApart(pin.Text, node.TextMath, pin.TextMath)": grammarSpellsApart,
+		},
+		"server.blockReferenceNode": {
+			"pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)": grammarPassesGrammar,
+		},
+		"server.blockWithText": {
+			"refs.KeepUnchangedVersion(ctx, pool, &node)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/api/replies.go": {
@@ -2063,10 +2721,31 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.InputText(hit.pieces[index])": "The answer's own words in a block ask hit are request input.",
 			"pmdoc.RenderedText(chosen[at].Markdown, *chosen[at].Math)": "A chosen label's stored rendering is " +
 				"renderer-written, in the grammar its snapshot records.",
+			"nativeSearchPiece(options[at].Description, flat)": grammarNativeText,
+			"nativeSearchPiece(options[at].Label, flat)":       grammarNativeText,
+			"nativeSearchPiece(question, flat)":                grammarNativeText,
 		},
 		"nativeSearchPiece": {
 			"pmdoc.RenderedText(native.Markdown, native.Read.Math)": "A piece whose text holds a formula in its document " +
 				"draws from the document's Markdown, renderer-written, in the grammar its render wrote.",
+		},
+		"server.drawBlockAskSnippets": {
+			"blockAskSnippetTree(result.ID, snippet, hit, found, renderings, labels)": "Draws a block ask hit's snippet in " +
+				"the grammar its headline was cut in (snippet.grammar, scanSearchPage) and, where its block was found, " +
+				"from its pieces' renderings.",
+		},
+	},
+	"internal/dispatch/api/spec_form.go": {
+		"specFormJudge.read": {
+			"specform.ExtractDocument(document.artifact.Name, document.version, markdown, stamp)": grammarPassesGrammar,
+		},
+	},
+	"internal/dispatch/api/spec_terms.go": {
+		"SpecForm.approvedSpecTexts": {
+			"specform.ExtractDocument(document.name, document.version, each.markdown, each.stamp)": grammarPassesGrammar,
+		},
+		"definitionJoins": {
+			"specform.ExtractDocument(byID[id].name, one.version, *markdown, stamp)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/api/text_trees.go": {
@@ -2074,6 +2753,10 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.HeldDisplayExact(slot.key.Sum)": "The exact verdict of a textExact slot from the process's cache: it " +
 				"is the input grammar's parse (DisplayExact), and only textExact slots, which register priority " +
 				"descriptions, request input, ask for it.",
+			"builtDisplayTree(slot.key.Sum, slot.text, slot.key.Mode, slot.grammar)": "Builds a slot's tree in the grammar " +
+				"the slot keeps, that of the text registered in it.",
+			"slot.grammar.HeldDisplayTree(slot.key.Sum, slot.key.Mode)":            grammarSlotGrammar,
+			"slot.grammar.PutStoredDisplayTree(slot.key.Sum, slot.key.Mode, tree)": grammarSlotGrammar,
 		},
 		"unstampedText": {
 			"pmdoc.FlatText(markdown)": "The definition of the choice: unstamped flat text, a copy of a document block's, " +
@@ -2087,6 +2770,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 			`pmdoc.FlatText("")`: "A comparison: the derivable cache holds input-grammar readings of unstamped text " +
 				"alone, so an event's text is stored only where it reads as request input or as flat text, and a " +
 				"rendering an edit kept is left out.",
+		},
+		"displayTreeReader.registered": {
+			"r.slotOf(text.Markdown(), mode, text.Grammar())": "Hands the slot the grammar of the text's own origin " +
+				"(text.Grammar()), which the slot keeps.",
+		},
+		"displayTreeReader.slotOf": {
+			"grammar.CanStore(markdown)": grammarSlotGrammar,
 		},
 	},
 	"internal/dispatch/api/v2_asks.go": {
@@ -2102,6 +2792,9 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"answers it (documentText) is renderer output, in the grammar of the render that wrote it.",
 			"s.documentText(ctx, row.ID, include.blocks, !readsAsks(r))": grammarDocumentTextFlags,
 		},
+		"server.getArtifactVersionV2": {
+			`s.serveArtifactVersion(w, r, artifact, number, query.Download, slices.Contains(query.Include, "blocks"))`: grammarPassesFlag,
+		},
 	},
 	"internal/dispatch/api/v2_issues.go": {
 		"server.getIssueV2": {
@@ -2113,6 +2806,9 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"readDocumentBlocks": {
 			"pmdoc.ParseRendered(markdown, math)": "Parses the document a write just stored in the grammar of the " +
 				"render that wrote it (documentBlocksFor's math), where the write left no tree read back.",
+		},
+		"documentBlocksFor": {
+			"readDocumentBlocks(markdown, math)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/architecture/importer.go": {
@@ -2129,6 +2825,22 @@ var grammarCensus = map[string]map[string]map[string]string{
 		},
 		"walker.changed": {
 			"pmdoc.ParseStoredRendering(pmdoc.PieceMarkdown(*text), node.texts[row].Stamp)": grammarStampedParse,
+			"fromRow(next)": grammarPassesGrammar,
+			"fromRow(row)":  grammarPassesGrammar,
+		},
+		"TextSum": {
+			"pmdoc.GrammarOf(text, math)": grammarKeysGrammar,
+		},
+		"WordsSum": {
+			"TextSum(rendered.text, rendered.math)": grammarPassesGrammar,
+		},
+		"heldNode.decision": {
+			"TextSum(decision.Text, decision.TextMath)":            grammarPassesGrammar,
+			"versions.changed(ctx, node, isDecisionType)":          grammarPassesGrammar,
+			"versions.changed(ctx, node, pmdoc.TypeWaitsOnPerson)": grammarPassesGrammar,
+		},
+		"readLinks": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
 		},
 	},
 	"internal/dispatch/docs/approval_ask.go": {
@@ -2143,13 +2855,36 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.InputText(prefix)": "The prefix is tried with its line endings read as ApprovalQuestionText stores it " +
 				"and renewApprovalAsk reads it, so a stored summary is found in either form: " + grammarRequestRule + ".",
 		},
+		"MoveApprovalAsk": {
+			"moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, stamp, nil, mover, nil, bySettlement, origins)": grammarPassesGrammar,
+		},
+		"moveApprovalAsk": {
+			"changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, stamp, tree)": grammarPassesGrammar,
+			"restoresApprovedText(ctx, tx, artifactID, moved.Version, markdown, stamp)":                            grammarPassesGrammar,
+		},
 	},
 	"internal/dispatch/docs/approval_carry.go": {
 		"CarryUploadedApproval": {
 			"pmdoc.ParseStoredRendering(markdown, stamp)": grammarStampedParse,
+			"carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, stamp, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))": grammarPassesGrammar,
 		},
 		"approvedVersion": {
-			"pmdoc.ParseStoredRendering(*stored, stamp)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(*stored, stamp)":             grammarStampedParse,
+			"pmdoc.MaySpellOtherwise(stamp, pmdoc.WritesMath(tree))": grammarStampMath,
+		},
+		"Service.carryApproval": {
+			"s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, stamp, *newest, steps, sink)": grammarPassesGrammar,
+		},
+		"Service.carryStandingApproval": {
+			"carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, stamp, rendered.tree, newest, s.origins, steps, sink)": grammarPassesGrammar,
+		},
+		"carryNewestApproval": {
+			"restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown, stamp)": grammarPassesGrammar,
+		},
+		"restoresApprovedText": {
+			"holdsRendering(*stored, storedStamp, markdown, math)":           grammarPassesGrammar,
+			"pmdoc.StampReadsMath(stamp)":                                    grammarStampMath,
+			"readVersionText(ctx, tx, artifactID, earlier, &markdown, math)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/approval_carry_cases.go": {
@@ -2184,40 +2919,159 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.ParseRendered(markdown, math)": "Reads a rewritten block's render back in the grammar that render " +
 				"wrote, as a version that records it is read.",
 		},
+		"AskBlockQuestionMarkdown": {
+			"AskBlockWording(markdown, blockID, stamp)": grammarPassesGrammar,
+		},
+		"Service.SetAskBlockText": {
+			"askBlockBodyChanges(block, edit)":                      grammarPassesEdit,
+			"askBlockChildren(block, edit, pmdoc.NewWriteBudget())": grammarPassesEdit,
+			"refuseLostOptionWords(block, edit)":                    grammarPassesEdit,
+		},
+		"askBlockBodyChanges": {
+			"withoutUnchanged(current, edit)": grammarPassesEdit,
+		},
+		"askBlockChildren": {
+			`questionMarkdownBlocks(question, edit, &pmdoc.Node{Type: "doc", Children: paragraphs}, budget)`: grammarPassesEdit,
+			"withoutUnchanged(current, edit)": grammarPassesEdit,
+		},
+		"asksQuestion": {
+			"edit.QuestionRead.ReadsMath()":                                   grammarReadsMathOf,
+			"pmdoc.ReadsApart(markdown, math, edit.QuestionRead.ReadsMath())": grammarSpellsApart,
+		},
+		"questionMarkdownBlocks": {
+			"edit.QuestionRead.ParseFragment(question, budget, held)": "Parses the question an edit writes in the read the " +
+				"edit carries (AskBlockEdit.QuestionRead), the grammar its text was read in.",
+		},
+		"withoutUnchanged": {
+			"asksQuestion(current, edit)": grammarPassesEdit,
+		},
+		"writeDecidedWording": {
+			"askBlockChildren(current, AskBlockEdit{Question: &decided.Question, Options: &decided.Options}, pmdoc.NewWriteBudget())": grammarPassesEdit,
+		},
+	},
+	"internal/dispatch/docs/ask_blocks.go": {
+		"settlementReconciliation.returnAnswersWithRoom": {
+			"renderingOf(before, beforeMath)": grammarPassesGrammar,
+			"renderingOf(left, math)":         grammarPassesGrammar,
+		},
+		"settlementReconciliation.withholdAnswersWithoutRoom": {
+			"r.returnAnswersWithRoom(tree, before, beforeMath, returned)": grammarPassesGrammar,
+			"weighRendering(before, beforeMath, after, afterMath)":        grammarPassesGrammar,
+		},
 	},
 	"internal/dispatch/docs/ask_edit_sources.go": {
 		"editedSources.parse": {
 			"pmdoc.ParseStoredRendering(markdown, stamp)": grammarStampedParse,
 		},
+		"editedSources.latestTree": {
+			"e.parse(e.before.markdown, e.before.rendererVersion)": grammarPassesGrammar,
+		},
+		"editedSources.of": {
+			"e.tree(version)": grammarPassesGrammar,
+			"pmdoc.StampReadsMath(e.before.rendererVersion)": grammarStampMath,
+			"pmdoc.StampReadsMath(version.stamp)":            grammarStampMath,
+		},
+		"editedSources.tree": {
+			"e.parse(*version.markdown, version.stamp)": grammarPassesGrammar,
+		},
 	},
 	"internal/dispatch/docs/ask_lifecycle.go": {
 		"Service.followVersion": {
-			"pmdoc.ParseStoredRendering(latest.markdown, latest.rendererVersion)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(latest.markdown, latest.rendererVersion)":                                                                                                                                   grammarStampedParse,
+			"MoveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.markdown, latest.rendererVersion, latest.mover, true, s.origins)":                                                         grammarPassesGrammar,
+			"s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.markdown}, latest.rendererVersion, *newest, decisionStepCases{}, eventSink(ctx))": grammarPassesGrammar,
+		},
+		"Service.FollowClosedIssueVersions": {
+			"s.followVersion(ctx, tx, version)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/ask_option_keep.go": {
 		"LostOptionWords": {
-			"pmdoc.ParseStoredRendering(markdown, stamp)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(markdown, stamp)":                   grammarStampedParse,
+			"refuseLostOptionWords(block, AskBlockEdit{Options: &options})": grammarPassesEdit,
+		},
+	},
+	"internal/dispatch/docs/ask_option_merge.go": {
+		"refuseLostOptionWords": {
+			"withoutUnchanged(current, edit)": grammarPassesEdit,
+		},
+	},
+	"internal/dispatch/docs/ask_roll_window.go": {
+		"answerHasRoom": {
+			"renderingOf(markdown, math)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/ask_text.go": {
 		"Service.storedAskedText": {
 			"pmdoc.ParseStoredRendering(stored.Markdown, stamp)": grammarStampedParse,
+			"pmdoc.StampReadsMath(stamp)":                        grammarStampMath,
 		},
 		"Service.VersionAskedText": {
 			"pmdoc.RenderingLineFeeds(markdown, pmdoc.StampReadsMath(stamp))": "Reads a stored version's line endings " +
 				"in the grammar its stamp names, before the version is parsed by that stamp.",
 			"pmdoc.ParseStoredRendering(lineFed, stamp)": grammarStampedParse,
+			"pmdoc.StampReadsMath(stamp)":                grammarStampMath,
+		},
+		"Service.KeptText": {
+			"s.askedText(ctx, artifactID, withBlocks, true)": grammarPassesFlag,
+		},
+		"Service.TextWithAsks": {
+			"s.askedText(ctx, artifactID, withBlocks, false)": grammarPassesFlag,
+		},
+		"Service.askedText": {
+			"pmdoc.StampReadsMath(stamp)":                                         grammarStampMath,
+			"s.storedAskedText(ctx, artifactID, *stored, storedStamp, err, kept)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/block_index.go": {
 		"Service.storedVersionBlocks": {
-			"pmdoc.ParseStoredRendering(stored, stamp)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(stored, stamp)":                    grammarStampedParse,
+			"documentMarkdownInGrammar(tree, liveMath)":                    grammarPassesGrammar,
+			"documentMarkdownInGrammar(tree, pmdoc.StampReadsMath(stamp))": grammarPassesGrammar,
+			"pmdoc.StampReadsMath(stamp)":                                  grammarStampMath,
+		},
+		"Service.indexOwedDocument": {
+			"pmdoc.ReadsApart(markdown, liveMath, pmdoc.StampReadsMath(stamp))":             grammarSpellsApart,
+			"pmdoc.StampReadsMath(stamp)":                                                   grammarStampMath,
+			"readsListedVersion(stored, stamp, markdown, liveMath)":                         grammarPassesGrammar,
+			"s.storedVersionBlocks(document.id, stored, stamp, markdown, liveMath, blocks)": grammarPassesGrammar,
+			"versionTree(s.logger, document.id, markdown, liveMath, blocks)":                grammarPassesGrammar,
+		},
+		"Service.windowDocument": {
+			`heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, stamp, markdown, blocks, liveMath, "dispatch: block index cannot read back a document version; its windows cover no block")`: grammarPassesGrammar,
+			"pmdoc.ReadsApart(stored, liveMath, pmdoc.StampReadsMath(stamp))": grammarSpellsApart,
+			"pmdoc.StampReadsMath(stamp)":                                     grammarStampMath,
 		},
 	},
 	"internal/dispatch/docs/closed_version_blocks.go": {
 		"closedVersionBlocks": {
-			"pmdoc.ParseStoredRendering(stored, stamp)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(stored, stamp)":                                    grammarStampedParse,
+			"newVersionMatch(markdown, offsets, layout.WritesMath(), liveBlocks, indexed)": grammarPassesGrammar,
+		},
+		"heldVersionBlocks": {
+			"closedVersionBlocks(stored, stamp, live, liveBlocks, liveMath, indexRows)": grammarPassesGrammar,
+		},
+		"indexedBlocks": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+		"newVersionMatch": {
+			"pmdoc.ReadsApart(body, math, rowMath)": grammarSpellsApart,
+		},
+		"versionMatch.readLive": {
+			"pmdoc.ReadsApart(body, math, m.math)": grammarSpellsApart,
+		},
+	},
+	"internal/dispatch/docs/decision_convert.go": {
+		"issueRestore.keptAcrossRenderers": {
+			"decisionCuts(markdown, math)":                                  grammarPassesGrammar,
+			"decisionCuts(version.markdown, storedMath)":                    grammarPassesGrammar,
+			"pmdoc.FragmentReadsAs(kept.text, storedMath, keep.text, math)": grammarSpellsApart,
+			"pmdoc.MaySpellOtherwise(keep.stamp, math)":                     grammarStampMath,
+			"pmdoc.StampReadsMath(version.stamp)":                           grammarStampMath,
+		},
+		"issueRestore.sectionKeeps": {
+			"decisionread.TextSum(text, math)":                    grammarPassesGrammar,
+			"r.keptAcrossRenderers(ctx, markdown, math, waiting)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/decision_cuts.go": {
@@ -2225,6 +3079,15 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.RenderingOutline(markdown, readMath)": "Cuts a version into its decision sections at the headings " +
 				"its own grammar's parser reads, the grammar its stamp names or the one this build writes its " +
 				"rendering in (readMath), never by what this build creates.",
+			"decisionread.TextSum(text, readMath)": grammarPassesGrammar,
+		},
+	},
+	"internal/dispatch/docs/decision_restore.go": {
+		"issueRestore.indexHeldVersion": {
+			"pmdoc.ReadsApart(markdown, math, pmdoc.StampReadsMath(stamp))":                      grammarSpellsApart,
+			"pmdoc.StampReadsMath(stamp)":                                                        grammarStampMath,
+			"r.service.storedVersionBlocks(document.id, *stored, stamp, markdown, math, blocks)": grammarPassesGrammar,
+			"readVersionText(ctx, r.tx, document.id, written.Version.Number, &markdown, math)":   grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/decision_sections.go": {
@@ -2242,6 +3105,9 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"serverStateOnly": {
 			"pmdoc.ParseStoredRendering(before, beforeStamp)": grammarStampedParse,
 			"pmdoc.ParseStoredRendering(after, afterStamp)":   grammarStampedParse,
+		},
+		"Service.sendEditNotice": {
+			"serverStateOnly(before, beforeStamp, after, afterStamp)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/edits.go": {
@@ -2264,6 +3130,18 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.ParseInlineHolding(markdown, budget, held)": grammarWriteParse,
 		},
 	},
+	"internal/dispatch/docs/growth.go": {
+		"refuseGrowth": {
+			"weighRendering(g.before, g.beforeMath, g.after, g.afterMath)": grammarPassesGrammar,
+		},
+		"renderingOf": {
+			"pmdoc.MeasureDocument(markdown, math)": grammarRendersIn,
+		},
+		"weighRendering": {
+			"renderingOf(after, afterMath)":   grammarPassesGrammar,
+			"renderingOf(before, beforeMath)": grammarPassesGrammar,
+		},
+	},
 	"internal/dispatch/docs/mutation.go": {
 		"ReplacementRendering": {
 			"pmdoc.ParseWrittenAsReplacement(markdown)": grammarWriteParse,
@@ -2273,21 +3151,115 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"the grammar its stamp names, before the version is parsed by that stamp.",
 			"pmdoc.ParseRenderingWithBlockIDs(lineFed, stamp, mint)": "Parses a stored version by its stamp, with the " +
 				"ids the block route names its blocks by.",
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
 		},
 		"renderAgain": {
 			"pmdoc.RenderingOf(stored, readMath)": "Renders a version's markdown again after reading it in the grammar " +
 				"readMath names, its stamp's, so two renderings are compared in one grammar.",
 		},
+		"Service.TextWithToken": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+		"Service.applyLiveOperation": {
+			"opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, beforeMath, tree.Node(), markdown, afterMath)": grammarPassesGrammar,
+			"refuseGrowth(growth{before: beforeMarkdown, beforeMath: beforeMath, after: markdown, afterMath: afterMath, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool { return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom) }})": grammarPassesGrammar,
+		},
+		"Service.snapshotVersion": {
+			"pmdoc.MaySpellOtherwise(latest.rendererVersion, math)":   grammarStampMath,
+			"readsAs(latest.markdown, math, rendered.markdown, math)": grammarPassesGrammar,
+		},
+		"Service.writeVersionTx": {
+			"moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, stamp.Renderer, tree, actor, spec.keptEditor, spec.settlement, s.origins)": grammarPassesGrammar,
+			"s.carryApproval(ctx, tx, artifactID, version, rendered, stamp.Renderer, spec.steps, eventSink(ctx))":                                         grammarPassesGrammar,
+		},
+		"VersionBlocks": {
+			"VersionRenderingBlocks(stored, stamp)": grammarPassesGrammar,
+		},
+		"batchWrite.judgeStored": {
+			"pmdoc.RefuseMisreadStored(before, previous, previousMath, after, markdown, math)": "Judges a write by reading the " +
+				"text before and after it, each in the grammar its render wrote it in (previousMath, math).",
+		},
+		"holdsRendering": {
+			"pmdoc.MaySpellOtherwise(stamp, renderingMath)":         grammarStampMath,
+			"pmdoc.StampReadsMath(stamp)":                           grammarStampMath,
+			"readsAs(stored, storedMath, rendering, renderingMath)": grammarPassesGrammar,
+		},
+		"latestVersionRow.holds": {
+			"holdsRendering(v.markdown, v.rendererVersion, rendering, math)": grammarPassesGrammar,
+		},
+		"readVersionText": {
+			"pmdoc.MaySpellOtherwise(&own, renderingMath)": grammarStampMath,
+		},
+		"readsAs": {
+			"renderAgain(markdown, markdownMath)": grammarPassesGrammar,
+			"renderAgain(stored, storedMath)":     grammarPassesGrammar,
+		},
+		"readsListedVersion": {
+			"holdsRendering(stored, stamp, read, readMath)": grammarPassesGrammar,
+		},
+		"seedRendering": {
+			`weighRendering("", false, canonical, pmdoc.WritesMath(tree))`: grammarWeighsNew,
+		},
+	},
+	"internal/dispatch/docs/new_document.go": {
+		"RecordWrittenTaskProgress": {
+			"RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown, stamp)": grammarPassesGrammar,
+		},
+		"WriteDocumentText": {
+			"RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored, renderer)": grammarPassesGrammar,
+		},
+	},
+	"internal/dispatch/docs/node_version_source.go": {
+		"BuildLegacySourceView": {
+			"pmdoc.VersionSource(version.Markdown, version.RendererVersion)": "Reads a stored version's source blocks under its " +
+				"own stamp.",
+		},
+		"ReadLegacySourceView": {
+			"BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown, RendererVersion: stamp})": grammarPassesGrammar,
+		},
 	},
 	"internal/dispatch/docs/rebuild.go": {
 		"Service.RebuildDocument": {
 			"pmdoc.ParseStoredRendering(latest.markdown, latest.rendererVersion)": grammarStampedParse,
+			`weighRendering("", false, canonical, pmdoc.WritesMath(tree))`:        grammarWeighsNew,
 		},
 	},
 	"internal/dispatch/docs/reference_excerpts.go": {
 		"versionTree": {
 			"pmdoc.ParseRendered(markdown, math)": "Reads a render the server wrote back in the grammar that render wrote " +
 				"(math), for the block pointers and the typed nodes the index writes.",
+		},
+		"Service.reconcileReferenceExcerpts": {
+			"dropExcerptsReadingApart(excerpts, liveMath, record.Math)":          grammarPassesGrammar,
+			"s.recordReconciledExcerpts(ctx, document, excerpts, cut, liveMath)": grammarPassesGrammar,
+		},
+		"Service.recordReconciledExcerpts": {
+			"readVersionText(ctx, tx, document.FromID, document.Version, cut, cutMath)": grammarPassesGrammar,
+			"readsListedVersion(*stored, stamp, *cut, cutMath)":                         grammarPassesGrammar,
+		},
+		"dropExcerptsReadingApart": {
+			"pmdoc.ReadsApart(excerpt.Text, liveMath, versionMath)": grammarSpellsApart,
+		},
+		"versionWriterOf": {
+			"pmdoc.StampReadsMath(pending.rendererVersion)": grammarStampMath,
+		},
+	},
+	"internal/dispatch/docs/settlement.go": {
+		"settlement.planRepairs": {
+			"reconciliation.withholdAnswersWithoutRoom(s.logger, st.room, st.reconciled, st.markdown, pmdoc.WritesMath(st.read))": grammarPassesGrammar,
+		},
+	},
+	"internal/dispatch/docs/storedorder.go": {
+		"compareStoredVersion": {
+			"pmdoc.StampReadsMath(version.rendererVersion)": grammarStampMath,
+		},
+		"foldStoredOrder": {
+			"compareStoredVersion(written, current)":                         grammarPassesGrammar,
+			"pmdoc.MaySpellOtherwise(written.rendererVersion, current.math)": grammarStampMath,
+		},
+		"judgeRespelledVersions": {
+			"pmdoc.StampReadsMath(stamp)":                        grammarStampMath,
+			"renderAgain(markdown, pmdoc.StampReadsMath(stamp))": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/docs/task_progress.go": {
@@ -2302,6 +3274,8 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"Service.SeedStoredVersionForTest": {
 			"pmdoc.CountTasksMarkdown(markdown, nil)": "A test hook that seeds a stored version checks that the seed's " +
 				"task items count as an unstamped version's do; it serves no reader.",
+			"RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown, nil)": "A seeded version carries no stamp, so its tasks " +
+				"are counted in the base grammar.",
 		},
 		"DocumentReadWeightForTest": {
 			"pmdoc.Parse(markdown)": "A test hook that weighs a parse of a test's Markdown; it reads no stored text and " +
@@ -2319,13 +3293,33 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.Parse(markdown)": "Markdown a write was refused for, the request's own, read again in the input " +
 				"grammar it was written in to name an ask's refusal.",
 		},
+		"documentMarkdownInGrammar": {
+			"pmdoc.RenderWithBlockOffsetsIn(tree, math)": grammarRendersIn,
+		},
 	},
 	"internal/dispatch/graphcensus/sizing_replay.go": {
 		"placeVersion": {
-			"pmdoc.ParseStoredRendering(*markdown, stamp)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(*markdown, stamp)":   grammarStampedParse,
+			"pmdoc.GrammarOf(rendered, layout.WritesMath())": grammarKeysGrammar,
 		},
 		"replayedBlockText": {
 			"pmdoc.ParseStoredRendering(text, stamp)": grammarStampedParse,
+			"pmdoc.GrammarOf(text, readMath)":         grammarKeysGrammar,
+			"pmdoc.ReadsApart(text, readMath, math)":  grammarSpellsApart,
+			"pmdoc.StampReadsMath(stamp)":             grammarStampMath,
+		},
+		"blockIdentities": {
+			"pmdoc.GrammarOf(text, version.math)": grammarKeysGrammar,
+		},
+		"movedBlocks": {
+			"blockIdentities(earlier, wasNamed)":                                   grammarPassesGrammar,
+			"blockIdentities(later, nowNamed)":                                     grammarPassesGrammar,
+			"replayedBlockText(change.earlier, change.earlierStamp, earlier.math)": grammarPassesGrammar,
+			"replayedBlockText(change.text, change.stamp, later.math)":             grammarPassesGrammar,
+		},
+		"replayParents": {
+			"movedBlocks(earlier, later, changes)":   grammarPassesGrammar,
+			"placeVersion(*refKey, markdown, stamp)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/itemblocks/bounds.go": {
@@ -2351,9 +3345,67 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.Parse(want)": "A test helper's expected tree, Markdown the test wrote; it serves no reader.",
 		},
 	},
+	"internal/dispatch/refs/block_nodes.go": {
+		"ReadIndexedVersion": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+	},
+	"internal/dispatch/refs/block_texts.go": {
+		"BlockTextAt": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+		"CurrentBlockText": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+	},
 	"internal/dispatch/refs/blocks.go": {
 		"versionBlockOffsets": {
-			"pmdoc.ParseStoredRendering(markdown, stamp)": grammarStampedParse,
+			"pmdoc.ParseStoredRendering(markdown, stamp)":                       grammarStampedParse,
+			"pmdoc.RenderWithBlockOffsetsIn(tree, pmdoc.StampReadsMath(stamp))": grammarRendersIn,
+			"pmdoc.StampReadsMath(stamp)":                                       grammarStampMath,
+		},
+		"BlockIndexing.KeepRespelled": {
+			"respelledBlocks(ctx, q, b.artifactID, b.candidates, b.math)": grammarPassesGrammar,
+		},
+		"BlockIndexing.planBlockTexts": {
+			"pmdoc.ReadsApart(body, previous.math, b.math)": grammarSpellsApart,
+		},
+		"BlockIndexing.planTextSince": {
+			"textSince(ctx, q, b.artifactID, b.version, b.versionAt, b.math, before, b.texts[:len(b.ids)])": grammarPassesGrammar,
+		},
+		"KeepUnchangedVersion": {
+			"pmdoc.ReadsApart(node.Text, pmdoc.StampReadsMath(stamp), node.TextMath)": grammarSpellsApart,
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+		"storedBlocks": {
+			"pmdoc.OtherRenderer(stamp)":  grammarStampMath,
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+		"textSince": {
+			"pmdoc.ReadsApart(body, renderMath, math)": grammarSpellsApart,
+			"versionBlockTexts(markdown, stamp)":       grammarPassesGrammar,
+		},
+		"versionBlockTexts": {
+			"versionBlockOffsets(markdown, stamp)": grammarPassesGrammar,
+		},
+	},
+	"internal/dispatch/refs/blocks_respelled.go": {
+		"respelledBlocks": {
+			"pmdoc.FragmentReadsAs(body, math, candidate.body, math)": grammarSpellsApart,
+		},
+	},
+	"internal/dispatch/refs/excerpts.go": {
+		"ExcerptsMoved": {
+			"pmdoc.ReadsApart(after.Text, before.TextMath, after.TextMath)": grammarSpellsApart,
+			"pmdoc.StampReadsMath(stamp)":                                   grammarStampMath,
+		},
+		"StoredExcerpts": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+	},
+	"internal/dispatch/refs/graph.go": {
+		"loadBlockNodes": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
 		},
 	},
 	"internal/dispatch/refs/item_block_nodes.go": {
@@ -2369,9 +3421,46 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"itemblocks.Split(body)": grammarBodySplit,
 		},
 	},
+	"internal/dispatch/refs/prefix.go": {
+		"blockPrefixCandidates": {
+			"pmdoc.StampReadsMath(stamp)": grammarStampMath,
+		},
+	},
+	"internal/dispatch/refs/question_blocks_cache.go": {
+		"QuestionBlocksCache.versionBlocks": {
+			"pmdoc.QuestionBlocks(*markdown, math)": grammarQuestionBlocks,
+		},
+	},
+	"internal/dispatch/refs/question_map.go": {
+		"documentQuestions": {
+			"cache.versionBlocks(cacheKey, *versionNumber, versionStamp, storedMarkdown, pmdoc.StampReadsMath(versionRenderer), !versionOwn && stored, cachedByNum)": grammarPassesGrammar,
+			"pmdoc.QuestionBlocks(markdown, pmdoc.StampReadsMath(queuedRenderer))":                                                                                   grammarQuestionBlocks,
+			"pmdoc.StampReadsMath(queuedRenderer)":  grammarStampMath,
+			"pmdoc.StampReadsMath(versionRenderer)": grammarStampMath,
+		},
+	},
 	"internal/dispatch/refs/target_texts.go": {
 		"messageBlockTexts": {
 			"itemblocks.Split(body)": grammarBodySplit,
+		},
+	},
+	"internal/dispatch/refs/version_texts.go": {
+		"VersionTexts.BlockText": {
+			"c.parse(key, markdown, stamp)": grammarPassesGrammar,
+		},
+		"VersionTexts.parse": {
+			"versionTextsOf(markdown, stamp)": grammarPassesGrammar,
+		},
+		"versionTextsOf": {
+			"versionBlockOffsets(markdown, stamp)": grammarPassesGrammar,
+		},
+	},
+	"internal/dispatch/reviewer/preserve.go": {
+		"Preserve": {
+			"keepOptionLines(record, rewrite)": grammarPassesRewrite,
+		},
+		"keepOptionLines": {
+			"docs.LostOptionWords(document.Markdown, document.BlockID, rewrite.Options, document.rendererVersion)": grammarPassesGrammar,
 		},
 	},
 	"internal/dispatch/reviewer/record.go": {
@@ -2382,6 +3471,15 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.RenderingRead{Rendered: true, Math: math}": "A parse, not a registration: where the version's block is " +
 				"read, the question becomes that render's Markdown (docs.AskBlockQuestionMarkdown), read back in the " +
 				"render's grammar.",
+			"docs.AskBlockQuestionMarkdown(markdown, blockID, stamp)": grammarPassesGrammar,
+		},
+		"BuildRecord": {
+			"blockQuestion(&record.Text, document.Markdown, subject.BlockID, document.rendererVersion)": grammarPassesGrammar,
+		},
+	},
+	"internal/dispatch/reviewer/rewrite.go": {
+		"Rewrite": {
+			"Preserve(record, answer.Text, rewritten.Text)": grammarPassesRewrite,
 		},
 	},
 	"internal/dispatch/specform/extract.go": {
