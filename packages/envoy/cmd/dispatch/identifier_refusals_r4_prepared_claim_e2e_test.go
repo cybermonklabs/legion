@@ -388,6 +388,26 @@ func r4PreparedStoredHolder(t *testing.T, s *r4PreparedStack, issueKey string) s
 	return id
 }
 
+// r4PreparedIssueClaimSource answers the source of issueKey's claimed_at as s stores it now.
+func r4PreparedIssueClaimSource(t *testing.T, s *r4PreparedStack, issueKey string) r4PreparedSource {
+	t.Helper()
+	var raw string
+	if err := s.Pool.QueryRow(context.Background(), `
+		select row_to_json(r)::text from (select key, claimed_by, claimed_at from issues where key = $1) r`, issueKey).Scan(&raw); err != nil {
+		t.Fatalf("%s read %s's claim row: %v", s.Role, issueKey, err)
+	}
+	value, err := decodeStrictJSON([]byte(raw))
+	if err != nil {
+		t.Fatalf("%s decode %s's claim row: %v", s.Role, issueKey, err)
+	}
+	row := value.(map[string]any)
+	source, ok := r4PreparedSourceCatalog{"issues": {row}}.scalar("claimed_at", row["claimed_at"], r4PreparedResource{"issues", row})
+	if !ok {
+		t.Fatalf("%s: %s holds no claim time to pin", s.Role, issueKey)
+	}
+	return source
+}
+
 func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, source string) {
 	roles := r4PreparedRolesOf(h)
 	variants := r4PreparedClaimVariants(kind, source)
@@ -710,6 +730,7 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 				route         r4PreparedClaimRoute
 				body          string
 				ownKey, hKey  string
+				issueKey      string
 				claim         r4PreparedHistoricalClaim
 				storedAnswers []byte
 				holder        string
@@ -722,7 +743,7 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 				})
 				route := r4PreparedClaimRoutes(issueKey)[1]
 				body := r4PreparedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "r4p-claim-history-claimant"}})
-				entry := stored{route: route, body: body, claim: claim,
+				entry := stored{route: route, body: body, claim: claim, issueKey: issueKey,
 					ownKey: "r4p-claim-history-" + producer.Name + "-" + claim.name + "-own",
 					hKey:   "r4p-claim-history-" + producer.Name + "-" + claim.name + "-h"}
 				for _, key := range []string{entry.ownKey, entry.hKey} {
@@ -761,6 +782,9 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 					}
 					expectedBody = bytes.Replace(expectedBody, oldJSON, newJSON, 1)
 				}
+				// The stored answer's claim is the one the hook copied into this issue from its
+				// donor, which still holds it, so only the issue's key names the row it was read from.
+				claimTime := r4PreparedIssueClaimSource(t, s, entry.issueKey)
 				for _, prefer := range []string{"", r4NativePreferRecip} {
 					header := http.Header{"Idempotency-Key": {key}}
 					if prefer != "" {
@@ -771,6 +795,7 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 					win.End = time.Now()
 					r4PreparedObserveAnswer(obs, entry.claim.name+"|replay prefer="+prefer, entry.route.method, ans, win)
 					r4ObserveWindow(obs, entry.claim.name+"|replay prefer="+prefer, effects)
+					r4PreparedRememberSource(obs, "answer:"+entry.claim.name+"|replay prefer="+prefer+":$.claim.at", claimTime)
 					if ans.status != http.StatusConflict || ans.code() != "CLAIM_CONTENDED" || !bytes.Equal(ans.body, expectedBody) {
 						t.Errorf("%s historical %s: replay changed bytes outside the exact holder-ID substitution", obs.Role, entry.claim.name)
 					}
@@ -779,6 +804,7 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 					}
 				}
 				r4PreparedObserveRequestKey(t, obs, entry.claim.name+"|request_keys", "historical", s, key)
+				r4PreparedRememberSource(obs, r4TableLocation(entry.claim.name+"|request_keys", "historical", "response.claim.at").canonicalPath(), claimTime)
 				if r4PreparedKeySnapshot(t, s, key) != before {
 					t.Errorf("%s historical %s: replay changed the stored request key", obs.Role, entry.claim.name)
 				}
