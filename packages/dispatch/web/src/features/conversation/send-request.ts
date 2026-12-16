@@ -210,7 +210,8 @@ export interface SentRequest {
  *  marked as written without trimming it, as this build does (`HeldSends`, `asWritten`): so a
  *  release whose rollback target is this build may. Read by the composer's request
  *  (`composeRequest`) and by the kept drafts that weigh an edit's text against the comment
- *  (`useKeptDrafts`). */
+ *  (`useKeptDrafts`); the block offsets `carriedBlocks` measures assume the trimmed text, so a
+ *  release that sends edits as written measures them in that text too. */
 export const EDIT_TRIMS_BODY = true;
 
 /** The mentions the issue page's box wrote for the reply `request` answers (`SentRequest.seeds`),
