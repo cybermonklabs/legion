@@ -1241,10 +1241,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves),
-		// and the check of the document's project reads that same sign-in (seenDocumentSocket).
+		// re-checks that cookie and nothing the request carries beside it, with the person's read
+		// of the document's project (signInStillReadsRoom), and the check of the document's project
+		// at the upgrade reads that same sign-in (seenDocumentSocket).
 		pattern := documentSocketPath.Pattern()
-		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
 			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
@@ -1327,11 +1328,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	// Just around the handler, where the handler would look the issue, the ask, the comment or the
-	// message its path names up, so a request for one of a project its caller does not read meets
-	// every layer a request for one that does not exist meets - the decoder, the gates, the keyed
-	// layer and its headers - and is answered as that one is (withinSeenItem).
-	handler := s.withinSeenItem(route, route.Handler)
+	// Around the handler alone, so every layer below answers a caller that does not read the
+	// project of the documents, the issue, the ask, the comment or the message the path names as
+	// it answers one whose targets do not exist - the decoder, the gates, the keyed layer and its
+	// headers - and the handler never runs for it (withinSeenDocument, withinSeenItem).
+	handler := s.withinSeenItem(route, s.withinSeenDocument(route, route.Handler))
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
@@ -1367,11 +1368,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
-	// Inside the project, session and login checks and outside the body's decoder, the gates that
-	// read the body, the keyed layer and the upload's spool, on a read as on a write, so a caller
-	// that does not read the project of the documents the path names decodes no body, claims no key
-	// and runs no handler (withinSeenDocument).
-	handler = s.withinSeenDocument(route, handler)
 	if route.Method != http.MethodGet {
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
@@ -1407,10 +1403,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// prefix into is the value the project check resolves and the value the handler
 	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
 	handler = s.resolveIDPrefixes(route, handler)
-	// Outside the prefix layer on a route that resolves a block written short, so that layer's
-	// lookup among a document's blocks reads nothing for a caller who does not read the document's
-	// project (seenDocumentBeforeBlockPrefixes).
-	handler = s.seenDocumentBeforeBlockPrefixes(route, handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
@@ -1541,13 +1533,14 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is signInStillResolves, the browser credential alone
+// admitted it, and the document socket's is signInStillReadsRoom, the browser credential alone
 // (a sign-in cookie, or an Identity-Aware Proxy assertion), since that is all the document service
-// admits it by. A check that resolved anything the request carries would let a credential that
-// admitted nothing keep the socket open once the one that did had ended. The check runs beside
-// the handler, which holds pooled connections of its own while it admits the socket, so it marks a
-// context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
-// from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// admits it by, with that person's read of the document's project. A check that resolved anything
+// the request carries would let a credential that admitted nothing keep the socket open once the
+// one that did had ended. The check runs beside the handler, which holds pooled connections of its
+// own while it admits the socket, so it marks a context of its own for the pool
+// (store.ErrNestedAcquire), and it resolves on a context detached from the access-log line, which
+// names the caller the socket was admitted as (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -1629,22 +1622,31 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
-// signInStillResolves answers whether the browser credential a document socket was admitted with
-// still resolves: the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion.
-// whileCallerResolves asks this on that socket's every heartbeat. The document service admits a
-// socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
-// asks the API's Identity the same question; cmd/dispatch hands the API and the document service
-// one Identity, so the two read one credential the same way. It reads no Authorization header. A
-// bearer or a broker-issued token sent beside the cookie admitted nothing, so it keeps nothing open
-// either: resolved here, it would hold the socket open for the token's whole life after the cookie
-// ended, a read-only token's included, which may read a document through the API's reads and
-// never through this socket.
-func (s *server) signInStillResolves(r *http.Request) error {
+// signInStillReadsRoom answers whether the browser credential a document socket was admitted with
+// still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
+// and whether the person it names still reads the project of the room's document (roomReadBy), the
+// rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this on that socket's
+// every heartbeat. The document service admits a socket by that credential and nothing else
+// (docs.Service.requestActor, Identity.Login), and this asks the API's Identity the same question;
+// cmd/dispatch hands the API and the document service one Identity, so the two read one credential
+// the same way. It reads no Authorization header. A bearer or a broker-issued token sent beside the
+// cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the socket
+// open for the token's whole life after the cookie ended, a read-only token's included, which may
+// read a document through the API's reads and never through this socket. A person taken off a
+// private project's access list, or whose project is made private, is refused as a sign-in that no
+// longer resolves is, so the socket closes as it does then, with no close frame.
+func (s *server) signInStillReadsRoom(r *http.Request) error {
 	if s.deps.Identity == nil {
 		return errorf(apicode.IdentityError, "identity service unavailable")
 	}
-	_, err := s.deps.Identity.Login(r)
-	return err
+	login, err := s.deps.Identity.Login(r)
+	if err != nil {
+		return err
+	}
+	if !s.roomReadBy(r, login) {
+		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
+	}
+	return nil
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name

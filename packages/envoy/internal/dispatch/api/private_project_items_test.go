@@ -21,9 +21,9 @@ import (
 )
 
 const (
-	// missingAsk, missingComment and missingMessage are ids that no ask, comment or message holds.
+	// missingAsk and missingMessage are ids that no ask or message holds; missingComment is
+	// private_project_documents_test.go's.
 	missingAsk     = "4b2d6a11-7c3e-4f5a-9b8c-0d1e2f3a4b5c"
-	missingComment = "5c3e7b22-8d4f-4a6b-8c9d-1e2f3a4b5c6d"
 	missingMessage = "6d4f8c33-9e5a-4b7c-9dae-2f3a4b5c6d7e"
 )
 

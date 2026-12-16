@@ -333,7 +333,8 @@ type authorityRule struct {
 
 // projectPath names the object of a route's path whose project a write belongs to, which is the
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
-// path's issue, project, artifact, ask, comment, message or check result.
+// path's issue, project, artifact, ask, comment, message or check result, or, for the document
+// check alone (documentPathOf), of the document a mark's path names.
 type projectPath int
 
 const (
@@ -346,6 +347,9 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	// projectPathMarkedDocument is the target of /me/marks/{kind}/{id}, a document where {kind}
+	// is one (projectOfMarkedDocument).
+	projectPathMarkedDocument
 )
 
 // documentOwnerKind is whose documents a route's path looks a document up among by its slug or
