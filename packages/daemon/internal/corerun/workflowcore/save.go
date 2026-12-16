@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -45,6 +46,9 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		return err
 	}
 	lines := linesOf(stored)
+	if err := c.keepAcceptedRows(ctx, tx, issue.Key, lines, was.Tasks, next.Tasks); err != nil {
+		return err
+	}
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
@@ -121,27 +125,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 				return err
 			}
 		}
-		// The record row the core's row is, as record.RoleRowAt finds it: the step's own row where
-		// one stands, else the role's row of no step, which stands for it until the step's entry moves
-		// it there; a new row of the step only where neither stands.
-		task, place := l.rowKey(row.Place)
-		written := record.PhaseRow{Issue: issue, Role: claim.Role(row.Role), StepTask: task, StepPlace: place}
-		own, noStep := -1, -1
-		for i, stands := range phases {
-			switch {
-			case stands.Role != written.Role:
-			case stands.StepTask == task && stands.StepPlace == place:
-				own = i
-			case stands.StepTask == "" && stands.StepPlace == 0 && noStep < 0:
-				noStep = i
-			}
-		}
-		switch {
-		case own >= 0:
-			written = phases[own]
-		case noStep >= 0:
-			written = phases[noStep]
-		}
+		written := recordRowOf(phases, issue, l, row.Place, claim.Role(row.Role))
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
@@ -149,6 +133,63 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// recordRowOf is the record row the core's row of role at place of l is, as record.RoleRowAt finds
+// it among phases: the step's own row where one stands, else the role's row of no step, which
+// stands for it until the step's entry moves it there; a new row of the step only where neither
+// stands.
+func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role claim.Role) record.PhaseRow {
+	task, place := l.rowKey(at)
+	own, noStep := -1, -1
+	for i, stands := range phases {
+		switch {
+		case stands.Role != role:
+		case stands.StepTask == task && stands.StepPlace == place:
+			own = i
+		case stands.StepTask == "" && stands.StepPlace == 0 && noStep < 0:
+			noStep = i
+		}
+	}
+	switch {
+	case own >= 0:
+		return phases[own]
+	case noStep >= 0:
+		return phases[noStep]
+	}
+	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}
+}
+
+// keepAcceptedRows keeps, for each task the step moved on out of its owner's acceptance (an owner's
+// sign-off), the record row of the step the sign-off accepted as it stands before Save writes any
+// row (acceptedRowOf): the start after the sign-off is told that row, as the engine's own sign-off
+// told the row it read before its move (phaseRowOn), and the entry's row Save writes may stand where
+// that row stood, the retro sharing the implementer's role. Nothing where ctx holds no queue.
+func (c Core) keepAcceptedRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Task) error {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return nil
+	}
+	var phases []record.PhaseRow
+	for _, task := range next {
+		before, _ := taskIn(was, task.ID)
+		l, ok := lineOf(lines, task.ID)
+		if !ok || !l.planned || before.At < 2 || before.At > int64(len(l.phases)) || l.phases[before.At-1] != phase.Accepting ||
+			task.At <= before.At {
+			continue
+		}
+		if phases == nil {
+			var err error
+			if phases, err = c.store.Phases(ctx, tx, issue); err != nil {
+				return err
+			}
+		}
+		if q.accepted == nil {
+			q.accepted = map[string]record.PhaseRow{}
+		}
+		q.accepted[task.ID] = recordRowOf(phases, issue, l, before.At-1, l.role(before.At-1))
 	}
 	return nil
 }
