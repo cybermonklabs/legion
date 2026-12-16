@@ -498,7 +498,7 @@ Evidence remains in `packages/envoy/out/e2e/` after the run:
 The OS chooses the NATS and listener ports, and the run builds each URL from the port its own process reports.
 `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly: it is used as given, and one already in use fails the run with `address already in use`.
 The session opens no port of its own.
-CI runs the driver as the `envoy-e2e-local` job of `.github/workflows/ci.yaml`.
+CI runs the driver as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
 
 ## The listener's session consumers
 

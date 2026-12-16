@@ -576,6 +576,14 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     caches each package's vet under, so a package that two sets build alike is vetted once (that
     script says why).
 
+    Its build cache is the directory LEGION_DARWIN_VET_GOCACHE names, which it inherits, where that
+    is set, and else the GOCACHE the unit passes (.bazelrc's test:ci --test_env=GOCACHE). A step of
+    ci.yaml's test-x86_64 sets it in a leg whose part holds //packages/envoy:go_vet_darwin, after
+    restoring there ci-caches.yaml's go-envoy-darwin-vet entry, so that vet reads the darwin objects
+    its fill compiled, and no other test's leg downloads them. The other modules' vets run in
+    test-arm64 legs, which set no such directory: the infra module's reads its darwin objects from
+    go-envoy-infra, in the leg's GOCACHE.
+
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
@@ -593,6 +601,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
             "-eo",
             "pipefail",
             "-c",
+            "if [ -n \"$${LEGION_DARWIN_VET_GOCACHE:-}\" ]; then export GOCACHE=\"$$LEGION_DARWIN_VET_GOCACHE\"; fi; " +
             "tool=$$(go env GOTOOLDIR)/vet; " +
             "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
             "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
@@ -606,6 +615,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
             "//:go_work",
         ] + data,
         directory = directory,
+        env_inherit = ["LEGION_DARWIN_VET_GOCACHE"],
         tags = tags + [
             "no-sandbox",
             "requires-network",

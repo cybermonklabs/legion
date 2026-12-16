@@ -26,7 +26,7 @@ It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
-`.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: three main runs are no part of a label run or the nightly pass.
+`.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: three main runs are no part of the nightly pass.
 Its `timeout_minutes` of 190 is 1.5 times the expected container runtime of a passing run of the command above, rounded up to the next five minutes; no run has measured it yet.
 The expected runtime is 7,533 seconds, from the main run's measured phases in run 49520716423: 65 seconds of the job's steps before the proof, 184 seconds of the shared history and driver build, and for each arm 183 seconds of its two sides' builds, profiles and preflight, 11 seconds of the run's prerequisites, 564 seconds from the old daemon's boot to the fixed daemon's (8m24s, and a minute more for worker L's launch), its run to its expected failure and 10 seconds of teardown.
 `m-limit-silent` and `m-limit-kill` fail by 27 minutes after the fixed boot (the limit and `limit-child-alive`'s margin), so each arm takes 2,388 seconds; `m-limit-repeat` fails by 29 minutes after it (two pass lines more), so 2,508 seconds.
