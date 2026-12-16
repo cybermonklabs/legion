@@ -378,8 +378,8 @@ func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey
 //
 // Controls of arm 3c (bob out of the group a private project lists), each a scratch change that
 // fails the test:
-//   - make questionMapSightAAD answer aad unchanged (its first statement `return aad`): bob's tag
-//     then binds no sight and opens once he is out of the group, so every repeat answers 304,
+//   - make questionMapSightAAD answer aad unchanged (its first statement `return aad, nil`): bob's
+//     tag then binds no sight and opens once he is out of the group, so every repeat answers 304,
 //     failing "bob's tag once he is out of the group STAY1 lists: status=304";
 //   - drop the arm's new version of issueStayA's spec, which declares sq1: the spec declares no
 //     question block, so bob reads no question while his group is listed, failing "bob read ...

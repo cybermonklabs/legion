@@ -154,20 +154,23 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 }
 
 // viewerOf resolves the caller's present access: the viewer the sight gate resolved for r's caller
-// and carried on its context (viewerFrom), else access.Resolve over caller (viewerAt).
+// and carried on its context, else access.Resolve over caller (viewerAt).
 func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
 	return s.viewerAt(r.Context(), caller)
 }
 
 // viewerAt is viewerOf for a helper that holds the request's context alone: the viewer the sight
-// gate carried on ctx, so a request resolves its caller's viewer once, else access.Resolve over
-// caller. WithoutCut keeps the pool from binding the resolution query to a past cut;
+// gate carried on ctx (viewerFromErr), so a request resolves its caller's viewer once, else
+// access.Resolve over caller. A context carrying a promise of that viewer (viewerCell) resolves it
+// here, at this first read, and a resolve that failed is answered as a failed read, not as a viewer
+// that sees nothing: every read held to this viewer would otherwise answer its caller the rows of
+// nobody. WithoutCut keeps the pool from binding the resolution query to a past cut;
 // VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read present
 // projects even under a cut. A context no gate carried a viewer on, a socket's heartbeat among them
 // (whileCallerResolves), resolves afresh.
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	if viewer, held := viewerFrom(ctx); held {
-		return viewer, nil
+	if viewer, held, err := viewerFromErr(ctx); err != nil || held {
+		return viewer, err
 	}
 	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
 }

@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -42,7 +46,7 @@ import (
 //
 // Controls:
 //   - the member's 304 after its own standing changed: make questionMapSightAAD answer aad
-//     unchanged (its first statement `return aad`). The tag then opens for a sight it was not
+//     unchanged (its first statement `return aad, nil`). The tag then opens for a sight it was not
 //     sealed for and the read answers 304, failing "once the member's kind is written full".
 //   - a full member's tag is today's: delete questionMapSightAAD's viewerSeesEveryRow arm. Alice's
 //     tag then binds her sight, and the AAD the route bound before any sight was bound
@@ -163,5 +167,88 @@ func TestAQuestionMapConditionalReadCostsNoStatementOfItsOwn(t *testing.T) {
 			t.Errorf("%s's 304 sent %d statements, want one over the revision tables: %q", caller.name, len(statements), sent)
 		}
 		requireOnlyRevisionTablesSQL(t, statements, caller.name+"'s 304")
+	}
+}
+
+// TestAQuestionMapWhoseCallersSightCannotBeReadAnswersTheServersError drives the failure of the
+// promise the question map's gate carries in place of a resolved viewer (sight.go's viewerCell).
+// The promise is read first inside a transaction the request holds, where the pool refuses the
+// resolve a second connection (store.ErrNestedAcquire), as a resolve that failed for any other
+// reason - the statement refused, the connection lost - leaves it: the cell then holds that error
+// beside the empty viewer, which sees nothing.
+//
+// Every read of the map behind it answers that error as the server's error, whichever reader of
+// the promise the request reaches first: the sight its validator binds (questionMapSightAAD), for
+// a read by a whole id, and the hold of its reads to the caller (readsHeldToCaller, through
+// viewerOf), for a read by an id written short, which binds no validator. Before this each
+// answered as a caller who sees no row: kind=artifact 200 with no question, since a whole-uuid
+// artifact is its own scope whether or not its document is seen, and kind=ask 404, the ask's text
+// belonging to no document anyone can see.
+//
+// Control: in viewerOf (graph_reader.go), drop the promise's error (`if viewer, held :=
+// viewerFrom(r.Context()); held { return viewer, nil }`): the three reads answer as they did
+// before, and the lines "want the server's error" fail with 200, 404 and 404. Where this process
+// remembers no viewer of the caller, questionMapSightAAD reads the promise before them and
+// answers the same failure, so dropping its `case err != nil` arm alone leaves this test green:
+// the read behind it answers the error either way.
+func TestAQuestionMapWhoseCallersSightCannotBeReadAnswersTheServersError(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, srv.handler, "QMU", "A map whose caller's sight cannot be read",
+		"# Spec\n\n"+questionBlockText("q1", "First question?"))
+	specID := issue.PrimaryArtifactID
+	awaitIndexedAskBlock(t, srv.handler, specID, "q1", "First question?")
+	var askID string
+	if err := srv.database.Pool.QueryRow(context.Background(),
+		`select id::text from asks where block_artifact_id = $1`, specID).Scan(&askID); err != nil {
+		t.Fatalf("read the ask of the spec's question block: %v", err)
+	}
+	served := srv.served
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: questionMapRoute, Sight: sightFiltered}}
+	refused := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			tx, err := served.deps.Store.Pool.BeginTx(r.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Errorf("begin the transaction the resolve is refused under: %v", err)
+				return
+			}
+			_, _, _, resolveErr := served.requestViewer(r)
+			if err := tx.Rollback(r.Context()); err != nil {
+				t.Errorf("roll that transaction back: %v", err)
+				return
+			}
+			if !errors.Is(resolveErr, store.ErrNestedAcquire) {
+				t.Errorf("the promise read inside the transaction answered %v, want store.ErrNestedAcquire: this test states nothing", resolveErr)
+				return
+			}
+			next(w, r)
+		}
+	}
+	mounted := served.holdToSight(row, served.holdAnswers(refused(served.getReferenceQuestions)))
+	read := func(query string) *httptest.ResponseRecorder {
+		t.Helper()
+		// The caller as every layer outside the gate leaves it, so nothing here resolves a
+		// credential: what the test drives is the resolve of what that caller sees.
+		caller := context.WithValue(context.Background(), resolvedCallerKey{},
+			resolvedCaller{actor: model.BrowserActor("alice"), human: true})
+		request := httptest.NewRequest(http.MethodGet, questionMapRoute+"?"+query, nil).
+			WithContext(store.WithTransactionTracking(caller))
+		recorder := httptest.NewRecorder()
+		mounted(recorder, request)
+		return recorder
+	}
+	for _, source := range []struct{ what, query string }{
+		{"kind=artifact, which answered 200 with no question", "kind=artifact&id=" + url.QueryEscape(specID)},
+		{"kind=ask, which answered 404", "kind=ask&id=" + url.QueryEscape(askID)},
+		{"kind=ask by an id written short, which binds no validator", "kind=ask&id=" + askID[:8]},
+	} {
+		answer := read(source.query)
+		if answer.Code != http.StatusInternalServerError {
+			t.Errorf("the question map of %s, whose caller's sight could not be read: %d %s, want the server's error",
+				source.what, answer.Code, answer.Body.String())
+		}
+		if tag := answer.Header().Get("ETag"); tag != "" {
+			t.Errorf("the question map of %s answered the validator %q, want none: no sight was read to bind it to", source.what, tag)
+		}
 	}
 }

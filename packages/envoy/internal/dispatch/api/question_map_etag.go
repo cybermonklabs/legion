@@ -173,20 +173,29 @@ func callerCredential(who model.Actor) string {
 // the one before the write, and a tag sealed for it still opens; a viewer whose resolve a
 // notification crossed is not kept (AnswerNames.rememberViewer), so that window is the whole of
 // it.
-func (s *server) questionMapSightAAD(r *http.Request, caller model.Actor, aad []byte) []byte {
+//
+// A resolve that fails - this one, or the one a promise of the gate's made before it (viewerCell)
+// - is answered here, and the route writes it as the server's error: a tag bound to a sight
+// nobody has would open for no caller, and the read behind it would answer the rows of a viewer
+// that sees nothing.
+func (s *server) questionMapSightAAD(r *http.Request, caller model.Actor, aad []byte) ([]byte, error) {
 	viewer, held := s.deps.AnswerNames.rememberedViewer(callerCredential(caller))
 	if !held {
-		var resolved bool
-		if _, viewer, resolved, _ = s.requestViewer(r); !resolved {
+		_, read, resolved, err := s.requestViewer(r)
+		switch {
+		case err != nil:
+			return nil, err
+		case !resolved:
 			// A caller whose viewer this process cannot read keys its tags apart from every
 			// caller's whose it can, as a list answer of such a caller is kept apart.
-			return fmt.Appendf(aad, "sight=%q\n", unresolvedAnswerSight)
+			return fmt.Appendf(aad, "sight=%q\n", unresolvedAnswerSight), nil
 		}
+		viewer = read
 	}
 	if viewerSeesEveryRow(viewer) {
-		return aad
+		return aad, nil
 	}
-	return fmt.Appendf(aad, "sight=%q\n", viewerSightKey(viewer))
+	return fmt.Appendf(aad, "sight=%q\n", viewerSightKey(viewer)), nil
 }
 
 // parseQuestionMapIfNoneMatch parses RFC 9110 §13.1.2 If-None-Match header values into candidate

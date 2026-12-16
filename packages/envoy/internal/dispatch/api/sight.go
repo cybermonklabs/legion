@@ -111,9 +111,11 @@ type viewerCellKey struct{}
 // would ask the pool for a second connection, which the pool refuses (store.ErrNestedAcquire).
 //
 // Its answer is one request's: resolved once under the Once, and the same for every reader after.
-// A resolve that fails leaves the empty viewer, which sees nothing, so a reader that asks only for
-// the viewer holds its answer to nothing rather than answer rows unheld; the error stands for
-// requestViewer, which the gate and the answer hold write (answer_hold.go).
+// A resolve that fails leaves the empty viewer, which sees nothing, so a reader of it that reads
+// no error holds its answer to nothing rather than answer rows unheld; the error stands for every
+// reader that answers it - requestViewer, which the gate and the answer hold write
+// (answer_hold.go), and viewerFromErr, which the reads held to the caller answer through
+// (viewerOf, graph_reader.go).
 type viewerCell struct {
 	once    sync.Once
 	resolve func() (model.Viewer, bool, error)
@@ -135,21 +137,31 @@ func (cell *viewerCell) read() (model.Viewer, bool, error) {
 	return cell.viewer, cell.resolved, cell.err
 }
 
+// viewerFromErr is the viewer ctx carries, whether it carries one, and the error of a promise
+// whose resolve failed (viewerCell): the read that answers the caller carries that error out as
+// the server's error, since the empty viewer the promise is left holding sees nothing and would
+// answer a read of every row as a read of none. Every reader that answers rows rather than a
+// refusal reads the viewer through this.
+func viewerFromErr(ctx context.Context) (model.Viewer, bool, error) {
+	if viewer, held := ctx.Value(viewerKey{}).(model.Viewer); held {
+		return viewer, true, nil
+	}
+	cell, promised := ctx.Value(viewerCellKey{}).(*viewerCell)
+	if !promised {
+		return model.Viewer{}, false, nil
+	}
+	return cell.read()
+}
+
 // viewerFrom is the viewer ctx carries, and false where it carries none: a request the gate did not
 // resolve one for, a caller that did not authenticate, or a context made apart from a request. A
 // context carrying a promise of its caller's viewer (viewerCell) resolves it here, at this first
 // read; a resolve that failed answers the empty viewer, which sees nothing, so every reader of a
-// sight it could not read holds its answer to nothing.
+// sight it could not read holds its answer to nothing. A reader that answers that failure as the
+// server's error reads viewerFromErr instead.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
-	if viewer, held := ctx.Value(viewerKey{}).(model.Viewer); held {
-		return viewer, true
-	}
-	cell, promised := ctx.Value(viewerCellKey{}).(*viewerCell)
-	if !promised {
-		return model.Viewer{}, false
-	}
-	viewer, resolved, _ := cell.read()
-	return viewer, resolved
+	viewer, held, _ := viewerFromErr(ctx)
+	return viewer, held
 }
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
@@ -636,9 +648,12 @@ func (s *server) promiseViewer(r *http.Request) *http.Request {
 // handler reads its caller's viewer before it holds any connection of the pool, as the question
 // map's does (readsHeldToCaller, ahead of its transaction). A promise first read inside a
 // transaction or under an open cursor asks the pool for a second connection, which the pool
-// refuses (store.ErrNestedAcquire): the promise then answers the empty viewer and that error, so
-// a read held to it answers nothing of what its caller sees, its JSON answer is the server's error
-// (answerHoldWriter.heldBody), and a write that answers no body changes nothing.
+// refuses (store.ErrNestedAcquire), and any other failed resolve answers its own error: the
+// promise then holds the empty viewer and that error, and the error is what every reader of it
+// answers - the handler's own reads (questionMapSightAAD and readsHeldToCaller, each writing the
+// server's error), and the answer hold where the scan of the body finds a name
+// (answerHoldWriter.heldBody). No read of such a request answers rows as a viewer that sees
+// nothing, and a write that answers no body changes nothing.
 var viewerOnFirstRead = map[string]bool{
 	http.MethodGet + " " + questionMapRoute: true,
 }

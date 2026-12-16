@@ -38,38 +38,52 @@ func heldAnswerTo(t *testing.T, tour *routeTour, login string, ctx context.Conte
 const sessionTargetPrefix = "session:"
 
 // TestTheAnswerHoldAnswersNoNameItCouldNotHold: an answer naming HIDDEN's session in every shape
-// the hold reads - an actor and its origin, a deleter, a person's act and its proof, an actor's
-// project, a bare string, a route target, an element of a list and a key of a map - is written to
-// sightControl whole, and to sightOutsider with each held: the session's actors with no id and no
-// origin, the act with no session and no proof, the project left out, the string and the target
-// "", the element and the member left out, and what names no session it knows - a session no
-// record holds, a uuid of another row - as it was. A body that is no JSON, and one whose read of
-// what sightOutsider sees fails, are answered the server's error, never the body unheld; an answer
-// that is no JSON passes as it was written, and so does one of no bytes under this content type,
-// which a write that answers its status alone sends (the snooze write).
+// the hold reads - an actor and its origin, a deleter, an actor with a title and a state beside
+// its id (a decision's decided_by), a person's act and its proof, an actor's project, a bare
+// string, a route target, an element of a list and a key of a map - is written to sightControl
+// whole, and to sightOutsider with each held: the session's actors with no id, no origin and no
+// member beside their kind, the act with no session and no proof, the project left out, the
+// string and the target "", the element and the member left out, and what names no session it
+// knows - a session no record holds, a uuid of another row - as it was. A body that is no JSON,
+// and one whose read of what sightOutsider sees fails, are answered the server's error, never the
+// body unheld; an answer that is no JSON passes as it was written, and so does one of no bytes
+// under this content type, which a write that answers its status alone sends (the snooze write).
 //
-// Control: make holdAnswers hand next the writer unwrapped for every caller: the answer to
-// sightOutsider names HIDDEN's session, and the malformed and the failed reads answer 200.
+// Controls, each a scratch change that fails the test:
+//   - make holdAnswers hand next the writer unwrapped for every caller: the answer to
+//     sightOutsider names HIDDEN's session, and the malformed and the failed reads answer 200;
+//   - in answerNames.mask, drop from a hidden session's actor its origin alone, as the hold did
+//     before (`hiddenSession && member.key == "origin"`): the decided_by line fails, the title and
+//     the state of HIDDEN's session kept beside the blanked id.
 func TestTheAnswerHoldAnswersNoNameItCouldNotHold(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), nil)
 	hidden, other := sightHidden, uuid.NewString()
 	session := model.Actor{Kind: "session", ID: f.hiddenSession, Origin: &model.ActorOrigin{SessionTitle: "HIDDEN's work"}}
+	type sessionDecision struct {
+		Kind  string `json:"kind"`
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		State string `json:"state"`
+	}
+	const decidedTitle = "HIDDEN's decision title"
 	body := struct {
-		Author  model.Actor    `json:"author"`
-		Deleter *model.Actor   `json:"deleter"`
-		Person  model.Actor    `json:"person"`
-		Scoped  model.Actor    `json:"scoped"`
-		Session string         `json:"recorder"`
-		Route   string         `json:"route"`
-		Listed  []string       `json:"listed"`
-		Titles  map[string]int `json:"titles"`
-		Other   string         `json:"other"`
+		Author  model.Actor     `json:"author"`
+		Deleter *model.Actor    `json:"deleter"`
+		Person  model.Actor     `json:"person"`
+		Scoped  model.Actor     `json:"scoped"`
+		Decided sessionDecision `json:"decided_by"`
+		Session string          `json:"recorder"`
+		Route   string          `json:"route"`
+		Listed  []string        `json:"listed"`
+		Titles  map[string]int  `json:"titles"`
+		Other   string          `json:"other"`
 	}{
 		Author: session, Deleter: &session,
 		Person:  model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: f.hiddenSession, SessionProven: true}},
 		Scoped:  model.Actor{Kind: "user", ID: "alice", Project: &hidden},
+		Decided: sessionDecision{Kind: "session", ID: f.hiddenSession, Title: decidedTitle, State: "live"},
 		Session: f.hiddenSession, Route: sessionTargetPrefix + f.hiddenSession,
 		Listed: []string{f.hiddenSession, "a-session-no-record-holds"},
 		Titles: map[string]int{f.hiddenSession: 1, "a-session-no-record-holds": 2},
@@ -79,18 +93,21 @@ func TestTheAnswerHoldAnswersNoNameItCouldNotHold(t *testing.T) {
 	project := `"project":"` + sightHidden + `"`
 
 	whole := heldAnswerTo(t, tour, sightControl, context.Background(), writeBody)
-	if got := whole.Body.String(); whole.Code != http.StatusOK || strings.Count(got, f.hiddenSession) != 7 || !strings.Contains(got, project) ||
-		!strings.Contains(got, "HIDDEN's work") {
-		t.Errorf("the answer to %s: %d %s, want it whole: HIDDEN's session seven times, its title, and HIDDEN as a project", sightControl, whole.Code, got)
+	if got := whole.Body.String(); whole.Code != http.StatusOK || strings.Count(got, f.hiddenSession) != 8 || !strings.Contains(got, project) ||
+		!strings.Contains(got, "HIDDEN's work") || !strings.Contains(got, decidedTitle) {
+		t.Errorf("the answer to %s: %d %s, want it whole: HIDDEN's session eight times, its two titles, and HIDDEN as a project",
+			sightControl, whole.Code, got)
 	}
 	held := heldAnswerTo(t, tour, sightOutsider, context.Background(), writeBody)
 	got := held.Body.String()
-	if held.Code != http.StatusOK || strings.Contains(got, f.hiddenSession) || strings.Contains(got, project) || strings.Contains(got, "HIDDEN's work") {
-		t.Errorf("the answer to %s: %d %s, want no name of HIDDEN's session, its title or HIDDEN as a project", sightOutsider, held.Code, got)
+	if held.Code != http.StatusOK || strings.Contains(got, f.hiddenSession) || strings.Contains(got, project) ||
+		strings.Contains(got, "HIDDEN's work") || strings.Contains(got, decidedTitle) {
+		t.Errorf("the answer to %s: %d %s, want no name of HIDDEN's session, either title or HIDDEN as a project", sightOutsider, held.Code, got)
 	}
 	for _, kept := range []string{
 		`"author":{"kind":"session","id":""}`, `"deleter":{"kind":"session","id":""}`,
 		`"person":{"kind":"user","id":"alice","act":{"session":""}}`, `"scoped":{"kind":"user","id":"alice"}`,
+		`"decided_by":{"kind":"session","id":""}`,
 		`"recorder":""`, `"route":""`, `"listed":["a-session-no-record-holds"]`, `"titles":{"a-session-no-record-holds":2}`,
 		`"other":"` + other + `"`,
 	} {
@@ -587,6 +604,82 @@ func TestAnOwnRowReadsItsCallersViewerOnlyForAnAnswerThatNamesAName(t *testing.T
 	if masked, _ := answer(sightRestricted, naming); masked.Code != http.StatusOK || strings.Contains(masked.Body.String(), f.hiddenSession) {
 		t.Errorf("an answer naming HIDDEN's session, to %s: %d %s, want 200 and no name of the session",
 			sightRestricted, masked.Code, masked.Body.String())
+	}
+}
+
+// TestAFullViewerIsAnsweredTheBytesTheHoldCannotRead drives the two answers the hold cannot
+// read, on a sightOwn row, whose gate carries no viewer to test before the scan (holdToSight), in
+// a deployment with no private project - HIDDEN made public - where sightOutsider, a full member,
+// sees every row and sightRestricted, listed on SEEN alone, does not: a body under a content
+// coding the hold does not read, and a body that is no JSON. Each is answered to sightOutsider as
+// the handler wrote it, header and all, since the hold would have handed those bytes through
+// unread had the gate carried that viewer, and to sightRestricted as the server's error, which
+// names nothing of the body. So no class of route answers a full viewer a 500 of the hold's.
+//
+// Controls, each a scratch change that fails the test:
+//   - in heldBody, answer the scan's error before the viewer is read (`if scanErr != nil { return
+//     nil, false, scanErr }` ahead of requestViewer, as the hold read before): sightOutsider's two
+//     answers are then the server's error, and both "want the bytes as written" lines fail;
+//   - in heldBody, answer the bytes on the scan's error whatever the viewer (drop the `case
+//     scanErr != nil` arm): sightRestricted is then answered the body the hold could not read, and
+//     both "want the server's error" lines fail.
+func TestAFullViewerIsAnsweredTheBytesTheHoldCannotRead(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	f.hiddenNoLonger(t)
+	if viewer := resolvedViewer(t, database, sightOutsider); !viewerSeesEveryRow(viewer) {
+		t.Fatalf("%s's viewer once HIDDEN is public is %+v, which does not see every row: this test states nothing", sightOutsider, viewer)
+	}
+	if viewer := resolvedViewer(t, database, sightRestricted); viewerSeesEveryRow(viewer) {
+		t.Fatalf("%s's viewer is %+v, which sees every row: this test states nothing", sightRestricted, viewer)
+	}
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	served := &server{deps: tour.served.deps}
+	served.deps.AnswerNames = names
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/answer-hold-unreadable-row", Sight: sightOwn}}
+	answer := func(login string, write http.HandlerFunc) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, row.Pattern, nil).WithContext(resolvedCallerContext(t, tour, login))
+		recorder := httptest.NewRecorder()
+		served.holdToSight(row, served.holdAnswers(write))(recorder, request)
+		return recorder
+	}
+	// A coding no answer of the table is written under, which the hold refuses rather than read
+	// as the bytes it was handed, and a body that is no JSON, which no handler writes.
+	coded := []byte("\x1b[not the bytes of a JSON value]")
+	codedWrite := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "br")
+		_, _ = w.Write(coded)
+	}
+	malformed := `{"recorder":"` + f.hiddenSession + `"`
+	malformedWrite := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(malformed))
+	}
+	for _, read := range []struct {
+		what    string
+		write   http.HandlerFunc
+		written string
+	}{
+		{"a body under a coding the hold does not read", codedWrite, string(coded)},
+		{"a body that is no JSON", malformedWrite, malformed},
+	} {
+		if whole := answer(sightOutsider, read.write); whole.Code != http.StatusOK || whole.Body.String() != read.written {
+			t.Errorf("%s, to %s, who sees every row: %d %q, want 200 and the bytes as written %q",
+				read.what, sightOutsider, whole.Code, whole.Body.String(), read.written)
+		}
+		refused := answer(sightRestricted, read.write)
+		if refused.Code != http.StatusInternalServerError || strings.Contains(refused.Body.String(), f.hiddenSession) {
+			t.Errorf("%s, to %s: %d %q, want the server's error and no name of HIDDEN's session",
+				read.what, sightRestricted, refused.Code, refused.Body.String())
+		}
+		if coding := refused.Header().Get("Content-Encoding"); coding != "" {
+			t.Errorf("%s, to %s, kept its content coding %q, want it dropped with the body", read.what, sightRestricted, coding)
+		}
 	}
 }
 

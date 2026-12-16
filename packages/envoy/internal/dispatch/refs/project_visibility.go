@@ -100,6 +100,12 @@ var seenKinds = []string{
 //   - a run of the command bar by the project its caller named (StoredNodeSeen), and one that named
 //     none by its maker, the credential its made_by records (seenMakerSQL): a run is a person's or a
 //     session's act, not the catalogue's, so it passes only a viewer who sees who made it.
+//
+// Every id a kind reads as a uuid is cast through store.CastableUUID, as the loaders of this
+// package read theirs: an address in no uuid spelling - a graph_edges row no migration casts, an
+// id a caller wrote - then matches no row, so it is a node nobody sees, rather than raising
+// SQLSTATE 22P02 for the whole statement this clause stands in, which would refuse every node it
+// asked about.
 func seenKindSQL(kind, address string, byRefKey bool, param string) string {
 	switch kind {
 	case "issue":
@@ -107,19 +113,19 @@ func seenKindSQL(kind, address string, byRefKey bool, param string) string {
 	case graphstore.KindArtifact:
 		match := `seen_document.ref_key = ` + address
 		if !byRefKey {
-			match = `seen_document.id = (` + address + `)::uuid`
+			match = `seen_document.id = ` + store.CastableUUID(address)
 		}
 		return `exists (select 1 from artifacts seen_document where ` + match + ` and ` + access.DocumentClause("seen_document", param) + `)`
 	case BlockNodeKind:
 		return `exists (select 1 from artifacts seen_document where seen_document.ref_key = split_part(` + address + `, '#', 1) and ` +
 			access.DocumentClause("seen_document", param) + `)`
 	case string(ItemAsk), string(ItemComment), string(ItemMessage):
-		return seenItemSQL(ItemKind(kind), `(`+address+`)::uuid`, param)
+		return seenItemSQL(ItemKind(kind), store.CastableUUID(address), param)
 	case ItemAsk.BlockKind(), ItemComment.BlockKind(), ItemMessage.BlockKind():
 		item, _, _ := strings.Cut(kind, "_")
-		return seenItemSQL(ItemKind(item), `split_part(split_part(`+address+`, '#', 1), '/', 2)::uuid`, param)
+		return seenItemSQL(ItemKind(item), store.CastableUUID(`split_part(split_part(`+address+`, '#', 1), '/', 2)`), param)
 	case ResultNodeKind:
-		return `exists (select 1 from check_results seen_result where seen_result.id = (` + address + `)::uuid and ` +
+		return `exists (select 1 from check_results seen_result where seen_result.id = ` + store.CastableUUID(address) + ` and ` +
 			access.IssueProjectClause("seen_result.issue_key", param) + ` and (seen_result.check_issue_key is null or ` +
 			access.IssueProjectClause("seen_result.check_issue_key", param) + `))`
 	case "component":
@@ -151,7 +157,8 @@ func seenKindSQL(kind, address string, byRefKey bool, param string) string {
 }
 
 // seenItemSQL is the project rule of the ask, the comment or the message of kind whose uuid the SQL
-// id names, for the viewer bound at param (seenKindSQL).
+// id answers, which is null for an address in no uuid spelling (seenKindSQL's store.CastableUUID)
+// and so matches no row, for the viewer bound at param (seenKindSQL).
 func seenItemSQL(kind ItemKind, id, param string) string {
 	if kind == ItemMessage {
 		return `exists (select 1 from messages seen_item where seen_item.id = ` + id + ` and ` + access.MessageClause("seen_item", param) + `)`

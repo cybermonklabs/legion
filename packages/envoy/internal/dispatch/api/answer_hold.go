@@ -52,10 +52,12 @@ import (
 // A hidden name answers "" where it is a scalar, and so does a string that holds a hidden session
 // as one of its segments; it is left out of an array, and takes its member with it where it is an
 // object's key (a map keyed by session id, or by its "session:<id>"). A session actor whose id is
-// hidden answers {"kind":"session","id":""} and loses its origin, the session's title; a person
-// actor whose login is hidden answers {"kind":"user","id":""}; an act made through a hidden session
-// keeps its person and its act, the act's "session" answering "" and its "session_proven" left
-// out; an actor's hidden project is left out. The record that carries the name stays.
+// hidden answers {"kind":"session","id":""} and nothing else: its origin, its title, its state and
+// every other member beside the id go, since each describes the session the id names and a blanked
+// id holds none of them back. A person actor whose login is hidden answers {"kind":"user","id":""};
+// an act made through a hidden session keeps its person and its act, the act's "session" answering
+// "" and its "session_proven" left out; an actor's hidden project is left out. The record that
+// carries the name stays.
 //
 // Role routes ("role:<name>") and role names name no session or person, and are no candidate of
 // the hold: the rows that hold them are judged by their own reads.
@@ -74,6 +76,15 @@ import (
 // 204, a 304, a HEAD, a file and every JSON answer that names no such name resolve no viewer and
 // read no row: a route the gate carries no viewer for (sightOwn, sightDeployment) would otherwise
 // resolve one for every answer.
+//
+// Those two classes are held like every other, since each answers a name the hold decides: GET
+// /api/v1|v2/settings/new-issue answers the session id the deployment routes a new issue to
+// (newIssueSettings), and GET /api/v1|v2/machine-logins and GET /api/v1|v2/credential-grants
+// answer the login of the person who approved a service's login and of the person an enrollment
+// acts for (cipher/wire's LauncherCredentialResp.ApprovedBy, ApproverGrantResp.Approver and
+// RecordEnrollmentResp.Operator), which a restricted member may not see. A full viewer there pays
+// the scan - the gate carried no viewer to read instead - and is answered its own bytes, the hold
+// failing none of them (heldBody).
 func (s *server) holdAnswers(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		viewer, carried := r.Context().Value(viewerKey{}).(model.Viewer)
@@ -195,25 +206,31 @@ func (w *answerHoldWriter) finish() {
 // heldBody is the answer's bytes held to what its caller sees, and whether holding changed them.
 // The caller's viewer is read here, after the bytes are scanned for a name the hold could hide
 // (answerCandidates): an answer that names none is its own bytes, whoever reads it, and no row of
-// what its caller sees is read for it. A resolve that fails refuses the answer, which has not been
-// written yet; a caller with no viewer is held as one that sees nothing; and one that sees every
-// row is answered its own bytes.
+// what its caller sees is read for it. A caller that sees every row is answered its own bytes; a
+// caller with no viewer is held as one that sees nothing; and a resolve that fails refuses the
+// answer, which has not been written yet.
+//
+// A scan that fails - a body that is no JSON, a content coding the hold does not read, a load of
+// the known set that fails - refuses the answer too, but only once the viewer says the answer
+// could hold something back: for a caller that sees every row the hold would have written these
+// bytes unread (holdAnswers, where the gate carried that viewer), so the failure to read them
+// changes nothing it would have answered, and it is answered the handler's bytes. Nothing the
+// hold cannot read ever reaches a caller it could hide a name from.
 func (w *answerHoldWriter) heldBody(encoding string) ([]byte, bool, error) {
 	body := w.body.Bytes()
-	plain, candidates, err := w.server.answerCandidates(w.request.Context(), encoding, body)
-	if err != nil {
-		return nil, false, err
-	}
-	if candidates == nil {
+	plain, candidates, scanErr := w.server.answerCandidates(w.request.Context(), encoding, body)
+	if scanErr == nil && candidates == nil {
 		return body, false, nil
 	}
 	request, viewer, held, err := w.server.requestViewer(w.request)
 	w.request = request
 	switch {
-	case err != nil:
-		return nil, false, err
 	case held && viewerSeesEveryRow(viewer):
 		return body, false, nil
+	case scanErr != nil:
+		return nil, false, scanErr
+	case err != nil:
+		return nil, false, err
 	case !held:
 		viewer = model.Viewer{}
 	}
@@ -556,7 +573,10 @@ func (hidden answerNames) hides(value string) bool {
 }
 
 // mask answers node with every name hidden holds hidden, as the hold describes, and whether it
-// changed anything.
+// changed anything. An actor of a hidden session keeps its kind and its blanked id and loses
+// every other member: a title, a state, a role, a time, whatever the read put beside the id, each
+// of which describes the session the id named and would otherwise stand on in a row the hold
+// cannot drop (a decision's decided_by).
 func (hidden answerNames) mask(node *answerNode) bool {
 	switch node.kind {
 	case '"':
@@ -591,7 +611,7 @@ func (hidden answerNames) mask(node *answerNode) bool {
 		for _, member := range node.members {
 			switch {
 			case hidden.hides(member.key),
-				hiddenSession && member.key == "origin",
+				hiddenSession && member.key != "kind" && member.key != "id",
 				hiddenProject && member.key == "project":
 				changed = true
 				continue

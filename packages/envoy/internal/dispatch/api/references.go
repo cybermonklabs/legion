@@ -286,7 +286,8 @@ func missingReferencedDocument(query refs.Query, ref text.Ref) error {
 // readsHeldToCaller is r holding every read of the graph made under it to what its caller sees now
 // (callerViewer, through readsHeldTo), and that viewer where the reads are held to it, nil where the
 // caller sees every row. A viewer that cannot be read is written as the failed read it is, and
-// answers false.
+// answers false: a resolve made here, and one a promise of the gate's made before it, which
+// carries its error to this read (viewerOf, through viewerFromErr).
 func (s *server) readsHeldToCaller(w http.ResponseWriter, r *http.Request) (*http.Request, *model.Viewer, bool) {
 	viewer, err := s.callerViewer(r)
 	if err != nil {
@@ -679,7 +680,12 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	// is read under the caller with its credential (actor), as resolveViewer remembered it.
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
-		aad = s.questionMapSightAAD(r, actor, s.questionMapAAD(trees, kind, canonicalID, who))
+		bound, sightErr := s.questionMapSightAAD(r, actor, s.questionMapAAD(trees, kind, canonicalID, who))
+		if sightErr != nil {
+			s.writeHandlerError(w, r, sightErr)
+			return
+		}
+		aad = bound
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), actor, aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)

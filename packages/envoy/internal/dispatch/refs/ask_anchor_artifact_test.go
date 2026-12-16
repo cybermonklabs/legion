@@ -78,3 +78,44 @@ func TestAskNodeAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 		t.Fatalf("uncastable anchor ask parent version = %v, want none: the anchor's version is not this document's", *node.ParentVersion)
 	}
 }
+
+// The addresses the project rule reads are text: a graph_edges row holds the address its writer
+// wrote, and no migration holds an ask, a comment, a message or a result id to a uuid. So
+// seenKindSQL casts each through store.CastableUUID, and an address in no uuid spelling resolves
+// to no row and is a node nobody sees - rather than raising SQLSTATE 22P02, which would refuse
+// every node the one statement asked about, the ones the viewer does see among them.
+//
+// Control: take the guard off seenKindSQL's item arm (`seenItemSQL(ItemKind(kind),
+// "("+address+")::uuid", param)`, as it read before): keepSeen answers SQLSTATE 22P02 for the
+// pair, and the line "read which nodes the viewer sees" fails with that error.
+func TestANodeIDThatCastsToNoUUIDIsSeenByNobody(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin fixture transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	specID, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	ask := insertAnchoredReferenceAsk(t, tx, "00000000-0000-4000-8000-0000000000b1", "CORE-1", specID, nil)
+	const uncastable = "not-a-uuid"
+	nodes := map[[2]string]resolvedNode{
+		{string(ItemAsk), ask}:        {GraphNode: model.GraphNode{Kind: string(ItemAsk), ID: ask}},
+		{string(ItemAsk), uncastable}: {GraphNode: model.GraphNode{Kind: string(ItemAsk), ID: uncastable}},
+	}
+	// A restricted member of CORE: a viewer no arm of the clause answers without reading the
+	// row, so the statement reads both addresses.
+	viewer := model.Viewer{Restricted: true, Sees: []string{"CORE"}}
+	if err := keepSeen(ctx, tx, viewer, false, nodes); err != nil {
+		t.Fatalf("read which nodes the viewer sees: %v", err)
+	}
+	if _, kept := nodes[[2]string{string(ItemAsk), ask}]; !kept {
+		t.Errorf("the ask of the project the viewer sees was dropped, want it kept: the statement answered %v", nodes)
+	}
+	if _, kept := nodes[[2]string{string(ItemAsk), uncastable}]; kept {
+		t.Errorf("the ask address %q, which casts to no uuid, was kept, want a node nobody sees", uncastable)
+	}
+}
