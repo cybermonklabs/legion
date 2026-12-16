@@ -3393,7 +3393,7 @@ theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = Eve
     -- The released task: `b`'s at `ti`, running again; its id and line are the input's (`hlink`).
     have hentry : MergeEntered s e (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at» := by
       intro _
-      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr ?_⟩)))
+      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inl ?_)⟩)))
       rcases hlink with ⟨hl, -⟩ | ⟨original, ho, hi, hline⟩
       · rw [stepAt_nil hl] at hstep
         exact absurd hstep (by decide)
@@ -3450,16 +3450,89 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-/-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released and the joins
-made again (`doc.go`, "A Settle at time t"). -/
+/-- A `Settle`'s sign-offs (`settleSignOffs`): each task signed off at its owner's acceptance moves on to the place after
+it, an entry of the event (`C5Frames.SignOffEntry`), on a plan that does not attest and whose tree does not linger; and
+the pass keeps every task's id. -/
+theorem Ok.settleSignOffs {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle)
+    (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id)) :
+    Ok s e A (settleSignOffs st) ∧
+      (C5Frames.DistinctTasks s → (settleSignOffs st).s.tasks.map (·.id) = s.tasks.map (·.id)) := by
+  let P : Stepping → Prop := fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id))
+  unfold Workflow.settleSignOffs
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ⟨h, hids⟩
+  rename_i hg
+  have hga : st.s.attests = false := by
+    cases ha : st.s.attests
+    · rfl
+    · simp [ha] at hg
+  have hgl : st.s.lingers = false := by
+    cases hl : st.s.lingers
+    · rfl
+    · simp [hl] at hg
+  have hsa : s.attests = false := h.settings.1.symm.trans hga
+  have hsl : s.lingers = false := h.settings.2.symm.trans hgl
+  refine forIn_range_inv P ⟨h, hids⟩ fun ti b hb => ?_
+  obtain ⟨hb, hbi⟩ := hb
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ⟨hb, hbi⟩
+  rename_i hsigned
+  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
+  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
+    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
+  obtain ⟨entry, _⟩ := q
+  dsimp only
+  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
+  obtain ⟨_, worked⟩ := q
+  dsimp only
+  have hlink := C5Frames.linked_getD hb.lines ti
+  have hstep : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true ∧
+      (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.phase = Accepting := by
+    unfold signedOff at hs
+    generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = p at hs ⊢
+    obtain ⟨step, ok⟩ := p
+    simp only [Bool.and_eq_true, beq_iff_eq] at hs
+    exact ⟨hs.1.1.1.1.1, hs.1.1.2⟩
+  have hlt : ti < b.s.tasks.length := by
+    by_cases hn : ti < b.s.tasks.length
+    · exact hn
+    · have hd0 : b.s.tasks.getD ti default = default := by
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none]
+      have h1 := hstep.1
+      rw [hd0, stepAt_nil rfl] at h1
+      exact absurd h1 (by decide)
+  have hmv : MovesOn s e b ti := by
+    intro hd
+    have hN : (b.s.tasks.map (·.id)).Nodup := by rw [hbi hd]; exact hd
+    refine ⟨C5Frames.taskIndex_nodup hN hlt, Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inr ⟨hsa, hsl, ?_⟩)⟩)))⟩
+    rcases hlink with ⟨hl, -⟩ | ⟨original, ho, hi, hline⟩
+    · have h1 := hstep.1
+      rw [stepAt_nil hl] at h1
+      exact absurd h1 (by decide)
+    refine ⟨original, ho, hi, ?_⟩
+    rw [Int64.add_sub_cancel]
+    have hsa' : stepAt original (b.s.tasks.getD ti default).«at» =
+        stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» := by
+      simp only [stepAt, hline]
+    rw [hsa']
+    exact hstep.2
+  refine ⟨Ok.moveOn hb hmv, fun hd => ?_⟩
+  have hN : (b.s.tasks.map (·.id)).Nodup := by rw [hbi hd]; exact hd
+  exact ((SettleFrame.moveOn_frame b ti _ _ _ hlt hN).1.1.2.2.1).trans (hbi hd)
+
+/-- A `Settle`'s effects: the attestations settle, the sign-offs move their tasks on, the runs over end, the held tasks
+are released and the joins made again (`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
     Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
-  have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
+  have h1' := Ok.settleSignOffs h1 he fun hd => (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
+  have h2 := Ok.endOverRuns (starting := none) h1'.1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
-    exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
+    exact h1'.2 hd
   exact (Ok.joinCarried h3).good
 
 /-! ### A run's end, on the pass -/
@@ -4520,6 +4593,8 @@ theorem run_end_coverage :
 #guard_msgs in #print axioms Ok.endOverRuns
 /-- info: 'Workflow.Ok.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.releaseHeldRetro
+/-- info: 'Workflow.Ok.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.settleSignOffs
 /-- info: 'Workflow.Ok.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.joinCarried
 /-- info: 'Workflow.await_agent_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/

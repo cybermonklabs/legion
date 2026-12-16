@@ -807,10 +807,59 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
+/-- The holds on the issue's acceptance, in the order `retroHoldOf` reads them (doc.go:646-647): an issue beneath it
+still in the workflow, a root that rests on its approval, an open Dispatch child. Each refuses a sign-off (the engine's
+`acceptanceHeld` and `signOffRefusal`, `workflow/engine.go:3704-3730, 3951-3958`). -/
+def signOffHeld (s : State) : Bool :=
+  !s.beneath.isEmpty || !s.resting.isEmpty || !s.openChildren.isEmpty
+
+/-- Whether `t` stands signed off at its owner's acceptance: running there with no wait, the acceptance's row
+completed (the owner's sign-off, which the loader presents as that row: `corerun/workflowcore/load.go:458-475`), with
+a step before it, the step the sign-off accepts (the engine's `acceptedRoleOn`, `workflow/engine.go:3857-3863`, fails
+the sign-off of an acceptance with none). -/
+def signedOff (s : State) (t : Task) : Bool :=
+  let (step, ok) := stepAt t t.«at»
+  ok && t.state == TaskRunning && t.wait == "" && step.phase == Accepting && (stepAt t (t.«at» - 1)).2 &&
+    (rowAt s.rows t.id t.«at» step.role).completed != 0
+
+/-- The report the sign-off of `t`'s acceptance hands on: the report of the step before it, the step the owner
+accepted (the engine's `acceptedRoleOn` and `phaseRowOn`, `workflow/engine.go:3820-3827`), read as `lastReport` reads
+a step's report. -/
+def acceptedReport (s : State) (t : Task) : Handoff :=
+  let place := t.«at» - 1
+  let step := (stepAt t place).1
+  let row := rowAt s.rows t.id place step.role
+  let (word, writer) := handoffOf step.phase
+  let word := if writer != step.role then "" else word
+  { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+    verdict := row.verdict, summary := row.summary, body := row.report }
+
+/-- The owner's sign-off on a plan that does not attest (INFRA-6532 S4, written in the copy first; today the engine's
+`signOff`, `workflow/engine.go:3764-3851`, through `transition` on `TriggerSignOff`). Where the plan does not attest,
+the tree does not linger and no hold on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`),
+in task order, moves on carrying the report of the step it accepted (`acceptedReport`), the run of its acceptance
+ended passed, with no phase-finished notice (the engine's `noticeFor` tells none of a sign-off,
+`workflow/engine.go:4802-4803`). A hold refuses every sign-off, and a task that stands anywhere else is left. An
+attesting plan's sign-off stays `settleAttestations`'. -/
+def settleSignOffs (st : Stepping) : Stepping := Id.run do
+  if st.s.attests || st.s.lingers || signOffHeld st.s then
+    return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    if !signedOff st.s t then
+      continue
+    let step := (stepAt t t.«at»).1
+    let row := rowAt st.s.rows t.id t.«at» step.role
+    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (_, worked) := endingOf st.s t Accepting row entry
+    st := moveOn st ti (acceptedReport st.s t) default worked
+  return st
+
 /-- Go's `settle` (`settle.go`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))
+  let st := joinCarried (releaseHeldRetro (endOverRuns (settleSignOffs (settleAttestations st)) none))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/
