@@ -22,7 +22,8 @@ harness_test(
 
 # The modes control: a real build that COPYs a committed 0644 and a committed 0755 file, whose
 # archive's layer must carry each mode. It needs the runner's Docker, so it runs in a test-x86_64
-# leg; a change to either file's mode alone changes the context tar, and so the archive's key.
+# leg. In a fresh output base, as each CI job has, a change to either file's mode alone changes the
+# context tar, and so the archive's key; a warm local output base keeps the old tar (defs.bzl).
 oci_context(
     name = "modes_context",
     srcs = glob(["testdata/modes/**"]),

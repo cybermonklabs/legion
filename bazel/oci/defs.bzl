@@ -2,10 +2,13 @@
 
 oci_context writes the build's main context as one tar (mnemonic OciContext): each source at its
 path from its repository's root, filtered by a .dockerignore with the matcher buildx applies, and
-each file's mode in its header (0755 for a source with an executable bit, else 0644). The action
-is tagged no-cache: Bazel puts every input in a remote action key as executable and keys no source
-mode, and its local action cache keys inputs by digest, so a cached OciContext would serve the old
-tar after a mode-only change. It copies tens of MB in seconds.
+each file's mode in its header (0755 for a source with an executable bit, else 0644). Bazel keys
+no source mode: its remote action key marks every input executable, and its caches compare inputs
+by content digest. The action is tagged no-cache, which keeps the remote and disk caches from
+serving the tar, and a CI job starts from a fresh output base, so in CI the action always runs and
+reads the modes. no-cache does not reach Bazel's local action cache: a warm local output base
+serves the old tar after a chmod-only change, until a content edit to an input of that
+oci_context or a `bazel clean`. It copies tens of MB in seconds.
 
 oci_archive runs tools/oci/cmd/build-oci-archive (mnemonic OciArchive), which unpacks the tar with
 its modes and runs `docker buildx build --network=none` on a builder it makes for the one build,
@@ -118,7 +121,8 @@ def _oci_context_impl(ctx):
         mnemonic = "OciContext",
         progress_message = "Writing the context tar %{output}",
         use_default_shell_env = False,
-        # Bazel keys no source mode, so only a run that reads the sources can see a chmod.
+        # no-cache keeps the remote and disk caches from serving a tar of old modes (the module
+        # doc says what it does not reach).
         execution_requirements = {"no-cache": "1"},
     )
     return [
