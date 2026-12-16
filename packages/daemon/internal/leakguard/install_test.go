@@ -1061,19 +1061,18 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // `gh-guard`) from `--help`'s standard output alone, never from standard error, and quotes the
 // first line of standard error when the check fails to name them.
 //
-// The fixtures under testdata/served-check-help/ were captured from the shared check's repository
-// at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`, `leak-check-v33`, and
-// `leak-check-v39`): `leak-check/public-leak-check.sh` and
+// The fixtures under testdata/served-check-help/ were captured from the shared check's repository,
+// theorem-labs/agent-infra, at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`,
+// `leak-check-v33`, and `leak-check-v39`): `leak-check/public-leak-check.sh` and
 // `leak-check/public_leak_check.py` beside it were fetched at each tag with
-// `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`
+// `gh api "repos/theorem-labs/agent-infra/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`
 // and run with `env -i PATH="$PATH" HOME=<dir> TMPDIR=<dir> bash ./public-leak-check.sh --help`
 // (exit 1, standard output only), as verifyServed runs it. leak-check-v39's run names, on one
-// line, a machine of the check's owner and a script named after it, which this public repository
-// names nowhere: its fixture writes `example-devbox` for that machine's name in both, and is
-// otherwise the run's standard output byte for byte. leak-check-v40 and leak-check-v47 have
-// leak-check-v39's public-leak-check.sh byte for byte, and the --help of each, run the same way,
-// prints leak-check-v39's standard output: the fixture of leak-check-v39 is also their help, so
-// neither has a row of its own.
+// line, a machine of the check's owner and a script named after it: its fixture writes
+// `example-devbox` for that machine's name in both, and is otherwise the run's standard output
+// byte for byte. leak-check-v40 and leak-check-v47 have leak-check-v39's public-leak-check.sh byte
+// for byte, and the --help of each, run the same way, prints leak-check-v39's standard output: the
+// fixture of leak-check-v39 is also their help, so neither has a row of its own.
 func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 	diagnostics := printsToStderr(
 		"* trace: starting public-leak-check.sh",
