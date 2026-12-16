@@ -61,9 +61,11 @@
 # would read the same as one that found nothing missing.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.sh
-# CI runs it as //.github/scripts:check_legion_release_paths, after the leg's setup-go, in
-# ci.yaml's test-arm64 job, which holds no release credential (only the cache role's OIDC grant);
-# its tests run as //.github/scripts:check_legion_release_paths_test, in a test leg of ci.yaml.
+# CI runs it as //.github/scripts:check_legion_release_paths, in ci.yaml's test-arm64 job, which
+# holds no release credential (only the cache role's OIDC grant), with the declared go in the tree
+# of the target's declared files made a git repository of one commit (bazel/tools/defs.bzl's go and
+# source_tree_git tools); its tests run as //.github/scripts:check_legion_release_paths_test, in a
+# test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
