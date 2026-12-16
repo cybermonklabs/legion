@@ -1,0 +1,47 @@
+"""daemon_pane_programs: daemon-pane.go and its test binary built in this checkout's daemon module
+by an action Bazel caches, which daemon-pane.ts runs in place of building them at each run of the
+tests (daemon-pane-build.sh)."""
+
+def _daemon_pane_programs_impl(ctx):
+    sources = {}
+    for file in ctx.files.srcs:
+        if not file.is_source:
+            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
+        sources[file.path] = file
+    listing = ctx.actions.declare_file(ctx.label.name + ".files")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        executable = ctx.executable._build,
+        arguments = [sdk.go.path, listing.path, output.path],
+        inputs = depset(
+            [listing, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"requires-network": "1"},
+        mnemonic = "DaemonPane",
+        progress_message = "Building daemon-pane.go in the daemon module for %{label}",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+daemon_pane_programs = rule(
+    implementation = _daemon_pane_programs_impl,
+    attrs = {
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+            doc = "Every file the build reads, each a source file, copied under its path from the root.",
+        ),
+        "_build": attr.label(
+            default = "//packages/pi-legion:scripts/skill-scenarios/daemon-pane-build.sh",
+            executable = True,
+            cfg = "exec",
+            allow_single_file = True,
+        ),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "daemon-pane and daemon-pane.test, built once in the daemon module (daemon-pane-build.sh).",
+)
