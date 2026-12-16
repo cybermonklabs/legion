@@ -6,6 +6,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-imports.bzl", "e2e_modules")
+load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
@@ -728,6 +729,27 @@ _BROWSER_GROUP_MODULES = {
     for group in _BROWSER_GROUPS_RUN
 }
 
+# Each module's reads (e2e/browser-reads.bzl), a pattern globbed once here.
+_E2E_READ_INPUTS = {
+    module: [
+        path
+        for entry in entries
+        for path in (glob([entry]) if "*" in entry else [entry])
+    ]
+    for module, entries in E2E_READS.items()
+}
+
+# What each group's closure opens by path, once each, but a file the closure holds already.
+_BROWSER_GROUP_READS = {
+    group["id"]: sorted({
+        path: None
+        for module in _BROWSER_GROUP_MODULES[group["id"]]
+        for path in _E2E_READ_INPUTS.get(module, [])
+        if path not in _BROWSER_GROUP_MODULES[group["id"]]
+    })
+    for group in _BROWSER_GROUPS_RUN
+}
+
 # The nightly's shard job runs six legs (dispatch-browser.yaml's matrix); a run of ci.yaml places
 # the same targets itself, by .github/ci/test-times.json.
 _NIGHTLY_LEGS = 6
@@ -776,7 +798,8 @@ _REAL_BROWSER_DATA = [
 # (merge-group-excluded). browser: the browser image's container class. e2e-lane and e2e-shard: the
 # identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
 # job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
-# import graph and what its specs and modules open by path, each only where one of them opens it.
+# import closure, what the closure's modules open by path (e2e/browser-reads.bzl), its stub specs'
+# recordings and its stack's built app and programs.
 [
     with_tools_test(
         name = "e2e_%s_shard_%d" % (
@@ -803,7 +826,7 @@ _REAL_BROWSER_DATA = [
             group["split"],
         ] if group["split"] else []) + ["--"] + group["specs"]],
         cacheable = True,
-        data = _BROWSER_GROUP_MODULES[group["id"]] + (
+        data = _BROWSER_GROUP_MODULES[group["id"]] + _BROWSER_GROUP_READS[group["id"]] + (
             glob(
                 [
                     "e2e/__recordings__/*/%s/**" % spec[4:-len(".stub.e2e.ts")]
@@ -811,42 +834,6 @@ _REAL_BROWSER_DATA = [
                 ],
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
-        ) + (
-            ["//packages/envoy-client:dispatch_cli"] if "e2e/dispatch-cli.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
-        ) + (
-            glob(["e2e/fonts/**"]) if "e2e/layout-check.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
-        ) + (
-            ["e2e/fixtures/long-text-table.md"] if "e2e/markdown-table-width.e2e.ts" in group["specs"] else []
-        ) + (
-            ["web/src/styles.css"] if "e2e/ask-header-rows.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
-        ) + (
-            glob(
-                [
-                    "web/src/features/issue-page/FocusedNodeFacts.tsx",
-                    "web/src/features/issue-page/IssueComposer.tsx",
-                ],
-                allow_empty = True,
-            ) if "e2e/issue-page-dashboard.e2e.ts" in group["specs"] else []
-        ) + (
-            [
-                "e2e/broker-signin-client-secret",
-                "e2e/run-broker.sh",
-                "//packages/envoy/scripts:lib/pg-url.sh",
-            ] if "e2e/broker-approval.e2e.ts" in group["specs"] else []
-        ) + (
-            ["e2e/run-signin-issuer.sh"] if "e2e/served-addresses.e2e.ts" in group["specs"] else []
-        ) + (
-            # e2e/task-drawing/paint-probes.ts reads the text of each source its TARGETS name, to
-            # find a function's declaration line; the group's import closure may hold one of them.
-            [
-                source
-                for source in [
-                    "web/src/features/refs/MarkdownBody.tsx",
-                    "web/src/features/refs/markdown-engine.ts",
-                    "web/src/features/refs/paint-inline-markdown.ts",
-                ]
-                if source not in _BROWSER_GROUP_MODULES[group["id"]]
-            ] if "e2e/task-drawing/paint-probes.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
         ) + (
             ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),

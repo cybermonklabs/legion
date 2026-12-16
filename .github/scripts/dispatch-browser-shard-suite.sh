@@ -220,11 +220,13 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 # the legs ran.
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
-# The group's projects, named rather than left to the config: the stub projects for a stub group,
-# the lane's real-stack projects for a real-stack group. `stub-layout` holds the layout rows and
-# caps them at one worker (`workers: 1` in the config): four layout rows at once on four workers
-# read past the time a layout reading is given (`layoutRowTimeoutMs`,
-# packages/dispatch/e2e/layout-check.ts).
+# The lane's projects, named rather than left to the config. Each arm below names all of a lane's
+# projects, the stub ones among them, and is the one list of them: e2e/__tests__/pull-request-lane.test.ts
+# reads the arms (web/src/__tests__/shard-lanes.ts) and holds them to the lane's selection. A group
+# runs the part of its lane that is its stack's: the `stub*` projects for a stub group, the others
+# for a real-stack group (taken after the `case`). `stub-layout` holds the layout rows and caps
+# them at one worker (`workers: 1` in the config): four layout rows at once on four workers read
+# past the time a layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts).
 #
 # `--grep '@pr'` on the pull-request lane alone is what holds that lane to the rows a
 # pull request is answered by: every stubbed row carries the tag, and so do the
@@ -242,7 +244,7 @@ export DISPATCH_E2E_LEG_NAME="$leg"
 # the lane to its budget by listing the config with this same grep.
 case "$lane" in
   pull-request)
-    projects="--project=chromium --project=iphone"
+    projects="--project=chromium --project=iphone --project=stub --project=stub-phone --project=stub-layout"
     # Anchored as `tagged("pr")` is (e2e/configurations.ts), which is what
     # e2e/__tests__/pull-request-lane.test.ts lists this lane with: a bare `@pr`
     # would also take a row titled `@prototype`, and the two readings of this lane
@@ -252,7 +254,8 @@ case "$lane" in
   full)
     projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
     --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
-    --project=chromium-plain-http-sign-out"
+    --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
+    --project=stub-layout"
     lane_grep=""
     ;;
   *)
@@ -260,7 +263,16 @@ case "$lane" in
     exit 1
     ;;
 esac
-[ "$stack" != stub ] || projects="--project=stub --project=stub-phone --project=stub-layout"
+stack_projects=()
+for project in ${projects//$'\n'/ }; do
+  case "$project" in
+    --project=stub*) [ "$stack" = stub ] || continue ;;
+    *) [ "$stack" = real ] || continue ;;
+  esac
+  stack_projects+=("$project")
+done
+[ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the $lane lane names no $stack project" >&2; exit 1; }
+projects=${stack_projects[*]}
 ports=$(python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py")
 read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
 for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do

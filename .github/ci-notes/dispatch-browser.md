@@ -429,12 +429,13 @@ Use Playwright's `--list` with the three `-alone` projects for their current row
 
 ## Where the leg count is written, and how it was chosen
 
-The planner can assign work to six shard-job legs. A pull request starts only
-the legs that receive selected group targets; a direct full-lane run starts all
-six. Each group target runs its named spec files with one Playwright process.
-The layout-rule group uses three Bazel test shards; its Playwright runs use
-`--shard` to partition that group's rows. The report reader checks each group's
-selection against its shard results.
+ci.yaml's planner (`.github/scripts/ci-targets/targets.py`) places the group targets it selects
+on at most seven `test-browser` legs (`JOBS`), by their measured times; a pull request runs only
+the groups its change reaches. The nightly's shard job runs six legs, one suite each
+(`e2e_full_leg_<n>`). Each group target runs its spec files with one Playwright process, the
+whole group as `--shard=1/1`; the concurrent-edit witness alone runs as two targets, `--split 1/2`
+and `2/2`, which partition its rows. The row readers check each group's selection against what
+its targets ran, and the two witness parts as one selection.
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, the two arms
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`
@@ -500,11 +501,10 @@ through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
 container nor reach one, so that image's `weed` binary is baked into this job's image
 (.github/docker/browser.Dockerfile) and started by the shard wrapper in the background.
-The three-argument lane uses 127.0.0.1:18333. A per-spec target instead picks its own
-loopback ports for the master, filer, volume server, S3 gateway and their gRPC listeners
-with `packages/dispatch/e2e/dispatch-browser-ports.py`; it passes the master and filer
-ports to `one-collection.sh` and the S3 port to the harness. The helper also picks the
-stub static server's port. These sockets close before the servers bind, so a concurrent
+A group target picks its own loopback ports for the master, filer, volume server, S3 gateway
+and their gRPC listeners with `packages/dispatch/e2e/dispatch-browser-ports.py`; it passes the
+master and filer ports to `one-collection.sh` and the S3 port to the harness. The helper also
+picks the stub static server's port. These sockets close before the servers bind, so a concurrent
 bind can still fail startup; the target must not reuse a server it did not start.
 The data directory and log go under the target's private $RUNNER_TEMP.
 
