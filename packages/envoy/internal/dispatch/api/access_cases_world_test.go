@@ -34,9 +34,14 @@ import (
 )
 
 const (
-	// accessCaseSecret is text only the private project's document holds: the version the world
-	// writes adds it, so that version's artifact.version event carries it (case 7).
-	accessCaseSecret = "The vault under the private project opens at dusk."
+	// accessCaseSecret is text only the private project's document holds, and
+	// accessCaseShownSecret text only the public project's does: the version the world writes on
+	// each adds it, so that version's artifact.version event carries it (case 7). A reading of
+	// the event log looks for the text its own place holds, so a control reads the public text
+	// where the row reads the private one.
+	accessCaseSecret      = "The vault under the private project opens at dusk."
+	accessCaseShownSecret = "The public handbook names the door at noon."
+
 	// accessCaseLastWriter is a person on the private project's access list who writes last in
 	// each thread the world seeds, so each thread is unread for everyone else in it (case 6).
 	accessCaseLastWriter = "dave@example.com"
@@ -108,6 +113,9 @@ type accessCasePlace struct {
 	sharedAsk string
 	// issueX is the first issue of case 12's project of this place's visibility.
 	issueX string
+	// secret is text this place's document alone holds, which the version the world writes adds:
+	// an event that carries that document's diff carries it (case 7).
+	secret string
 }
 
 // fill is pattern with each placeholder read as this place's row. A pattern names a row by its
@@ -119,6 +127,7 @@ func (place accessCasePlace) fill(pattern string) string {
 		"{issue_slug}", place.issueSlug,
 		"{document}", place.document,
 		"{slug}", place.documentSlug,
+		"{secret}", place.secret,
 		"{ask}", place.ask,
 		"{comment}", place.comment,
 		"{message}", place.message,
@@ -144,6 +153,8 @@ func (place accessCasePlace) fill(pattern string) string {
 type accessCaseWorld struct {
 	*privateDocumentRig
 	hidden, shown, absent accessCasePlace
+	// saved is each person's saved definitions, which placeOf reads a row's own definition from.
+	saved []accessCaseSaved
 	// reads records the statements a handler sends on a context the test marks, which is how the
 	// read-only cases (2c and 9) are measured.
 	reads *accessCaseReads
@@ -188,7 +199,9 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	world.seedListAsks(t)
 	world.seedShortItems(t)
 	world.seedLens(t)
+	world.hidden.secret, world.shown.secret = accessCaseSecret, accessCaseShownSecret
 	world.writeHiddenVersion(t, "Where the vault is")
+	world.writeVersion(t, world.shown.document, accessCaseShownSecret, "Where the door is")
 	world.seedCase12(t)
 	awaitSettled(t, rig.database, world.hidden.document, world.shown.document)
 	world.live = accessCaseLiveSockets(t, rig.handler, rig.database)
@@ -252,28 +265,52 @@ func (world *accessCaseWorld) seedThreads(t *testing.T) {
 	visibility(model.ProjectPrivate)
 }
 
-// seedDefinitions stores bob's saved definition of each project's ask and of each project's own
-// document, by raw SQL as the access-cases branch's seedDefinitions does
-// (private_project_inbox_definitions_test.go:40 at d35f7def): bob saved them while bob still read
-// the private project, so each is a definition of a project its person no longer reads (case 8).
+// accessCaseSaved is one person's saved definitions of one project's rows: a definition is read
+// by the person who saved it and no other, so a row of case 8 names the reader's own.
+type accessCaseSaved struct {
+	person, project   string
+	ofAsk, ofDocument string
+}
+
+// seedDefinitions stores, for bob, alice and carol, a saved definition of each project's ask and
+// of each project's own document, by raw SQL as the access-cases branch's seedDefinitions does
+// (private_project_inbox_definitions_test.go:40 at d35f7def). Each was saved while its person
+// still read the private project, so bob's two of the private project are definitions of a
+// project its person no longer reads (case 8), and alice's and carol's are the control.
 func (world *accessCaseWorld) seedDefinitions(t *testing.T) {
 	t.Helper()
-	saved := func(ask, document string, minutes int) string {
+	saved := func(person, ask, document string, minutes int) string {
 		t.Helper()
 		var id string
 		if err := world.database.Pool.QueryRow(context.Background(), `
 			insert into definitions (id, person, ask_id, artifact_id, words, created_at)
 			values (gen_random_uuid(), $1, nullif($2, '')::uuid, nullif($3, '')::uuid, '{handbook}',
 			        now() - make_interval(mins => $4::int))
-			returning id::text`, unlistedPerson, ask, document, minutes).Scan(&id); err != nil {
-			t.Fatalf("save %s's definition of ask %q document %q: %v", unlistedPerson, ask, document, err)
+			returning id::text`, person, ask, document, minutes).Scan(&id); err != nil {
+			t.Fatalf("save %s's definition of ask %q document %q: %v", person, ask, document, err)
 		}
 		return id
 	}
-	world.shown.definitionOfAsk = saved(world.shown.ask, "", 4)
-	world.shown.definitionOfDocument = saved("", world.shown.document, 3)
-	world.hidden.definitionOfAsk = saved(world.hidden.ask, "", 2)
-	world.hidden.definitionOfDocument = saved("", world.hidden.document, 1)
+	for nth, person := range []string{unlistedPerson, brokerTestPerson, listedPerson} {
+		for _, place := range []accessCasePlace{world.shown, world.hidden} {
+			world.saved = append(world.saved, accessCaseSaved{
+				person: person, project: place.project,
+				ofAsk:      saved(person, place.ask, "", 8-nth*2),
+				ofDocument: saved(person, "", place.document, 7-nth*2),
+			})
+		}
+	}
+}
+
+// placeOf is place as login reads it: its saved definitions are that person's own. A place no
+// person saved a definition of - the twin - keeps the ids it was built with.
+func (world *accessCaseWorld) placeOf(place accessCasePlace, login string) accessCasePlace {
+	for _, saved := range world.saved {
+		if saved.person == login && saved.project == place.project {
+			place.definitionOfAsk, place.definitionOfDocument = saved.ofAsk, saved.ofDocument
+		}
+	}
+	return place
 }
 
 // seedListAsks opens one ask on each project's issue as one session, which alice then answers,
@@ -376,18 +413,24 @@ func (world *accessCaseWorld) seedLens(t *testing.T) {
 		reasoningNode{kind: graphstore.KindLens, id: accessCasePrivateLens, parentKind: graphstore.KindIssue, parentID: world.hidden.issue})
 }
 
-// writeHiddenVersion writes a version of the private project's document, as its owner, that adds
-// accessCaseSecret, so the artifact.version event of that version carries the document's text
-// (case 7). It is the access-cases branch's writePrivateVersion
-// (private_project_events_test.go:39 at d35f7def). The world writes one while it is seeded, and
-// case 7's socket row writes another while its feeds are open.
-func (world *accessCaseWorld) writeHiddenVersion(t *testing.T, summary string) {
+// writeVersion writes a version of document, as the private project's owner, that adds secret,
+// so the artifact.version event of that version carries the document's text (case 7). It is the
+// access-cases branch's writePrivateVersion (private_project_events_test.go:39 at d35f7def).
+func (world *accessCaseWorld) writeVersion(t *testing.T, document, secret, summary string) {
 	t.Helper()
-	requireTaken(t, "write a version of the private project's document", dispatchRequest(t, world.handler, http.MethodPost,
-		"/api/v1/artifacts/"+world.hidden.document+"/edits", map[string]any{
-			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": accessCaseSecret + "\n"}},
+	requireTaken(t, "write a version of document "+document, dispatchRequest(t, world.handler, http.MethodPost,
+		"/api/v1/artifacts/"+document+"/edits", map[string]any{
+			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": secret + "\n"}},
 			"summary": summary,
 		}, brokerTestPerson), http.StatusOK)
+}
+
+// writeHiddenVersion is writeVersion of the private project's document with its own secret: the
+// world writes one while it is seeded, and case 7's socket row writes another while its feeds
+// are open.
+func (world *accessCaseWorld) writeHiddenVersion(t *testing.T, summary string) {
+	t.Helper()
+	world.writeVersion(t, world.hidden.document, accessCaseSecret, summary)
 }
 
 // seedCase12 makes the two projects of case 12's finding, three issues each, PRIVX private with

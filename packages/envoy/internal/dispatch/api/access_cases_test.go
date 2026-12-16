@@ -122,21 +122,27 @@ var (
 	}
 )
 
-// accessCaseControl is one reader that must get the data a row's reader must not: who it is, and
-// the place its request names.
+// accessCaseControl is one reader that must get the data a row's reader must not: who it is, the
+// place its request names, and, where the row's own path is one no reader may use once the case
+// is closed (case 13's cross-kind paths), the path it sends instead.
 type accessCaseControl struct {
-	reader accessCaseReader
-	place  func(world *accessCaseWorld) accessCasePlace
+	reader  accessCaseReader
+	place   func(world *accessCaseWorld) accessCasePlace
+	pattern string
 }
 
 // accessCaseControls are the three controls of every row the private and public places serve:
 // alice and carol on the private project's row, and bob on the public project's. A row that
 // names rows outside those places (case 12) names its own.
-func accessCaseControls() []accessCaseControl {
+func accessCaseControls(pattern ...string) []accessCaseControl {
+	own := ""
+	if len(pattern) == 1 {
+		own = pattern[0]
+	}
 	return []accessCaseControl{
-		{accessCaseAlice, func(world *accessCaseWorld) accessCasePlace { return world.hidden }},
-		{accessCaseCarol, func(world *accessCaseWorld) accessCasePlace { return world.hidden }},
-		{accessCaseBob, func(world *accessCaseWorld) accessCasePlace { return world.shown }},
+		{accessCaseAlice, func(world *accessCaseWorld) accessCasePlace { return world.hidden }, own},
+		{accessCaseCarol, func(world *accessCaseWorld) accessCasePlace { return world.hidden }, own},
+		{accessCaseBob, func(world *accessCaseWorld) accessCasePlace { return world.shown }, own},
 	}
 }
 
@@ -347,15 +353,20 @@ func accessCaseTwinWatched(number, request, reader string, who accessCaseReader,
 			if watch != nil {
 				before = watch(t, world)
 			}
-			hidden := who.send(t, world, method, world.hidden.fill(pattern), world.hidden.fill(body), key("hidden"))
+			own := world.placeOf(world.hidden, reader)
+			hidden := who.send(t, world, method, own.fill(pattern), own.fill(body), key("hidden"))
 			notes.take(world, "the private project's row", reader, hidden)
 			wrote := false
 			if watch != nil {
 				wrote = watch(t, world) != before
 			}
 			for _, control := range controls {
-				place := control.place(world)
-				answer := control.reader.send(t, world, method, place.fill(pattern), place.fill(body), key(control.reader.name))
+				place := world.placeOf(control.place(world), control.reader.name)
+				sent := pattern
+				if control.pattern != "" {
+					sent = control.pattern
+				}
+				answer := control.reader.send(t, world, method, place.fill(sent), place.fill(body), key(control.reader.name))
 				notes.take(world, "the control on "+place.project, control.reader.name, answer)
 				as := accessCaseReplacer(world.absent, place, []string{key("twin"), key(control.reader.name)})
 				if len(answerDifferences(answer, twin, as)) == 0 {
@@ -363,7 +374,7 @@ func accessCaseTwinWatched(number, request, reader string, who accessCaseReader,
 						number, request, control.reader.name, place.project, answer.Code, strings.TrimSpace(answer.Body.String()))
 				}
 			}
-			answered := answerDifferences(hidden, twin, accessCaseReplacer(world.absent, world.hidden, []string{key("twin"), key("hidden")}))
+			answered := answerDifferences(hidden, twin, accessCaseReplacer(world.absent, own, []string{key("twin"), key("hidden")}))
 			if len(answered) == 0 && !wrote {
 				return accessCaseHidden
 			}
@@ -381,10 +392,11 @@ func accessCaseNamesRow(number, request, reader string, who accessCaseReader, me
 		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
 			t.Helper()
 			key := func(what string) string { return accessCaseKey(number, request, reader, what) }
-			hidden := who.send(t, world, method, world.hidden.fill(pattern), world.hidden.fill(body), key("hidden"))
+			own := world.placeOf(world.hidden, reader)
+			hidden := who.send(t, world, method, own.fill(pattern), own.fill(body), key("hidden"))
 			notes.take(world, "the private project's rows", reader, hidden)
 			for _, control := range accessCaseControls() {
-				place := control.place(world)
+				place := world.placeOf(control.place(world), control.reader.name)
 				answer := control.reader.send(t, world, method, place.fill(pattern), place.fill(body), key(control.reader.name))
 				notes.take(world, "the control on "+place.project, control.reader.name, answer)
 				if answer.Code >= http.StatusBadRequest {
@@ -403,7 +415,7 @@ func accessCaseNamesRow(number, request, reader string, who accessCaseReader, me
 				}
 			}
 			for _, mark := range marks {
-				if strings.Contains(hidden.Body.String(), world.hidden.fill(mark)) {
+				if strings.Contains(hidden.Body.String(), own.fill(mark)) {
 					return accessCaseLeaks
 				}
 			}
@@ -674,9 +686,9 @@ func accessCaseEventRows() []accessCaseRow {
 	bob := unlistedPerson
 	return []accessCaseRow{
 		accessCaseNamesRow("7", "GET /api/v1/events/log", bob, accessCaseBob, http.MethodGet, "/api/v1/events/log", "",
-			"{issue}", "{document}", accessCaseSecret),
+			"{issue}", "{document}", "{secret}"),
 		accessCaseNamesRow("7", "GET /api/v2/events", bob, accessCaseBob, http.MethodGet, "/api/v2/events?limit=1000", "",
-			"{issue}", "{document}", accessCaseSecret),
+			"{issue}", "{document}", "{secret}"),
 		accessCaseTwin("7", "GET /api/v2/events/pages?issue= (the private project's issue)", bob, accessCaseBob, http.MethodGet,
 			"/api/v2/events/pages?issue={issue}", ""),
 		accessCaseLiveSocketRow(),
@@ -812,7 +824,7 @@ func accessCaseIssueListRows() []accessCaseRow {
 			}},
 		accessCaseTwin("12", "GET /api/v1/issues/{key} (an issue of the private project)", accessCaseToken.name, accessCaseToken,
 			http.MethodGet, "/api/v1/issues/{privatex_issue}", "",
-			accessCaseControl{accessCaseAlice, func(world *accessCaseWorld) accessCasePlace { return world.hidden }}),
+			accessCaseControl{accessCaseAlice, func(world *accessCaseWorld) accessCasePlace { return world.hidden }, ""}),
 	}
 }
 
@@ -824,8 +836,11 @@ func accessCaseDocumentKindRows() []accessCaseRow {
 	bob := unlistedPerson
 	// The issues form spelled with the project's key finds the project's own document, and the
 	// projects form spelled with the issue's key finds the issue's spec: a document is found by
-	// its ref_key, <key>/<slug>, whatever kind of key the route's path names.
+	// its ref_key, <key>/<slug>, whatever kind of key the route's path names. A control reader
+	// sends the spelling whose kind of key matches its form, which stays a reader's own path
+	// once the case is closed, and the projects form serves every tail these rows read.
 	issues, projects := "/api/v1/issues/{project}/artifacts/{slug}", "/api/v1/projects/{issue}/artifacts/{issue_slug}"
+	const matching = "/api/v1/projects/{project}/artifacts/{slug}"
 	rows := []accessCaseRow{}
 	for _, read := range []struct{ form, tail string }{
 		{issues, ""}, {issues, "/blocks"}, {issues, "/text"}, {issues, "/versions/1"},
@@ -836,7 +851,7 @@ func accessCaseDocumentKindRows() []accessCaseRow {
 			named = "the projects form with the issue's key"
 		}
 		rows = append(rows, accessCaseTwin("13", "GET "+accessCasePattern(read.form+read.tail)+" ("+named+")",
-			bob, accessCaseBob, http.MethodGet, read.form+read.tail, ""))
+			bob, accessCaseBob, http.MethodGet, read.form+read.tail, "", accessCaseControls(matching+read.tail)...))
 	}
 	for _, write := range []struct{ form, tail, body string }{
 		{issues, "/edits", `{"ops":[{"op":"insert","after":"end","markdown":"A line from the unlisted person.\n"}],"summary":"A line"}`},
@@ -849,7 +864,7 @@ func accessCaseDocumentKindRows() []accessCaseRow {
 			named = "the projects form with the issue's key"
 		}
 		rows = append(rows, accessCaseWriteRow("13", "POST "+accessCasePattern(write.form+write.tail)+" ("+named+")",
-			bob, accessCaseBob, write.form+write.tail, write.body))
+			bob, accessCaseBob, write.form+write.tail, write.body, accessCaseControls(matching+write.tail)...))
 	}
 	return rows
 }
@@ -864,9 +879,9 @@ func accessCasePattern(path string) string {
 // the answer is the twin's and no version of the private project's documents was written, which
 // is how case 13's two POSTs pass. The reading is taken around the row's own request alone, so
 // a control reader's own version does not count against it.
-func accessCaseWriteRow(number, request, reader string, who accessCaseReader, pattern, body string) accessCaseRow {
+func accessCaseWriteRow(number, request, reader string, who accessCaseReader, pattern, body string, controls ...accessCaseControl) accessCaseRow {
 	return accessCaseTwinWatched(number, request, reader, who, http.MethodPost, pattern, body,
-		func(t *testing.T, world *accessCaseWorld) int64 { return world.hiddenVersions(t) })
+		func(t *testing.T, world *accessCaseWorld) int64 { return world.hiddenVersions(t) }, controls...)
 }
 
 // hiddenVersions is how many versions the private project's documents hold, which a refused write
