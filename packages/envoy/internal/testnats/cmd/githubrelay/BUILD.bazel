@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "githubrelay_lib",
+    srcs = [
+        "front.go",
+        "main.go",
+        "relay.go",
+        "token.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/githubrelay",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/verify"],
+)
+
+go_binary(
+    name = "githubrelay",
+    embed = [":githubrelay_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "githubrelay_test",
+    srcs = ["main_test.go"],
+    embed = [":githubrelay_lib"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/verify",
+    ],
+)
