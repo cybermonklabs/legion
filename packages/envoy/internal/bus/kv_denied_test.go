@@ -356,9 +356,6 @@ func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
 	if err := l.conn.Publish(l.subject, nil); err != nil {
 		return nil, err
 	}
-	if err := l.conn.Flush(); err != nil {
-		return nil, err
-	}
 	if err := testwait.InHelper("refusingGetLegacy.Get", "the record to hold the refusal of "+l.subject, func() bool {
 		return l.owner.holdsRefusal(l.subject, sentAt)
 	}); err != nil {

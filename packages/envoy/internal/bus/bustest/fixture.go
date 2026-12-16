@@ -96,9 +96,13 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 }
 
 // ProvisionURL is Provision of the server at uri, a test's own, through a client of its own that it
-// closes before it returns, so the server's connections are as the test left them. A server that
+// closes before it returns (Close), so the server's connections are as the test left them. The
+// client is dialled and made ready as Client's is (started, awaitJetStream), and it reads no
+// credential or proxy from the process's environment: it takes an empty one
+// (bus.WithEnvironment(testnats.SeedOnly(""))), as testnats.Connect reads none. A server that
 // admits no client without a credential is given one in options
-// (bus.WithEnvironment(testnats.SeedOnly(seed))). A failed provisioning fails t.
+// (bus.WithEnvironment(testnats.SeedOnly(seed))), which win over that empty one. A failed
+// provisioning fails t.
 //
 // Every wait it makes is the test's, not a margin a loaded runner can pass with nothing wrong: the
 // client is Answered's, so its requests wait to the test's give-up and its start hang guard is the
@@ -110,11 +114,9 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 // bus.CreateCopiedBucket's ends at the bus's own 36 s.
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
 	t.Helper()
-	client, err := bus.Connect([]string{uri}, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision")}, options...)...)...)
-	if err != nil {
-		t.Fatalf("provision %s: connect: %v", uri, err)
-	}
-	defer client.Close()
+	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
+	defer Close(t, client)
+	awaitJetStream(t, client)
 	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}

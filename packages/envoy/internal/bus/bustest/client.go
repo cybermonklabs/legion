@@ -35,6 +35,15 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 	t.Helper()
 	client := started(t, uri, append([]bus.ConnectOption{bus.WithName(t.Name())}, options...))
 	t.Cleanup(func() { Close(t, client) })
+	awaitJetStream(t, client)
+	return client
+}
+
+// awaitJetStream returns once JetStream answers an account info on client's connection, the
+// readiness testnats.Connect waits for, through the shared wait: a relay, or a server whose
+// JetStream is still starting, can complete the client's handshake before JetStream answers.
+func awaitJetStream(t testing.TB, client *bus.Client) {
+	t.Helper()
 	js, err := client.Connection().JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the bus client's connection: %v", err)
@@ -43,7 +52,6 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 		_, err := js.AccountInfo()
 		return err, err == nil
 	})
-	return client
 }
 
 // started is the client of the first start (bus.Connect) of the server at uri on options that
