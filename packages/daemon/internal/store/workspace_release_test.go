@@ -199,11 +199,13 @@ func TestNoReaderObservationQueuesTheArchitectsNoticeAlone(t *testing.T) {
 
 // A later read of a pod an observation names, one that again finds no path that can read it,
 // records itself on that observation as the pod's last read: its moment and its evidence, as the
-// first read's are stored, beside the first read's moment, act and evidence, which stay. It queues
-// no second notice. A read that began before the last read on record, and commits after
-// it, leaves that last read. The first read of a pod records no last read, and the first read of
-// another pod is an observation of its own with none, which leaves the first pod's last read as it
-// was. Each step fails where the last read is missing, moved by the wrong read, or told again.
+// first read's are stored, beside the first read's moment, act and evidence, which stay. Its
+// evidence differs from what the first notice carried, so it queues a second notice, though the
+// first still waits (recordNoReader). A read that began before the last read on record, and commits
+// after it, leaves that last read and tells nobody. The first read of a pod records no last read,
+// and the first read of another pod is an observation of its own with none, which leaves the first
+// pod's last read as it was. Each step fails where the last read is missing, moved by the wrong
+// read, or told the wrong number of times.
 func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -232,11 +234,12 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	lastAt := at.Add(time.Hour)
 	later := noReaderDecline(t, "pod-a", lastAt, PodReleaseUpdateRound)
 	later.NoReader.Evidence = []string{"implementer: the shim refused workspace-work in a response frame"}
-	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, later); err != nil || told {
-		t.Fatalf("the later read of pod-a = %t, %v; want nothing queued", told, err)
+	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, later); err != nil || !told {
+		t.Fatalf("the later read of pod-a = %t, %v; want its notice queued: its evidence is new", told, err)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, notice) {
-		t.Fatalf("the notices after the later read of pod-a = %v, want the first notice alone", got)
+	two := append(slices.Clone(notice), notice...)
+	if got := noReaderNotices(t, st); !slices.Equal(got, two) {
+		t.Fatalf("the notices after the later read of pod-a = %v, want %v", got, two)
 	}
 	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) ||
 		!got.ObservedAt.Equal(at) || got.Operation != PodReleaseLeftPodClose || len(got.Evidence) != 2 {
@@ -260,8 +263,8 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) {
 		t.Fatalf("the observation of pod-a after the read of pod-b = %+v; want its last read at %s kept", got, lastAt)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, append(slices.Clone(notice), notice...)) {
-		t.Fatalf("the notices after the read of pod-b = %v, want one for each pod", got)
+	if got, want := noReaderNotices(t, st), append(slices.Clone(two), notice...); !slices.Equal(got, want) {
+		t.Fatalf("the notices after the read of pod-b = %v, want %v: two of pod-a and one of pod-b", got, want)
 	}
 }
 

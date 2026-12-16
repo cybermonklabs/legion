@@ -6,6 +6,7 @@ package daemon
 // outbox's own executors, so what it reads is the topic each notice was published on.
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -124,6 +125,82 @@ func TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold(t *te
 			}
 			wantWaiting(t, record.ControllerNotice(notice),
 				map[claim.Role]bool{claim.RoleArchitect: false, claim.RoleImplementer: false, claim.RoleTester: true})
+		})
+	}
+}
+
+// A round held past its bound by a suspension of the issue's own root architect is a round whose
+// notice no session can take: the round asks the architect (roundAsks), its suspension is one of the
+// round's holds (heldClaims), and the notice's owner walk ends at that architect, which takes no
+// notice until the hold lifts. The sweep marks the round told when it queues the notice, so before,
+// the row waited for the architect and nobody was told while the round stood. The notice is written
+// on the issue instead, once, with the command that resumes the architect, and its row ends; the
+// controller's role topic gets nothing.
+//
+// The trace runs the rig's real sweep to the bound, then the row through the outbox's own executor,
+// as stallDelivery does, with no live holder on the architect's topic. The control is the round
+// TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold holds by the implementer's
+// suspension, whose notice the ready architect takes.
+func TestARoundItsRootArchitectsSuspensionHoldsIsWrittenOnTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
+		t.Run(string(by), func(t *testing.T) {
+			rig := newPodUpdateRig(t,
+				podUpdateRole{role: claim.RoleArchitect, state: supervise.StateSuspended, session: true,
+					contract: api.DaemonAPIVersion(), suspendedBy: by},
+				readyWorker(claim.RoleImplementer),
+				readyWorker(claim.RoleTester),
+			)
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitRound(claim.RoleArchitect, podUpdateRound)
+			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+			rig.awaitRound(claim.RoleTester, podUpdateRound)
+			rig.signal(claim.RoleImplementer, "a1b2c3d")
+			rig.signal(claim.RoleTester, "a1b2c3d")
+			rig.clockAt(podUpdateBound)
+			rig.tick()
+			if calls := rig.replacements(); len(calls) != 0 {
+				t.Fatalf("at the bound ReplacePod was called %d times under the architect's %s suspension", len(calls), by)
+			}
+			if rows := rig.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
+				t.Fatalf("the sweep wrote %d controller notices, want none", len(rows))
+			}
+
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, podUpdateIssue))
+			runner := noticeRunner(t, rig, publisher)
+			stalled := 0
+			for _, row := range rig.rows(record.OutboxKindNotice) {
+				var notice record.Notice
+				if err := json.Unmarshal(row.Payload, &notice); err != nil {
+					t.Fatalf("decode notice row %d: %v", row.ID, err)
+				}
+				if notice.Kind != record.UpdateStalledNotice {
+					continue
+				}
+				stalled++
+				row.LeaseToken = leaseOutboxRow(t, rig.pool, row.ID)
+				if err := runner.execute(rig.ctx, row); err != nil {
+					t.Fatalf("run the update-stalled row %d: %v; want it written on the issue, since its architect's own suspension holds the round", row.ID, err)
+				}
+			}
+			if stalled != 1 {
+				t.Fatalf("the sweep wrote %d update-stalled notices, want one", stalled)
+			}
+			messages := podNoticeMessages(t, rig.pool, podUpdateIssue)
+			if len(messages) != 1 {
+				t.Fatalf("messages on %s = %q, want one", podUpdateIssue, messages)
+			}
+			architect := rig.tokens[claim.RoleArchitect]
+			for _, want := range []string{"update-stalled notice", "suspended architect (suspended)", "legion claims resume --claim " + string(architect)} {
+				if !strings.Contains(messages[0], want) {
+					t.Errorf("the message on the issue %q does not say %q", messages[0], want)
+				}
+			}
+			if _, delivered := publisher.snapshot(); len(delivered) != 0 {
+				t.Fatalf("the notice was published %+v, want nothing", delivered)
+			}
 		})
 	}
 }

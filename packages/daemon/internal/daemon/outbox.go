@@ -2942,6 +2942,21 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
 	}
+	// A pod notice whose owning architect is a claim of the notice's own pod that cannot take any
+	// notice until what the notice reports lifts — its launch waits on the pod's round, or a
+	// suspension of the operator's or the controller's that holds the pod's rounds is over it — would
+	// wait for a session that cannot come, and the per-architect fence below would hold it behind
+	// that architect's other waiting rows too. It goes on the issue now, before any wake or publish
+	// (architectCannotTake, writeUnheardPodNotice).
+	if why := architectCannotTake(r.supervisedClaim(architect), row.Issue, payload); why != "" {
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, why); err != nil {
+			return err
+		}
+		r.log.Info("outbox notice finished undelivered: its architect cannot take it until what it reports lifts",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", why)
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
+			fmt.Sprintf("not delivered: its architect %s cannot take it: %s", architect, why))
+	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
 	// for an architect that is relaunching, and publishes once the woken session holds its role.

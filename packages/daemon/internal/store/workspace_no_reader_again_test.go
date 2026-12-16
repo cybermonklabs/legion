@@ -9,16 +9,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A later read of a pod an observation names tells the issue's architect again only where it shows
-// something new: its evidence differs from the newest on record, and the notice of the read before
-// it has ended (recordNoReader). The observation then names the new row, with no outcome, so the
-// record holds the newest telling; its first read's moment, act and evidence stay, and its last
-// read is the later read's.
+// A later read of a pod an observation names tells the issue's architect again where it shows
+// something new: its evidence differs from the evidence the last queued notice carried, which is
+// the newest evidence on record, since every read that changes it queues a notice
+// (recordNoReader). That holds while the notice before it still waits, so evidence a read finds in
+// that window reaches the architect too. The observation then names the new row, with no outcome,
+// so the record holds the newest telling; its first read's moment, act and evidence stay, and its
+// last read is the later read's. The end of the row it no longer names writes nothing on it.
 //
-// A later read with the same evidence tells nobody, and so does one with new evidence while the
-// notice before it waits: that row carries the words of a read of the same pod. Each is a control
-// of the one rule, and each would queue a second notice if the rule read only "a later read".
-func TestALaterNoReaderReadTellsTheArchitectAgainOnlyOnNewEvidence(t *testing.T) {
+// A later read with the evidence the last notice carried tells nobody: the architect was told what
+// it says. That read is the control of the one rule, and would queue a third notice if the rule read
+// only "a later read".
+func TestALaterNoReaderReadTellsTheArchitectAgainOnNewEvidence(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -32,43 +34,57 @@ func TestALaterNoReaderReadTellsTheArchitectAgainOnlyOnNewEvidence(t *testing.T)
 	}
 	first := releaseRecordsOf(t, st).Observations[0]
 
-	// A later read with new evidence while the first notice waits tells nobody: the queued row
-	// carries the words of a read of the same pod.
+	// A later read with new evidence while the first notice waits tells the architect of it: the
+	// queued row carries the first read's evidence, not this read's.
 	waiting := noReaderDecline(t, "pod-a", at.Add(time.Hour), PodReleaseUpdateRound)
 	waiting.NoReader.Evidence = refused
-	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, waiting); err != nil || told {
-		t.Fatalf("a later read while the notice waits = %t, %v; want nothing queued", told, err)
+	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, waiting); err != nil || !told {
+		t.Fatalf("a later read of new evidence while the first notice waits = %t, %v; want its notice queued", told, err)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, notice) {
-		t.Fatalf("the notices after a later read while the first waits = %v, want the first alone", got)
+	two := append(slices.Clone(notice), notice...)
+	if got := noReaderNotices(t, st); !slices.Equal(got, two) {
+		t.Fatalf("the notices after a later read of new evidence while the first waits = %v, want %v", got, two)
 	}
-	if got := releaseRecordsOf(t, st).Observations[0]; got.Architect.OutboxID != first.Architect.OutboxID {
-		t.Fatalf("the observation names row %d, want the first row %d while its notice waits", got.Architect.OutboxID, first.Architect.OutboxID)
+	second := releaseRecordsOf(t, st).Observations[0]
+	if second.Architect.OutboxID == first.Architect.OutboxID || !second.Architect.Queued || second.Architect.Outcome != "" {
+		t.Fatalf("the record after the later read = %+v, want the new row queued with no outcome", second.Architect)
 	}
 
-	endNoReaderNotice(t, st, first.Architect.OutboxID, NoReaderDelivered, at.Add(time.Minute))
+	// The first row, which the observation no longer names, ends and writes nothing on it.
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := EndNoReaderNoticeTx(ctx, tx, NoReaderArchitect, first.Architect.OutboxID, NoReaderDelivered, at.Add(time.Minute))
+		if err == nil && recorded {
+			t.Errorf("the end of the first row %d was recorded, want it on no observation: the observation names row %d", first.Architect.OutboxID, second.Architect.OutboxID)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("record how the first row ended: %v", err)
+	}
+	if got := releaseRecordsOf(t, st).Observations[0].Architect; got.OutboxID != second.Architect.OutboxID || got.Outcome != "" {
+		t.Fatalf("the record after the first row ended = %+v, want the second row with no outcome", got)
+	}
 
-	// A later read whose evidence is the newest on record tells nobody.
+	// A later read whose evidence the last notice carried tells nobody.
 	same := noReaderDecline(t, "pod-a", at.Add(2*time.Hour), PodReleaseUpdateRound)
 	same.NoReader.Evidence = refused
 	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, same); err != nil || told {
-		t.Fatalf("a later read of the same evidence = %t, %v; want nothing queued", told, err)
+		t.Fatalf("a later read of the evidence the last notice carried = %t, %v; want nothing queued", told, err)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, notice) {
-		t.Fatalf("the notices after a later read of the same evidence = %v, want the first alone", got)
+	if got := noReaderNotices(t, st); !slices.Equal(got, two) {
+		t.Fatalf("the notices after a later read of the evidence the last notice carried = %v, want %v", got, two)
 	}
 
-	// A later read that shows something new tells the architect again.
+	// A later read that shows something new again tells the architect again.
 	newer := noReaderDecline(t, "pod-a", at.Add(3*time.Hour), PodReleaseIdleRelease)
 	newer.NoReader.Evidence = []string{"implementer: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"}
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, newer); err != nil || !told {
 		t.Fatalf("a later read of new evidence = %t, %v; want its notice queued", told, err)
 	}
-	if got, want := noReaderNotices(t, st), append(slices.Clone(notice), notice...); !slices.Equal(got, want) {
+	if got, want := noReaderNotices(t, st), append(slices.Clone(two), notice...); !slices.Equal(got, want) {
 		t.Fatalf("the notices after a later read of new evidence = %v, want %v", got, want)
 	}
 	again := releaseRecordsOf(t, st).Observations[0]
-	if again.Architect.OutboxID == first.Architect.OutboxID || !again.Architect.Queued || again.Architect.Outcome != "" ||
+	if again.Architect.OutboxID == second.Architect.OutboxID || !again.Architect.Queued || again.Architect.Outcome != "" ||
 		!again.Architect.DeliveredAt.IsZero() {
 		t.Fatalf("the record after the later read = %+v, want the new row queued with no outcome and no moment", again.Architect)
 	}
@@ -77,10 +93,10 @@ func TestALaterNoReaderReadTellsTheArchitectAgainOnlyOnNewEvidence(t *testing.T)
 		t.Fatalf("the observation after the later read = %+v, want its first read kept and its last read the newest", again)
 	}
 
-	// The second notice's end is recorded on the same observation, by its own row.
+	// The newest notice's end is recorded on the same observation, by its own row.
 	endNoReaderNotice(t, st, again.Architect.OutboxID, "not delivered: its architect will not hold its role again", time.Time{})
 	if got := releaseRecordsOf(t, st).Observations[0].Architect; got.Outcome != "not delivered: its architect will not hold its role again" {
-		t.Fatalf("the record after the second notice ended = %+v, want its outcome", got)
+		t.Fatalf("the record after the newest notice ended = %+v, want its outcome", got)
 	}
 }
 

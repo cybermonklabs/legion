@@ -95,9 +95,9 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 // recordNoReader writes the observation of decline, a decline of a pod no path can read
 // (IdleReleaseDecline.NoReader), with its architect's notice row, through tx, the decline's own
 // transaction, which holds the lifecycle serializer (recordDecline's callers), and answers whether
-// it queued it. It writes them only where no observation of the issue's pod (decline.PodUID)
-// stands: the architect is told once for each pod, whatever turn, start, restart or delete of the
-// decline came between two such reads. Every writer of the table holds the serializer, so two
+// it queued it. It writes the observation only where no observation of the issue's pod
+// (decline.PodUID) stands: the first read is told once for each pod, whatever turn, start, restart
+// or delete of the decline came between two such reads. Every writer of the table holds the serializer, so two
 // declines of one pod cannot both find none; the primary key refuses a second row of one pod all
 // the same, which rolls the writer back rather than tell twice. The observation names no
 // controller row (controller_outbox_id is null): only an observation an earlier release wrote
@@ -110,21 +110,24 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 // began before the first read or the last read on record leaves the observation as it is: it is no
 // read after either.
 //
-// Such a later read queues the architect's notice again, and answers true, only where the evidence
-// it found is not the newest evidence on record and the notice of the read before it has ended
-// (architect_outcome): the pod shows the architect something it was not told, such as a role shim
-// that now refuses the read where none was asked before, and no row of that telling is still
-// queued. The observation then names the new row and forgets how the one before it ended, so the
-// record holds the newest telling and its end (EndNoReaderNoticeTx). A later read that finds the
-// same evidence queues nothing: the architect was told what it says. So does one while the notice
-// before it waits: that row carries the words of a read of the same pod.
+// Such a later read queues the architect's notice again, and answers true, where the evidence it
+// found is not the evidence the last queued notice carried: the pod shows the architect something
+// it was not told, such as a role shim that now refuses the read where none was asked before. Every
+// read that changes the newest evidence on record (its last read's, else its first read's) queues
+// a notice, so that newest evidence is what the last queued notice carried, and the comparison
+// needs no record of its own. That holds while the notice before it still waits too: its row carries
+// the words of the read before, and a read whose evidence came in that window must reach the
+// architect as well. The observation then names the new row and forgets how the one before it ended,
+// so the record holds the newest telling and its end (EndNoReaderNoticeTx); the end of a row it no
+// longer names writes nothing on it. A later read that finds the evidence the last notice carried
+// queues nothing: the architect was told what it says.
 func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	read := decline.NoReader
 	evidence := read.Evidence
 	if evidence == nil {
 		evidence = []string{}
 	}
-	observed, newest, ended, err := observedPod(ctx, tx, project, issue, decline.PodUID)
+	observed, told, err := observedPod(ctx, tx, project, issue, decline.PodUID)
 	if err != nil {
 		return false, fmt.Errorf("read whether the pod %s of %s was observed before: %w", decline.PodUID, issue, err)
 	}
@@ -135,7 +138,7 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 		if err != nil {
 			return false, fmt.Errorf("record the later read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 		}
-		if later.RowsAffected() != 1 || !ended || slices.Equal(newest, evidence) {
+		if later.RowsAffected() != 1 || slices.Equal(told, evidence) {
 			return false, nil
 		}
 		again, err := insertOutboxRow(ctx, tx, project, issue, read.Architect)
@@ -145,7 +148,7 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 		if _, err := tx.Exec(ctx, `update workspace_no_reader_observations
 			set architect_outbox_id = $4, architect_outcome = null, architect_delivered_at = null
 			where project = $1 and issue = $2 and pod_uid = $3`, project, issue, decline.PodUID, again); err != nil {
-			return false, fmt.Errorf("record the architect's second notice of the pod %s of %s: %w", decline.PodUID, issue, err)
+			return false, fmt.Errorf("record the architect's later notice of the pod %s of %s: %w", decline.PodUID, issue, err)
 		}
 		return true, nil
 	}
@@ -163,24 +166,23 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 }
 
 // observedPod is whether an observation of issue's pod pod stands, as tx reads it under the row's
-// lock, with the newest evidence it holds (its last read's, else its first read's) and whether the
-// architect's notice it names has ended. A pod no observation names answers false, no evidence and
-// false.
-func observedPod(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, []string, bool, error) {
+// lock, with the evidence the last notice it queued carried: the newest evidence it holds, its last
+// read's, else its first read's (recordNoReader). A pod no observation names answers false and no
+// evidence.
+func observedPod(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, []string, error) {
 	var evidence, last []string
-	var outcome *string
-	err := tx.QueryRow(ctx, `select evidence, last_evidence, architect_outcome from workspace_no_reader_observations
-		where project = $1 and issue = $2 and pod_uid = $3 for update`, project, issue, pod).Scan(&evidence, &last, &outcome)
+	err := tx.QueryRow(ctx, `select evidence, last_evidence from workspace_no_reader_observations
+		where project = $1 and issue = $2 and pod_uid = $3 for update`, project, issue, pod).Scan(&evidence, &last)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, nil, false, err
+		return false, nil, err
 	}
 	if last != nil {
 		evidence = last
 	}
-	return true, evidence, outcome != nil, nil
+	return true, evidence, nil
 }
 
 // NoReaderRecipient is one of the two recipients of a notice row of a pod no path can read.
@@ -205,7 +207,8 @@ const NoReaderDelivered = "delivered"
 // recipient's own row id, so a row of the controller never writes the architect's record. A row
 // that waits is not ended, and writes nothing. It takes the lifecycle serializer, as every writer
 // of the observations does. It answers whether an observation names row: one the way back's
-// delete of the table left no record of answers false.
+// delete of the table left no record of answers false, and so does a row a later notice of the same
+// pod took the place of (recordNoReader).
 func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecipient, row int64, outcome string, at time.Time) (bool, error) {
 	outcome = strings.TrimSpace(outcome)
 	if row <= 0 || outcome == "" || (outcome == NoReaderDelivered && at.IsZero()) {
@@ -391,7 +394,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		observed, _, _, err := observedPod(ctx, tx, project, request.Issue, request.PodUID)
+		observed, _, err := observedPod(ctx, tx, project, request.Issue, request.PodUID)
 		if err != nil {
 			return err
 		}
