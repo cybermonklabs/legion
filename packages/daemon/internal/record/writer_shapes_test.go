@@ -416,3 +416,23 @@ func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 		})
 	}
 }
+
+// recordtest.PutTasks takes tasks of a plan the store holds already where they stand: task a,
+// which PutPlan started at its second step and its owner then stopped there, starts again at its
+// first step through the store's one write of a start, as the daemon's start again does, on the
+// branch its first start gave it.
+func TestPutTasksStartsAStoppedTaskAgain(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		v, tasks, steps := startPlan(1)
+		tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+		must(t, records.StopTask(ctx, tx, tasks[0].ID, "the owner stopped it"))
+		again := []PlanTask{{Issue: planIssue, Generation: 1, Task: "a", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}}}
+		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, again))
+		if got := taskOf(t, tx, planIssue, 1, "a"); got.State != TaskRunning || got.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) || got.Branch != tasks[0].Branch {
+			t.Fatalf("task a stands as %+v, want it running again at its first step on %s", got, tasks[0].Branch)
+		}
+	})
+}
