@@ -1073,6 +1073,33 @@ function typedJoinedEdit({ textareaText, typedAt, typing }: Pick<Compared, "text
   return blankAfterLine(textareaText, typedAt);
 }
 
+/** Difference (3)'s one edit for words typed in an item whose first paragraph was empty, right
+ *  before the label of a footnote definition that is the item's first block on its marker line,
+ *  where Tab or Shift+Tab left the caret (`- ‸[^1]: - a`): the box joins the words to the label,
+ *  which then reads as words, where the editor keeps them as the item's own paragraph before the
+ *  definition. The edit puts the label on a line of its own at the item's content column. Typing
+ *  must have put the words in at that caret alone, and GFM must read the definition as the
+ *  item's first block there before typing. Undefined otherwise. */
+function typedBeforeLabelEdit({ beforeTyping, parse, textareaText }: Pick<Compared, "beforeTyping" | "parse" | "textareaText">): string | undefined {
+  if (beforeTyping === undefined) return undefined;
+  const { caret, text } = beforeTyping;
+  const typed = textareaText.length - text.length;
+  if (typed <= 0 || textareaText.slice(0, caret) !== text.slice(0, caret) || textareaText.slice(caret + typed) !== text.slice(caret)) return undefined;
+  if (textareaText.slice(caret, caret + typed).includes("\n")) return undefined;
+  const lineStart = text.lastIndexOf("\n", caret - 1) + 1;
+  const lead = text.slice(lineStart, caret);
+  if (!markerRightBeforeWords.test(lead)) return undefined;
+  let opens = false;
+  const visit = (node: MdNode) => {
+    if (node.type === "listItem" && node.children?.[0]?.type === "footnoteDefinition" && node.children[0].position?.start.offset === caret) opens = true;
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(parse(text));
+  if (!opens) return undefined;
+  const quotes = quotePrefix(lead);
+  return `${textareaText.slice(0, caret + typed)}\n${quotes}${" ".repeat(widthOf(lead) - widthOf(quotes))}${text.slice(caret)}`;
+}
+
 /** The start of each list item GFM reads in `tree`, with the start of each paragraph that is its
  *  second block, after a first paragraph or a box GFM takes off that paragraph. */
 function laterParagraphsByItem(tree: MdNode): Map<number, number> {
@@ -1170,7 +1197,7 @@ export const NAMED: readonly NamedDifference[] = [
     number: 3,
     id: "typed-after-blank-paragraph",
     reason:
-      "Markdown cannot write an empty first paragraph before a second paragraph, so typed words join the later paragraph, or the lines of a later list that starts at a number other than 1 or of indented code, which cannot interrupt a paragraph; and a task item whose first paragraph is empty before a later paragraph of it keeps the box the person wrote, which Markdown reads as words until words follow it, where the editor's stored Markdown drops the box and the blank line and writes that paragraph as the item's first",
+      "Markdown cannot write an empty first paragraph before a second paragraph, so typed words join the later paragraph, or the lines of a later list that starts at a number other than 1 or of indented code, which cannot interrupt a paragraph, or the label of a footnote definition that follows them on the item's marker line, which then reads as words; and a task item whose first paragraph is empty before a later paragraph of it keeps the box the person wrote, which Markdown reads as words until words follow it, where the editor's stored Markdown drops the box and the blank line and writes that paragraph as the item's first",
     comparesBlocks: true,
     test: (compared) => {
       const { textareaText, textareaItems, editorItems, editorBlocks, docItems, parse, read, readBlocks } = compared;
@@ -1188,7 +1215,7 @@ export const NAMED: readonly NamedDifference[] = [
       }
       // The newline key, Tab or Shift-Tab, each of which can leave an empty item over its later
       // blocks, on the lines under its marker: the one edit.
-      const spaced = typedJoinedEdit(compared);
+      const spaced = typedJoinedEdit(compared) ?? typedBeforeLabelEdit(compared);
       return spaced !== undefined && sameItems(read(spaced), editorItems) && sameBlocks(readBlocks(spaced), editorBlocks);
     },
   },

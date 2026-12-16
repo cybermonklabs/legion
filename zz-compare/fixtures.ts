@@ -365,15 +365,16 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// The seeds, and after them the nested marker-words family, are appended after every earlier case
-// so no recorded case id moves, and an appended text that repeats an earlier text would count one
-// shape twice.
+// The seeds, and after them the nested marker-words family and the footnote-list family, are
+// appended after every earlier case so no recorded case id moves, and an appended text that
+// repeats an earlier text would count one shape twice.
 export async function appendedGroupControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
   const groups = [
     { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
     { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
+    { holds: (id: string) => id.includes("/footnote-list/"), name: "footnote lists" },
   ];
   const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
   const all = appended.flat();
@@ -387,7 +388,7 @@ export async function appendedGroupControls(root: string) {
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds and then the nested marker-words family append both phases after every earlier case, each text with every key family", [
+  want("seeds, the nested marker-words family and the footnote-list family append both phases after every earlier case, each text with every key family", [
     earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
     appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
     texts.size === all.length,
@@ -1919,7 +1920,8 @@ const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions and the
 // groups appended after them.
-const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !plan.spec.id.startsWith("seeds/") && !plan.spec.id.includes("/nested-marker-words/"));
+const appendedLast = (id: string) => id.startsWith("seeds/") || id.includes("/nested-marker-words/") || id.includes("/footnote-list/");
+const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !appendedLast(plan.spec.id));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
   for (const kind of ["bullet", "numbered", "task"]) {
@@ -3963,9 +3965,9 @@ for (const dimension of DIMENSIONS) {
   console.log(`matrix ${dimension}: ${cells.length} cells (${cells.filter((cell) => cell.reused).length} reused), ${cells.map((cell) => cell.textId).join(", ")}`);
 }
 const dimensionSpecs = dimensionPlans.flatMap((plan) => plan.specs);
-// The seed group and then the nested marker-words group come after every other case
-// (`appendedGroupControls`), so the dimension group ends right before them.
-const appendedCount = allPlans.filter(({ spec }) => spec.id.startsWith("seeds/") || spec.id.includes("/nested-marker-words/")).reduce((count, plan) => count + plan.specs.length, 0);
+// The seed group, the nested marker-words group and the footnote-list group come after every other
+// case (`appendedGroupControls`), so the dimension group ends right before them.
+const appendedCount = allPlans.filter(({ spec }) => appendedLast(spec.id)).reduce((count, plan) => count + plan.specs.length, 0);
 want(
   "M the dimension group's ids follow every earlier id, each once, with every key family per text",
   [
@@ -7503,7 +7505,7 @@ const intentLastCase = allPlans.filter(({ spec }) => spec.id.includes("/dimensio
   .reduce((last, plan) => plan.specs.reduce((last, { id }) => Math.max(last, id), last), 0);
 want("thematic marker variants append both phases after every earlier intent case", [
   thematicPlans.map(({ spec }) => spec.id),
-  allPlans.filter(({ spec }) => !spec.id.startsWith("seeds/") && !spec.id.includes("/nested-marker-words/")).slice(-4).map(({ spec }) => spec.id),
+  allPlans.filter(({ spec }) => !appendedLast(spec.id)).slice(-4).map(({ spec }) => spec.id),
   thematicCases.length > 0 && thematicCases.every((id, index) => id === intentLastCase + 1 + index),
   Math.max(...thematicPlans.slice(0, 2).flatMap(({ specs }) => specs.map(({ id }) => id))) <
     Math.min(...thematicPlans.slice(2).flatMap(({ specs }) => specs.map(({ id }) => id))),
@@ -7520,6 +7522,7 @@ await heldBlockControls(root);
 await ruling6Controls(root);
 await chainLineControls(root);
 await movedWordsControls(root);
+await footnoteListControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7724,4 +7727,94 @@ export async function movedWordsControls(root: string) {
     ["- [ ] Alpha\n- [x] 2. Bravo", null],
     ["- z\n  - - kid", null],
   ]);
+}
+
+// A footnote definition holds the list its label line opens as a list of its own: the keys act on
+// that list, its first level lifts no further, and its later lines and the new lines a key writes
+// stand 4 columns past the label, whatever the label's width (ruling 9). The family holds the
+// texts and carets where the newline key threw (`- [^1]: - a` at 10 and 11, in a quote at 13,
+// after a sibling at 15, on an item's later line at 15 and 16) and the Shift+Tab that changed
+// nothing on `b` under `a` on such a line; the same lists without their label are the controls.
+export async function footnoteListControls(root: string) {
+  const { classOf, isReference, parse, read } = await fixtureHelpers(root);
+  const set = planSet((text) => itemPlaces(text, parse(text), isReference));
+  const caseAt = (id: string, key: CaseSpec["key"], offset: number) => {
+    const plan = set.plans.find(({ spec }) => spec.id === id);
+    assert.ok(plan !== undefined, `${id} generated`);
+    const spec = plan.cases.find((each) => each.key === key && each.scope !== "selection" && offsetOf(plan.items, each.from) === offset);
+    assert.ok(spec !== undefined, `${id}: ${key} at ${offset} generated`);
+    return { plan, spec };
+  };
+  const enter = (text: string, places: readonly ItemPlaces[], spec: Pick<CaseSpec, "from" | "key" | "scope">) => [
+    newlineIntentAt(text, parse, places, spec),
+    plainNewlineAt(text, parse, places, spec),
+    readBackRefusalAt(text, parse, places, spec)?.reason ?? null,
+  ];
+  const atFamily = (id: string, offset: number) => {
+    const { plan, spec } = caseAt(id, "Enter", offset);
+    return enter(plan.spec.text, plan.items, spec);
+  };
+  const plain = (text: string) => itemPlaces(text, parse(text), isReference);
+  want("footnote lists: the newline key writes the new item 4 columns past the label, in the definition's list; without the label, at the list's own column", [
+    atFamily("bullet/footnote-list/item-one", 11),
+    atFamily("bullet/footnote-list/item-one", 10),
+    atFamily("bullet/footnote-list/item-in-quote-one", 13),
+    atFamily("bullet/footnote-list/sibling-one", 15),
+    atFamily("bullet/footnote-list/later-one", 15),
+    atFamily("bullet/footnote-list/later-one", 16),
+    enter("- x\n\n  - a\n", plain("- x\n\n  - a\n"), { from: { item: 1, name: "line-end" }, key: "Enter", scope: "caret" }),
+  ], [
+    [{ form: 1, operation: "O1" }, { caret: 20, text: "- [^1]: - a\n      - \n" }, null],
+    [{ form: 1, operation: "O3" }, { caret: 19, text: "- [^1]: - \n      - a\n" }, null],
+    [{ form: 1, operation: "O1" }, { caret: 24, text: "> - [^1]: - a\n>       - \n" }, null],
+    [{ form: 1, operation: "O1" }, { caret: 24, text: "- x\n- [^1]: - a\n      - \n" }, null],
+    [{ form: 1, operation: "O3" }, { caret: 24, text: "- x\n\n  [^1]: - \n      - a\n" }, null],
+    [{ form: 1, operation: "O1" }, { caret: 25, text: "- x\n\n  [^1]: - a\n      - \n" }, null],
+    [{ form: 1, operation: "O1" }, { caret: 15, text: "- x\n\n  - a\n  - \n" }, null],
+  ]);
+  const sublist = "bullet/footnote-list/later-sublist";
+  const move = (key: "Tab" | "Shift-Tab", offset: number) => {
+    const { plan, spec } = caseAt(sublist, key, offset);
+    return [plainMoveAt(plan.spec.text, parse, plan.items, spec), readBackRefusalAt(plan.spec.text, parse, plan.items, spec)?.reason ?? null];
+  };
+  const noOpAt = (key: "Tab" | "Shift-Tab", offset: number, after: string) => {
+    const { plan, spec } = caseAt(sublist, key, offset);
+    return noOpOf(plan.spec.text, parse, plan.items, spec, { after: read(after), before: read(plan.spec.text), taken: true }) ?? null;
+  };
+  const control = "- x\n\n  - a\n    - b\n";
+  want("footnote lists: Shift+Tab lifts b beside a at the definition's columns at each of its places, a moves no further, and Tab on b, its list's first item, is held; without the label a lifts", [
+    move("Shift-Tab", 17),
+    move("Shift-Tab", 26),
+    move("Shift-Tab", 27),
+    move("Shift-Tab", 28),
+    noOpAt("Shift-Tab", 28, "* x\n\n  [^1]: * a\n      * b\n"),
+    noOpAt("Tab", 28, "- x\n\n  [^1]: - a\n        - b\n"),
+    move("Shift-Tab", 15),
+    plainMoveAt(control, parse, plain(control), { from: { item: 1, name: "line-end" }, key: "Shift-Tab", scope: "caret" }),
+  ], [
+    ["- x\n\n  [^1]: - a\n      - b\n", null],
+    ["- x\n\n  [^1]: - a\n      - b\n", null],
+    ["- x\n\n  [^1]: - a\n      - b\n", null],
+    ["- x\n\n  [^1]: - a\n      - b\n", null],
+    null,
+    "first-item",
+    ["- x\n\n  [^1]: - a\n        - b\n", null],
+    "- x\n\n- a\n  - b\n",
+  ]);
+  // The architect's ruling B: words typed at the caret Tab or Shift+Tab leaves right before a
+  // footnote definition's label that opens the moved item's marker line join that label in the
+  // box, where the editor keeps them as the item's own paragraph before the definition: difference
+  // (3), every typed word and every word of the definition kept in both boxes.
+  const typedBeforeLabel = (beforeKey: string, afterKey: string, caret: number, box: string, editor: string, key: "Tab" | "Shift-Tab") =>
+    classOf({ afterTyping: true, beforeKey, beforeTyping: { caret, text: afterKey }, box, editor, key, typing: { path: "keys", pathDiffers: false, words: "Zed" } });
+  const lifted = ["- x\n  - [^1]: - a\n        - b\n", "- x\n- [^1]: - a\n      - b\n", 6] as const;
+  want("footnote lists: words typed before a label the moved item's line opens with are difference (3); typed elsewhere, or with a word lost in either box, they differ", [
+    typedBeforeLabel(...lifted, "- x\n- Zed[^1]: - a\n      - b\n", "* x\n* Zed\n  [^1]: * a\n      * b\n", "Shift-Tab"),
+    typedBeforeLabel("1. x\n   1. [^1]: - a\n", "1. x\n2. [^1]: - a\n", 8, "1. x\n2. Zed[^1]: - a\n", "1. x\n2. Zed\n   [^1]: * a\n", "Shift-Tab"),
+    typedBeforeLabel("- x\n- [^1]: - a\n", "- x\n  - [^1]: - a\n", 8, "- x\n  - Zed[^1]: - a\n", "* x\n  * Zed\n    [^1]: * a\n", "Tab"),
+    typedBeforeLabel(...lifted, "- x\n- [^1]: - Zeda\n      - b\n", "* x\n* Zed\n  [^1]: * a\n      * b\n", "Shift-Tab"),
+    typedBeforeLabel(...lifted, "- x\n- Zed[^1]: - a\n", "* x\n* Zed\n  [^1]: * a\n      * b\n", "Shift-Tab"),
+    typedBeforeLabel(...lifted, "- x\n- Zed[^1]: - a\n      - b\n", "* x\n* Zed\n  [^1]: * a\n", "Shift-Tab"),
+    typedBeforeLabel(...lifted, "- x\n- Zed[^1]: - a\n      - b\n", "* x\n* Zed\n  [^1]: * a\n      * c\n", "Shift-Tab"),
+  ], ["typed-after-blank-paragraph", "typed-after-blank-paragraph", "typed-after-blank-paragraph", "differs", "differs", "differs", "differs"]);
 }

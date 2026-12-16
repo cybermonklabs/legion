@@ -919,6 +919,8 @@ export interface MdNode {
   readonly url?: string;
   readonly alt?: string | null;
   readonly identifier?: string;
+  /** A footnote definition's label, as written. */
+  readonly label?: string;
   /** A heading's level. */
   readonly depth?: number;
   /** A reference link's form: `full` (`[text][id]`), `collapsed` (`[text][]`) or `shortcut`
@@ -1082,7 +1084,8 @@ export function htmlBlockValue(value: string, column = 0): string {
 
 /** The blocks of the GFM tree `tree`, parsed from `text`, that are no list item's first paragraph
  *  (`Block`), in document order. A reference definition is no block: the editor and the server
- *  hold no definitions, their links carrying the address. */
+ *  hold no definitions, their links carrying the address. A footnote definition is a block whose
+ *  words are its label, and the blocks it holds follow it, held by what holds it. */
 export function listBlocks(text: string, tree: MdNode): Block[] {
   const definitions = definitionsOf(tree);
   const words = (node: MdNode) => serializeLeaves(markdownLeaves(text, node.children ?? [], definitions));
@@ -1108,6 +1111,9 @@ export function listBlocks(text: string, tree: MdNode): Block[] {
       } else if (child.type === "blockquote") {
         at("blockquote", "");
         visit(child, parent, depth, quotes + 1, false);
+      } else if (child.type === "footnoteDefinition") {
+        at("footnoteDefinition", child.label ?? "");
+        visit(child, parent, depth, quotes, false);
       } else if (child.type === "paragraph") at("paragraph", words(child));
       else if (child.type === "heading") at(`heading-${child.depth ?? 0}`, words(child));
       else if (child.type === "table")

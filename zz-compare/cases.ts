@@ -1132,6 +1132,49 @@ export function nestedMarkerWordsTexts(): TextSpec[] {
   );
 }
 
+/** Where `footnoteListTexts` puts a footnote definition whose label line opens a list: the lines
+ *  before it, the containers that open its label's line and each later line of it, and the lines
+ *  after it. A later line of a definition holds its content 4 columns past where the label
+ *  stands, whatever the label's width, so its list's later lines stand past that. */
+export const FOOTNOTE_HOLDERS = [
+  ["item", [], "- ", "  ", []],
+  ["item-numbered", [], "1. ", "   ", []],
+  ["item-2", ["- x"], "  - ", "    ", []],
+  ["item-2-numbered", ["1. x"], "   1. ", "      ", []],
+  ["quote", [], "> ", "> ", []],
+  ["quote-2", [], "> > ", "> > ", []],
+  ["quote-in-item", [], "- > ", "  > ", []],
+  ["item-in-quote", [], "> - ", ">   ", []],
+  ["sibling", ["- x"], "- ", "  ", []],
+  ["later", ["- x", ""], "  ", "  ", []],
+  ["later-sibling", ["- x", ""], "  ", "  ", ["- y"]],
+] as const;
+
+/** The list a definition opens on its label line, in each kind and shape: one item, a second item
+ *  after it, and a sublist under it, its lines as they stand inside the definition. */
+export const FOOTNOTE_LIST_SHAPES = ["one", "second", "sublist"] as const;
+const FOOTNOTE_LISTS: Readonly<Record<Exclude<Kind, "mixed">, Readonly<Record<(typeof FOOTNOTE_LIST_SHAPES)[number], readonly string[]>>>> = {
+  bullet: { one: ["- a"], second: ["- a", "- b"], sublist: ["- a", "  - b"] },
+  numbered: { one: ["1. a"], second: ["1. a", "2. b"], sublist: ["1. a", "   1. b"] },
+  task: { one: ["- [ ] a"], second: ["- [ ] a", "- [x] b"], sublist: ["- [ ] a", "  - [x] b"] },
+};
+
+/** A footnote definition whose label line opens a list (`FOOTNOTE_LIST_SHAPES`), in each holder of
+ *  `FOOTNOTE_HOLDERS`: the keys act on that list inside the definition, its later lines and the
+ *  new lines a key writes taking the definition's 4 columns. Each text ends with a line break, as
+ *  the reports that found the newline key throwing on `- [^1]: - a` wrote them. */
+export function footnoteListTexts(): TextSpec[] {
+  return (["bullet", "numbered", "task"] as const).flatMap((kind) =>
+    FOOTNOTE_HOLDERS.flatMap(([holder, before, label, later, after]) =>
+      FOOTNOTE_LIST_SHAPES.map((shape) => {
+        const [first, ...rest] = FOOTNOTE_LISTS[kind][shape];
+        const lines = [...before, `${label}[^1]: ${first}`, ...rest.map((line) => `${later}    ${line}`), ...after];
+        return { id: `${kind}/footnote-list/${holder}-${shape}`, kind, shape: "footnote-list", text: `${lines.join("\n")}\n` };
+      })
+    )
+  );
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -1741,7 +1784,7 @@ export function generateTexts(): TextSpec[] {
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
-  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts());
+  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts());
   return texts;
 }
 
@@ -1796,9 +1839,10 @@ export interface ItemPlaces {
     readonly leaves: readonly SourceLeaf[];
     readonly units: readonly Unit[];
   }[];
-  /** An item whose first child is a list that starts on its own marker line (`- - Bravo`): that
-   *  line's words and end are the inner item's, so this item's places are only its line start
-   *  and inside its marker, and Enter at the line's end is the inner item's. */
+  /** An item whose first child is a list that starts on its own marker line (`- - Bravo`), or a
+   *  footnote definition whose label line opens with such a list (`- [^1]: - a`): that line's words
+   *  and end are the inner item's, so this item's places are only its line start and inside its
+   *  marker, and Enter at the line's end is the inner item's. */
   readonly sharesLine: boolean;
   /** Whether the marker line is a list item line: false where the item's first block starts on
    *  that line and GFM reads it as a heading, a quote, a table or code (`- # Bravo`, `- > Bravo`),
@@ -1900,7 +1944,8 @@ function placesOf(text: string, item: MdNode, isReference: (name: string) => boo
       ? boxOnly[1] !== " "
       : undefined;
   const firstWord = /^\S*/.exec(firstLine)?.[0] ?? "";
-  const sharesLine = first?.type === "list" && (first.position?.start.offset ?? lineEnd + 1) <= lineEnd;
+  const opening = first?.type === "footnoteDefinition" ? first.children?.[0] : first;
+  const sharesLine = opening?.type === "list" && (opening.position?.start.offset ?? lineEnd + 1) <= lineEnd;
   const onLine = first?.type === "paragraph" && paragraphStart !== undefined && paragraphStart <= lineEnd;
   // A first paragraph that opens on a later line, after a marker line that holds nothing but the
   // marker and a task's box, is the item's words in the editor as one on the marker line: its lines
@@ -2227,8 +2272,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const recursiveThematicMarker = plans.findIndex(({ spec }) => spec.id === "bullet/dimensions/thematic-marker/dash-recursive");
   const seeds = plans.findIndex(({ spec }) => spec.id.startsWith("seeds/"));
   const nestedMarkerWords = plans.findIndex(({ spec }) => spec.id.includes("/nested-marker-words/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, plans.length];
+  const footnoteList = plans.findIndex(({ spec }) => spec.id.includes("/footnote-list/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

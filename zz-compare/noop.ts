@@ -28,16 +28,24 @@ export const NO_OP_KINDS: readonly NoOpKind[] = ["first-item", "first-level", "r
 
 /** A list item of the text's GFM tree, in document order (the order of `itemPlaces`): its node,
  *  the list that holds it and its index there, its parent item's index (-1 at a list's first
- *  level), how many items hold it with itself counted, its lines (from 0), its marker's offset in
- *  the text and in its line, its marker's column after the line's quotes, its marker and the width
- *  the marker and its padding take. Where only blanks follow the marker on its line, the width
- *  ends one column past the marker: trailing padding is no content (plan v78 item 21). Every
- *  content column of the plain move is the marker's column plus this width. */
+ *  level, where a footnote definition holds the list too: the editor lifts no item out of a
+ *  definition, and ruling 9 has the box act inside it), how many items hold it with itself counted,
+ *  its lines (from 0), its marker's offset in the text and in its line, its marker's column after
+ *  the line's quotes, its marker and the width the marker and its padding take. Where only blanks
+ *  follow the marker on its line, the width ends one column past the marker: trailing padding is
+ *  no content (plan v78 item 21). Every content column of the plain move is the marker's column
+ *  plus this width. A footnote definition's later lines hold its content 4 columns past its label,
+ *  whatever the label's width, so a marker that follows labels on its line (`labels`, `[^1]: ` of
+ *  `- [^1]: - a`) takes its column as those lines count it: `labelShift` columns left of where it
+ *  stands. */
 interface ListItem {
   readonly node: MdNode;
   readonly list: MdNode;
   readonly index: number;
   readonly parent: number;
+  /** The item that holds it, through a footnote definition too (-1 for none): a move of that item
+   *  moves it along. */
+  readonly holder: number;
   readonly depth: number;
   readonly startLine: number;
   readonly endLine: number;
@@ -46,6 +54,12 @@ interface ListItem {
   readonly markerCol: number;
   readonly token: string;
   readonly width: number;
+  /** Whether a footnote definition holds the item's list. */
+  readonly definition: boolean;
+  /** Each footnote label before the marker on its line: its offset in the line and the offset where
+   *  its definition's content starts there. */
+  readonly labels: readonly { readonly index: number; readonly content: number }[];
+  readonly labelShift: number;
 }
 
 /** A line's quotes, which a line's indent is counted after. */
@@ -125,10 +139,14 @@ function listItemsOf(text: string, tree: MdNode): ListItem[] {
   const starts = lineStarts(text);
   const lines = text.split("\n");
   const out: ListItem[] = [];
-  const visit = (node: MdNode, parent: number, depth: number) => {
+  const visit = (node: MdNode, parent: number, holder: number, depth: number, definitions: readonly MdNode[]) => {
     for (const child of node.children ?? []) {
+      if (child.type === "footnoteDefinition") {
+        visit(child, -1, holder, depth, [...definitions, child]);
+        continue;
+      }
       if (child.type !== "list") {
-        visit(child, parent, depth);
+        visit(child, parent, holder, depth, definitions);
         continue;
       }
       for (const [index, item] of (child.children ?? []).entries()) {
@@ -136,11 +154,27 @@ function listItemsOf(text: string, tree: MdNode): ListItem[] {
         const end = item.position?.end?.offset ?? markerAt;
         const startLine = lineOf(starts, markerAt);
         const line = lines[startLine];
-        // A quote's content starts one column after `>`, even where that column is part of a tab.
+        // A label's definition holds its content on the label's line where its first block starts.
+        const labels = definitions.flatMap((definition) => {
+          const at = definition.position?.start.offset ?? 0;
+          const content = definition.children?.[0]?.position?.start.offset ?? markerAt;
+          return lineOf(starts, at) === startLine && at < markerAt ? [{ content: content - starts[startLine], index: at - starts[startLine] }] : [];
+        });
+        // The content column of the last quote that opens the line before the marker, past an outer
+        // item's marker or a label too (`- > - b`). A quote's content starts one column after `>`,
+        // even where that column is part of a tab.
         let quoteContent = 0;
-        for (const quote of (LEAD.exec(line)?.[0] ?? "").matchAll(/[ \t]*>/g)) {
-          const end = (quote.index ?? 0) + quote[0].length;
-          quoteContent = widthOf(line.slice(0, end)) + Number(line[end] === " " || line[end] === "\t");
+        const outers = out.filter((each) => each.startLine === startLine);
+        for (let at = 0; at < markerAt - starts[startLine]; ) {
+          const outer = outers.find((each) => each.markerIndex === at);
+          const label = labels.find((each) => each.index === at);
+          if (line[at] === " " || line[at] === "\t") at++;
+          else if (outer !== undefined) at += outer.token.length;
+          else if (label !== undefined) at = label.content;
+          else if (line[at] === ">") {
+            at++;
+            quoteContent = widthOf(line.slice(0, at)) + Number(line[at] === " " || line[at] === "\t");
+          } else break;
         }
         const token = /^(?:[-+*]|\d{1,9}[.)])/.exec(text.slice(markerAt))?.[0] ?? "-";
         const after = text.slice(markerAt + token.length, starts[startLine] + line.length);
@@ -148,13 +182,18 @@ function listItemsOf(text: string, tree: MdNode): ListItem[] {
         const beforePadding = line.slice(0, markerAt - starts[startLine] + token.length);
         const paddingWidth = widthOf(beforePadding + padding) - widthOf(beforePadding);
         const width = after.trim() === "" || paddingWidth >= 5 ? token.length + 1 : token.length + paddingWidth;
+        const labelShift = labels.reduce((shift, label) => shift + widthOf(line.slice(0, label.content)) - widthOf(line.slice(0, label.index)) - 4, 0);
         out.push({
+          definition: node.type === "footnoteDefinition",
           depth: depth + 1,
           endLine: lineOf(starts, Math.max(markerAt, end - 1)),
+          holder,
           index,
+          labels,
+          labelShift,
           list: child,
           markerAt,
-          markerCol: widthOf(line.slice(0, markerAt - starts[startLine])) - quoteContent,
+          markerCol: widthOf(line.slice(0, markerAt - starts[startLine])) - quoteContent - labelShift,
           markerIndex: markerAt - starts[startLine],
           node: item,
           parent,
@@ -162,11 +201,11 @@ function listItemsOf(text: string, tree: MdNode): ListItem[] {
           token,
           width,
         });
-        visit(item, out.length - 1, depth + 1);
+        visit(item, out.length - 1, out.length - 1, depth + 1, definitions);
       }
     }
   };
-  visit(tree, -1, 0);
+  visit(tree, -1, -1, 0, []);
   return out.map((item, index) => {
     let next = index + 1;
     while (next < out.length && out[next].depth > item.depth) next++;
@@ -202,7 +241,7 @@ function containerMarkers(line: string, items: readonly ListItem[], quotes: numb
 
 function parentContentColumn(items: readonly ListItem[], lines: readonly string[], line: number): number {
   const parent = items.findLast((item) => item.startLine < line && item.endLine >= line);
-  return parent === undefined ? 0 : widthOf(lines[parent.startLine].slice(0, parent.markerIndex)) + parent.width;
+  return parent === undefined ? 0 : widthOf(lines[parent.startLine].slice(0, parent.markerIndex)) - parent.labelShift + parent.width;
 }
 
 /** Each literal source line of a code or HTML AST node, with the visual column, tabs expanded
@@ -227,7 +266,7 @@ function literalLinesOf(text: string, tree: MdNode, items: readonly ListItem[]):
   const containerColumn = (containers: readonly MdNode[], line: number) => {
     const inner = containers[containers.length - 1];
     const item = inner === undefined ? undefined : itemOf.get(inner);
-    if (item !== undefined) return widthOf(lines[item.startLine].slice(0, item.markerIndex)) + item.width;
+    if (item !== undefined) return widthOf(lines[item.startLine].slice(0, item.markerIndex)) - item.labelShift + item.width;
     const quotes = containers.filter((node) => node.type === "blockquote").length;
     const markers = containerMarkers(lines[line], items.filter((item) => item.startLine === line), quotes, parentContentColumn(items, lines, line));
     const quote = markers.findLast(({ from }) => lines[line][from] === ">");
@@ -304,6 +343,12 @@ function taskStateOf(text: string, node: MdNode): boolean | null {
   return box === null ? null : box[1] !== " ";
 }
 
+/** The family a unit's id counts it in on its line: each kind of container its own, so a leaf that
+ *  a key puts on a line or takes off it moves no container's id, and every leaf one. */
+function unitFamily(kind: string): string {
+  return kind === "item" || kind === "blockquote" || kind === "footnoteDefinition" ? kind : "leaf";
+}
+
 function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | undefined)[]): Unit[] {
   const starts = lineStarts(text);
   const definitions = definitionsOf(tree);
@@ -325,6 +370,9 @@ function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | und
       } else if (child.type === "blockquote") {
         add(child, container, "blockquote", "", depth, quotes);
         visit(child, child, depth, quotes + 1);
+      } else if (child.type === "footnoteDefinition") {
+        add(child, container, "footnoteDefinition", child.label ?? "", depth, quotes);
+        visit(child, child, depth, quotes);
       } else if (child.type === "paragraph") add(child, container, "paragraph", words(child), depth, quotes);
       else if (child.type === "heading") add(child, container, `heading-${child.depth ?? 0}`, words(child), depth, quotes);
       else if (child.type === "table") {
@@ -337,7 +385,7 @@ function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | und
   const ids = new Map<MdNode, string>();
   const groups = new Map<string, typeof raw>();
   for (const unit of raw) {
-    const family = unit.kind === "item" || unit.kind === "blockquote" ? unit.kind : "leaf";
+    const family = unitFamily(unit.kind);
     const key = `${unit.line}:${family}`;
     const group = groups.get(key) ?? [];
     group.push(unit);
@@ -620,7 +668,7 @@ function heldBlockRefusal(
   const named = (node: MdNode | undefined) =>
     (node?.type === "paragraph" || node?.type === "heading") && linesOf(node).some((line) => line !== undefined && chainLines.has(line));
   for (const unit of chainLines.size === 0 ? [] : reading.units) {
-    if (!moved.has(unit.line) || chainLines.has(unit.line) || unit.kind === "paragraph" || unit.kind === "blockquote") continue;
+    if (!moved.has(unit.line) || chainLines.has(unit.line) || unit.kind === "paragraph" || unit.kind === "blockquote" || unit.kind === "footnoteDefinition") continue;
     const other = after.get(unit.id);
     if (other?.kind === unit.kind || (unit.kind === "item" && (!itemsBefore.has(unit.id) || !literal(unit.line)))) continue;
     return { actual: other === undefined ? null : readingOf(other, other.container), expected: readingOf(unit, unit.container), reason: "moved-item-not-preserved", unit: unit.id };
@@ -1158,10 +1206,10 @@ function keyModel(
       return hit || laterWords[index].some(([first, last]) => from < last && first < to) ? [index] : [];
     });
   } else touched = [acting(spec.from)].filter((index) => index !== -1);
-  const movable = new Set(touched.filter((index) => (spec.key === "Tab" ? items[index].index > 0 : items[index].depth > 1)));
+  const movable = new Set(touched.filter((index) => (spec.key === "Tab" ? items[index].index > 0 : items[index].parent !== -1)));
   const roots = [...movable].filter((index) => {
-    for (let parent = items[index].parent; parent !== -1; parent = items[parent].parent)
-      if (movable.has(parent)) return false;
+    for (let holder = items[index].holder; holder !== -1; holder = items[holder].holder)
+      if (movable.has(holder)) return false;
     return true;
   });
   const item = items[touched[0]];
@@ -1310,7 +1358,7 @@ export function noOpDecision(
     const boxNoItem = model.touched.length > 0 &&
       (spec.key === "Tab"
         ? model.touched.every((index) => items[index].index === 0)
-        : model.touched.every((index) => items[index].depth === 1));
+        : model.touched.every((index) => items[index].parent === -1));
     if (boxList ? boxNoItem : editor.taken && sameItems(editor.before, editor.after)) return { byBox: boxList, kind };
     // The editor's items are GFM's, which are the box's where the box reads no item of its own.
     const { after, before } = editor;
@@ -1585,14 +1633,20 @@ function readBackRefusalFor(
   return refusal;
 }
 
-/** A container that opens a line before an item's marker: a quote's `>` (no `item`) or the marker
- *  of an item that starts on that line, with its column and the column where its content starts,
- *  as CommonMark gives it: past a marker, its item's width; past a `>`, one column, and one more
- *  where a blank follows it, a tab's first column included. */
+/** A container that opens a line before an item's marker: a quote's `>` (no `item`, no `label`), the
+ *  marker of an item that starts on that line, or a footnote definition's label with the blanks
+ *  after it (`label`, its bytes), with its column and the column where its content starts, as
+ *  CommonMark gives it: past a marker, its item's width; past a `>`, one column, and one more where
+ *  a blank follows it, a tab's first column included; past a label, its blanks. */
 interface LineContainer {
   readonly item?: ListItem;
+  readonly label?: string;
   readonly column: number;
   readonly content: number;
+}
+
+function isQuote(container: LineContainer): boolean {
+  return container.item === undefined && container.label === undefined;
 }
 
 /** The containers that open `line` before offset `end` (`LineContainer`), `markers` the items that
@@ -1606,9 +1660,13 @@ function containersOn(line: string, markers: readonly ListItem[], end: number): 
     }
     const column = widthOf(line.slice(0, at));
     const item = markers.find((each) => each.markerIndex === at);
+    const label = markers.flatMap((each) => each.labels).find((each) => each.index === at);
     if (item !== undefined) {
       found.push({ column, content: column + item.width, item });
       at += item.token.length;
+    } else if (label !== undefined) {
+      found.push({ column, content: widthOf(line.slice(0, label.content)), label: line.slice(at, label.content) });
+      at = label.content;
     } else if (line[at] === ">") {
       found.push({ column, content: column + 1 + Number(line[at + 1] === " " || line[at + 1] === "\t") });
       at++;
@@ -1620,11 +1678,13 @@ function containersOn(line: string, markers: readonly ListItem[], end: number): 
 /** The new item the newline key makes in `item`'s list, on a line of its own: the containers of
  *  `item`'s marker line up to the last `>` before its marker (`containersOn`), written so that the
  *  box's reader reads the same ones there (`lead`): each outer list marker as spaces of its width,
- *  each `>` with one space after it, which that reader takes as part of the quote, and the columns
+ *  each `>` with one space after it, which that reader takes as part of the quote, each footnote
+ *  label as the 4 columns a definition's later line holds its content past, and the columns
  *  between as spaces counted from each container's content column, so that a quote written with
  *  no space or with a tab after it keeps every later column past its content (`>- > - b` gives
- *  `>   > `, `- > - b` gives `  > `); its marker's column past that last quote's content; and its
- *  token, a number one more. */
+ *  `>   > `, `- > - b` gives `  > `); its marker's column past that last quote's content, as a
+ *  later line counts it past each label after that quote (`- [^1]: - a` gives 6); and its token,
+ *  a number one more. */
 function newItemStart(
   lines: readonly string[],
   items: readonly ListItem[],
@@ -1633,13 +1693,15 @@ function newItemStart(
   const token = /^\d/.test(item.token) ? `${Number.parseInt(item.token, 10) + 1}${item.token.slice(-1)}` : item.token;
   const line = lines[item.startLine];
   const containers = containersOn(line, items.filter((each) => each.startLine === item.startLine), item.markerIndex);
+  const quoted = containers.findLastIndex(isQuote) + 1;
   let lead = "";
   let content = 0;
-  for (const { column, content: next, item: outer } of containers.slice(0, containers.findLastIndex((each) => each.item === undefined) + 1)) {
-    lead += `${" ".repeat(column - content)}${outer === undefined ? "> " : " ".repeat(outer.width)}`;
+  for (const { column, content: next, item: outer, label } of containers.slice(0, quoted)) {
+    lead += `${" ".repeat(column - content)}${label !== undefined ? "    " : outer === undefined ? "> " : " ".repeat(outer.width)}`;
     content = next;
   }
-  return { column: widthOf(line.slice(0, item.markerIndex)) - content, lead, token };
+  const labelShift = containers.slice(quoted).reduce((shift, each) => (each.label === undefined ? shift : shift + each.content - each.column - 4), 0);
+  return { column: widthOf(line.slice(0, item.markerIndex)) - labelShift - content, lead, token };
 }
 
 /** O3's task kept under the new empty task above it: its marker line `line`, whose marker `from`
@@ -1659,26 +1721,26 @@ function countedOnBoxLine(line: string, marker: number, from: string, to: string
 /** R7: the line that stays where the newline key removes the marker of `item`, an empty item of a
  *  sublist with an item after it, at the text of the container that holds the item's list, so
  *  that words typed there are a paragraph of that container: the line's containers before the
- *  marker, each `>` with one space after it and each marker of an item that starts on the line as
- *  itself, spaced as `newItemStart` spaces them, then blanks up to the parent item's content
- *  column; where a quote inside the parent holds the list, that quote's `>` alone, as at a list's
- *  first level. */
+ *  marker, each `>` with one space after it and each marker of an item and each footnote label
+ *  that starts on the line as itself, spaced as `newItemStart` spaces them, then blanks up to the
+ *  parent item's content column; where a quote inside the parent holds the list, that quote's `>`
+ *  alone, as at a list's first level. */
 function removedMarkerLine(lines: readonly string[], items: readonly ListItem[], item: ListItem): string {
   const parent = items[item.parent];
-  const quotes = (containers: readonly LineContainer[]) => containers.filter((each) => each.item === undefined).length;
+  const quotes = (containers: readonly LineContainer[]) => containers.filter(isQuote).length;
   const own = containersOn(lines[item.startLine], items.filter((each) => each.startLine === item.startLine), item.markerIndex);
   let written = "";
   let content = 0;
-  for (const { column, content: next, item: marker } of own) {
-    written += `${" ".repeat(column - content)}${marker === undefined ? "> " : marker.token.padEnd(marker.width)}`;
+  for (const { column, content: next, item: marker, label } of own) {
+    written += `${" ".repeat(column - content)}${marker !== undefined ? marker.token.padEnd(marker.width) : label ?? "> "}`;
     content = next;
   }
   if (parent.startLine === item.startLine)
     return quotes(own.slice(own.findIndex((each) => each.item === parent) + 1)) > 0 ? written.trimEnd() : written;
   const above = containersOn(lines[parent.startLine], items.filter((each) => each.startLine === parent.startLine), parent.markerIndex);
   if (quotes(own) > quotes(above)) return written.trimEnd();
-  const quoteContent = above.findLast((each) => each.item === undefined)?.content ?? 0;
-  return `${written}${" ".repeat(widthOf(lines[parent.startLine].slice(0, parent.markerIndex)) + parent.width - quoteContent)}`;
+  const quoteContent = above.findLast(isQuote)?.content ?? 0;
+  return `${written}${" ".repeat(widthOf(lines[parent.startLine].slice(0, parent.markerIndex)) - parent.labelShift + parent.width - quoteContent)}`;
 }
 
 function fenceBeforeRemoval(reading: BoxReading, item: ListItem): PlainMove["closingFence"] {
@@ -2132,7 +2194,7 @@ function splitCandidate(
   } else if (cut.length > 0) {
     const code = cut[cut.length - 1].code;
     const close = cut.map((mark) => mark.close).reverse().join("");
-    const boundary = widthOf(originalLines[item.startLine].slice(0, item.markerIndex)) + item.width;
+    const boundary = widthOf(originalLines[item.startLine].slice(0, item.markerIndex)) - item.labelShift + item.width;
     if (code && caretLine > item.startLine && blankHead(head)) {
       const before = widthOf(head);
       if (before < boundary) rest = shiftLine(`${" ".repeat(before)}${rest}`, -boundary, "", boundary);
@@ -2436,7 +2498,9 @@ function typedWordRefusal(candidate: string, caret: number, parse: (text: string
  *  words, a line start or inside its marker, is the start of its first paragraph, so the key
  *  splits there and the whole line goes to the new item. An item whose first block is a sublist
  *  that opens on its own marker line splits right before that sublist's marker where the caret
- *  stands in it (O3; plan v222), words on the line or not. Undefined for any other key or place. */
+ *  stands in it (O3; plan v222), words on the line or not, and so does one whose first block is a
+ *  footnote definition whose label line opens with such a sublist, right before that label.
+ *  Undefined for any other key or place. */
 function splitOf(
   model: KeyModel,
   move: PlainMove,
@@ -2447,10 +2511,11 @@ function splitOf(
   if (item === undefined || wordless !== undefined || move.moved.size > 0 || move.inserted.size > 0) return undefined;
   if (caret !== -1)
     return splitCandidate(reading, item, Math.max(caret, model.paragraph?.position?.start.offset ?? caret), parse, model.paragraph);
-  const sublist = item.node.children?.[0];
-  const inner = sublist?.position?.start.offset;
+  const first = item.node.children?.[0];
+  const sublist = first?.type === "footnoteDefinition" ? first.children?.[0] : first;
+  const inner = first?.position?.start.offset;
   const starts = lineStarts(reading.text);
-  if (sublist?.type !== "list" || inner === undefined || lineOf(starts, inner) !== item.startLine ||
+  if (sublist?.type !== "list" || inner === undefined || lineOf(starts, sublist.position?.start.offset ?? -1) !== item.startLine ||
     model.offset > inner || lineOf(starts, model.offset) !== item.startLine) return undefined;
   return splitCandidate(reading, item, inner, parse, undefined);
 }
@@ -2581,9 +2646,11 @@ function paddedLines(reading: BoxReading): { readonly lines: string[]; readonly 
       edits.set(line, onLine);
     }
   }
+  const moveBy = (line: number, at: number) => at + (edits.get(line) ?? []).reduce((delta, edit) => delta + (edit.from < at ? edit.delta : 0), 0);
   const items = reading.items.map((item) => ({
     ...item,
-    markerIndex: item.markerIndex + (edits.get(item.startLine) ?? []).reduce((delta, edit) => delta + (edit.from < item.markerIndex ? edit.delta : 0), 0),
+    labels: item.labels.map(({ content, index }) => ({ content: moveBy(item.startLine, content), index: moveBy(item.startLine, index) })),
+    markerIndex: moveBy(item.startLine, item.markerIndex),
   }));
   return { items, lines };
 }
@@ -2829,17 +2896,20 @@ function plainMoveWith(
       if (kept.shift !== 0) moveLaterLines(lines, literalLines, item.startLine + 1, item.endLine, lead, column + item.width, column + item.width + kept.shift, moved);
     } else {
       if (onContinuation || !empty) return { inserted, lines: originalLines, moved, preserved: new Set(), removed, separators, taken };
-      if (item.depth > 1 && last) {
+      if (item.parent !== -1 && last) {
         lift(lines, literalLines, items, [index], moved, removed, fromOne);
         // An empty task stays unchecked, keeping the blanks after its box or taking one space where
         // none stood, so that typed words make the task (O5).
         if (box !== undefined) lines[item.startLine] = lines[item.startLine].replace(/\[[ x]\]([ \t]*)$/, (_, blanks: string) => `[ ]${blanks === "" ? " " : blanks}`);
       } else {
         // A first-level line keeps the quote around it, the blank after its last `>` written as
-        // spaces of its width (R2), so typed words stand in the quote's content.
+        // spaces of its width (R2), so typed words stand in the quote's content; in a footnote
+        // definition it keeps the definition's columns too, or its label where that opens the line.
         const { lead } = indentOf(lines[item.startLine]);
-        lines[item.startLine] = item.depth > 1 ? removedMarkerLine(lines, items, item)
-          : `${lead.trimEnd()}${" ".repeat(widthOf(lead) - widthOf(lead.trimEnd()))}`;
+        const prefix = lines[item.startLine].slice(0, item.markerIndex);
+        lines[item.startLine] = item.parent !== -1 ? removedMarkerLine(lines, items, item)
+          : item.labels.length > 0 ? prefix
+          : `${lead.trimEnd()}${" ".repeat(widthOf(item.definition ? prefix : lead) - widthOf(lead.trimEnd()))}`;
         // Blank separators would otherwise become content of the preceding item's open fence.
         if (item.parent === -1) closingFence = fenceBeforeRemoval(reading, item);
         moved.add(item.startLine);
@@ -3000,7 +3070,7 @@ function intentView(form: NewlineForm, parse: (text: string) => MdNode, boxed: b
     const at = unit.node.position?.start.offset ?? 0;
     const line = lineOf(starts, at);
     const source = box === undefined ? line : box.sourceLines[line];
-    return [unit.node, `${source}:${at - starts[line]}:${unit.kind === "item" || unit.kind === "blockquote" ? unit.kind : "leaf"}`] as const;
+    return [unit.node, `${source}:${at - starts[line]}:${unitFamily(unit.kind)}`] as const;
   }));
   return { definitions: definitionsOf(tree), lists, locations, text, units };
 }
@@ -3455,7 +3525,7 @@ function alignIntent(model: KeyModel, form: NewlineForm, operation: NewlineDecis
   const unmatched = before.filter((unit) => (!consumed || unit !== old) && ![...ids.values()].includes(unit.id));
   const groups = new Map<string, Unit[]>();
   for (const unit of unmatched) {
-    const family = unit.kind === "item" || unit.kind === "blockquote" ? unit.kind : "leaf";
+    const family = unitFamily(unit.kind);
     const key = `${unit.line}:${family}`;
     const group = groups.get(key) ?? [];
     group.push(unit);
@@ -3469,7 +3539,7 @@ function alignIntent(model: KeyModel, form: NewlineForm, operation: NewlineDecis
     each.parent === model.touched[0] && !form.sources.includes(reading.sourceLines[each.startLine]));
   for (const unit of view.units) {
     if (ids.has(unit.node)) continue;
-    const family = unit.kind === "item" || unit.kind === "blockquote" ? unit.kind : "leaf";
+    const family = unitFamily(unit.kind);
     const onJoinedLine = joined !== undefined && joinedBefore !== undefined &&
       (unit === joined || (unit.node === joined.node.children?.[0] && view.locations.get(unit.node)?.startsWith(`${form.madeLine}:`)));
     const source = onJoinedLine ? reading.sourceLines[joinedBefore.startLine] : unit.line;

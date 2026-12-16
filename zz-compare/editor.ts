@@ -361,6 +361,9 @@ export function editorBlocks(doc: PmNode): Block[] {
       else if (name === "blockquote") {
         at("blockquote", "");
         visit(child, parent, depth, quotes + 1, false);
+      } else if (name === "footnote_definition") {
+        at("footnoteDefinition", String(child.attrs.label ?? ""));
+        visit(child, parent, depth, quotes, false);
       } else if (name === "paragraph") {
         const words = serializeLeaves(editorLeaves(child));
         if (words !== "") at(htmlOnly(child) ? HTML_PARAGRAPH : "paragraph", words);
