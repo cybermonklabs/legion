@@ -114935,6 +114935,150 @@
     }
   },
   {
+    "name": "witness-K-strong-run-ordered",
+    "markdown": "Intro\n\n1. KFIRST\n2. **KTARGET STRONGTAIL**\n3. KLAST\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro"
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "KFIRST"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ],
+                      "text": "KTARGET STRONGTAIL"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "KLAST"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASUBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFSW50cm8oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMMb3JkZXJlZF9saXN0BwABCAMJbGlzdF9pdGVtBwABCQMJcGFyYWdyYXBoBwABCgYEAAELBktGSVJTVCgAAQoHYmxvY2tJZAF3CGItMDAwMDA0KAABCQVsYWJlbAF3A+KAoigAAQkIbGlzdFR5cGUBdwZidWxsZXQoAAEJBnNwcmVhZAF5KAABCQdibG9ja0lkAXcIYi0wMDAwMDOHAQkDCWxpc3RfaXRlbQcAARcDCXBhcmFncmFwaAcAARgGBgABGQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EARoSS1RBUkdFVCBTVFJPTkdUQUlMhgEsBnN0cm9uZwRudWxsKAABGAdibG9ja0lkAXcIYi0wMDAwMDYoAAEXBWxhYmVsAXcD4oCiKAABFwhsaXN0VHlwZQF3BmJ1bGxldCgAARcGc3ByZWFkAXkoAAEXB2Jsb2NrSWQBdwhiLTAwMDAwNYcBFwMJbGlzdF9pdGVtBwABMwMJcGFyYWdyYXBoBwABNAYEAAE1BUtMQVNUKAABNAdibG9ja0lkAXcIYi0wMDAwMDgoAAEzBWxhYmVsAXcD4oCiKAABMwhsaXN0VHlwZQF3BmJ1bGxldCgAATMGc3ByZWFkAXkoAAEzB2Jsb2NrSWQBdwhiLTAwMDAwNygAAQgFb3JkZXIBfQEoAAEIBnNwcmVhZAF5KAABCAdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "Intro\n\n1. KFIRST\n2. **KTARGET STRONGTAIL**\n3. KLAST\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "KFIRST"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "KTARGET STRONGTAIL"
+          ],
+          "struck": [],
+          "text": "KTARGET STRONGTAIL"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "KLAST"
+        }
+      ]
+    }
+  },
+  {
     "name": "witness-K-strong-run",
     "markdown": "Intro\n\n- KFIRST\n- **KTARGET STRONGTAIL**\n- KLAST\n",
     "pm_json": {

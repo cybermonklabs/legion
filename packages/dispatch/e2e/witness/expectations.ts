@@ -15,7 +15,7 @@
  *  The README gives the run commands and the full topology/expectation table. */
 
 import { binaryB, harnessProcessCount } from "../harness-processes";
-import { KEPT, type OrderId, type StepEdit, type WitnessCase } from "./cases";
+import { KEPT, type MeasuredResult, type OrderId, type StepEdit, type WitnessCase } from "./cases";
 import { type Judgement, netChange } from "./judge";
 import { measuredAtMergeBase } from "./merge-base-results";
 import type { PlacementExpectation } from "./placement";
@@ -196,11 +196,12 @@ export const doubledHeader: PlacementExpectation = {
  *    compatibility variant, or the marker-only producer's page-before-api row at merge base)
  *    asserts only that the typist's net added words are absent; its other observations have no
  *    main oracle;
- *  - `lost to a limit`: a limit whose result the case names (`WitnessCase.whenOld`): exactly its
- *    losses on every surface, and its placement;
+ *  - `lost to a limit`: a limit whose result the case names (`WitnessCase.whenOld`), else
+ *    `main`'s result measured at the merge base: exactly its losses on every surface, and its
+ *    placement;
  *  - `placed as at main`: R5's fourth limit, the API's move on a process of the previous release:
- *    the document `main` gives on every surface (`WitnessCase.previousApi`), whatever the judge
- *    reads of its words and boxes;
+ *    the document `main` gives on every surface, measured at the merge base, with the losses the
+ *    judge read there, else the list the case names (`WitnessCase.previousApi`);
  *  - `refused as at main`: the same, where that server refuses the move, as `main`'s does;
  *  - `recorded only`: its verdict is recorded and the row passes;
  *  - `not producible`: the schema result. */
@@ -230,6 +231,9 @@ export interface RowExpectation {
    *  (`WitnessCase.asAtMain`); otherwise the measured result's (`WitnessCase.atMergeBase`,
    *  `WitnessCase.whenOld`). */
   readonly namedLosses?: readonly string[];
+  /** Whether the row requires the server to refuse its API write with
+   *  `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as `main`'s does. */
+  readonly refused?: true;
 }
 
 /** A row as `rowExpectation` reads it. */
@@ -297,6 +301,15 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   }
   const placement = witnessCase.placement?.[order];
   const main = mainResults.get(`${witnessCase.id} ${order} ${topology.processes}`);
+  // The case's own measured result for main, else the one `measure-merge-base.ts` read from the
+  // merge base's records of this case and order.
+  const measured =
+    witnessCase.atMergeBase?.[order] ?? measuredAtMergeBase.get(`${witnessCase.id} ${order}`);
+  const asMeasured = (result: MeasuredResult) => ({
+    namedLosses: result.lost,
+    placement: result.placement,
+    ...(result.refused ? { refused: true as const } : {}),
+  });
   const promoters = witnessCase.steps
     .filter(({ edit }) => edit.kind === "row-removed" && edit.text === "H1")
     .map(({ writer }) => writer);
@@ -309,7 +322,20 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     typists: readonly ("A" | "B")[] = typist === undefined ? [] : [typist]
   ): RowExpectation => {
     if (main !== undefined) {
-      return { class: "lost as at main", lost: main.lost, why: `${why}; ${main.record}` };
+      return {
+        class: "lost as at main",
+        lost: main.lost,
+        why: `${why}; ${main.record}`,
+        ...(measured === undefined ? {} : { placement: measured.placement }),
+        ...(measured?.refused ? { refused: true as const } : {}),
+      };
+    }
+    if (measured !== undefined) {
+      return {
+        class: "lost to a limit",
+        why: `${why}; main's result, measured at the merge base`,
+        ...asMeasured(measured),
+      };
     }
     const steps = [
       ...(witnessCase.before ?? []),
@@ -322,9 +348,16 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     const restored = new Set(
       own.filter(({ edit }) => edit.kind === "item-restored").flatMap(({ adds }) => adds)
     );
+    const lost = netChange(own).added.filter((word) => !restored.has(word));
+    if (lost.length === 0) {
+      throw new Error(
+        `${witnessCase.id} ${order}: ${why}, and neither a main record nor a measured result ` +
+          "names main's result, so the row would assert nothing"
+      );
+    }
     return {
       class: "typed-word loss asserted; rest recorded",
-      lost: netChange(own).added.filter((word) => !restored.has(word)),
+      lost,
       why: `${why}; no main record for this variant: typed-word loss asserted; rest recorded`,
     };
   };
@@ -342,17 +375,20 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       const why = "a deletion control: the same delete as with the change";
       return { class: "deletion control", why, ...placed(placement) };
     }
-    if (main !== undefined) return { class: "lost as at main", lost: main.lost, why: main.record };
-    // The case's own measured result, else the one `measure-merge-base.ts` read from the merge
-    // base's records of a case and order the witness child recorded no loss of.
-    const measured =
-      witnessCase.atMergeBase?.[order] ?? measuredAtMergeBase.get(`${witnessCase.id} ${order}`);
+    if (main !== undefined) {
+      return {
+        class: "lost as at main",
+        lost: main.lost,
+        why: main.record,
+        ...(measured === undefined ? {} : { placement: measured.placement }),
+        ...(measured?.refused ? { refused: true as const } : {}),
+      };
+    }
     if (measured !== undefined) {
       return {
         class: "lost as at main",
-        namedLosses: measured.lost,
-        placement: measured.placement,
         why: "main's result, measured at the merge base",
+        ...asMeasured(measured),
       };
     }
     // The fixture producer's rows have main records, so this row is the marker-only producer's.
@@ -392,16 +428,9 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   if (oldTypists.length > 0) {
     const why = "decision D1: a typist's page runs the previous release, so it carries nothing";
     const [only, ...more] = oldTypists;
-    const measured =
+    const named =
       only === undefined || more.length > 0 ? undefined : witnessCase.whenOld?.[only]?.[order];
-    if (measured !== undefined) {
-      return {
-        class: "lost to a limit",
-        namedLosses: measured.lost,
-        placement: measured.placement,
-        why,
-      };
-    }
+    if (named !== undefined) return { class: "lost to a limit", why, ...asMeasured(named) };
     return limit(why, oldTypists);
   }
   const apiPrevious = row.crossBuild && topology.writers.api === "b";
@@ -413,12 +442,17 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   }
   const previousApi = apiPrevious ? witnessCase.previousApi?.[order] : undefined;
   if (structural && previousApi !== undefined) {
+    // Main's result measured at the merge base names the whole document and the judge's losses;
+    // the case's own result names the list.
+    const refused = previousApi.refused ?? measured?.refused;
     return {
-      class: previousApi.refused ? "refused as at main" : "placed as at main",
-      placement: previousApi.placement,
+      class: refused ? "refused as at main" : "placed as at main",
+      placement: measured?.placement ?? previousApi.placement,
       why:
         "R5's fourth limit: a process of the previous release makes the API's move by " +
         "rewriting the items in place, as main's does",
+      ...(measured === undefined ? {} : { namedLosses: measured.lost }),
+      ...(refused ? { refused: true as const } : {}),
     };
   }
   const atMain = witnessCase.asAtMain?.[order];
@@ -457,8 +491,10 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   }
   if (read.verdict === "not producible") return ["no content judgement"];
   if (read.surfaces.length === 0) return ["no surface was judged"];
-  // `main`'s document is the assertion, read by placement; the judge counts what it moves as lost.
-  if (want.class === "placed as at main" || want.class === "refused as at main") return [];
+  // `main`'s document is the assertion, read by placement; the judge counts what it moves as lost,
+  // which a measured result names.
+  const asAtMain = want.class === "placed as at main" || want.class === "refused as at main";
+  if (asAtMain && want.namedLosses === undefined) return [];
   const lost = read.lost.map(({ kind, surface, what }) => `${surface}: ${kind} ${what}`).sort();
   const deleted = want.placement?.deleted ?? [];
   const words = want.class === "lost as at main" ? (want.lost ?? []) : deleted;
@@ -484,7 +520,7 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
     failures.push(`duplicated: ${JSON.stringify(read.duplicated)}`);
   }
   // A measured result's placement says which words stand, a deleted one that comes back included.
-  if (want.class !== "lost as at main" && want.class !== "lost to a limit") {
+  if (want.class !== "lost as at main" && want.class !== "lost to a limit" && !asAtMain) {
     for (const extra of read.extra) {
       if (extra.kind === "deleted word") {
         failures.push(`${extra.surface} kept deliberately deleted word ${extra.text}`);

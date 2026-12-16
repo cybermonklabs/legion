@@ -142,6 +142,35 @@ test("default and each variant place page assets, sockets and API writes on thei
   });
 });
 
+test("a cross-build run adds every writer on a, and page A alone on the previous release beside a whole list's move", () => {
+  const pageCase = named("K-tab");
+  expect(topologiesOf(pageCase, 2)).not.toContain("all-on-a");
+  expect(topologiesOf(pageCase, 2, true)).toEqual([
+    "default",
+    "replacer-b",
+    "old-page-new-server",
+    "all-on-a",
+  ]);
+  expect(topologyOf(pageCase, 2, "all-on-a")).toMatchObject({
+    pages: { A: "a", B: "a" },
+    writers: { A: "a", B: "a" },
+  });
+  // Every writer runs this release, so the typed word is carried as on one build.
+  expect(rowExpectation(plan("K-tab", "a-first", "all-on-a")).class).toBe("preserved");
+  expect(rowExpectation(plan("K-api-move", "api-while-held", "all-on-a")).class).toBe("preserved");
+  const listMove = named("K-api-move-list");
+  expect(topologiesOf(listMove, 2, true)).toEqual(["default", "api-b", "all-on-a", "a-on-b"]);
+  expect(topologiesOf(named("K-api-move-list-delete-third"), 2, true)).not.toContain("a-on-b");
+  expect(topologyOf(listMove, 2, "a-on-b")).toMatchObject({
+    pages: { A: "b", B: "a" },
+    writers: { A: "b", api: "a", B: "a" },
+  });
+  // Page A of the previous release loses its own KNEW; page B's KEPT and box are carried.
+  const oldA = rowExpectation(plan("K-api-move-list", "api-while-held", "a-on-b"));
+  expect(oldA).toMatchObject({ class: "lost to a limit", namedLosses: ["word KNEW"] });
+  expect(oldA.placement).toEqual(listMove.whenOld?.A?.["api-while-held"]?.placement);
+});
+
 test("table line 1: this-release writers carry KEPT and a row refuses its loss", () => {
   const row = plan("K-tab", "a-first", "default", false);
   const wanted = rowExpectation(row);
@@ -180,19 +209,33 @@ test("table line 4: the old typist loses recorded KEPT, not an arbitrary additio
   const tree = fixture("witness-K-nested").pm_json;
   expect(resultFailures(wanted, judged(row.case, tree))).toEqual([]);
   expect(resultFailures(wanted, judged(row.case, { type: "doc", content: [] }))).not.toEqual([]);
+  // A variant the witness child recorded nothing of is held to main's result measured at the
+  // merge base: KEPT lost, and the item where main leaves it.
   const variant = plan("K-tab-strong", "a-first", "default");
-  const partial = rowExpectation(variant);
-  expect(partial.class).toBe("typed-word loss asserted; rest recorded");
+  const measured = rowExpectation(variant);
+  expect(measured).toMatchObject({ class: "lost to a limit", namedLosses: ["word KEPT"] });
   const old = fixture("witness-K-strong-run-nested").pm_json;
-  expect(resultFailures(partial, judged(variant.case, old))).toEqual([]);
-  expect(resultFailures(partial, judged(variant.case, typed(old)))).not.toEqual([]);
+  expect(resultFailures(measured, judged(variant.case, old))).toEqual([]);
+  expect(misplaced(old, measured)).toEqual([]);
+  expect(resultFailures(measured, judged(variant.case, typed(old)))).not.toEqual([]);
+  expect(misplaced(fixture("witness-K-strong-run").pm_json, measured)).not.toEqual([]);
 });
 
 test("table line 4: an old page's Undo of its own delete is no typed text, so the item it keeps, as main does, fails no row", () => {
   const row = plan("K-undo-delete-tab", "a-first", "default");
   const wanted = rowExpectation(row);
-  expect(wanted.class).toBe("typed-word loss asserted; rest recorded");
-  expect(resultFailures(wanted, judged(row.case, fixture("witness-K-nested").pm_json))).toEqual([]);
+  expect(wanted).toMatchObject({ class: "lost to a limit", namedLosses: [] });
+  const kept = fixture("witness-K-nested").pm_json;
+  expect(resultFailures(wanted, judged(row.case, kept))).toEqual([]);
+  expect(misplaced(kept, wanted)).toEqual([]);
+});
+
+test("a limit with neither a main record nor a measured result refuses to assert nothing", () => {
+  const unmeasured = {
+    ...plan("K-undo-delete-tab", "a-first", "default"),
+    case: { ...named("K-undo-delete-tab"), id: "K-undo-delete-tab-unmeasured" },
+  };
+  expect(() => rowExpectation(unmeasured)).toThrow("the row would assert nothing");
 });
 
 test("d-api-typist: the API's word a Tab's element takes with it is asserted lost as at main, beside the carried word", () => {
@@ -487,6 +530,9 @@ test("merge-base mode separates recorded loss, doubled headers, deliberate delet
     expect(loss).toMatchObject({ class: "lost as at main", lost: ["KEPT"] });
     expect(resultFailures(loss, judged(replace, base))).toEqual([]);
     expect(resultFailures(loss, judged(replace, typed(base)))).not.toEqual([]);
+    // The recorded loss also holds main's measured placement: item 2 reads KTARGET.
+    expect(misplaced(base, loss)).toEqual([]);
+    expect(misplaced(fixture("witness-K-ordered").pm_json, loss)).not.toEqual([]);
     const deletion = classification(rewrite.id, order);
     expect(deletion.class).toBe("deletion control");
     expect(resultFailures(deletion, judged(rewrite, rewritten))).toEqual([]);
@@ -494,17 +540,14 @@ test("merge-base mode separates recorded loss, doubled headers, deliberate delet
     expect(classification("K-markdown-replace-delete-item", order).class).toBe("deletion control");
   }
   const markers = named("K-markdown-markers");
-  const typedLoss = { class: "typed-word loss asserted; rest recorded", lost: ["KEPT"] };
-  const loss = classification(markers.id, "page-before-api");
-  expect(loss).toMatchObject(typedLoss);
-  expect(resultFailures(loss, judged(markers, base))).toEqual([]);
-  expect(resultFailures(loss, judged(markers, typed(base)))).not.toEqual([]);
-  for (const variant of ["strong", "checked", "unchecked"]) {
-    expect(classification(`${markers.id}-${variant}`, "page-before-api")).toMatchObject(typedLoss);
-  }
   // A case and order the witness child recorded no loss of asserts main's result measured at the
-  // merge base (`merge-base-results.ts`): the KEPT main lost, and where its text stands.
+  // merge base (`merge-base-results.ts`): the KEPT main lost, and where its text stands. The
+  // marker-only producer's page-before-api row is one: its first read holds no typed word.
   for (const [id, order] of [
+    [markers.id, "page-before-api"],
+    ...["strong", "checked", "unchecked"].map(
+      (variant) => [`${markers.id}-${variant}`, "page-before-api"] as const
+    ),
     [markers.id, "api-while-held"],
     ["K-tab-strong", "a-first"],
   ] as const) {
@@ -530,7 +573,7 @@ test("at the merge base no row of a case the structural driver runs is only reco
     .flatMap((entry) =>
       ([1, 2] as const).flatMap((processes) =>
         ordersOf(entry, processes).flatMap((order) =>
-          topologiesOf(entry, processes).flatMap((topology) => {
+          topologiesOf(entry, processes, processes === 2).flatMap((topology) => {
             const expected = rowExpectation({
               case: entry,
               crossBuild: processes === 2,
@@ -562,11 +605,13 @@ test("the marker-only producer's page-before-api rows carry KEPT on current page
     ["default", "decision D1"],
     ["api-b", "R4's limit"],
   ] as const;
-  const typedLoss = { class: "typed-word loss asserted; rest recorded", lost: ["KEPT"] };
   for (const [variant, why] of limits) {
     const limit = rowExpectation(plan(markers.id, "page-before-api", variant));
-    expect(limit).toMatchObject(typedLoss);
+    expect(limit).toMatchObject({ class: "lost to a limit", namedLosses: ["word KEPT"] });
     expect(limit.why).toStartWith(why);
+    expect(resultFailures(limit, judged(markers, base))).toEqual([]);
+    expect(misplaced(base, limit)).toEqual([]);
+    expect(resultFailures(limit, judged(markers, typed(base)))).not.toEqual([]);
   }
 });
 
@@ -681,10 +726,10 @@ test("the witness inventory runs every structural order in its applicable topolo
     .filter((entry) => entry.placement !== undefined)
     .reduce((sum, entry) => sum + ordersOf(entry, 2).length, 0);
   expect({ controls: witnessControls.length, one, two, variants, rollback }).toEqual({
-    controls: 283,
-    one: 241,
-    two: 323,
-    variants: 226,
-    rollback: 133,
+    controls: 299,
+    one: 257,
+    two: 344,
+    variants: 262,
+    rollback: 154,
   });
 });

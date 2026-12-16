@@ -8,7 +8,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { type Browser, expect, type TestInfo } from "../test";
 import type { OrderId, WitnessCase } from "./cases";
-import { isApiRetypeRow, keptRetypeIdFailures, keptTargetIdFailures } from "./control-ids";
+import { carriedIdFailures, keptRetypeIdFailures } from "./control-ids";
 import { crossBuildRun, mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
 import { prepareSteps } from "./gestures";
 import type { SurfaceRead } from "./judge";
@@ -61,6 +61,9 @@ export async function recordedSurfaces(
       fromMarkdown(`live:${target}`, target, read?.live?.markdown),
       fromMarkdown(`version:${target}`, target, read?.newest?.markdown),
     ]),
+    ...Object.entries(record.live?.pages ?? {}).flatMap(([writer, read]) =>
+      read === undefined ? [] : [fromPage(`page:${writer}`, read)]
+    ),
     ...Object.entries(record.reloaded.pages).flatMap(([writer, read]) =>
       read === undefined ? [] : [fromPage(`reloaded:${writer}`, read)]
     ),
@@ -150,6 +153,7 @@ export async function witnessRow(
     const reads = await recordedSurfaces(
       {
         ...record,
+        live: { pages: {} },
         markdown: { b: rollback.markdown },
         reloaded: { pages: rollback.pages, readers: { b: rollback.reader } },
         stored: { ...record.stored, final: rollback.stored },
@@ -162,10 +166,21 @@ export async function witnessRow(
     misplacedOn(surfaces, placement),
     `where ${witnessCase.id} ${order} leaves its text`
   ).toEqual([]);
-  // The item a Markdown retype keeps holds its seed's block ID with the carried word in it.
-  if (!mergeBaseMode && expectation.class === "preserved" && "item" in placement) {
-    if (isApiRetypeRow(record)) {
-      expect(keptTargetIdFailures(record, placement.item)).toEqual([]);
+  if (!mergeBaseMode && expectation.class === "preserved" && !("paragraph" in placement)) {
+    const seed = record.stored.seed?.tree;
+    const seedWords = new Set(record.fixture.words);
+    const words = placement.words.map(({ word }) => word);
+    const anchor = words.find((word) => seedWords.has(word));
+    const carried = words.filter((word) => !seedWords.has(word));
+    expect(seed, "the record holds no stored seed").toBeDefined();
+    if (seed !== undefined && anchor !== undefined) {
+      // Markdown carries no block ID, so only the surfaces read as trees are held to one.
+      const trees = surfaces.filter(({ name }) => !/(^|:)(live|version):/u.test(name));
+      for (const word of carried) {
+        expect(carriedIdFailures(seed, trees, anchor, word), `where ${word} is carried`).toEqual(
+          []
+        );
+      }
     }
   }
   return record;

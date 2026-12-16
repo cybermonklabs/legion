@@ -1,11 +1,13 @@
 /** bun e2e/witness/measure-merge-base.ts <merge-base records dir>... > e2e/witness/merge-base-results.ts,
  *  then `bunx biome check --write e2e/witness/merge-base-results.ts`.
  *
- *  Writes `main`'s measured result (`MeasuredResult`) for each case and order that the merge base's
- *  records class `recorded only`: the losses every surface shows, and where the case's text stands,
- *  read from the stored tree in the shape of the case's own placement for that order. A row of
- *  such a case then asserts that result at the merge base, single-build and cross-build alike
- *  (`rowExpectation`, `expectations.ts`). It refuses a case and order whose records disagree,
+ *  Writes `main`'s measured result (`MeasuredResult`) for each case and order of the merge base's
+ *  records that asserts main's own result: the losses every surface shows, where the case's text
+ *  stands, read from the stored tree in the shape of the case's own placement for that order, with
+ *  the whole document around a list item, and whether main's server refused the API's write. A row
+ *  of such a case then asserts that result at the merge base, single-build and cross-build alike,
+ *  and so does a row of a limit that gives main's result (`rowExpectation`, `expectations.ts`).
+ *  It refuses a case and order whose records disagree,
  *  across surfaces, topologies, process counts or builds, since one result per order must hold for
  *  every one of them, and it reads each record back through `placementOf` before it writes. */
 
@@ -135,10 +137,10 @@ export function measuredPlacement(
     if (paragraph === undefined)
       throw new Error(`the item starting ${head.item} holds no paragraph`);
     return {
+      document: topLevelBlocks(tree),
       item: head.item,
       list: shapeOfList(only.outer),
       words: wordsOf(paragraph),
-      ...(head.document === undefined ? {} : { document: topLevelBlocks(tree) }),
       ...withDeleted,
     };
   }
@@ -185,13 +187,18 @@ export function measuredLosses(record: WitnessRecord): string[] {
   return [...(by.values().next().value ?? [])].sort();
 }
 
-/** Every recorded tree of `record`: the stored final one, each reloaded page's and reader's, and
- *  after a rollback the stored one and each page's then. */
+/** Every recorded tree of `record`: the stored final one, each page's before and after its
+ *  reload, each reader's, and after a rollback the stored one and each page's then. */
 function recordedTrees(record: WitnessRecord): [string, DocumentJSON][] {
   const trees: [string, DocumentJSON][] = [];
   if (record.stored.final !== null) trees.push(["stored", record.stored.final.tree]);
   const reads = [
-    ...Object.entries(record.reloaded.pages).map(([name, read]) => [`page:${name}`, read] as const),
+    ...Object.entries(record.live?.pages ?? {}).map(
+      ([name, read]) => [`page:${name}`, read] as const
+    ),
+    ...Object.entries(record.reloaded.pages).map(
+      ([name, read]) => [`reloaded:${name}`, read] as const
+    ),
     ...Object.entries(record.reloaded.readers).map(
       ([name, read]) => [`reader:${name}`, read] as const
     ),
@@ -204,12 +211,21 @@ function recordedTrees(record: WitnessRecord): [string, DocumentJSON][] {
   return trees;
 }
 
-/** `main`'s result for each case and order the records class `recorded only`, keyed
- *  `<case> <order>`, read back from every record through `placementOf`. */
+/** The classes whose rows assert a result other than main's own: the same delete as with the
+ *  change, the doubled header, the schema result. */
+const notMain: Readonly<Partial<Record<string, true>>> = {
+  "deletion control": true,
+  "doubled header": true,
+  "not producible": true,
+};
+
+/** `main`'s result for each case and order of `records`, keyed `<case> <order>`, read back from
+ *  every record through `placementOf`. */
 export function measureMergeBase(records: readonly WitnessRecord[]): Map<string, MeasuredResult> {
   const results = new Map<string, { result: MeasuredResult; key: string }>();
   for (const record of records) {
-    if (record.expectation?.class !== "recorded only" || record.case.control !== null) continue;
+    const rowClass = record.expectation?.class;
+    if (rowClass === undefined || notMain[rowClass] || record.case.control !== null) continue;
     const witnessCase = witnessCases.find((candidate) => candidate.id === record.case.id);
     const order = record.order.id as OrderId;
     const head = witnessCase?.placement?.[order];
@@ -218,9 +234,13 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
     }
     const tree = record.stored.final?.tree;
     if (tree === undefined) throw new Error(`${record.case.id} ${order}: no stored tree`);
+    const refused = record.order.events.some(
+      ({ what }) => what === "the server refused the API write"
+    );
     const result: MeasuredResult = {
       lost: measuredLosses(record),
       placement: measuredPlacement(tree, head),
+      ...(refused ? { refused: true as const } : {}),
     };
     const id = `${record.case.id} ${order}`;
     const key = JSON.stringify(result);
@@ -256,9 +276,9 @@ if (import.meta.main) {
   );
   process.stdout.write(
     [
-      "/** `main`'s measured result for each case and order whose merge-base rows the witness child",
-      " *  recorded no loss of: written by `bun e2e/witness/measure-merge-base.ts` from the merge",
-      " *  base's records, single-build and cross-build, which agree on each. */",
+      "/** `main`'s measured result for each case and order: written by",
+      " *  `bun e2e/witness/measure-merge-base.ts` from the merge base's records, single-build and",
+      " *  cross-build, which agree on each. */",
       'import type { MeasuredResult } from "./cases";',
       "",
       "export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map([",

@@ -71,8 +71,20 @@ export interface PreparedRun {
  *    API write;
  *  - `old-page-new-server`: the replacing page's assets from b with its socket and API on a;
  *    the typist's assets from a with its socket and API on b, so the rooms stay separate for
- *    `both-local`. In a cross-build run the previous release's page replaces on this server. */
-export const topologyNames = ["default", "replacer-b", "api-b", "old-page-new-server"] as const;
+ *    `both-local`. In a cross-build run the previous release's page replaces on this server;
+ *  - `all-on-a`: every page and the API on a, b serving only its room, in a cross-build run: a
+ *    typist of this release beside a replacing page and an API of this release;
+ *  - `a-on-b`: page A on b and every other writer on a, in a cross-build run, for the API's move
+ *    of a whole list that page A types into: page A of the previous release beside this
+ *    release's page B and API. */
+export const topologyNames = [
+  "default",
+  "replacer-b",
+  "api-b",
+  "old-page-new-server",
+  "all-on-a",
+  "a-on-b",
+] as const;
 export type TopologyName = (typeof topologyNames)[number] | "api-retype-on-a";
 
 /** Each writer's process, and where each page writer's page comes from. */
@@ -123,17 +135,27 @@ export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
 /** The topologies `witnessCase` runs in on `processes` processes: `default` always; on two, for a
  *  case that names where its text stands (`placement`, a case of the structural edits or one of
  *  their variants), `replacer-b` and `old-page-new-server` where a page makes the structural edit
- *  and `api-b` where the API writes. */
-export function topologiesOf(witnessCase: WitnessCase, processes: 1 | 2): TopologyName[] {
+ *  and `api-b` where the API writes; and where b serves the previous release (`crossBuild`),
+ *  `all-on-a`, and `a-on-b` for the API's move of a whole list beside page A's typing. */
+export function topologiesOf(
+  witnessCase: WitnessCase,
+  processes: 1 | 2,
+  crossBuild = false
+): TopologyName[] {
   if (processes === 1 || witnessCase.placement === undefined) return ["default"];
   const replacer = replacingPageOf(witnessCase);
   const api = witnessCase.steps.some((step) => step.writer === "api");
+  const listMoveBesideA =
+    witnessCase.steps.some(({ edit, writer }) => writer === "api" && edit.kind === "list-moved") &&
+    typistsOf(witnessCase).includes("A");
   return [
     "default",
     ...(replacer === "A" || replacer === "B"
       ? (["replacer-b", "old-page-new-server"] as const)
       : []),
     ...(api ? (["api-b"] as const) : []),
+    ...(crossBuild ? (["all-on-a"] as const) : []),
+    ...(crossBuild && listMoveBesideA ? (["a-on-b"] as const) : []),
   ];
 }
 
@@ -165,8 +187,11 @@ function placedWriters(
   if (name === "default") {
     return { pages: { A: "a", B: "b" }, writers: { A: "a", B: "b", api: "a" } };
   }
-  if (name === "api-retype-on-a") {
+  if (name === "api-retype-on-a" || name === "all-on-a") {
     return { pages: { A: "a", B: "a" }, writers: { A: "a", B: "a", api: "a" } };
+  }
+  if (name === "a-on-b") {
+    return { pages: { A: "b", B: "a" }, writers: { A: "b", B: "a", api: "a" } };
   }
   if (name === "api-b") {
     if (!witnessCase.steps.some((step) => step.writer === "api")) {

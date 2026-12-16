@@ -370,6 +370,8 @@ export interface ResultAtMain {
 export interface MeasuredResult {
   readonly lost: readonly string[];
   readonly placement: PlacementExpectation;
+  /** Whether the server refuses the API's write, as `ResultAtMain.refused` says. */
+  readonly refused?: true;
 }
 
 /** A previous-release API move's result: the document on every surface, after the server's
@@ -1134,6 +1136,30 @@ function withoutItemTwo(type: ListType = "bullet_list"): PlacementExpectation {
 const typedTarget: readonly PlacedWord[] = [placed("KTARGET"), placed(KEPT)];
 const untouchedTarget: readonly PlacedWord[] = [placed("KTARGET")];
 
+/** `placement` with the whole document around its list: the seed's `Intro` above it. */
+function inIntroDocument(placement: PlacementExpectation): PlacementExpectation {
+  if (!("item" in placement)) throw new Error("only an item's placement has a list");
+  return { ...placement, document: ["Intro", placement.list] };
+}
+
+/** What a typist page of the previous release gets beside this release's API move of item 2,
+ *  measured on the cross-build run: the server's move pastes the item it cut, so the old page's
+ *  edit to the item it cut is gone, and the list reads as the move leaves it. */
+const beforeThisMove: Readonly<Record<"typed" | "deleted", MeasuredResult>> = {
+  deleted: {
+    lost: [],
+    placement: inIntroDocument({
+      item: "KFIRST",
+      list: movedDown("KTARGET"),
+      words: [placed("KFIRST")],
+    }),
+  },
+  typed: {
+    lost: [`word ${KEPT}`],
+    placement: inIntroDocument(itemTwo(movedDown, untouchedTarget)),
+  },
+};
+
 /** One list case, held in each order to its entry of `placement`. */
 function listCase(
   id: string,
@@ -1162,6 +1188,20 @@ const markdownReplace: WitnessStep = {
   deletes: deleting([]),
   does: "replaces the whole document with the ordered list (witness-K-ordered), then with the bullet list again (witness-K-bullet), as an agent",
   edit: { kind: "document-replaced", with: ["witness-K-ordered", "witness-K-bullet"] },
+  producers: ["api-markdown-replace"],
+  writer: "api",
+};
+
+/** The fixture producer's replace of the strong-run seed: item 2 is `**KTARGET STRONGTAIL**` in
+ *  both lists it writes. */
+const markdownReplaceStrong: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: "replaces the whole document with the ordered list (witness-K-strong-run-ordered), then with the bullet list again (witness-K-strong-run), as an agent",
+  edit: {
+    kind: "document-replaced",
+    with: ["witness-K-strong-run-ordered", "witness-K-strong-run"],
+  },
   producers: ["api-markdown-replace"],
   writer: "api",
 };
@@ -1848,7 +1888,8 @@ function deliberateScenarios(
   id: string,
   move: WitnessStep,
   shape: (target: string, boxes?: Boxes) => ListShape,
-  previous?: Readonly<Record<"word" | "item" | "toggle", WitnessCase["previousApi"]>>
+  previous?: Readonly<Record<"word" | "item" | "toggle", WitnessCase["previousApi"]>>,
+  oldDelete?: MeasuredResult
 ): Scenario[] {
   return [
     listScenario({
@@ -1868,6 +1909,7 @@ function deliberateScenarios(
       placement: withoutItemTwo(),
       previousApi: previous?.item,
       steps: [move, deleteTargetItem],
+      ...(oldDelete === undefined ? {} : { whenOld: { B: oldDelete } }),
     }),
     listScenario({
       alone: {
@@ -1980,18 +2022,24 @@ const listScenarios: readonly Scenario[] = [
   // main's does, so the page's cut, delete and toggle meet KLAST's element: KDROP comes back; the
   // delete takes KLAST, or, with the page's delete applied first, that server refuses the move;
   // and the toggle lands on KLAST, already checked.
-  ...deliberateScenarios("K-api-move", apiMoveTarget, movedDown, {
-    item: {
-      "api-while-held": { placement: itemTwo(withoutLast, untouchedTarget) },
-      "page-before-api": { placement: withoutItemTwo(), refused: true },
+  ...deliberateScenarios(
+    "K-api-move",
+    apiMoveTarget,
+    movedDown,
+    {
+      item: {
+        "api-while-held": { placement: itemTwo(withoutLast, untouchedTarget) },
+        "page-before-api": { placement: withoutItemTwo(), refused: true },
+      },
+      toggle: inBothApiOrders(
+        itemTwo((target) => movedDown(target, tasksOf(false)), untouchedTarget)
+      ),
+      word: inBothApiOrders(
+        itemTwo(movedDown, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP")
+      ),
     },
-    toggle: inBothApiOrders(
-      itemTwo((target) => movedDown(target, tasksOf(false)), untouchedTarget)
-    ),
-    word: inBothApiOrders(
-      itemTwo(movedDown, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP")
-    ),
-  }),
+    beforeThisMove.deleted
+  ),
   listScenario({
     after: [undoTyping],
     alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, untouchedTarget) },
@@ -2040,9 +2088,48 @@ const listScenarios: readonly Scenario[] = [
               },
               words: untouchedTarget,
             }),
+            whenOld: { B: beforeThisMove.typed },
           }
         : {}),
       steps: [move, typeKeptInTarget],
+    })
+  ),
+  // The same moves, with KEPT typed inside the strong run of the moved item.
+  ...(
+    [
+      ["K-drag-strong", dragTargetUp, movedUp],
+      ["K-move-up-strong", keyTargetUp, movedUp],
+      ["K-move-down-strong", keyTargetDown, movedDown],
+      ["K-api-move-strong", apiMoveTarget, movedDown],
+    ] as const
+  ).map(([id, move, shape]) =>
+    listScenario({
+      alone: {
+        [move.writer]: itemTwo(shape, strongItem.words, strongItem.text),
+        B: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+      },
+      id,
+      placement: itemTwo(shape, keptInStrongItem.words, keptInStrongItem.text),
+      ...(move.writer === "api"
+        ? {
+            previousApi: inBothApiOrders({
+              item: "KTARGET",
+              list: {
+                items: [item("KFIRST"), item("KLASTKEPT"), item(strongItem.text)],
+                type: "bullet_list",
+              },
+              words: strongItem.words,
+            }),
+            whenOld: {
+              B: {
+                lost: [`word ${KEPT}`],
+                placement: inIntroDocument(itemTwo(movedDown, strongItem.words, strongItem.text)),
+              },
+            },
+          }
+        : {}),
+      seed: strongListSeed,
+      steps: [move, typeKeptInsideStrongItem],
     })
   ),
   listScenario({
@@ -2050,6 +2137,34 @@ const listScenarios: readonly Scenario[] = [
     id: "K-list-order",
     placement: itemTwo(orderedList, typedTarget),
     steps: [listOrderRetype, typeKeptInTarget],
+  }),
+  ...(
+    [
+      ["K-list-order-strong", listOrderRetype],
+      ["K-set-markup-strong", setMarkupRetype],
+    ] as const
+  ).map(([id, retype]) =>
+    listScenario({
+      alone: {
+        A: itemTwo(orderedList, strongItem.words, strongItem.text),
+        B: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+      },
+      id,
+      placement: itemTwo(orderedList, keptInStrongItem.words, keptInStrongItem.text),
+      seed: strongListSeed,
+      steps: [retype, typeKeptInsideStrongItem],
+    })
+  ),
+  listScenario({
+    alone: {
+      api: itemTwo(bulletList, strongItem.words, strongItem.text),
+      B: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+    },
+    id: "K-markdown-replace-strong",
+    placement: itemTwo(bulletList, keptInStrongItem.words, keptInStrongItem.text),
+    seed: strongListSeed,
+    steps: [markdownReplaceStrong, typeKeptInsideStrongItem],
+    uses: ["witness-K-strong-run-ordered"],
   }),
   listScenario({
     alone: {
@@ -2060,6 +2175,16 @@ const listScenarios: readonly Scenario[] = [
     placement: itemTwo(nestingMovedDown, typedTarget),
     seed: nestedSeed,
     steps: [apiMoveNestingItem, typeKeptInTarget],
+  }),
+  listScenario({
+    alone: {
+      api: itemTwo(nestingMovedDown, strongItem.words, strongItem.text),
+      B: itemTwo(nestedList, keptInStrongItem.words, keptInStrongItem.text),
+    },
+    id: "K-api-move-nested-strong",
+    placement: itemTwo(nestingMovedDown, keptInStrongItem.words, keptInStrongItem.text),
+    seed: strongNestedSeed,
+    steps: [apiMoveNestingItem, typeKeptInsideStrongItem],
   }),
   // This release's server rewrites a moved paragraph in place, as main's does, and nothing is
   // replaced, so the row is an ordinary edit (line 6): the typing stays in the element it was
@@ -2128,6 +2253,11 @@ const listScenarios: readonly Scenario[] = [
     seed: twoListsSeed,
     steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
     whenOld: {
+      // Page A of the previous release carries nothing, so its KNEW goes with ATHIRD's element.
+      A: {
+        lost: ["word KNEW"],
+        placement: athird(listBAfterMiddle, "AFIRSTKEPT", item("ASECOND", true), false),
+      },
       B: {
         lost: [ASECOND_CHECKED, `word ${KEPT}`],
         placement: athird(listBAfterMiddle, "AFIRST", item("ASECOND", false), true),
@@ -2148,6 +2278,13 @@ const listScenarios: readonly Scenario[] = [
     placement: athird(keptListB, "AFIRST", item("ASECOND", false), true),
     seed: adjacentListsSeed,
     steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
+    // Page A of the previous release carries nothing, so its KNEW goes too: main's result.
+    whenOld: {
+      A: {
+        lost: [ASECOND_CHECKED, BSECOND_UNCHECKED, "word KNEW"],
+        placement: athird(keptListB, "AFIRST", item("ASECOND", false), false),
+      },
+    },
   }),
   // R7 in the same move: page B deletes ASECOND, ATHIRD, or ADROP, a word of ASECOND, while the
   // API moves list A. Page B's check of ASECOND's box is K-api-move-list's own step.
@@ -2209,6 +2346,13 @@ export const witnessCases: readonly WitnessCase[] = [
   ...lineCases,
   ...scenarios.map((scenario) => scenario.case),
 ];
+
+/** The document a whole table's or a whole list's delete leaves of its seed: Intro alone. */
+const introAlone: PlacementExpectation = {
+  blocks: ["Intro"],
+  paragraph: "Intro",
+  words: [placed("Intro")],
+};
 
 /** A control of `of`, `id` among its controls, making `steps` alone, after and before the steps
  *  `of` makes before and after its held steps with the same writers, and held to the placement
@@ -2364,12 +2508,12 @@ const lineControls: readonly WitnessCase[] = [
     itemDeleteControls(caseNamed(`A-${kind}-delete-p2`), kind, "bullet-list")
   ),
   ...tableCases.flatMap(aloneControls),
-  control(caseNamed("T-menu-delete-type"), "delete-table", [deleteWholeTable]),
+  control(caseNamed("T-menu-delete-type"), "delete-table", [deleteWholeTable], introAlone),
   ...cellCases.flatMap(aloneControls),
   control(caseNamed("C-enter"), "delete-table", [deleteWholeTable]),
   ...listKindCases.flatMap(aloneControls),
-  control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList]),
-  control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
+  control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList], introAlone),
+  control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList], introAlone),
   control(caseNamed("K-tab"), "api-move-paragraph", [apiMoveIntro]),
   // A retype whose nested list also changes: its kept IDs are the ones a changed nested list
   // shows, which the flat lists of the other retype controls hold none of (`keptRetypeIdFailures`).

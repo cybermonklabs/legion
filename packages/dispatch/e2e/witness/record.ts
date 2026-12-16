@@ -226,6 +226,8 @@ export interface WitnessRecord {
   refusals: { readonly closes: readonly WireClose[]; readonly reloads: readonly WireNavigation[] };
   stored: { seed: StoredState | null; final: StoredState | null };
   markdown: Partial<Record<DispatchProcess, MarkdownRead>>;
+  /** Each writer page's own editor, read once the run settled and before its reload. */
+  live: { pages: Partial<Record<Writer, PageRead>> };
   reloaded: {
     pages: Partial<Record<Writer, PageRead>>;
     readers: Partial<Record<DispatchProcess, PageRead>>;
@@ -301,6 +303,7 @@ export function emptyRecord(
     fixture: { ...witnessCase.fixture, markdown, seed: witnessCase.seed },
     held: [],
     judgement: null,
+    live: { pages: {} },
     logs: { frames: [], gate: [], navigations: [], severed: [], sockets: [] },
     markdown: {},
     merged: { tree: null, updates: 0 },

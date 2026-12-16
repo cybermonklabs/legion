@@ -546,11 +546,11 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   const rowClass = driving.run.expectation?.class;
   const refusedAtMain =
     driving.run.case.asAtMain?.[driving.run.order]?.refused === true ||
-    rowClass === "refused as at main";
+    driving.run.expectation?.refused === true;
   const refused =
     failed !== undefined &&
     (rowClass === "recorded only" || refusedAtMain) &&
-    String(failed).includes("EDIT_LOST_TO_CONCURRENT_CHANGE");
+    / failed: 409 \{"code":"EDIT_LOST_TO_CONCURRENT_CHANGE"/u.test(String(failed));
   if (failed !== undefined && !refused) throw failed;
   if (refusedAtMain && !refused) {
     throw new Error("the server answered an API write that main's server refuses in this order");
@@ -998,6 +998,8 @@ async function observe(driving: Driving): Promise<void> {
     };
   }
 
+  for (const [writer, page] of driving.pages)
+    record.live.pages[writer] = await readPage(driving, page);
   for (const [writer, page] of driving.pages) {
     const pendingBefore = await pendingRows(page.page, driving.artifactId);
     const replaced = page.wire.current();
@@ -1037,6 +1039,9 @@ async function observe(driving: Driving): Promise<void> {
       await markdownSurface(driving, `version:${target}`, target, newest?.markdown, versionRefusal)
     );
     fromMarkdown.add(`live:${target}`).add(`version:${target}`);
+  }
+  for (const [writer, read] of Object.entries(record.live.pages)) {
+    if (read !== undefined) surfaces.push(pageSurface(`page:${writer}`, read));
   }
   for (const [writer, read] of Object.entries(record.reloaded.pages)) {
     if (read !== undefined) surfaces.push(pageSurface(`reloaded:${writer}`, read));
@@ -1254,6 +1259,7 @@ async function collectLogs(driving: Driving): Promise<void> {
     }
   }
   const reads = [
+    ...Object.entries(record.live.pages).map(([writer, read]) => [`page:${writer}`, read] as const),
     ...Object.entries(record.reloaded.pages),
     ...Object.entries(record.reloaded.readers),
   ];

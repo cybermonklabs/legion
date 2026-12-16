@@ -21,7 +21,14 @@ import {
 } from "./witness/cases";
 import { crossBuildRun, witnessTitle } from "./witness/expectations";
 import { knownLoss } from "./witness/known-losses";
-import { quietRow, reportRestriction, reportRow } from "./witness/report-rows";
+import {
+  quietRow,
+  reportRestriction,
+  reportRow,
+  reportTrackings,
+  type Tracking,
+  trackingTitles,
+} from "./witness/report-rows";
 import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
 import { topologiesOf } from "./witness/run-plan";
 import { runStackControl } from "./witness/stack-controls";
@@ -62,7 +69,9 @@ for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
 }
 
 for (const { case: witnessCase, order } of caseRuns) {
-  const variants = witnessMode ? topologiesOf(witnessCase, 2) : (["default"] as const);
+  const variants = witnessMode
+    ? topologiesOf(witnessCase, 2, crossBuildRun)
+    : (["default"] as const);
   for (const variant of variants) {
     // SLOW(>=2s): pinned writers, proven append order, storage lock, schema re-check and reloads.
     test(witnessTitle(witnessCase, order, 2, variant), async ({ browser }, testInfo) => {
@@ -86,13 +95,14 @@ for (const { case: witnessCase, order } of caseRuns) {
 
 // The deliberate-delete report check (e2e/witness/report-rows.ts). Outside witness mode this file
 // runs two of its rows with tracking on (`reportCiRuns`); witness mode runs every run, and each
-// that reports once more with the SDK's consent taken away. A run the harness serves no RUM
-// fixture to skips each row, naming why (`reportRestriction`).
+// that reports twice more with tracking off: with the SDK's consent taken away, and with no
+// signed-in user (`reportTrackings`). A run the harness serves no RUM fixture to skips each row,
+// naming why (`reportRestriction`).
 for (const run of witnessMode ? reportRuns : reportCiRuns) {
-  const trackings: readonly ("on" | "off")[] =
-    witnessMode && run.report !== undefined ? ["on", "off"] : ["on"];
+  const trackings: readonly Tracking[] =
+    witnessMode && run.report !== undefined ? reportTrackings : ["on"];
   for (const tracking of trackings) {
-    const title = `witness c-report:${run.name}${tracking === "off" ? " @tracking-off" : ""}`;
+    const title = `witness c-report:${run.name}${trackingTitles[tracking]}`;
     // SLOW(>=2s): a witness run on two processes, then the receiver read once the proxy is quiet.
     test(title, async ({ browser }, testInfo) => {
       test.setTimeout(witnessTimeout + 60_000);

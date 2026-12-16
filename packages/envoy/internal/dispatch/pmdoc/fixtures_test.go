@@ -252,7 +252,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"unclosed-fences-before-the-next-block", "unicode",
 		"witness-K-bullet", "witness-K-drop", "witness-K-nested",
 		"witness-K-ordered-rewritten", "witness-K-ordered-without-target", "witness-K-ordered",
-		"witness-K-strong-run-nested", "witness-K-strong-run",
+		"witness-K-strong-run-nested", "witness-K-strong-run-ordered", "witness-K-strong-run",
 		"witness-K-task-checked-nested", "witness-K-task-checked",
 		"witness-K-task-unchecked-nested", "witness-K-task-unchecked",
 		"witness-K-two-lists-adjacent", "witness-K-two-lists-drop", "witness-K-two-lists",

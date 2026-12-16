@@ -533,7 +533,8 @@ function itemFailures(
   }
   const { document } = placement;
   if (document === undefined) return failures;
-  if (!document.includes(placement.list)) {
+  const list = JSON.stringify(placement.list);
+  if (!document.some((block) => typeof block !== "string" && JSON.stringify(block) === list)) {
     throw new Error("the placement's document does not hold its list");
   }
   const read = (tree.content ?? []).map((node) =>
@@ -541,8 +542,12 @@ function itemFailures(
       ? listRead(node, target.node)
       : JSON.stringify(textWithin(node).text)
   );
+  // The target is found by identity in `placement.list`, which a document read from JSON holds
+  // as an equal copy.
   const named = document.map((block) =>
-    typeof block === "string" ? JSON.stringify(block) : shapeRead(block, wanted)
+    typeof block === "string"
+      ? JSON.stringify(block)
+      : shapeRead(JSON.stringify(block) === list ? placement.list : block, wanted)
   );
   if (JSON.stringify(read) !== JSON.stringify(named)) {
     const detail = `the document's top-level blocks read ${read.join(" | ")} where ${named.join(" | ")} was wanted`;

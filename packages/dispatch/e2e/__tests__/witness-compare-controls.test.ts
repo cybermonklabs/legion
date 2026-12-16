@@ -8,7 +8,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { witnessCases, witnessControls } from "../witness/cases";
 import { compareControls } from "../witness/compare-controls";
-import { isApiRetypeRow, keptRetypeIdFailures, keptTargetIdFailures } from "../witness/control-ids";
+import { carriedIdFailures, keptRetypeIdFailures } from "../witness/control-ids";
 import { emptyRecord, type WitnessRecord } from "../witness/record";
 import type { StoredState } from "../witness/shadow";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -34,10 +34,17 @@ function record(retype = false): WitnessRecord {
   const witnessCase = witnessControls.find((candidate) => candidate.id === id);
   if (witnessCase === undefined) throw new Error(`no control ${id}`);
   const result = emptyRecord(witnessCase, "alone", "", "");
-  result.stored = {
-    seed: stored(structuredClone(fixture("witness-K-bullet").pm_json)),
-    final: stored(structuredClone(fixture("witness-K-bullet").pm_json)),
-  };
+  const seed = fixture("witness-K-bullet").pm_json;
+  // The API's replace that changes only the list's type gives the new outer list a fresh ID.
+  const [intro, list, ...rest] = seed.content ?? [];
+  const final: DocumentJSON =
+    retype && intro !== undefined && list !== undefined
+      ? {
+          ...seed,
+          content: [intro, { ...list, attrs: { ...list.attrs, blockId: "fresh-list" } }, ...rest],
+        }
+      : seed;
+  result.stored = { seed: stored(structuredClone(seed)), final: stored(structuredClone(final)) };
   result.markdown = {
     a: {
       live: { status: 200, markdown: fixture("witness-K-bullet").markdown },
@@ -147,22 +154,30 @@ test("retype IDs: unchanged descendants and a changed untyped nested container k
   };
   const seed: DocumentJSON = { type: "doc", content: [list] };
   const changed = { ...container, content: [paragraph("changed", "changed-leaf")] };
+  const retypedList = (content: readonly DocumentJSON[], id = "fresh-outer"): DocumentJSON => ({
+    ...list,
+    attrs: { blockId: id },
+    content,
+    type: "ordered_list",
+  });
   const next: DocumentJSON = {
     ...seed,
-    content: [
-      {
-        ...list,
-        type: "ordered_list",
-        content: [{ ...item, content: [first, changed] }],
-      },
-    ],
+    content: [retypedList([{ ...item, content: [first, changed] }])],
   };
   head.stored = { seed: stored(seed), final: stored(next) };
   expect(keptRetypeIdFailures(head)).toEqual([]);
+  // The new outer list keeping the seed's ID is an ID the decision does not name.
+  head.stored.final = stored({
+    ...seed,
+    content: [retypedList([{ ...item, content: [first, changed] }], "outer")],
+  });
+  expect(keptRetypeIdFailures(head)).toEqual([
+    "doc/0: the ordered_list kept the seed's blockId outer, which no kept item names",
+  ]);
   const broken = { ...changed, attrs: { blockId: "fresh-container" } };
   head.stored.final = stored({
     ...next,
-    content: [{ ...list, content: [{ ...item, content: [first, broken] }] }],
+    content: [retypedList([{ ...item, content: [first, broken] }])],
   });
   expect(
     keptRetypeIdFailures(head).some((failure) =>
@@ -197,43 +212,54 @@ test(
   rowLimit("short")
 );
 
-test("an API retype row's kept target holds its seed's block ID, item and paragraph", () => {
-  const row = (id: string): WitnessRecord => {
-    const witnessCase = witnessCases.find((candidate) => candidate.id === id);
-    if (witnessCase === undefined) throw new Error(`no case ${id}`);
-    return emptyRecord(witnessCase, witnessCase.orders.twoProcesses[0] ?? "a-first", "", "");
-  };
-  expect(isApiRetypeRow(row("K-markdown-replace"))).toBe(true);
-  expect(isApiRetypeRow(row("K-markdown-markers"))).toBe(true);
-  expect(isApiRetypeRow(row("K-tab"))).toBe(false);
-  expect(isApiRetypeRow(record(true))).toBe(false);
-  const head = row("K-markdown-replace");
-  const seed = structuredClone(fixture("witness-K-bullet").pm_json);
-  // The ordered list the replace leaves, KEPT carried into item 2, every block ID kept.
+test("a carried word's textblock and list item keep the seed's block IDs on every tree surface", () => {
+  const seed = fixture("witness-K-bullet").pm_json;
+  // The ordered list a retype leaves, KEPT carried into item 2.
   const retyped = (itemId: string, paragraphId: string): DocumentJSON => {
-    const tree = structuredClone(seed);
-    const list = tree.content?.[1];
-    if (list === undefined) throw new Error("the seed holds no list");
-    list.type = "ordered_list";
-    const target = list.content?.[1];
+    const [intro, list] = seed.content ?? [];
+    const [first, target, ...rest] = list?.content ?? [];
     const paragraph = target?.content?.[0];
+    if (intro === undefined || list === undefined || first === undefined) {
+      throw new Error("the seed holds no list");
+    }
     if (target === undefined || paragraph === undefined) throw new Error("no item 2");
-    target.attrs = { ...target.attrs, blockId: itemId };
-    paragraph.attrs = { ...paragraph.attrs, blockId: paragraphId };
-    paragraph.content = [{ type: "text", text: "KTARGETKEPT" }];
-    return tree;
+    const kept: DocumentJSON = {
+      ...target,
+      attrs: { ...target.attrs, blockId: itemId },
+      content: [
+        {
+          ...paragraph,
+          attrs: { ...paragraph.attrs, blockId: paragraphId },
+          content: [{ type: "text", text: "KTARGETKEPT" }],
+        },
+      ],
+    };
+    return {
+      ...seed,
+      content: [intro, { ...list, type: "ordered_list", content: [first, kept, ...rest] }],
+    };
   };
   const item = seed.content?.[1]?.content?.[1];
   const itemId = String(item?.attrs?.blockId);
   const paragraphId = String(item?.content?.[0]?.attrs?.blockId);
-  head.stored = { seed: stored(seed), final: stored(retyped(itemId, paragraphId)) };
-  expect(keptTargetIdFailures(head, "KTARGET")).toEqual([]);
-  head.stored = { seed: stored(seed), final: stored(retyped("fresh-item", paragraphId)) };
-  expect(keptTargetIdFailures(head, "KTARGET")).toEqual([
-    `item KTARGET: kept blockId ${itemId} became fresh-item`,
+  const kept = retyped(itemId, paragraphId);
+  expect(carriedIdFailures(seed, [{ name: "stored", tree: kept }], "KTARGET", "KEPT")).toEqual([]);
+  expect(
+    carriedIdFailures(
+      seed,
+      [
+        { name: "stored", tree: kept },
+        { name: "page:B", tree: retyped("fresh-item", paragraphId) },
+        { name: "reader:a", tree: retyped(itemId, "fresh-paragraph") },
+      ],
+      "KTARGET",
+      "KEPT"
+    )
+  ).toEqual([
+    `page:B: the list item holding KEPT has blockId fresh-item, not ${itemId}`,
+    `reader:a: the textblock holding KEPT has blockId fresh-paragraph, not ${paragraphId}`,
   ]);
-  head.stored = { seed: stored(seed), final: stored(retyped(itemId, "fresh-paragraph")) };
-  expect(keptTargetIdFailures(head, "KTARGET")).toEqual([
-    `its paragraph KTARGET: kept blockId ${paragraphId} became fresh-paragraph`,
+  expect(carriedIdFailures(seed, [{ name: "stored", tree: seed }], "KTARGET", "KEPT")).toEqual([
+    "stored: 0 blocks hold KEPT",
   ]);
 });
