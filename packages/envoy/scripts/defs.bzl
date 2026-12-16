@@ -296,9 +296,9 @@ git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 (cd "$work/src" && find . -name node_modules -type d -prune -print | LC_ALL=C sort) > "$work/installs"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -C "$work/src" -T "$work/installs"
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
-# which go_module_proxy runs over this tree: every zip pinned by an h1: line of the commit's own
-# sums, read before the download.
-bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source no
+# which go_module_proxy runs over this tree: in its released mode, each module's own requirements,
+# every zip pinned by an h1: line of the commit's own sums, read before the download.
+bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
 """
 
 def _is_commit(text):
