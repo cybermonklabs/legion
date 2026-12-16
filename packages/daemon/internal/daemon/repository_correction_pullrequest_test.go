@@ -100,7 +100,7 @@ func (r *leftPullRequestRig) opens(repo string, number int, state record.PullReq
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: leftPullRequestKey, Repo: repo, Number: number,
-			Branch: "legion/" + leftPullRequestKey, HeadSHA: "c4a7f0b", State: state})
+			Branch: "legion/" + leftPullRequestKey, HeadSHA: "c4a7f0b", State: state}, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("record the pull request of %s: %v", leftPullRequestKey, err)
 	}

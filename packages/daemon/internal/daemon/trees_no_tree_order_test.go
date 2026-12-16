@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -406,14 +407,15 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 		delivered.publish(r)
 	}
 	waiting := map[bool]string{true: "ShareLock", false: "ExclusiveLock"}[openedCommitsFirst]
-	r.awaitWhile("the fact held second did not wait for the barrier "+waiting, func() bool {
-		for _, mode := range r.barrierWaiters() {
+	testwait.Until(r.t, "the fact held second did not wait for the barrier "+waiting, func() (map[int32]string, bool) {
+		waiters := r.barrierWaiters()
+		for _, mode := range waiters {
 			if mode == waiting {
-				return true
+				return waiters, true
 			}
 		}
-		return false
-	}, func() string { return fmt.Sprintf("waiters %v", r.barrierWaiters()) })
+		return waiters, false
+	})
 	heldDelivered.let()
 	heldApplied.let()
 	if openedCommitsFirst {

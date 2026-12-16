@@ -638,7 +638,7 @@ func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullReque
 			return fmt.Errorf("the record holds no pull request for CAPTURE-1")
 		}
 		change(pr)
-		return records.PutPullRequest(ctx, tx, *pr)
+		return records.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record CAPTURE-1's pull request: %v", err)
 	}

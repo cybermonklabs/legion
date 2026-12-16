@@ -125,10 +125,9 @@ func database(conn *pgx.Conn) string {
 	return conn.Config().Database
 }
 
-// trace notes who sent each statement Process sees, and the caller of each write of record's
-// upsert (noteSent, notePut), and records a statement when it reads tree state project-wide, or
-// cannot be classed, the daemon's code, not a test's, sent it, and the allow table does not admit
-// its sender.
+// trace notes who sent each statement Process sees (noteSent), and records a statement when it
+// reads tree state project-wide, or cannot be classed, the daemon's code, not a test's, sent it, and
+// the allow table does not admit its sender.
 func (t *Tracer) trace(ctx context.Context, database, sql string, args []any) {
 	refused := treelock.ProjectRead(ctx) != nil
 	held := treelock.HeldOf(ctx)
@@ -142,7 +141,6 @@ func (t *Tracer) trace(ctx context.Context, database, sql string, args []any) {
 	callers, sender, product := senders()
 	if t == Process {
 		noteSent(database, sql, sender, product)
-		notePut(database, args)
 	}
 	if !refused && !t.All {
 		return
@@ -156,7 +154,7 @@ func (t *Tracer) trace(ctx context.Context, database, sql string, args []any) {
 	if err == nil && !read {
 		return
 	}
-	if !product || isAllowed(sender, callers) {
+	if !product || isAllowed(sender) {
 		return
 	}
 	t.mu.Lock()
@@ -172,10 +170,6 @@ type Allowance struct {
 	// TestEveryProjectReadOfTreeStateRefusesUnderATreeScope holds it to (scopeGuarded); a read
 	// without one never refuses.
 	Guard string
-	// Under is the function that must be on the stack beneath the sender, and "" where the sender
-	// is admitted whoever called it: a read one caller's guard admits is allowed under that caller
-	// alone.
-	Under string
 	// Reason is why the read is admitted.
 	Reason string
 }
@@ -212,14 +206,10 @@ var allowed = map[string]Allowance{
 // Allowed is the allow table: each sender admitted, by frame name.
 func Allowed() map[string]Allowance { return maps.Clone(allowed) }
 
-// isAllowed is whether allowed admits the read that sender sent with callers beneath it: a sender
-// the table names, under the caller its entry names where it names one.
-func isAllowed(sender string, callers []string) bool {
-	for name, allowance := range allowed {
-		if !frameIs(sender, name) {
-			continue
-		}
-		if allowance.Under == "" || slices.ContainsFunc(callers, func(frame string) bool { return frameIs(frame, allowance.Under) }) {
+// isAllowed is whether allowed admits the read that sender sent.
+func isAllowed(sender string) bool {
+	for name := range allowed {
+		if frameIs(sender, name) {
 			return true
 		}
 	}

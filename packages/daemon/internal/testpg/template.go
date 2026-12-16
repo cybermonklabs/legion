@@ -29,8 +29,8 @@ const Project = "LEGION"
 // Clone returns a separate database carrying every migration. Main migrates one initial
 // schema; testdb.Template clones it, bounds the pools, and waits for all cleanup. When the test
 // ends, before the clone is dropped, the test fails for each write of a pull request's base or
-// state the daemon's code sent to it that the database refused to count as the engine's write
-// path's (sqlcheck.BaseStateViolations).
+// state the clone's base and state log holds that no kind of write admits and no test's own
+// fixture sent (sqlcheck.BaseStateViolations).
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	dsn := shared.Clone(t, prefix)

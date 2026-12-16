@@ -239,7 +239,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 				if tc.pr.stacked {
 					pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-341", true
 				}
-				must(t, records.PutPullRequest(ctx, tx, *pr))
+				must(t, records.PutPullRequest(ctx, tx, *pr, PullRequestWritePut))
 			}
 			if got := LetsImplementationMove(pr); got != tc.moves {
 				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, tc.pr, got, tc.moves)
@@ -340,11 +340,11 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 			t.Fatalf("the tasks handed off with no pull request = %q, want %q: b's commit, read off b's own step's row, and no task of LEGION-299, which stands at no step",
 				got, want)
 		}
-		must(t, records.PutPullRequest(ctx, tx, open(86, branches["a"])))
+		must(t, records.PutPullRequest(ctx, tx, open(86, branches["a"]), PullRequestWritePut))
 		if got := read(tx); !slices.Equal(got, want) {
 			t.Fatalf("the tasks handed off with a's pull request open on %s = %q, want %q: a's pull request is not b's", branches["a"], got, want)
 		}
-		must(t, records.PutPullRequest(ctx, tx, open(87, branches["b"])))
+		must(t, records.PutPullRequest(ctx, tx, open(87, branches["b"]), PullRequestWritePut))
 		if got := read(tx); len(got) != 0 {
 			t.Fatalf("the tasks handed off with b's pull request open on %s = %q, want none", branches["b"], got)
 		}

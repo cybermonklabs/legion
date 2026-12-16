@@ -687,16 +687,3 @@ func (r *treesRig) heldPID(root string) int32 {
 	})
 	return pid
 }
-
-// awaitWhile waits until holds answers true, bounded by the test binary's deadline rather than a
-// fixed span (testwait.Until): on a loaded machine a fact that is merely slow to be delivered is no
-// failure, and a condition that never holds still fails, with what, and why's last reading.
-func (r *treesRig) awaitWhile(what string, holds func() bool, why func() string) {
-	r.t.Helper()
-	testwait.Until(r.t, what, func() (string, bool) {
-		if holds() {
-			return "", true
-		}
-		return why(), false
-	})
-}

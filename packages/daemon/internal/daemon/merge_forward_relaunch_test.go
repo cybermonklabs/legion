@@ -56,7 +56,7 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 		}
 		return rig.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rig.issue.Key,
 			Repo: "acme/widgets", Number: 86, Branch: "legion/" + rig.issue.Key, HeadSHA: owedAskHead, HeadUpdatedAt: time.Now(),
-			Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked})
+			Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("move %s into testing with the implementer's ask: %v", rig.issue.Key, err)
 	}

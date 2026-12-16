@@ -3977,8 +3977,9 @@ type Store interface {
 	// its repository and number, in place of the row the record holds for them in any spelling of
 	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
 	// (PullRequest.Task, PullRequest.Linked). It refuses a record that a list read or a row read
-	// made, which loads none of that memory (PullRequest.SettledHeads says why).
-	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	// made, which loads none of that memory (PullRequest.SettledHeads says why). kind is the kind of
+	// the write, which the upsert names for the database for itself alone (PullRequestWrite).
+	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, kind PullRequestWrite) error
 	// SetPullRequestBaseMoved writes the BaseMoved of the pull request number of repo, after, and no
 	// other field: the one write a list read's record calls for (workflow's basePush), which
 	// PutPullRequest refuses.

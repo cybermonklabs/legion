@@ -32,8 +32,8 @@ func TestFactsOfTwoTreesFromTwoConsumersCommitAtTheSameTime(t *testing.T) {
 	checks := r.publishChecks(a, 1)
 	hold.await(t, "the settlement of "+a.key)
 	issue := r.publishIssue(b, "in_progress")
-	r.awaitWhile("B's Dispatch fact "+issue+" did not commit while A's settlement was held",
-		func() bool { return r.applied("dispatch", issue) }, func() string { return "fallbacks " + strings.Join(r.fallbacks(), ", ") })
+	testwait.Until(r.t, "B's Dispatch fact "+issue+" did not commit while A's settlement was held",
+		func() ([]string, bool) { return r.fallbacks(), r.applied("dispatch", issue) })
 	if r.applied("github", checks) {
 		t.Fatalf("A's settlement %s committed while it was held", checks)
 	}
@@ -168,8 +168,7 @@ func TestAnOweIsRecordedBeforeTheNextExclusivePass(t *testing.T) {
 		_, err := apply(context.Background(), owedPassSource, "owed-behind-"+a.key, intake.OwedPass{Since: time.Now()})
 		passed <- err
 	}()
-	r.awaitWhile("the owed pass never waited for the fact gate", func() bool { return sup.store.Pool().FactGateWaiting() > 0 },
-		func() string { return "" })
+	testwait.Eventually(r.t, "the owed pass never waited for the fact gate", func() bool { return sup.store.Pool().FactGateWaiting() > 0 })
 	held.let()
 	if err := testwait.Receive(t, "the owed pass to return", passed); err != nil {
 		t.Fatalf("the owed pass: %v", err)

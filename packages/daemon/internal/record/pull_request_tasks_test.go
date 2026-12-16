@@ -60,11 +60,11 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
-		must(t, records.PutPullRequest(ctx, tx, a))
-		must(t, records.PutPullRequest(ctx, tx, b))
-		must(t, records.PutPullRequest(ctx, tx, alone))
+		must(t, records.PutPullRequest(ctx, tx, a, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, b, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, alone, PullRequestWritePut))
 		a.HeadSHA = "head-a-2"
-		must(t, records.PutPullRequest(ctx, tx, a))
+		must(t, records.PutPullRequest(ctx, tx, a, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, want := range []PullRequest{a, b, alone} {
@@ -151,7 +151,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutPullRequest(ctx, tx, first))
+		must(t, records.PutPullRequest(ctx, tx, first, PullRequestWritePut))
 	})
 	read("no plan rows", "", &first)
 	merge("no plan rows", &first)
@@ -177,7 +177,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	read("a holds legion/LEGION-208", "a", &first)
 	merge("a holds legion/LEGION-208 and b none", nil)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutPullRequest(ctx, tx, ofB))
+		must(t, records.PutPullRequest(ctx, tx, ofB, PullRequestWritePut))
 	})
 	every("b waits with no branch", []string{"#LEGION-208.b", "a#LEGION-208"})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -197,7 +197,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	merge("b holds legion/LEGION-208.b", &ofB)
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutPullRequest(ctx, tx, again))
+		must(t, records.PutPullRequest(ctx, tx, again, PullRequestWritePut))
 	})
 	read("a second pull request opened on a's branch", "a", &first)
 	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
@@ -250,7 +250,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 				State: TaskRunning, Place: TaskPlace{Kind: PlaceMerge}},
 		}, nil)
 		for _, pr := range []PullRequest{ofA, ofB, one} {
-			must(t, records.PutPullRequest(ctx, tx, pr))
+			must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		}
 	})
 	merged := func(key string) bool {
@@ -270,7 +270,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	}
 	ofB.State, ofB.MergeSHA = PullRequestMerged, "merge-42"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutPullRequest(ctx, tx, ofB))
+		must(t, records.PutPullRequest(ctx, tx, ofB, PullRequestWritePut))
 	})
 	if !merged(planIssue) {
 		t.Fatalf("the merger of %s reads not merged in merging once b's #%d merged, want merged", planIssue, ofB.Number)
@@ -308,8 +308,8 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
-		must(t, records.PutPullRequest(ctx, tx, a))
-		must(t, records.PutPullRequest(ctx, tx, b))
+		must(t, records.PutPullRequest(ctx, tx, a, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, b, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutConflictNotice(ctx, tx, planIssue, b.Number, notice))
@@ -374,8 +374,8 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
-		must(t, records.PutPullRequest(ctx, tx, a))
-		must(t, records.PutPullRequest(ctx, tx, b))
+		must(t, records.PutPullRequest(ctx, tx, a, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, b, PullRequestWritePut))
 	})
 	// waiting is each row of the issue as its branch and the base its wait names, '' for none.
 	waiting := func() []string {
@@ -448,8 +448,8 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
-		must(t, records.PutPullRequest(ctx, tx, a))
-		must(t, records.PutPullRequest(ctx, tx, b))
+		must(t, records.PutPullRequest(ctx, tx, a, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, b, PullRequestWritePut))
 	})
 	history := func() MergeHistoryRow {
 		t.Helper()
@@ -463,7 +463,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 	}
 	before := history()
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutPullRequest(ctx, tx, later))
+		must(t, records.PutPullRequest(ctx, tx, later, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, planIssue)
@@ -559,7 +559,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 						}
 					}
 					for _, pr := range order {
-						must(t, records.PutPullRequest(ctx, tx, pr))
+						must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 					}
 				})
 				inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })

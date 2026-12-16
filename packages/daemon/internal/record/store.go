@@ -2444,7 +2444,7 @@ func setsOf(byIssue map[string][]pullRequestRow) map[string][]PullRequest {
 
 // PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 // its repository and number (Store.PutPullRequest).
-func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
+func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, kind PullRequestWrite) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request %s#%d of %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
 			"only PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
@@ -2521,13 +2521,10 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// row keeps the issue it was written for: a pull request belongs to one issue, and no write
 	// moves it to another. No task and no link is written: a row's task is the task whose branch it
 	// is on and its link the link its issue holds, each read at each read.
+	// The upsert names its kind of write for the database, for itself alone (underPullRequestWrite).
 	var issue string
-	reset, err := markPut(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	defer reset()
-	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
+	err = underPullRequestWrite(ctx, tx, kind, func() error {
+		return tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
@@ -2554,14 +2551,15 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		stacked_check_base = case when excluded.state = 'merged' then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
 		returning issue`,
-		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
-		failing, cancelled, checkRuns,
-		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
-		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
-		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
-		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
-	).Scan(&issue)
+			pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
+			failing, cancelled, checkRuns,
+			pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
+			pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
+			pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
+			pr.StateReadAt,
+			pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
+		).Scan(&issue)
+	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

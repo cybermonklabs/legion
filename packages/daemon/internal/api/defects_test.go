@@ -94,7 +94,7 @@ func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 			return err
 		}
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: statusRoot, Repo: "acme/widgets",
-			Number: 42, Branch: "legion/" + statusRoot, Base: "main", HeadSHA: defectHead, Failing: []string{}})
+			Number: 42, Branch: "legion/" + statusRoot, Base: "main", HeadSHA: defectHead, Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("stand %s at its merge: %v", statusRoot, err)
 	}

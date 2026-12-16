@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -72,10 +73,10 @@ func TestABasePushRunsExclusive(t *testing.T) {
 	push := r.publishPush("main", strings.Repeat("a", 40), strings.Repeat("c", 40))
 	hold.await(t, "the base push of main")
 	var pid int32
-	r.awaitWhile("no backend holds the barrier exclusive", func() bool {
+	testwait.Eventually(r.t, "no backend holds the barrier exclusive", func() bool {
 		pid = r.barrierHolder("ExclusiveLock")
 		return pid != 0
-	}, func() string { return "" })
+	})
 	if got := r.heldLocks(pid); got != "barrier [ExclusiveLock granted], legion.apply_fact true, tree keys []" {
 		t.Fatalf("the base push holds %s; want the barrier exclusive and legion.apply_fact", got)
 	}
@@ -98,10 +99,10 @@ func TestAPushToAnUnrecordedIssuesBranchTakesNoTree(t *testing.T) {
 	push := r.publishPush(branch, strings.Repeat("a", 40), strings.Repeat("d", 40))
 	hold.await(t, "the push to "+branch)
 	var pid int32
-	r.awaitWhile("no backend holds the barrier shared", func() bool {
+	testwait.Eventually(r.t, "no backend holds the barrier shared", func() bool {
 		pid = r.barrierHolder("ShareLock")
 		return pid != 0
-	}, func() string { return "" })
+	})
 	if got := r.heldLocks(pid); got != "barrier [ShareLock granted], legion.apply_fact false, tree keys []" {
 		t.Fatalf("the push holds %s; want the barrier shared and no tree key", got)
 	}
@@ -162,8 +163,9 @@ func TestALinkedHeadPushRunsOnItsPullRequestsTree(t *testing.T) {
 	issue := r.publishIssue(b, "in_progress")
 	held.await(t, "the Dispatch fact of "+b.key)
 	push := r.publishPush("fix/foo", strings.Repeat("7", 40), strings.Repeat("8", 40))
-	r.awaitWhile("the push to fix/foo did not commit while B's fact held B's key",
-		func() bool { return r.applied("github", push) }, func() string { return fmt.Sprintf("its takes %v, waiters %v", takes.of("push"), r.barrierWaiters()) })
+	testwait.Until(r.t, "the push to fix/foo did not commit while B's fact held B's key", func() (string, bool) {
+		return fmt.Sprintf("its takes %v, waiters %v", takes.of("push"), r.barrierWaiters()), r.applied("github", push)
+	})
 	if got := takes.of("push"); !slices.Equal(got, []string{"trees [" + a.key + "]"}) {
 		t.Fatalf("the push took %v; want one shared take of A's tree alone", got)
 	}
@@ -231,13 +233,13 @@ func TestALinkedHeadPushOfAnUnrecordedPullRequestRunsWithNoTree(t *testing.T) {
 	push := r.publishPush("fix/foo", strings.Repeat("7", 40), strings.Repeat("8", 40))
 	hold.await(t, "the push to fix/foo")
 	var pid int32
-	r.awaitWhile("no backend holds the barrier", func() bool {
+	testwait.Eventually(r.t, "no backend holds the barrier", func() bool {
 		pid = r.barrierHolder("ShareLock")
 		if pid == 0 {
 			pid = r.barrierHolder("ExclusiveLock")
 		}
 		return pid != 0
-	}, func() string { return "" })
+	})
 	if got := r.heldLocks(pid); got != "barrier [ShareLock granted], legion.apply_fact false, tree keys []" {
 		t.Fatalf("the attempt of the push that commits holds %s; want the barrier shared, no legion.apply_fact and no tree key", got)
 	}
@@ -264,7 +266,7 @@ func (w *stackedWriter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	close(w.read)
 	<-w.release
-	return intake.Result{}, records.PutPullRequest(ctx, tx, *pr)
+	return intake.Result{}, records.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut)
 }
 
 // Tree B records pull request #9 based on fix/foo, the head of tree A's linked pull request #7.

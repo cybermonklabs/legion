@@ -875,7 +875,7 @@ func TestARateLimitOnTheReviewsReadEndsTheRead(t *testing.T) {
 			return err
 		}
 		return records.PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2",
-			Repo: "acme/widgets", Number: 87, Branch: "legion/CAPTURE-2", HeadSHA: "second"})
+			Repo: "acme/widgets", Number: 87, Branch: "legion/CAPTURE-2", HeadSHA: "second"}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed a second open pull request: %v", err)
 	}

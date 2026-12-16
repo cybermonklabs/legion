@@ -249,7 +249,7 @@ func recordPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int)
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + key,
-			HeadSHA: "head-captured", State: record.PullRequestOpen, Generation: 1})
+			HeadSHA: "head-captured", State: record.PullRequestOpen, Generation: 1}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record %s's pull request #%d: %v", key, number, err)
 	}

@@ -74,7 +74,7 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 				Tree: carryRoot, Project: testProject, Title: carryChild, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro",
 				Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: carryChild, Repo: "acme/widgets", Number: 42, Branch: "legion/" + carryChild,
-				HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
+				HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}, record.PullRequestWritePut),
 			records.PutHandover(ctx, tx, record.Handover{Issue: carryChild, Tree: carryRoot, Generation: 1}),
 		}
 		for _, gate := range gates {

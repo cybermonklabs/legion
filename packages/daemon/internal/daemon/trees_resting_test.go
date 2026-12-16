@@ -114,7 +114,7 @@ func seedRestingAncestor(t *testing.T, pool *store.Pool, key string) {
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42,
 			Branch: claim.IssueBranch(key), HeadSHA: "head", CheckedHead: "head", Failing: []string{}, Mergeability: record.MergeabilityMergeable,
-			MergeState: record.MergeStateClean}); err != nil {
+			MergeState: record.MergeStateClean}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "implement-1"}); err != nil {
@@ -277,7 +277,7 @@ func unnamedWriteRun(t *testing.T) {
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "BET-1", Repo: liveRepo, Number: 9,
 			Branch: "legion/BET-1", Base: "main", HeadSHA: strings.Repeat("9", 40), CheckedHead: strings.Repeat("9", 40), Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record #9: %v", err)
 	}

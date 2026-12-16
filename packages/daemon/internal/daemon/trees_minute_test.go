@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -73,10 +74,10 @@ func (r *treesRig) nextMinuteLine(clock *waveClock, step time.Duration) minuteLi
 	before := len(r.minuteLines())
 	clock.advance(step)
 	var lines []minuteLine
-	r.awaitWhile("no minute line after the clock moved", func() bool {
+	testwait.Until(r.t, "no minute line after the clock moved", func() (int, bool) {
 		lines = r.minuteLines()
-		return len(lines) > before
-	}, func() string { return fmt.Sprintf("%d lines", len(lines)) })
+		return len(lines), len(lines) > before
+	})
 	return lines[len(lines)-1]
 }
 
@@ -118,26 +119,22 @@ func (r *treesRig) publishRaw(subject, msgID string, data []byte) {
 // awaiting its acknowledgement: every message it was given is handled.
 func (r *treesRig) awaitAcknowledged() {
 	r.t.Helper()
-	var last string
-	r.awaitWhile("a consumer did not handle every message", func() bool {
+	testwait.Until(r.t, "a consumer did not handle every message", func() (string, bool) {
 		for _, kind := range []string{"dispatch", "github", "wake"} {
 			consumer, err := r.js.Consumer(context.Background(), "ENVOY_NOTIFICATIONS", r.consumerName(kind))
 			if err != nil {
-				last = err.Error()
-				return false
+				return err.Error(), false
 			}
 			info, err := consumer.Info(context.Background())
 			if err != nil {
-				last = err.Error()
-				return false
+				return err.Error(), false
 			}
 			if info.NumPending != 0 || info.NumAckPending != 0 {
-				last = fmt.Sprintf("%s: %d pending, %d awaiting acknowledgement", kind, info.NumPending, info.NumAckPending)
-				return false
+				return fmt.Sprintf("%s: %d pending, %d awaiting acknowledgement", kind, info.NumPending, info.NumAckPending), false
 			}
 		}
-		return true
-	}, func() string { return last })
+		return "", true
+	})
 }
 
 // loggedWith counts the daemon's lines of msg whose field key holds value.
@@ -259,9 +256,9 @@ func TestTheMinuteLineCountsAppliedFactsOnly(t *testing.T) {
 		t.Fatalf("the minute the held fact began counts dispatch applied %d, want 0", got["dispatch"])
 	}
 	held.let()
-	r.awaitWhile("the held fact's first attempt did not fail", func() bool {
+	testwait.Eventually(r.t, "the held fact's first attempt did not fail", func() bool {
 		return len(logEntries(r.logs, "retryable intake processing failure")) > 0
-	}, func() string { return "" })
+	})
 	if got := r.appliedOf(r.nextMinuteLine(clock, time.Minute)); got["dispatch"] != 0 {
 		t.Fatalf("the minute the held fact rolled back counts dispatch applied %d, want 0", got["dispatch"])
 	}

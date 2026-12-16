@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -141,12 +142,12 @@ func (r *treesRig) outboxKinds(root treesRoot) []string {
 func (r *treesRig) heldBy() int32 {
 	r.t.Helper()
 	var pid int32
-	r.awaitWhile("no backend holds the barrier", func() bool {
+	testwait.Eventually(r.t, "no backend holds the barrier", func() bool {
 		if pid = r.barrierHolder("ExclusiveLock"); pid == 0 {
 			pid = r.barrierHolder("ShareLock")
 		}
 		return pid != 0
-	}, func() string { return "" })
+	})
 	return pid
 }
 

@@ -2,13 +2,13 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -52,15 +52,16 @@ func adoptOutside(r *treesRig, name string) <-chan factOutcome {
 func (r *treesRig) waitOn(mode, what string) int32 {
 	r.t.Helper()
 	var pid int32
-	r.awaitWhile(what+" never waited on the barrier in "+mode, func() bool {
-		for waiter, asked := range r.barrierWaiters() {
+	testwait.Until(r.t, what+" never waited on the barrier in "+mode, func() (map[int32]string, bool) {
+		waiters := r.barrierWaiters()
+		for waiter, asked := range waiters {
 			if asked == mode {
 				pid = waiter
-				return true
+				return waiters, true
 			}
 		}
-		return false
-	}, func() string { return fmt.Sprintf("waiters %v", r.barrierWaiters()) })
+		return waiters, false
+	})
 	return pid
 }
 
@@ -135,8 +136,8 @@ func TestAWaitingExclusiveGoesBeforeALaterShared(t *testing.T) {
 			// one message at a time, so a second settlement would wait behind the held one there.
 			third := r.publishIssue(c, "in_progress")
 			if !tc.exclusive {
-				r.awaitWhile("the third tree's fact did not commit while the first fact was held, with no exclusive request",
-					func() bool { return r.applied("dispatch", third) }, func() string { return fmt.Sprintf("waiters %v", r.barrierWaiters()) })
+				testwait.Until(r.t, "the third tree's fact did not commit while the first fact was held, with no exclusive request",
+					func() (map[int32]string, bool) { return r.barrierWaiters(), r.applied("dispatch", third) })
 				first.let()
 				r.awaitApplied("github", held)
 				return

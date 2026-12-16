@@ -98,15 +98,10 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			}
 		}
 	}
-	// The engine's one path that may move a pull request's base or state names itself for the
-	// database, which refuses a move by any other writer (record.MarkPullRequestWrite).
-	unmark, err := record.MarkPullRequestWrite(ctx, tx, record.PullRequestWriteMove)
-	if err != nil {
-		return err
-	}
-	err = e.store.PutPullRequest(ctx, tx, pr)
-	unmark()
-	if err != nil {
+	// The engine's one path that may move a pull request's base or state passes the kind of write
+	// that moves (record.PullRequestWriteMove). Nothing in the daemon reads the kind; in tests the
+	// base and state log logs a write of either column that no kind admits, and the test fails.
+	if err := e.store.PutPullRequest(ctx, tx, pr, record.PullRequestWriteMove); err != nil {
 		return err
 	}
 	if err := e.askMergeStateOfMove(ctx, tx, recorded, pr); err != nil {

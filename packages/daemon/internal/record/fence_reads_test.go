@@ -89,6 +89,11 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return records.BaselineAgentTold(ctx, tx, "B-1", ToldAgent{Name: "agent-b", Session: "session-b"}, "B", time.Now())
 		},
+		// PutPullRequest refuses a write that names no kind before it sends a statement; a test's own
+		// kind reaches its upsert.
+		"record Postgres.PutPullRequest": func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutPullRequest(ctx, tx, PullRequest{}, PullRequestWritePut)
+		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err

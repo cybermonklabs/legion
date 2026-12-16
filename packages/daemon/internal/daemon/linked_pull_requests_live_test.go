@@ -254,7 +254,7 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 				}
 				pr := stepRecordsPullRequest(r.key, r.number)
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merge-"+stepRecordsHead
-				return r.records.PutPullRequest(ctx, tx, pr)
+				return r.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("record %s done: %v", r.key, err)
 			}

@@ -297,7 +297,7 @@ func (r *sessionsRun) seed() {
 				if member.head != "" {
 					pr.HeadSHA = member.head
 				}
-				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
+				if err := r.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 					return err
 				}
 				if reviewerLaunchedFrom(member.phase) {
