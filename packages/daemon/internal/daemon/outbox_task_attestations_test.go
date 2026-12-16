@@ -238,8 +238,8 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 			}
 			r.run(t, "c")
 			branch := r.branch(t, "c")
-			if joined := r.task(t, "c"); joined.JoinedHead != r.github.Head(t, branch) || joined.JoinedInputs["a"] != a ||
-				joined.StepWait != record.StepWaitNone {
+			joined := r.task(t, "c")
+			if joined.JoinedHead != r.github.Head(t, branch) || joined.JoinedInputs["a"] != a || joined.StepWait != record.StepWaitNone {
 				t.Fatalf("C's join did not record A's passed head and start its step: %+v", joined)
 			}
 			git := fixturegit.Isolated(t, t.TempDir())
@@ -258,9 +258,9 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "c", head); err != nil {
 					return err
 				}
-				// C's own pass keeps none of the join's coverage, so only the read's compare can
-				// say that its head contains A.
-				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, nil); err != nil {
+				// C's pass carries its join's inputs to its new head, as the engine's pass does.
+				// Only the read's compare can say that this head still contains A.
+				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, joined.JoinedInputs); err != nil {
 					return err
 				}
 				return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo,
