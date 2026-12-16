@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -79,6 +80,12 @@ type Options struct {
 	// may end, so the record of that step names the model whose answer the stream read ahead of
 	// the request. Nil waits for nothing.
 	AwaitStream func(ctx context.Context, token claim.Token)
+	// StreamPoint reads the notification stream's position (the daemon's streamAt), which the
+	// completion route's read of a task's open pull requests reads just before it lists GitHub: the
+	// point at which each opened it applies records its pull request
+	// (intake.PullRequestOpened.StreamAt). A failed read is a failed read of GitHub. Nil, a test's
+	// server, records at no known point.
+	StreamPoint func(ctx context.Context) (intake.StreamPoint, error)
 	// PodUpdateRounds answers what the daemon's last pod-update sweep decided, which the claim
 	// listing carries beside the claims (the daemon's podUpdateRoundsView). Nil answers the zero
 	// record, which says the daemon has not swept yet: a deployment that serves the route with no
@@ -202,7 +209,8 @@ type Options struct {
 	// controller's gh bundle holds a directory for each owner a configured rename moved a served
 	// repository away from (appauth.ControllerCredential). Nil serves no repository, which leaves
 	// every configured rename unresolved.
-	Served func(ghrepo.Repository) bool
+	Served               func(ghrepo.Repository) bool
+	RepositoryVisibility RepositoryVisibilityReader
 	// RepositoryRenames is the deployment's repository equivalence
 	// (config.Config.RepositoryRenames): the controller's gh bundle holds one entry for a
 	// configured rename's two owners (appauth.ControllerCredential). The zero value configures none.
@@ -241,7 +249,8 @@ type Options struct {
 	// Pool is the daemon's guarded pool: the routes open their transactions on it, and a route
 	// that asks it for a second connection while it holds one is refused at that call
 	// (store.ErrNestedAcquire), which is why every route's context is marked where the mux is
-	// built (NewServer).
+	// built (NewServer). It also carries this daemon's in-flight own writes, shared by the API,
+	// outbox and fact handling.
 	Pool     *store.Pool
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
@@ -286,6 +295,13 @@ type Options struct {
 	// before the route answers the agent, so it returns at once, and this package reads no GitHub
 	// for it.
 	HandoffCompleted func(issue, task string)
+	// WorkingCopyArg is the working copy, quoted for the shell, that the jj commands of a
+	// completion's HANDOFF_NO_PULL_REQUEST remedy name after -R for the implementer of issue's task
+	// on branch (workflow.Engine.WorkingCopyArg): the directory the working copy line of that task's
+	// text names for a task on a branch of its own, and "$LEGION_WORKSPACE", the issue's working
+	// copy, for the issue's own branch. Nil, a server built with no workflow, names
+	// "$LEGION_WORKSPACE" for every branch.
+	WorkingCopyArg func(issue record.Issue, branch string) string
 	// PromptAgents is the sorted names of every task agent the role prompts dispatch
 	// (prompts.RoleReferences), which the registration answers so a session's capability report
 	// measures the agents its role is told to run (LEGION-663). Nil or empty answers an empty list.
@@ -421,6 +437,8 @@ type server struct {
 	supervisor  Supervisor
 	// awaitStream is Options.AwaitStream (apply).
 	awaitStream func(ctx context.Context, token claim.Token)
+	// streamPoint is Options.StreamPoint (implementationPullRequest).
+	streamPoint func(ctx context.Context) (intake.StreamPoint, error)
 	// podUpdateRounds is Options.PodUpdateRounds.
 	podUpdateRounds func() PodUpdateRounds
 	// requestPodUpdate is Options.RequestPodUpdate.
@@ -461,11 +479,12 @@ type server struct {
 	// serving is Options.Serving, the daemon's one rule for the repository GitHub holds a
 	// recorded one under now, never nil here: NewServer serves a recorded repository under its
 	// own name where the caller hands none.
-	serving   func(recorded ghrepo.Repository) ghrepo.Repository
-	githubAPI string
-	grants    *credential.Grants
-	releaser  store.TreeReleaser
-	trees     TreeLifecycles
+	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
+	repositoryVisibilityRead RepositoryVisibilityReader
+	githubAPI                string
+	grants                   *credential.Grants
+	releaser                 store.TreeReleaser
+	trees                    TreeLifecycles
 	// experiments, source and now are Options.Experiments, Options.ExperimentSource and
 	// Options.Now: what the spawn's own draw for a tree it opens for the first time reads
 	// (drawExperiments).
@@ -482,6 +501,9 @@ type server struct {
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
 	handoffCompleted func(issue, task string)
+	// workingCopyArg is Options.WorkingCopyArg, never nil here: NewServer names
+	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
+	workingCopyArg func(issue record.Issue, branch string) string
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
 	// releaseRecordStore Options.ReleaseRecords and claimActivity Options.ClaimActivity.
 	promptAgents       []string
@@ -546,73 +568,81 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
+	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
 	}
+	workingCopyArg := opts.WorkingCopyArg
+	if workingCopyArg == nil {
+		workingCopyArg = func(record.Issue, string) string { return `"$LEGION_WORKSPACE"` }
+	}
 	s := &server{
-		state:                opts.State,
-		stateTransactions:    opts.StateTransactions,
-		stateBound:           opts.StateReadBound,
-		consumerLag:          opts.ConsumerLag,
-		giveUps:              opts.Intake,
-		callerPod:            opts.CallerPod,
-		supervisor:           opts.Supervisor,
-		awaitStream:          opts.AwaitStream,
-		podUpdateRounds:      opts.PodUpdateRounds,
-		requestPodUpdate:     opts.RequestPodUpdate,
-		bootTokens:           opts.BootTokens,
-		project:              opts.Project,
-		dispatchProject:      opts.DispatchProject,
-		controller:           opts.Controller,
-		steps:                opts.Steps,
-		deployment:           opts.Deployment,
-		controllerRepository: opts.ControllerRepository,
-		controllerSkills:     opts.ControllerSkills,
-		controllerLaunched:   opts.ControllerLaunched,
-		pluginRelaunchable:   opts.PluginRelaunchable,
-		noPluginInstall:      opts.NoPluginInstall,
-		backend:              opts.Backend,
-		tokens:               opts.Tokens,
-		served:               served,
-		renames:              opts.RepositoryRenames,
-		serving:              serving,
-		githubAPI:            opts.GitHubAPI,
-		releaser:             opts.Releaser,
-		trees:                opts.Trees,
-		experiments:          opts.Experiments,
-		source:               opts.ExperimentSource,
-		now:                  opts.Now,
-		grants:               opts.Grants,
-		pool:                 opts.Pool,
-		handlers:             opts.Handlers,
-		prepare:              opts.PrepareRepository,
-		unread:               opts.RepositoryUnread,
-		await:                opts.AwaitRecovery,
-		records:              opts.Record,
-		dispatch:             opts.Dispatch,
-		claimReady:           opts.ClaimReady,
-		handoffCompleted:     opts.HandoffCompleted,
-		promptAgents:         opts.PromptAgents,
-		capabilityReported:   opts.CapabilityReported,
-		roleHoldersChanged:   opts.RoleHoldersChanged,
-		releaseRecordStore:   opts.ReleaseRecords,
-		claimActivity:        opts.ClaimActivity,
-		gateRead:             opts.GateRegistrationRead,
-		signOffWritten:       opts.AfterSignOffStatusWrite,
-		statusWriteRead:      opts.StatusWriteRead,
-		acceptanceRetryWait:  cmp.Or(opts.AcceptanceRetryWait, time.Second),
-		acceptance:           opts.Acceptance,
-		issueLocks:           cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
-		pause:                opts.Pause,
-		p0BoundConfigured:    opts.P0BoundConfigured,
-		podReleases:          opts.PodReleases,
-		issuePods:            opts.IssuePods,
-		readiness:            opts.Ready,
-		log:                  opts.Log,
-		stopping:             opts.Stopping,
-		drained:              opts.Drained,
-		decisions:            opts.Decisions,
+		state:                    opts.State,
+		stateTransactions:        opts.StateTransactions,
+		stateBound:               opts.StateReadBound,
+		consumerLag:              opts.ConsumerLag,
+		giveUps:                  opts.Intake,
+		callerPod:                opts.CallerPod,
+		supervisor:               opts.Supervisor,
+		awaitStream:              opts.AwaitStream,
+		streamPoint:              opts.StreamPoint,
+		podUpdateRounds:          opts.PodUpdateRounds,
+		requestPodUpdate:         opts.RequestPodUpdate,
+		bootTokens:               opts.BootTokens,
+		project:                  opts.Project,
+		dispatchProject:          opts.DispatchProject,
+		controller:               opts.Controller,
+		steps:                    opts.Steps,
+		deployment:               opts.Deployment,
+		controllerRepository:     opts.ControllerRepository,
+		controllerSkills:         opts.ControllerSkills,
+		controllerLaunched:       opts.ControllerLaunched,
+		pluginRelaunchable:       opts.PluginRelaunchable,
+		noPluginInstall:          opts.NoPluginInstall,
+		backend:                  opts.Backend,
+		tokens:                   opts.Tokens,
+		served:                   served,
+		renames:                  opts.RepositoryRenames,
+		serving:                  serving,
+		repositoryVisibilityRead: opts.RepositoryVisibility,
+		githubAPI:                opts.GitHubAPI,
+		releaser:                 opts.Releaser,
+		trees:                    opts.Trees,
+		experiments:              opts.Experiments,
+		source:                   opts.ExperimentSource,
+		now:                      opts.Now,
+		grants:                   opts.Grants,
+		pool:                     opts.Pool,
+		handlers:                 opts.Handlers,
+		prepare:                  opts.PrepareRepository,
+		unread:                   opts.RepositoryUnread,
+		await:                    opts.AwaitRecovery,
+		records:                  opts.Record,
+		dispatch:                 opts.Dispatch,
+		claimReady:               opts.ClaimReady,
+		handoffCompleted:         opts.HandoffCompleted,
+		workingCopyArg:           workingCopyArg,
+		promptAgents:             opts.PromptAgents,
+		capabilityReported:       opts.CapabilityReported,
+		roleHoldersChanged:       opts.RoleHoldersChanged,
+		releaseRecordStore:       opts.ReleaseRecords,
+		claimActivity:            opts.ClaimActivity,
+		gateRead:                 opts.GateRegistrationRead,
+		signOffWritten:           opts.AfterSignOffStatusWrite,
+		statusWriteRead:          opts.StatusWriteRead,
+		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
+		acceptance:               opts.Acceptance,
+		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
+		pause:                    opts.Pause,
+		p0BoundConfigured:        opts.P0BoundConfigured,
+		podReleases:              opts.PodReleases,
+		issuePods:                opts.IssuePods,
+		readiness:                opts.Ready,
+		log:                      opts.Log,
+		stopping:                 opts.Stopping,
+		drained:                  opts.Drained,
+		decisions:                opts.Decisions,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -638,9 +668,11 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.stopping == nil {
 		s.stopping = context.Background()
 	}
+	s.stopping = pods.WithClaimRoles(s.stopping, roles)
 	if s.drained == nil {
 		s.drained = context.Background()
 	}
+	s.drained = pods.WithClaimRoles(s.drained, roles)
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
@@ -649,9 +681,19 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	for _, route := range s.routes() {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
+	handler := trackTransactions(noteRequesters(mux))
+	// Served requests derive from base, so the handler finds the catalogue already there and keeps
+	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
+	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
-		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: trackTransactions(noteRequesters(mux))},
+		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
+		BaseContext: func(net.Listener) context.Context { return base },
+		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
+				r = r.WithContext(ctx)
+			}
+			handler.ServeHTTP(w, r)
+		})},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -701,7 +743,10 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
+		{"POST /legion/v1/claims/wait", s.wait},
+		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},
+		{"POST /legion/v1/repositories/visibility", s.repositoryVisibility},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
@@ -729,6 +774,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
 		{"POST /legion/v1/children/rerun", s.rerunChild},
+		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},
 		{"POST /legion/v1/project/pause", s.projectPause},
@@ -1008,14 +1054,21 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // its header and reads none.
 //
 // A request naming a stored claim of this issue in the daemon's project (`?claim=<token>`) receives
-// completion metadata (selectCompletion). completionPhase describes the stored role's completion
-// at its task standing. completionRetroReport says whether servedRetroRun identifies a no-phase
-// retro, including a rated replay after its report while the claim keeps its ServingRetro marker.
-// False is explicit for a valid claim serving none. Neither field authorizes completion. The
-// claim (StateSource.Claim), issue, phase rows, plan and newest after-close retro
-// (completionStanding) share the record's snapshot (recordState). Unknown, foreign and no-issue
-// claims add neither field. The named claim places no caller. An unclaimed record still equals the
-// issue in the whole-project body.
+// completion metadata (selectCompletion). completionPhase is the phase of the stored run that
+// claim runs, or last ran, at the issue's generation, else for an architect claim the phase its
+// task stands in, the phase the completion route reads that claim's completion against; it is
+// absent for any other claim with no such run and for a claim of no task of the plan, since no
+// phase is guessed. completionRetroReport says whether
+// servedRetroRun identifies a no-phase retro, including a rated replay after its report while the
+// claim keeps its ServingRetro marker. False is explicit for a valid claim serving none. Neither
+// field authorizes completion. The claim (StateSource.Claim), issue, phase rows, plan, the claim's
+// run and newest after-close retro (completionStanding) share the record's snapshot (recordState).
+// Unknown, foreign and no-issue claims add neither field. The named claim places no caller. An
+// unclaimed record still equals the issue in the whole-project body. The `legion` tool reads both
+// before a handoff_complete, the claim its own. The claim is named by its token in the query
+// rather than by a grant: the route authenticates nobody, a grant is minted by a write and a pane
+// reads the record before it mints the grant of its completion, and a claim's token is no secret,
+// which the whole-project body names for every claim.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
@@ -1063,12 +1116,12 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil {
 		return err
 	}
-	of, run := selectCompletion(c.Role, position.issue.Phase, &c, c.Token, position.retro)
+	// of is "" where selectCompletion names no phase, which the key's omitempty leaves off; the
+	// descriptor is served either way.
+	of, run := selectCompletion(position, &c, c.Token)
 	retroReport := run > 0
 	issue.CompletionRetroReport = &retroReport
-	if !position.noStep {
-		issue.CompletionPhase = of
-	}
+	issue.CompletionPhase = of
 	return nil
 }
 

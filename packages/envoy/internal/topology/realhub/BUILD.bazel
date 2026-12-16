@@ -31,6 +31,7 @@ go_test(
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
+    deadline = 600,  # keep
     # Three servers and calloutd need loopback ports outside the sandbox. Admission timing is
     # measured alone on the envoy-go-alone runner, with no other test target running beside it.
     tags = [

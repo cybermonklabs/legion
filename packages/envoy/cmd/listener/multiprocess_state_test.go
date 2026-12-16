@@ -616,9 +616,10 @@ func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 }
 
 // A role holder whose session expired while only the active pod ran is reported with one last_seen
-// by a standby started after it lapsed. The session bucket is made with a 10 s lifetime, so the
-// registration expires within the row. A last-seen time kept only in the memory of the
-// pod whose cache held the session would leave the standby none to report.
+// by a standby started after it lapsed. The session bucket the server was provisioned with
+// (bustest.ProvisionURL, which mpNATS runs) is made again with a 10 s lifetime before either pod
+// starts, so the registration expires within the row. A last-seen time kept only in the memory of
+// the pod whose cache held the session would leave the standby none to report.
 func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
 	// Not parallel: pod-a must renew the delivery lease inside leaseTTL (5 s) throughout, or
 	// pod-b, started after it, takes the lease and is no standby.
@@ -626,6 +627,11 @@ func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
 	binary := cmdtest.Build(t, "envoy-listener")
 	publisher := mpConnectPublisher(t, uri)
 	const ttl = 10 * time.Second
+	// The provisioned bucket keeps a record for hours, and its two-minute duplicate window refuses
+	// a maximum age below it, so it is deleted and created again rather than updated.
+	if err := publisher.client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {
+		t.Fatalf("delete the provisioned session bucket: %v", err)
+	}
 	sessionKV, err := publisher.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, TTL: ttl, Storage: natsgo.FileStorage})
 	if err != nil {
 		t.Fatalf("create the session bucket with a %s lifetime: %v", ttl, err)

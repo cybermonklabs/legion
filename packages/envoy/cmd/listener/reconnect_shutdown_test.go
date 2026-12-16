@@ -522,6 +522,11 @@ func TestListenerReconnectWhileWaitingOutABindingShutsDownAfterForwardingRoles(t
 	relay := startListenerRelay(t, uri)
 	_, durable := durableHeldElsewhere(t, uri, "listener-"+machineID)
 	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
 	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
 	ctx := testwait.Context(t)
 
@@ -615,6 +620,11 @@ func TestListenerReconnectWhileWaitingOutABindingShutsDownAfterForwardingRoles(t
 	}
 	if line := firstErrorLine(output); line != "" {
 		t.Fatalf("the ordered SIGTERM shutdown logged ERROR: %s", line)
+	}
+	// The relay holds nothing after the drop, so the drain reaches the server. A drain that ended on
+	// a reconnecting connection is reported at WARN only, which the ERROR check above cannot see.
+	if strings.Contains(output, "nats drain error") {
+		t.Fatalf("the ordered SIGTERM shutdown did not drain the main client:\n%s", output)
 	}
 	if !durable.IsValid() {
 		t.Fatal("the old build's durable subscription was lost when the new pod stopped")

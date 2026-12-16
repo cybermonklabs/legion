@@ -6,6 +6,8 @@
 # names a missing content hash, a missing go.mod hash of an unselected version, a hash held only
 # outside the workspace, and a go.mod that requires a version below the one the workspace
 # resolves, with the diff go work sync makes to it, also where the caller's GOCACHE is read-only.
+# A used module that commits a go.sum passes when that go.sum is tidy with no workspace, and is
+# named, with the diff, when it lacks a go.mod hash that go.work.sum holds.
 # Each case checks that the checkout's sum files stay unchanged. The fifth case kills the check
 # with SIGKILL while a stand-in Go is writing to the copy.
 #
@@ -106,9 +108,10 @@ root=$(tree complete)
 cp "$seed/go.work.sum" "$root/go.work.sum"
 run_check "$root"
 check "exits 0 (got $status)" "$(is "$status" 0)"
-check "prints the two success lines" \
+check "prints the three success lines" \
   "$(is "$out" 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum
-each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod')"
+each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod
+no used module commits a go.sum, so no module was tidied with no workspace')"
 assert_unchanged "$root"
 
 echo "case 2: a selected module's content hash is missing"
@@ -223,6 +226,47 @@ check "exits 1 (got $status)" "$(is "$status" 1)"
 check "names b/go.mod" "$(contains "$out" '^::error file=b/go\.mod::go work sync in a copy')"
 check "shows the requirement the sync raised" \
   "$(grep -Fxq -- '  +require example.com/dep v1.1.0' <<< "$out" && echo true || echo false)"
+assert_unchanged "$root"
+
+# standalone_tree <name>: a workspace using ./a and ./b, whose b requires the dep version the
+# workspace resolves, imports it, and commits the go.sum that go mod tidy with no workspace
+# writes. Echoes its root.
+standalone_tree() {
+  local root
+  root=$(tree "$1")
+  cp "$seed/go.work.sum" "$root/go.work.sum"
+  printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n)\n' > "$root/go.work"
+  mkdir "$root/b"
+  printf 'module example.com/b\n\ngo 1.21\n\nrequire example.com/dep v1.1.0\n' > "$root/b/go.mod"
+  printf 'package b\n\nimport _ "example.com/dep"\n' > "$root/b/b.go"
+  (cd "$root/b" && GOWORK=off GOMODCACHE="$work/seed-cache" GOSUMDB=off go mod tidy)
+  cp "$root/b/go.sum" "$root.b.go.sum"
+  echo "$root"
+}
+
+echo "case 8: a used module's go.sum is tidy with no workspace"
+root=$(standalone_tree standalone)
+run_check "$root"
+check "exits 0 (got $status)" "$(is "$status" 0)"
+check "counts the one module that commits a go.sum" \
+  "$(contains "$out" '^each used module that commits a go\.sum, 1 of them, is tidy with no workspace')"
+assert_unchanged "$root"
+
+echo "case 9: a used module's go.sum lacks a go.mod hash that go.work.sum holds"
+root=$(standalone_tree standalone-missing)
+dep_mod=$(grep '^example\.com/dep v1\.1\.0/go\.mod h1:' "$root/b/go.sum" || true)
+check "the tidied go.sum has the dep go.mod hash" "$(is "${dep_mod:+present}" present)"
+check "go.work.sum holds the same hash" "$(grep -Fxq -- "$dep_mod" "$root/go.work.sum" && echo true || echo false)"
+grep -Fxv -- "$dep_mod" "$root.b.go.sum" > "$root/b/go.sum"
+cp "$root/b/go.sum" "$root.b.go.sum"
+run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "names b/go.sum" \
+  "$(contains "$out" '^::error file=b/go\.sum::go mod tidy with no workspace would change this module'"'"'s go\.mod or go\.sum')"
+check "shows the go.mod hash tidy adds" "$(grep -Fxq -- "  +$dep_mod" <<< "$out" && echo true || echo false)"
+check "finds no checksum missing from go.work.sum" "$(is "$(contains "$out" '^::error file=go\.work\.sum')" false)"
+check "b/go.sum is still the committed file, byte for byte" \
+  "$(cmp -s "$root/b/go.sum" "$root.b.go.sum" && echo true || echo false)"
 assert_unchanged "$root"
 
 summary "check-go-work-sum.sh and the checkout's unchanged sum files"

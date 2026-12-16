@@ -79,13 +79,27 @@ func newSweepRigVia(t *testing.T, url, deliveryURL string, ttl time.Duration, no
 	}
 	t.Cleanup(client.Close)
 	inbox := "_SWEEP_" + id.New()
-	rig := newSessionConsumerRigWithConnections(t, client, url, deliveryURL,
+	rig := sweepOver(newSessionConsumerRigWithConnections(t, client, url, deliveryURL,
 		credentials, append([]bus.ConnectOption{bus.WithInboxPrefix(inbox)}, credentials...),
+		sweepSessionOptions(ttl, now)...), now)
+	rig.url, rig.inbox = url, inbox
+	return rig
+}
+
+// sweepSessionOptions are the session registry's options of a sweep rig whose bucket keeps a
+// record for ttl, on the clock now.
+func sweepSessionOptions(ttl time.Duration, now *stateClock) []session.SessionRegistryOption {
+	return []session.SessionRegistryOption{
 		session.WithSessionTTL(ttl),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(sweepSessionWindow),
 		session.WithSessionGoneHorizon(sweepSessionWindow),
-	)
+	}
+}
+
+// sweepOver is the sweep over rig, on the clock now that rig's registry was opened with. It
+// names no url or inbox: newSweepRigVia sets both for the rows that read the wire by them.
+func sweepOver(rig *sessionConsumerRig, now *stateClock) *sweepRig {
 	// A pass runs only on the pod serving its receive term (sessionRelays.owned), and each of its
 	// deletes only while that term is current (sessionRelays.termContext). The rig starts no
 	// relay, so the term is held on a relay set of its own: an endless one, which a row may
@@ -97,8 +111,6 @@ func newSweepRigVia(t *testing.T, url, deliveryURL string, ttl time.Duration, no
 		sessionConsumerRig: rig,
 		sweep:              newSessionConsumerSweep(nil, rig.deps.consumers, rig.harness.sessions, rig.deps, relays, rig.harness.config.logger),
 		now:                now,
-		url:                url,
-		inbox:              inbox,
 	}
 }
 

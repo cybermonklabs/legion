@@ -39,7 +39,7 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	t.Cleanup(client.Close)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
@@ -56,7 +56,7 @@ func (r *durableRig) bind(t *testing.T) *natsgo.Subscription {
 // (ensureListenerDurable, startListenerSubscription), and waits for the server to report it bound.
 func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
-	sub, err := startListenerSubscription(r.client, r.durable, handler)
+	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler)
 	if err != nil {
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}

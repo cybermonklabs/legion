@@ -380,7 +380,7 @@ func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
 }
 
 // Public answers remain for a role's pod life. Private and internal answers stay in the role's
-// own state volume for privateVisibilityBound, and a failed read leaves no answer behind for a
+// own state volume for PrivateVisibilityBound, and a failed read leaves no answer behind for a
 // later call to mistake for a completed check.
 func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 	t.Run("public", func(t *testing.T) {

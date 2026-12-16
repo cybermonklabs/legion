@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -197,18 +198,57 @@ func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 	}
 }
 
-// SIGKILL of the active pod while it has a message in hand, on a port session T whose frame never
-// answers, and a second message to T queued behind it on T's own consumer. The standby takes over:
-// both of T's messages and every message published after the kill reach their sessions within
-// 15 s, each session's in the order they were published, and the standby lists the registered
-// sessions throughout. It catches a take-over that leaves the queued message, and any message the
-// server pushed to the killed pod as it died, to the 60 s ack wait, so those come after the newer
-// ones, and late. What waits behind the frame in hand is T's own consumer's: another session's
-// messages do not queue behind it, and the standby's relay restarts that consumer at its ack
-// floor, which is what brings both messages back at once rather than at the consumer's own 60 s
-// ack wait.
+// SIGKILL of the active pod while it has a message in hand, on a session T that refuses every
+// frame of that pod's relay, and a second message to T queued behind it on T's own consumer. The
+// standby takes over: both of T's messages and every message published after the kill reach their
+// sessions within 15 s, each session's in the order they were published and each once, and the
+// standby lists the registered sessions throughout. It catches a take-over that leaves the
+// queued message, and any message the server pushed to the killed pod as it died, to the 60 s ack
+// wait, so those come after the newer ones, and late. What waits behind the frame in hand is T's
+// own consumer's: another session's messages do not queue behind it, and the standby's relay
+// restarts that consumer at its ack floor, which is what brings both messages back at once rather
+// than at the consumer's own 60 s ack wait.
+//
+// T refuses the killed pod's relay and takes the successor's by which relay sent each frame
+// (refuseRelayOf), not by a switch the row turns once the successor is active: the successor
+// relays T's two messages as soon as it holds the lease, before the row can read that it does,
+// and a switch turned between those two frames has the session refuse the first and take the
+// second, which would read as the take-over's reorder. The row splits the successor's first two
+// frames to T (splitFrames) and does its steps after the take-over between them, every run, so
+// a session-wide switch there fails it at once.
 func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of the kill.
+	mpSIGKILLHandsOver(t, 0)
+}
+
+// mpSuccessorStall is how long TestTwoPodsSIGKILLWithTheSuccessorStoppedDeliversEachMessageOnce
+// stops the successor, as a loaded box can stop a process: past the relay's receipt wait
+// (relayReceiptWait, 3 s) and the lease's validity (leaseTTL less leaseMargin, 4 s).
+const mpSuccessorStall = 8 * time.Second
+
+// The SIGKILL row with the successor stopped (SIGSTOP) for mpSuccessorStall at the first frame it
+// relays to a session published to after the kill, before the session answers it, then continued:
+// the session's answers reach the successor while it is stopped, unread. Continued, it finds its
+// receipt wait and its lease's validity both run out, so its relays reach their pause or hand
+// their frames back as its term ends, with those answers still unread on its connection. Every
+// message still reaches its session once, in the order it was published, within the take-over
+// bound and the stall. It catches a relay that pauses, or hands back, a frame whose answer it
+// holds unread, and so sends the session that message again; a relay that counts the stop against
+// the receipt wait of a frame it published before it, and pauses on a frame the session could not
+// yet have answered; a relay that goes on sending frames past its lease's loss deadline and hands
+// them back with their answers in flight; and a new term whose relay restarts a session's consumer
+// while the old term's relay of that session is still handing its frames back, whose naks then
+// reach the recreated consumer and deliver the message once more.
+func TestTwoPodsSIGKILLWithTheSuccessorStoppedDeliversEachMessageOnce(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound and the stall.
+	mpSIGKILLHandsOver(t, mpSuccessorStall)
+}
+
+// mpSIGKILLHandsOver is the SIGKILL rows' body: TestTwoPodsSIGKILLHandsOverInOrderWithin15s's,
+// with the successor stopped for stall at the first frame it relays to a session published to
+// after the kill, and each bound that the stall delays raised by it; a stall of 0 stops nothing.
+func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
+	t.Helper()
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -220,9 +260,9 @@ func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 	watch := mpWatchSessions(t, b, blocked, queued, other)
 	publisher := mpConnectPublisher(t, uri)
 
-	// The blocked session answers every frame `nak` until the kill, so the killed pod's relay
+	// The blocked session refuses every frame of the first pod's relay, so the killed pod's relay
 	// took nothing to it and the successor must deliver both, in stream order.
-	serving.fail(blocked)
+	serving.refuseRelayOf(blocked)
 	first := publisher.mustPublish(t, blocked)
 	mpEventually(t, 10*time.Second, a.instance+" to relay "+first.event+" to "+blocked, func() bool {
 		return serving.failures(blocked) >= 1
@@ -231,19 +271,35 @@ func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 	mpEventually(t, 10*time.Second, a.instance+" to hold the queued message too", func() bool {
 		return publisher.sessionAckPending(blocked) >= 2
 	})
+	mpEventually(t, 10*time.Second, a.instance+" to relay "+behind.event+" to "+blocked+" too", func() bool {
+		return serving.failures(blocked) >= 2
+	})
+	firstAnswered, release := serving.splitFrames(blocked)
+	t.Cleanup(release)
+	if stall > 0 {
+		// Only the successor relays these sessions: their messages are all published after the kill.
+		stallOnce := sync.OnceFunc(func() { b.stall(t, stall) })
+		serving.beforeAnswer(queued, stallOnce)
+		serving.beforeAnswer(other, stallOnce)
+	}
 
 	killed := a.kill(t)
 	// The standby's restart at the ack floor after the kill recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, blocked)
 	stop := publisher.every(100*time.Millisecond, queued, other)
-	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
-	serving.accept(blocked)     // the successor's frames are taken; the killed pod's never were
+	mpEventually(t, mpHardBound+stall, b.instance+" to take the lease over", b.active)
+	select {
+	case <-firstAnswered:
+	case <-time.After(mpHardBound + stall):
+		t.Fatalf("%s never answered its first frame from %s", blocked, b.instance)
+	}
+	release()
 	time.Sleep(3 * time.Second) // publish for a while after the kill
 	stop()
 
 	messages := append([]mpMessage{first, behind}, publisher.since(killed)...)
-	serving.awaitAll(t, messages, mpHardBound+5*time.Second)
-	serving.requireWithin(t, messages, mpHardBound, killed)
+	serving.awaitAll(t, messages, mpHardBound+5*time.Second+stall)
+	serving.requireWithin(t, messages, mpHardBound+stall, killed)
 	serving.requireOrder(t, messages)
 	time.Sleep(time.Second)
 	serving.requireOnce(t, messages)
@@ -899,10 +955,11 @@ func mpLinesMatching(output, needle string) string {
 // A run of the hooks is under a context that ends when its
 // connection leaves CONNECTED, and a run that ends so is superseded, not failed
 // (internal/bus/recovery.go, runReconnectHooks and reportSuperseded): the rewatch does not wait
-// out its 10 s request timeout to fail, its open of the role bucket is cancelled by the second
-// cut's loss, and the run's INFO line names that open. That line, which no run has written a
-// second after the reconnect, is what proves the rewatch hung through the cut; a build whose
-// hooks return at once writes none, and the row fails there.
+// out its 10 s request timeout to fail, the role claim cache's open of the role bucket ends at the
+// second cut's loss (its request lost with its connection, or its context cancelled), and the
+// run's INFO line names that open. That line, which no run has written a second after the
+// reconnect, is what proves the rewatch hung through the cut; a build whose hooks return at once
+// writes none, and the row fails there.
 func TestTwoPodsReceiveConnectionLostWhileItsReconnectHooksHangHandsOverWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of the lost
 	// receive connection while its reconnect hooks hang.
@@ -924,12 +981,12 @@ func TestTwoPodsReceiveConnectionLostWhileItsReconnectHooksHangHandsOverWithin15
 		return strings.Count(mpLinesMatching(a.Output.String(), named), "envoy nats reconnected")
 	}
 	// hungRuns counts the runs of the hooks on the receive connection that its loss superseded
-	// while the rewatch still waited for the dropped stream info: the open of the role bucket is
-	// what the superseded line names as cancelled.
+	// while the rewatch still waited for the dropped stream info: the role claim cache's open of
+	// the role bucket is what the superseded line names as ended (rewatchListenerKVWatchers).
 	hungRuns := func() int {
 		superseded := mpLinesMatching(mpLinesMatching(a.Output.String(), named),
 			"envoy nats reconnect hooks superseded by a newer connection event")
-		return strings.Count(superseded, "rewatch interest cache: open role KV bucket: context canceled")
+		return strings.Count(superseded, "rewatch role claim cache: open role KV bucket: ")
 	}
 	hookFailures := func() int {
 		return strings.Count(mpLinesMatching(a.Output.String(), named), "envoy nats reconnect hook failed")
@@ -969,7 +1026,7 @@ func TestTwoPodsReceiveConnectionLostWhileItsReconnectHooksHangHandsOverWithin15
 	time.Sleep(5 * time.Second) // publish on past the take-over
 	stop()
 	if hungRuns() == hungBefore {
-		t.Fatalf("%s's reconnect hooks had not failed by the end of the row: no run the second cut superseded names the rewatch's open of the role bucket as cancelled, so the rewatch did not hang:\n%s",
+		t.Fatalf("%s's reconnect hooks had not failed by the end of the row: no run the second cut superseded names the rewatch's open of the role bucket, so the rewatch did not hang:\n%s",
 			a.instance, mpLinesMatching(a.Output.String(), named))
 	}
 
@@ -988,7 +1045,8 @@ func TestTwoPodsReceiveConnectionLostWhileItsReconnectHooksHangHandsOverWithin15
 // bucket, as a hub's auth.conf from before that bucket grants it, and the granted user, holding the
 // whole grant. grant gives the late user the whole grant by a reload that keeps every connection,
 // as an operator applying the auth.conf that carries the bucket does. mpStartPod connects a pod as
-// the late user, and one started with grantedEnv as the granted one.
+// the late user, and one started with grantedEnv as the granted one. The server holds the buckets
+// a listener copies, as mpStartNATS's does (bustest.ProvisionURL): no listener creates one.
 type mpLateGrant struct {
 	server      *testnats.Granted
 	uri         string
@@ -1006,6 +1064,7 @@ func mpStartLateGrant(t *testing.T) *mpLateGrant {
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: late, Grant: withoutBuckets(whole, bus.ListenerStateBucket)},
 		testnats.GrantedUser{Public: granted, Grant: whole})
+	bustest.ProvisionURL(t, server.AdminURL, 1)
 	mpSeeds.Store(server.AdminURL, lateSeed)
 	t.Cleanup(func() { mpSeeds.Delete(server.AdminURL) })
 	return &mpLateGrant{server: server, uri: server.AdminURL, whole: whole, late: late, granted: granted, grantedSeed: grantedSeed}

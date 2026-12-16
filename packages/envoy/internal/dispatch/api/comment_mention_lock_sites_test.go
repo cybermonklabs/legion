@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -76,7 +77,8 @@ func TestTheLockSiteListNamesTheSendersLocks(t *testing.T) {
 		}
 		sources[name] = source
 	}
-	problems := lockSiteProblems(t, sources)
+	parsed := newLockSiteParses()
+	problems := lockSiteProblems(t, parsed, sources)
 	t.Logf("the list names %d lock sites; problems: %q", len(mentionSenderLockSites), problems)
 	if len(problems) != 0 {
 		t.Fatalf("the claim model's lock-site list (mentionSenderLockSites) does not match the sender's source:\n%s",
@@ -91,7 +93,7 @@ func TestTheLockSiteListNamesTheSendersLocks(t *testing.T) {
 	renamed := plantedLockSources(t, sources, declared, func(source string) string {
 		return strings.ReplaceAll(source, declared, "func (m *mentionSender) claimKnownRenamed(")
 	})
-	planted := lockSiteProblems(t, renamed)
+	planted := lockSiteProblems(t, parsed, renamed)
 	t.Logf("control, claimKnown renamed: %q", planted)
 	if len(planted) != 2 || !strings.Contains(planted[0], `"claimKnown"`) || !strings.Contains(planted[1], `"claimKnownRenamed"`) {
 		t.Fatalf("control: with claimKnown renamed the guard reports %q, want the listed name gone and the renamed method unlisted", planted)
@@ -140,7 +142,7 @@ func TestTheLockSiteListNamesTheSendersLocks(t *testing.T) {
 				return strings.Replace(source, unpark, unpark+plant.source, 1)
 			})
 		}
-		found := lockSiteProblems(t, faulty)
+		found := lockSiteProblems(t, parsed, faulty)
 		t.Logf("control, %s: %q", plant.name, found)
 		if len(found) != 1 || !strings.Contains(found[0], plant.want) {
 			t.Fatalf("control: with %s the guard reports %q, want one problem saying %q", plant.name, found, plant.want)
@@ -175,11 +177,12 @@ func plantedLockSources(t *testing.T, sources map[string][]byte, anchor string, 
 // It type-checks sources alone, each import an empty stub (lockSiteImporter): the package's own
 // types are all it needs, since an expression that selects mu selects a field of a type this
 // package declares, and the sender's mutex is one object, mentionSender's mu field. An expression
-// that selects mu on a value whose type rests on an import is reported, not passed.
-func lockSiteProblems(t *testing.T, sources map[string][]byte) []string {
+// that selects mu on a value whose type rests on an import is reported, not passed. Of the
+// function bodies it reads only those that select a field named mu (keepBodiesSelectingMu).
+func lockSiteProblems(t *testing.T, parsed *lockSiteParses, sources map[string][]byte) []string {
 	t.Helper()
-	positions := token.NewFileSet()
-	files := parseSources(t, positions, sources)
+	positions, parents := parsed.positions, parsed.parents
+	files, exprs, literals := parsed.parse(t, sources)
 	info := &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
 		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -188,29 +191,6 @@ func lockSiteProblems(t *testing.T, sources map[string][]byte) []string {
 	pkg, _ := config.Check("github.com/sjawhar/envoy/internal/dispatch/api", positions, files, info)
 	mutex := senderMutex(t, pkg)
 
-	parents := map[ast.Node]ast.Node{}
-	var exprs []ast.Expr
-	var literals []*ast.FuncLit
-	for _, file := range files {
-		var stack []ast.Node
-		ast.Inspect(file, func(node ast.Node) bool {
-			if node == nil {
-				stack = stack[:len(stack)-1]
-				return true
-			}
-			if len(stack) > 0 {
-				parents[node] = stack[len(stack)-1]
-			}
-			stack = append(stack, node)
-			switch node := node.(type) {
-			case *ast.SelectorExpr, *ast.Ident:
-				exprs = append(exprs, node.(ast.Expr))
-			case *ast.FuncLit:
-				literals = append(literals, node)
-			}
-			return true
-		})
-	}
 	at := func(node ast.Node) string {
 		position := positions.Position(node.Pos())
 		return position.Filename + ":" + strconv.Itoa(position.Line)
@@ -291,7 +271,10 @@ func lockSiteProblems(t *testing.T, sources map[string][]byte) []string {
 	for changed := true; changed; {
 		changed = false
 		for _, expr := range exprs {
-			if alias := usage(expr).alias; isMutex(expr) && alias != nil && !aliases[alias] {
+			if !isMutex(expr) {
+				continue
+			}
+			if alias := usage(expr).alias; alias != nil && !aliases[alias] {
 				aliases[alias], changed = true, true
 			}
 		}
@@ -449,6 +432,95 @@ func (l lockSiteImporter) Import(importPath string) (*types.Package, error) {
 	pkg.MarkComplete()
 	l[importPath] = pkg
 	return pkg, nil
+}
+
+// lockSiteParses is each file lockSiteProblems has parsed, by name, with the source it parsed,
+// and the parent of each node of every file it has parsed. Every control changes one file of the
+// package's source or adds one, so a test that keeps one lockSiteParses parses and walks each
+// other file once.
+type lockSiteParses struct {
+	positions *token.FileSet
+	files     map[string]lockSiteParse
+	parents   map[ast.Node]ast.Node
+}
+
+// lockSiteParse is one parsed file, with its selectors and identifiers and its function literals
+// in source order.
+type lockSiteParse struct {
+	source   []byte
+	file     *ast.File
+	exprs    []ast.Expr
+	literals []*ast.FuncLit
+}
+
+func newLockSiteParses() *lockSiteParses {
+	return &lockSiteParses{positions: token.NewFileSet(), files: map[string]lockSiteParse{}, parents: map[ast.Node]ast.Node{}}
+}
+
+// parse is the files of sources, each parsed once for the source it holds, with its bodies cut
+// as keepBodiesSelectingMu cuts them, and their selectors, identifiers and function literals.
+func (p *lockSiteParses) parse(t *testing.T, sources map[string][]byte) ([]*ast.File, []ast.Expr, []*ast.FuncLit) {
+	t.Helper()
+	files := make([]*ast.File, 0, len(sources))
+	var exprs []ast.Expr
+	var literals []*ast.FuncLit
+	for name, source := range sources {
+		known, ok := p.files[name]
+		if !ok || !bytes.Equal(known.source, source) {
+			file, err := parser.ParseFile(p.positions, name, source, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("parse %s: %v", name, err)
+			}
+			keepBodiesSelectingMu(file)
+			known = lockSiteParse{source: source, file: file}
+			var stack []ast.Node
+			ast.Inspect(file, func(node ast.Node) bool {
+				if node == nil {
+					stack = stack[:len(stack)-1]
+					return true
+				}
+				if len(stack) > 0 {
+					p.parents[node] = stack[len(stack)-1]
+				}
+				stack = append(stack, node)
+				switch node := node.(type) {
+				case *ast.SelectorExpr, *ast.Ident:
+					known.exprs = append(known.exprs, node.(ast.Expr))
+				case *ast.FuncLit:
+					known.literals = append(known.literals, node)
+				}
+				return true
+			})
+			p.files[name] = known
+		}
+		files = append(files, known.file)
+		exprs = append(exprs, known.exprs...)
+		literals = append(literals, known.literals...)
+	}
+	return files, exprs, literals
+}
+
+// keepBodiesSelectingMu drops the body of each function of file that selects no field named mu.
+// The sender's mutex is a field, so each use lockSiteProblems reports is a selector of mu, or a
+// local variable assigned from one in the same body; and no type outside a body rests on what the
+// body holds, so the checker reads every body it keeps as it read it whole.
+func keepBodiesSelectingMu(file *ast.File) {
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Body == nil {
+			continue
+		}
+		selects := false
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			if selector, ok := node.(*ast.SelectorExpr); ok && selector.Sel.Name == "mu" {
+				selects = true
+			}
+			return !selects
+		})
+		if !selects {
+			function.Body = nil
+		}
+	}
 }
 
 // parseSources parses sources into positions.

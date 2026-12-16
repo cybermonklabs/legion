@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -84,8 +85,8 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	until := time.Now().Add(4 * time.Second).UTC().Truncate(time.Microsecond)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		parked := r.root(root, "A", "backlog")
-		parked.Phase, parked.LingerUntil = phase.Done, &until
-		if err := records.PutIssue(ctx, tx, parked); err != nil {
+		parked.LingerUntil = &until
+		if _, err := seedIssueAt(ctx, tx, records, parked, phase.Done); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -94,7 +95,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 		member := r.root(child, "B", "todo")
 		parent := root
 		member.Tree, member.Parent = root, &parent
-		return records.PutIssue(ctx, tx, member)
+		return recordtest.WriteIssue(ctx, tx, records, member)
 	})
 	r.apply(t, "entry-sweep", "sweep", intake.EntrySweep{})
 	r.drain(t)

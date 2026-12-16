@@ -89,7 +89,7 @@ const ROUTED_STEP: readonly string[] = [`    openrouter/strong-model: [${WEAK}]`
 /** The OpenAI Chat Completions stream of one turn a content filter ended after `text`: a chunk
  * of the text, then one whose `finish_reason` is `content_filter`, which the host reads as an
  * `error` stop with `Provider finish_reason: content_filter`
- * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag), a content
+ * (`packages/ai/src/providers/openai-completions.ts:3049-3050` at the pinned tag), a content
  * filter to `classifyProviderTurn`. */
 function filteredChat(id: string, text: string): Response {
   const chunk = (delta: object, finishReason: string | null): string =>

@@ -321,7 +321,7 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 //
 // ENVOY_LISTENER_OLD_BINARY names a listener built from the commit production's
 // dispatch-listener image was built from. Without it the row skips, naming the variable, so CI's
-// listener-multiprocess job, which sets none, skips it, and a run that skips proves nothing.
+// run of listener_multiprocess_test, which sets none, skips it, and a run that skips proves nothing.
 //
 // The row waits for this build's pod to wait on the binding or to be active, and fails there,
 // before the SIGTERM, when the pod is active instead: it did not wait out the old build's binding.

@@ -105,27 +105,27 @@
 # false fails step 6 before the newer mirrored reopen reaches the child's record. Dropping
 # `recorded.DispatchStatus == DoneStatus` from the phase-status return fails testing-echo, because the
 # mirrored testing, newer than the record's retro, reads as a reopen before the record applies
-# Dispatch's close. With workflow's echoUnderClose (packages/daemon/internal/workflow/engine.go)
-# made to answer false, the late-testing-echo run fails, because the applied testing echo
-# replaces the committed done. With that ChildOpen branch moved above the rule for a child
-# that is a tree of its own, the closed-root-child run fails before the move's event. With
-# the line of reconcileListing (packages/daemon/internal/daemon/workflow.go) that copies the
-# status change's DaemonActor onto the listed fact removed, the restart-caught-up-listing run
-# fails, because the caught-up listing's testing replaces the committed done. With the adjacent
-# StatusMoveSeq assignment removed, the restart-person-roundtrip run fails: the person's testing
-# is mistaken for an edit because it equals the last observed Dispatch status, and done hides it.
-# Removing only `!stored.Outdates(record.EventSeq, summary.Seq)` from applyListed's re-admission
-# condition (packages/daemon/internal/admit/admit.go) must fail the equal-sequence-todo run at
-# the child-state assertion starting "equal-sequence todo listing re-admitted the committed
-# close of own-tree child", before that test checks the parent's work.
-# Making listedWrite (packages/daemon/internal/daemon/listed_writes.go) return no source for a
-# status-equal listing, and otherwise read only for a done/done record or an open marked-write
-# identity, must fail held-boot-listing at its original-snapshot child assertion after the real
-# close and release, not while waiting for a history read that the mutation skips.
-# The held retry also runs alone with the DaemonActor-copy control, keeping its real initial
-# HTTP 503 and retry preparation. Unconditional close preservation that ignores both DaemonActor
-# and StatusMoveSeq must fail held-listing-person at its fresh-person-move assertion. Restoring
-# retryListedWritesOnce's keep rule to
+# Dispatch's close. With workflow's echoUnderClose
+# (packages/daemon/internal/workflow/engine_dispatch.go) made to answer false, the late-testing-echo
+# run fails, because the applied testing echo replaces the committed done. With that ChildOpen
+# branch moved above the rule for a child that is a tree of its own, the closed-root-child run fails
+# before the move's event. With the line of reconcileListing
+# (packages/daemon/internal/daemon/workflow.go) that copies the status change's DaemonActor onto the
+# listed fact removed, the restart-caught-up-listing run fails, because the caught-up listing's
+# testing replaces the committed done. With the adjacent StatusMoveSeq assignment removed, the
+# restart-person-roundtrip run fails: the person's testing is mistaken for an edit because it equals
+# the last observed Dispatch status, and done hides it. Removing only
+# `!stored.Outdates(record.EventSeq, summary.Seq)` from applyListed's re-admission condition
+# (packages/daemon/internal/admit/admit.go) must fail the equal-sequence-todo run at the child-state
+# assertion starting "equal-sequence todo listing re-admitted the committed close of own-tree
+# child", before that test checks the parent's work. Making listedWrite
+# (packages/daemon/internal/daemon/listed_writes.go) return no source for a status-equal listing,
+# and otherwise read only for a done/done record or an open marked-write identity, must fail
+# held-boot-listing at its original-snapshot child assertion after the real close and release, not
+# while waiting for a history read that the mutation skips. The held retry also runs alone with the
+# DaemonActor-copy control, keeping its real initial HTTP 503 and retry preparation. Unconditional
+# close preservation that ignores both DaemonActor and StatusMoveSeq must fail held-listing-person
+# at its fresh-person-move assertion. Restoring retryListedWritesOnce's keep rule to
 # `recorded.Behind(left.seq) && (!left.inWorkflow || record.InWorkflow(*recorded))`, which drops
 # an owed issue once it leaves the workflow, must fail retry-after-close-person, run alone, at
 # its person-move assertion after the 503, the real close and the first retry pass.
