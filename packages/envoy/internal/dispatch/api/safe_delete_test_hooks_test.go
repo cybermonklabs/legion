@@ -197,6 +197,47 @@ func TestTheSafeDeleteSwitchesRefuseANegativeTime(t *testing.T) {
 	}
 }
 
+// A switch that names a document takes its id, in any spelling the API reads a document's id in,
+// and refuses 400 INVALID_BODY, by its name, anything else but "" (none): the refused PUT changes
+// no switch. Otherwise a slug or a misspelled id would leave every document held, or every append
+// stored, while the test that sent it took the switch to be set.
+func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
+	const path = "/api/v1/artifacts/_test/safe-delete"
+	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
+	set := map[string]any{"store_delay_ms": 5, "hold_off_artifact": document, "fail_next_append": document}
+	switches := deps.SafeDeleteHooks
+	for member, took := range map[string]func() bool{
+		"hold_off_artifact": func() bool { return !switches.HoldOn(document) },
+		"fail_next_append":  func() bool { return switches.FailNextAppend(document) },
+	} {
+		t.Run(member, func(t *testing.T) {
+			for _, value := range []string{"notes.md", document[:35]} {
+				if answer := dispatchRequest(t, handler, http.MethodPut, path, set, "alice"); answer.Code != http.StatusNoContent {
+					t.Fatalf("PUT %v answered %d %s, want 204", set, answer.Code, answer.Body.String())
+				}
+				refused := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: value}, "alice")
+				if refused.Code != http.StatusBadRequest {
+					t.Fatalf("PUT of %s %q answered %d %s, want 400 INVALID_BODY naming %s", member, value, refused.Code, refused.Body.String(), member)
+				}
+				if code, text := refusalOf(t, refused); code != "INVALID_BODY" || !strings.Contains(text, member) {
+					t.Errorf("PUT of %s %q was refused %s %q, want INVALID_BODY naming %s", member, value, code, text, member)
+				}
+				if switches.StoreDelay() != 5*time.Millisecond || switches.HoldOn(document) || !switches.FailNextAppend(document) {
+					t.Errorf("after the refused PUT of %s %q the switches read store delay %v, hold on %t; want the PUT before it kept: 5ms, false, the next append failing",
+						member, value, switches.StoreDelay(), switches.HoldOn(document))
+				}
+			}
+			upper := strings.ToUpper(document)
+			if answer := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: upper}, "alice"); answer.Code != http.StatusNoContent || !took() {
+				t.Errorf("PUT of %s %q answered %d %s and the switch did not name the document %s; want 204 and the switch set for it",
+					member, upper, answer.Code, answer.Body.String(), document)
+			}
+		})
+	}
+}
+
 // The delete-mark hook writes the mark a delete writes, as a person: mark sets deleted_at and
 // deleted_by and raises delete_count by one, so the document reads 410 ARTIFACT_DELETED, and clear
 // clears the mark and keeps the count, so it reads again. A mark of a marked document and a clear
