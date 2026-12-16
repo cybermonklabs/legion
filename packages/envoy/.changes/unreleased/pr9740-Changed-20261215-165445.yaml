@@ -3,8 +3,9 @@ body: |-
   The load test's replay manifest names the issue its parts are file artifacts of, `issue`,
   which `stack.sh replay-manifest --issue` writes, and `stack.sh replay-get`, `run-step.sh
   --replay` and `cluster.sh replay-prepare` download the parts from that issue.
-  `LOADTEST_REPLAY_ISSUE` is gone: a manifest that names no issue is refused before anything
-  is read. `replay-manifest` keeps the seed check's `*_list` fields.
+  `LOADTEST_REPLAY_ISSUE` is gone: each of the three refuses a manifest that names no issue
+  before it builds, starts or downloads anything. `replay-manifest` keeps the seed check's
+  `*_list` fields.
 time: 2026-12-15T16:54:45Z
 custom:
     Issue: pr9740

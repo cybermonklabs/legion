@@ -38,8 +38,9 @@
 # A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
 # refused before anything starts), start, replay-get (the manifest's parts, default
-# replay-2026-10-26.json, from the issue it names; nothing to do once done), replay-prepare (this
-# build's template, once per build) and reset --replay, then `loadgen run -source replay` with the
+# replay-2026-10-26.json, from the issue it names, a manifest that names none refused before
+# anything starts; nothing to do once done), replay-prepare (this build's template, once per
+# build) and reset --replay, then `loadgen run -source replay` with the
 # -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
 # are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,
 # -replay-roster and -replay-keys-file. --events, --sessions, --requests and the other flags of
@@ -297,6 +298,11 @@ fi
 if [ -n "$dispatch_rev" ]; then
   dispatch_commit=$(git -C "$SRC" rev-parse --verify --quiet "$dispatch_rev^{commit}" 2>/dev/null) ||
     die "--dispatch-commit '$dispatch_rev' names no commit in $SRC"
+fi
+if $replay; then
+  # replay-get refuses a manifest that names no issue only after setup and start have built and
+  # started the stack.
+  replay_issue "${manifest:-$here/replay-2026-10-26.json}" >/dev/null
 fi
 [ -z "$gomaxprocs" ] || export LOADTEST_GOMAXPROCS=$gomaxprocs
 check_cpu_pinning

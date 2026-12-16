@@ -2477,7 +2477,7 @@ cmp "$TMPDIR/stock.dump" "$TMPDIR/patched.dump"
 2. `stack.sh start`. The synthetic seed (`dispatch_seed`) and its migration check are not used.
 3. `stack.sh replay-get --manifest FILE` (default `replay-2026-10-26.json`), which downloads the
    parts from the issue the manifest names; once done, it only checks the sha256 of the parts and
-   the bundle's files.
+   the bundle's files. A manifest that names no issue is refused before anything starts.
 4. `stack.sh replay-prepare`: this build's template, made once per build.
 5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
 6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
