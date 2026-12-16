@@ -20,7 +20,7 @@ const (
 // rankOrderFiles and rankOrderCarryFiles are the forward migration files of the two, as the
 // embedded set names them. rankRevisionSettingFiles are the files of a later migration of this
 // tree that puts a trigger on project_rank_orders, and rankOrderRowSecurityFiles the one that gives
-// that table row security (INFRA-6168 slice 1a): the release before holds neither, and neither can
+// that table row security: the release before holds neither, and neither can
 // run before the table exists, so the Migrate a test calls applies them after the two, as the next
 // release's boot applies every version it lacks in version order (store/README.md).
 var (

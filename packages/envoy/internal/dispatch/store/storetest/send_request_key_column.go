@@ -36,9 +36,9 @@ const SendRequestKeyColumnInsert = `
 // sendRequestKeysCarryPrefix begins the name of the one file of migration 20261206082611, its
 // .up.sql, which carries the keys of that column into message_send_request_keys, and which no
 // release that ran the first text of 20261204090404 had. sendRequestKeysRowSecurityPrefix begins
-// the name of the one file of the later migration that gives that table row security (INFRA-6168
-// slice 1a), which that release did not have either and which cannot run before the carry makes
-// the table: the next release's boot applies both, in version order.
+// the name of the one file of the later migration that gives that table row security, which that
+// release did not have either and which cannot run before the carry makes the table: the next
+// release's boot applies both, in version order.
 const (
 	sendRequestKeysCarryPrefix       = "20261206082611_message_send_request_keys_carry."
 	sendRequestKeysRowSecurityPrefix = "20261216193730_row_security_message_send_request_keys."

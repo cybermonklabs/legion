@@ -50,7 +50,7 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	// join comparing two columns of different collations. priority_tuples.from_id is left alone,
 	// since it holds issue keys and the walk joins it to issues.key. Postgres refuses to change the
 	// type or collation of a column a row-security policy reads, and priority_tuples' viewer and
-	// limited_reader policies read to_id (INFRA-6168 slice 1a), so the two are dropped before the
+	// limited_reader policies read to_id, so the two are dropped before the
 	// change and made again after it, word for word as their migration makes them, as a migration
 	// that changes such a column does (cmd/dispatch/README.md, "Database migrations").
 	for _, statement := range []string{

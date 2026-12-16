@@ -25,7 +25,7 @@ const (
 )
 
 // questionMapRevisionRowSecurityFiles are the later migrations that give the four tables
-// questionMapRevisionsVersion makes row security (INFRA-6168 slice 1a). A database where that
+// questionMapRevisionsVersion makes row security. A database where that
 // version is pending holds none of them, and none can run before the version makes its table, so
 // the pending history leaves them out too and a later Migrate applies them after it, in version
 // order, as the next release's boot does.
