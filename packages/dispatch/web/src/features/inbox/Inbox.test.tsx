@@ -23,9 +23,9 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
-  BELOW_VIEW_AT,
   COLUMN_PLACES,
   type FocusMove,
+  landingFrom,
   layOutColumn,
   layRowsOut,
   watchMoves,
@@ -10329,7 +10329,7 @@ test.each(COLUMN_PLACES)(
         await user.keyboard("{Enter}");
         const box = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
         expect(box).toHaveFocus();
-        expect(column.landing(box)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(box)).toEqual(landingFrom(at));
         expect(moves.focused.filter(({ target }) => target === box).at(-1)?.options).toEqual({
           preventScroll: true,
         });

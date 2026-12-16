@@ -10,6 +10,8 @@
 
 import { spyOn } from "bun:test";
 
+import { thePageLeftItThere } from "../features/doc/readers-place";
+
 /** How tall each row `layRowsOut` lays down is drawn. */
 const ROW_PX = 100;
 
@@ -127,23 +129,41 @@ const COLUMN_HOLDS_PX = 3_000;
 const COLUMN_WIDE_PX = 800;
 const IN_COLUMN_PX = 40;
 
-/** Where `layOutColumn` draws what its column holds: in the column's view, or below it, where a
- *  control the reader scrolled away from stands. */
+/** Where `layOutColumn` draws what its column holds: in the column's view, below it, where a
+ *  control the reader scrolled away from stands, or across its foot, cut by the column's edge. */
 export const IN_VIEW_AT = 100;
 export const BELOW_VIEW_AT = 1_200;
+export const CUT_BY_EDGE_AT = 580;
 
-/** Both places, named for a row's title: a focus move to an element below the view brings it into
- *  view by a scroll the page writes, and one to an element in view scrolls nothing. */
+/** The two places a focus move lands from, named for a row's title (`landingFrom`). */
 export const COLUMN_PLACES = [
   ["below the view", BELOW_VIEW_AT],
   ["in view", IN_VIEW_AT],
 ] as const;
 
+/** What a column `layOutColumn` laid out reads of a focus move's landing. */
+export interface Landing {
+  /** Whether a scroll was written and the page's own record says the page left the column where
+   *  it stands (`thePageLeftItThere`): what an Inbox open's watch reads as no scroll of the
+   *  reader's. A bare write of the column's `scrollTop` leaves no such record. */
+  readonly recorded: boolean;
+  /** Whether any scroll of the column or of the window has been written since the layout. */
+  readonly scrolled: boolean;
+  /** Whether the element lies wholly in what the column shows now. */
+  readonly shown: boolean;
+}
+
+/** The landing a focus move to a control drawn at `at` in the column must leave: from below the
+ *  view, the control wholly in view by a scroll the page wrote and recorded as its own; from in
+ *  view, nothing written. */
+export function landingFrom(at: number): Landing {
+  const below = at === BELOW_VIEW_AT;
+  return { recorded: below, scrolled: below, shown: true };
+}
+
 /** A column `layOutColumn` laid out. */
 export interface LaidOutColumn {
-  /** Whether the page has written a scroll of the column or of the window since the layout, and
-   *  whether `element` lies wholly in what the column shows now. */
-  readonly landing: (element: Element) => { scrolled: boolean; shown: boolean };
+  readonly landing: (element: Element) => Landing;
   readonly restore: () => void;
 }
 
@@ -215,7 +235,11 @@ export function layOutColumn(column: HTMLElement, at: number): LaidOutColumn {
     },
     landing: (element) => {
       const drawn = element.getBoundingClientRect();
-      return { scrolled: written, shown: drawn.top >= 0 && drawn.bottom <= COLUMN_SHOWS_PX };
+      return {
+        recorded: written && thePageLeftItThere(column),
+        scrolled: written,
+        shown: drawn.top >= 0 && drawn.bottom <= COLUMN_SHOWS_PX,
+      };
     },
   };
 }

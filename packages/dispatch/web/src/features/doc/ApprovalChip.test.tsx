@@ -8,9 +8,11 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
-  BELOW_VIEW_AT,
   COLUMN_PLACES,
+  CUT_BY_EDGE_AT,
+  IN_VIEW_AT,
   type LaidOutColumn,
+  landingFrom,
   layOutColumn,
   watchMoves,
 } from "../../__tests__/laid-out-rows";
@@ -672,20 +674,14 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
   }
 });
 
-// The chip's focus moves go through the page's own record of its scrolls (`landWhole`): the focus
-// a refusal owes Approve, the chip's take of a focus its landed approval left on the body, and a
-// press on the chip or on Request changes each bring the control into view where it stands out of
-// it and scroll nothing where it stands in view. The engine's own focus scroll would read, in the
-// Inbox's reading column, as a scroll nobody on the page wrote.
+// The focus a refusal owes Approve, and the chip's take of a focus its landed approval left on the
+// body, go through the page's own record of its scrolls (`landWhole`): each brings its control into
+// view where it stands out of it and scrolls nothing where it stands in view. The engine's own focus
+// scroll would read, in the Inbox's reading column, as a scroll nobody on the page wrote.
 test.each(
-  (
-    [
-      "a refusal of a header drawn again",
-      "an approval that took Approve away",
-      "a press on the chip",
-      "a press on Request changes",
-    ] as const
-  ).flatMap((way) => COLUMN_PLACES.map(([place, at]) => [way, place, at] as const))
+  (["a refusal of a header drawn again", "an approval that took Approve away"] as const).flatMap(
+    (way) => COLUMN_PLACES.map(([place, at]) => [way, place, at] as const)
+  )
 )(
   "the chip's focus after %s, drawn %s, leaves its control in view, scrolling only where it was out of it",
   async (way, _place, at) => {
@@ -708,48 +704,40 @@ test.each(
     const moves = watchMoves();
     let column: LaidOutColumn | undefined;
     try {
+      const approve = screen.getByRole("button", { name: "Approve" });
+      act(() => approve.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+      column = layOutColumn(view.container, at);
       let target: Element | null;
-      if (way === "a press on the chip" || way === "a press on Request changes") {
-        target = screen.getByRole("button", {
-          name: way === "a press on Request changes" ? "Request changes" : /Awaiting/,
-        });
-        column = layOutColumn(view.container, at);
-        await user.click(target);
+      if (way === "a refusal of a header drawn again") {
+        view.rerender(header(2, awaiting));
+        await act(async () => written.reject(specFormRefusal()));
+        target = screen.getByRole("button", { name: "Approve" });
       } else {
-        const approve = screen.getByRole("button", { name: "Approve" });
-        act(() => approve.focus());
-        await user.keyboard("{Enter}");
-        await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-        column = layOutColumn(view.container, at);
-        if (way === "a refusal of a header drawn again") {
-          view.rerender(header(2, awaiting));
-          await act(async () => written.reject(specFormRefusal()));
-          target = screen.getByRole("button", { name: "Approve" });
-        } else {
-          view.rerender(header(1, { latest_version: 3, state: "approved", version: 3 }));
-          await act(async () =>
-            written.resolve({
-              actor: { id: "alice", kind: "user" },
-              artifact_id: "artifact-1",
-              ask_id: null,
-              carries_version: null,
-              content_sha256: null,
-              content_sha256_source: null,
-              created_at: "2026-09-11T00:00:00Z",
-              id: "review-1",
-              kind: "person",
-              reason: null,
-              state: "approved",
-              version: 3,
-            })
-          );
-          await waitFor(() => expect(document.activeElement?.localName).toBe("button"));
-          target = document.activeElement;
-        }
-        await waitFor(() => expect(target).toHaveFocus());
+        view.rerender(header(1, { latest_version: 3, state: "approved", version: 3 }));
+        await act(async () =>
+          written.resolve({
+            actor: { id: "alice", kind: "user" },
+            artifact_id: "artifact-1",
+            ask_id: null,
+            carries_version: null,
+            content_sha256: null,
+            content_sha256_source: null,
+            created_at: "2026-09-11T00:00:00Z",
+            id: "review-1",
+            kind: "person",
+            reason: null,
+            state: "approved",
+            version: 3,
+          })
+        );
+        await waitFor(() => expect(document.activeElement?.localName).toBe("button"));
+        target = document.activeElement;
       }
+      await waitFor(() => expect(target).toHaveFocus());
       if (target === null) throw new Error("No control took the focus.");
-      expect(column.landing(target)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+      expect(column.landing(target)).toEqual(landingFrom(at));
       expect(moves.focused.filter((move) => move.target === target).at(-1)?.options).toEqual({
         preventScroll: true,
       });
@@ -757,6 +745,61 @@ test.each(
       column?.restore();
       moves.restore();
       createArtifactReview.mockRestore();
+      listArtifactReviews.mockRestore();
+      view.unmount();
+    }
+  }
+);
+
+// A press on the chip or on Request changes focuses the control the reader pressed where it stands,
+// with no scroll (`focusNoScroll`): the press is no move of the focus to somewhere new, and the
+// engine's press has already focused it there, so a chip the column's edge cuts stays cut, as main's
+// own call left it.
+test.each(
+  (["a press on the chip", "a press on Request changes"] as const).flatMap((way) =>
+    (
+      [
+        ["in view", IN_VIEW_AT],
+        ["cut by the column's edge", CUT_BY_EDGE_AT],
+      ] as const
+    ).map(([place, at]) => [way, place, at] as const)
+  )
+)(
+  "%s drawn %s focuses the control where it stands and writes no scroll",
+  async (way, _place, at) => {
+    const user = userEvent.setup();
+    const listArtifactReviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NoTooltips>
+          <ApprovalChip
+            artifact={artifact({ latest_version: 3, state: "awaiting" })}
+            variant="header"
+          />
+        </NoTooltips>
+      </QueryClientProvider>
+    );
+    const moves = watchMoves();
+    const target = screen.getByRole("button", {
+      name: way === "a press on Request changes" ? "Request changes" : /Awaiting/,
+    });
+    const column = layOutColumn(view.container, at);
+    try {
+      await user.click(target);
+      expect(column.landing(target)).toEqual({
+        recorded: false,
+        scrolled: false,
+        shown: at === IN_VIEW_AT,
+      });
+      expect(moves.focused.filter((move) => move.target === target).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      column.restore();
+      moves.restore();
       listArtifactReviews.mockRestore();
       view.unmount();
     }

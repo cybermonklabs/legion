@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { PAGE_CHROME_ATTRIBUTE } from "../features/issue-page/page-structure";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
@@ -274,7 +274,7 @@ test.each(
         if (way === "Tab") await user.keyboard("{Tab}");
         else await user.click(screen.getByRole("menuitem", { name: "Rewrite" }));
         expect(document.activeElement).toBe(chevron);
-        expect(column.landing(chevron)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(chevron)).toEqual(landingFrom(at));
       } finally {
         column.restore();
       }

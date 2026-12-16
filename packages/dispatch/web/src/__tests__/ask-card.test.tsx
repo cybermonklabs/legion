@@ -34,7 +34,7 @@ import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
-import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "./laid-out-rows";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "./laid-out-rows";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import {
   answerArtifactComments,
@@ -946,7 +946,7 @@ test.each(COLUMN_PLACES)(
         await user.keyboard("{Enter}");
         const field = view.getByLabelText("Your answer");
         expect(field).toHaveFocus();
-        expect(column.landing(field)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(field)).toEqual(landingFrom(at));
         expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
           preventScroll: true,
         });
@@ -1483,10 +1483,7 @@ test.each(COLUMN_PLACES)(
         await user.click(requestChanges);
         const reasonField = view.getByLabelText("Reason (required)");
         expect(reasonField).toHaveFocus();
-        expect(column.landing(reasonField)).toEqual({
-          scrolled: at === BELOW_VIEW_AT,
-          shown: true,
-        });
+        expect(column.landing(reasonField)).toEqual(landingFrom(at));
         expect(
           moves.focused.filter(({ target }) => target === reasonField).at(-1)?.options
         ).toEqual({ preventScroll: true });
@@ -1665,7 +1662,7 @@ test.each(COLUMN_PLACES)(
         await card().findByRole("alert");
         await waitFor(() => expect(card().getByRole("button", { name: "Answer" })).toHaveFocus());
         const answer = card().getByRole("button", { name: "Answer" });
-        expect(column.landing(answer)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(answer)).toEqual(landingFrom(at));
         expect(moves.focused.filter(({ target }) => target === answer).at(-1)?.options).toEqual({
           preventScroll: true,
         });

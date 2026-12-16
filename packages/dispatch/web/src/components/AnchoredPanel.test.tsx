@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
@@ -309,7 +309,7 @@ test.each(
         if (way === "Tab") await user.tab();
         else await user.keyboard("{Escape}");
         expect(open).toHaveFocus();
-        expect(column.landing(open)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(open)).toEqual(landingFrom(at));
       } finally {
         column.restore();
       }

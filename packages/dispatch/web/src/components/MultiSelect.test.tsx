@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
-import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
@@ -1701,7 +1701,7 @@ test.each(
         }
         expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
         expect(trigger).toHaveFocus();
-        expect(column.landing(trigger)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(trigger)).toEqual(landingFrom(at));
       } finally {
         column.restore();
       }

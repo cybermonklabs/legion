@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock } from "../__tests__/fake-clock";
-import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../__tests__/user";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
@@ -274,10 +274,7 @@ test.each(COLUMN_PLACES)(
             await act(async () => refused.reject(new Error("denied")));
             expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
             expect(document.activeElement).toBe(button);
-            expect(column.landing(button)).toEqual({
-              scrolled: at === BELOW_VIEW_AT,
-              shown: true,
-            });
+            expect(column.landing(button)).toEqual(landingFrom(at));
           } finally {
             column.restore();
           }

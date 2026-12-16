@@ -30,8 +30,8 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import {
-  BELOW_VIEW_AT,
   COLUMN_PLACES,
+  landingFrom,
   layOutColumn,
   watchMoves,
 } from "../../__tests__/laid-out-rows";
@@ -2184,7 +2184,7 @@ test.each(
         field = await screen.findByLabelText("Comment");
       }
       await waitFor(() => expect(field).toHaveFocus());
-      expect(column?.landing(field)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+      expect(column?.landing(field)).toEqual(landingFrom(at));
       expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
         preventScroll: true,
       });

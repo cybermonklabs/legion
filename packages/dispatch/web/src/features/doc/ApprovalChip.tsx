@@ -10,7 +10,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
-import { landWhole } from "../../components/focus-place";
+import { focusNoScroll, landWhole } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -763,9 +763,9 @@ export function ApprovalChip({
         data-approval-artifact={page === null ? undefined : artifact.id}
         onClick={(event) => {
           // The dialog gives the focus back to what held it as it opened, and Safari focuses no
-          // button a pointer presses: so the chip takes the focus first, as `contents-frame.tsx`'s
-          // Outline does.
-          landWhole(event.currentTarget);
+          // button a pointer presses: so the chip takes the focus first, where the press found it,
+          // as `contents-frame.tsx`'s Outline does.
+          focusNoScroll(event.currentTarget);
           setReviewsOpen(true);
         }}
         ref={chipButton}
@@ -838,9 +838,10 @@ export function ApprovalChip({
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {
               // The dialog gives the focus back to what held it as it opened. A pointer's press
-              // (`detail` counts its clicks) puts it here first, since Safari's focuses no button;
-              // Shift+R on the chip presses with a click of no count and leaves it on the chip.
-              if (event.detail > 0 && !pending) landWhole(event.currentTarget);
+              // (`detail` counts its clicks) puts it here first, where the press found it, since
+              // Safari's focuses no button; Shift+R on the chip presses with a click of no count
+              // and leaves it on the chip.
+              if (event.detail > 0 && !pending) focusNoScroll(event.currentTarget);
               requestChangesPress.onClick();
             }}
             ref={requestChangesButton}

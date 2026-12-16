@@ -13,8 +13,8 @@ import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
-  BELOW_VIEW_AT,
   COLUMN_PLACES,
+  landingFrom,
   layOutColumn,
   watchMoves,
 } from "../../__tests__/laid-out-rows";
@@ -446,7 +446,7 @@ test.each(COLUMN_PLACES)(
         await user.click(change);
         const ship = await view.findByRole("radio", { name: "Ship" });
         expect(ship).toHaveFocus();
-        expect(column.landing(ship)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(ship)).toEqual(landingFrom(at));
         expect(moves.focused.filter(({ target }) => target === ship).at(-1)?.options).toEqual({
           preventScroll: true,
         });
@@ -1528,7 +1528,7 @@ test.each(COLUMN_PLACES)(
           expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
         );
         expect(more).toHaveFocus();
-        expect(column.landing(more)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(more)).toEqual(landingFrom(at));
       } finally {
         column.restore();
       }

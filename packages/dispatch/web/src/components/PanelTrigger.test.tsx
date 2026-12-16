@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 import { ControlRow } from "./ControlRow";
@@ -121,7 +121,7 @@ test.each(COLUMN_PLACES)(
       try {
         await user.click(screen.getByRole("button", { name: "Done" }));
         expect(trigger).toHaveFocus();
-        expect(column.landing(trigger)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(trigger)).toEqual(landingFrom(at));
       } finally {
         column.restore();
       }

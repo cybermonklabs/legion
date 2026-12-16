@@ -6,8 +6,8 @@ import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import {
-  BELOW_VIEW_AT,
   COLUMN_PLACES,
+  landingFrom,
   layOutColumn,
   watchMoves,
 } from "../../__tests__/laid-out-rows";
@@ -453,7 +453,7 @@ test.each(COLUMN_PLACES)(
         await user.click(answer);
         const offered = await page.findByRole("button", { name: "Ask back instead" });
         expect(offered).toHaveFocus();
-        expect(column.landing(offered)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(column.landing(offered)).toEqual(landingFrom(at));
         expect(moves.focused.filter(({ target }) => target === offered).at(-1)?.options).toEqual({
           preventScroll: true,
         });
