@@ -962,6 +962,84 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 	})
 }
 
+// The contended route copies a donor's claim into its target, so both rows hold one claim. A
+// catalog read in either row order must name neither row for the answer's claim, and the claim's
+// time binds only through the row the caller pins.
+func TestPreparedSharedClaimBindsOnlyThroughItsPinnedRow(t *testing.T) {
+	t.Parallel()
+	actor := map[string]any{"kind": "session", "id": "holder-a"}
+	leftTime := time.Date(2025, 1, 2, 3, 4, 5, 123000000, time.UTC)
+	rightTime := leftTime.Add(time.Hour)
+	rows := func(at time.Time) (target, donor map[string]any) {
+		stamp := at.Format(time.RFC3339Nano)
+		return map[string]any{"key": "CLM-1", "claimed_by": actor, "claimed_at": stamp},
+			map[string]any{"key": "CLM-2", "claimed_by": actor, "claimed_at": stamp}
+	}
+	body := func(at time.Time) map[string]any {
+		return map[string]any{"claim": map[string]any{"actor": actor, "at": at.Format(time.RFC3339Nano)}, "code": "CLAIM_CONTENDED"}
+	}
+	// observe gives obs an answer holding body's claim and observes it under a catalog that read
+	// the target first or the donor first; pin pins the claim's time to the target row first.
+	observe := func(role string, at time.Time, targetFirst, pin bool) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		raw, err := json.Marshal(body(at))
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs.Answers["replay"] = identifierObservedAnswer{Method: http.MethodPut, Status: http.StatusConflict, Body: raw}
+		target, donor := rows(at)
+		catalog := r4PreparedSourceCatalog{"issues": {donor, target}}
+		if targetFirst {
+			catalog["issues"] = []map[string]any{target, donor}
+		}
+		if pin {
+			source, ok := r4PreparedSourceCatalog{"issues": {target}}.scalar("claimed_at", target["claimed_at"], r4PreparedResource{"issues", target})
+			if !ok {
+				t.Fatal("the target row gives no claimed_at source")
+			}
+			r4PreparedRememberSource(obs, "answer:replay:$.claim.at", source)
+		}
+		catalog.observe(obs, "answer:replay:$", "", body(at), r4PreparedResource{})
+		return obs
+	}
+	t.Run("either-row-order-names-no-row", func(t *testing.T) {
+		target, donor := rows(leftTime)
+		for _, order := range [][]map[string]any{{target, donor}, {donor, target}} {
+			got := r4PreparedSourceCatalog{"issues": order}.resource(body(leftTime), r4PreparedResource{})
+			if got.Table != "" || got.Row != nil {
+				t.Fatalf("catalog order %v names row %v for a claim two rows hold", order[0]["key"], got.Row["key"])
+			}
+		}
+		only := r4PreparedSourceCatalog{"issues": {target}}.resource(body(leftTime), r4PreparedResource{})
+		if only.Row == nil || only.Row["key"] != "CLM-1" {
+			t.Fatalf("a claim one row holds names %v, want CLM-1", only.Row)
+		}
+	})
+	t.Run("an-unpinned-shared-claim-fails", func(t *testing.T) {
+		left, right := observe("B", leftTime, true, false), observe("H", rightTime, false, false)
+		var cfg r4ComparisonConfig
+		err := r4PreparedBindObservations(&cfg, left, right)
+		for _, role := range []string{"B", "H"} {
+			want := role + " answer:replay:$.claim.at: issues rows CLM-1,CLM-2 hold this claim and no source pins the row it means"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("bind error %v, want it to name %q", err, want)
+			}
+		}
+	})
+	t.Run("a-pinned-shared-claim-binds-to-its-row", func(t *testing.T) {
+		left, right := observe("B", leftTime, true, true), observe("H", rightTime, false, true)
+		var cfg r4ComparisonConfig
+		if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+			t.Fatalf("a claim pinned to the same row on both sides fails to bind: %v", err)
+		}
+		target, _ := rows(leftTime)
+		want := r4PreparedSourceCatalog{"issues": {target}}.identity("issues", target) + ".claimed_at"
+		if got := cfg.AnswerConfigs["replay"].TimestampPaths["$.claim.at"]; got.SourceColumn != want || !got.LeftExpected.Equal(leftTime) || !got.RightExpected.Equal(rightTime) {
+			t.Fatalf("claim time binds to %+v, want %s at %s and %s", got, want, leftTime, rightTime)
+		}
+	})
+}
+
 type r4PreparedSource struct {
 	Value  any
 	Source string
@@ -997,6 +1075,32 @@ func r4PreparedSourceAt(obs *r4Observation, path string) (r4PreparedSource, bool
 		return r4PreparedSource{}, false
 	}
 	return source.(r4PreparedSource), true
+}
+
+// r4PreparedSharedClaimKey prefixes, in an observation's sources, the path of an object whose
+// claim several issues rows hold (catalog.resource names no row for it); its value names those
+// rows' keys.
+const r4PreparedSharedClaimKey = "shared-claim:"
+
+// r4PreparedSharedClaim is an object of an observation whose claim several issues rows hold:
+// its path, those rows' keys, and whether a source pins its claim time to the row it means.
+type r4PreparedSharedClaim struct {
+	Path, Rows string
+	Pinned     bool
+}
+
+// r4PreparedSharedClaims answers obs's shared claims in path order.
+func r4PreparedSharedClaims(obs *r4Observation) []r4PreparedSharedClaim {
+	var claims []r4PreparedSharedClaim
+	r4PreparedSourcesOf(obs).Range(func(key, value any) bool {
+		if path, shared := strings.CutPrefix(key.(string), r4PreparedSharedClaimKey); shared {
+			_, pinned := r4PreparedSourceAt(obs, path+".claim.at")
+			claims = append(claims, r4PreparedSharedClaim{path, fmt.Sprint(value.(r4PreparedSource).Value), pinned})
+		}
+		return true
+	})
+	slices.SortFunc(claims, func(a, b r4PreparedSharedClaim) int { return strings.Compare(a.Path, b.Path) })
+	return claims
 }
 
 type r4PreparedSourceCatalog map[string][]map[string]any
@@ -1202,11 +1306,15 @@ type r4PreparedResource struct {
 func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4PreparedResource) r4PreparedResource {
 	table, selectors := "", map[string]any{}
 	if claim, ok := object["claim"].(map[string]any); ok {
-		at, _ := claim["at"].(string)
-		for _, row := range catalog["issues"] {
-			if reflect.DeepEqual(row["claimed_by"], claim["actor"]) && r4PreparedSameTime(row["claimed_at"], at) {
-				return r4PreparedResource{"issues", row}
-			}
+		// The contended route copies a donor's claim into its target, so two rows can hold one
+		// claim. Its value then names neither, and the first row the catalog read would be
+		// whichever row Postgres returned first, so the caller pins the row it means.
+		switch held := catalog.claimHolders(claim); len(held) {
+		case 0:
+		case 1:
+			return r4PreparedResource{"issues", held[0]}
+		default:
+			return parent
 		}
 	}
 	switch {
@@ -1244,6 +1352,18 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 		}
 	}
 	return parent
+}
+
+// claimHolders answers the issues rows that hold claim: its actor, since its time.
+func (catalog r4PreparedSourceCatalog) claimHolders(claim map[string]any) []map[string]any {
+	at, _ := claim["at"].(string)
+	var held []map[string]any
+	for _, row := range catalog["issues"] {
+		if reflect.DeepEqual(row["claimed_by"], claim["actor"]) && r4PreparedSameTime(row["claimed_at"], at) {
+			held = append(held, row)
+		}
+	}
+	return held
 }
 
 func r4PreparedSameTime(left, right any) bool {
@@ -1331,6 +1451,16 @@ func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4
 func (catalog r4PreparedSourceCatalog) observe(obs *r4Observation, path, key string, value any, resource r4PreparedResource) {
 	switch node := value.(type) {
 	case map[string]any:
+		if claim, ok := node["claim"].(map[string]any); ok {
+			if held := catalog.claimHolders(claim); len(held) > 1 {
+				keys := make([]string, len(held))
+				for index, row := range held {
+					keys[index] = fmt.Sprint(row["key"])
+				}
+				slices.Sort(keys)
+				r4PreparedRememberSource(obs, r4PreparedSharedClaimKey+path, r4PreparedSource{Value: strings.Join(keys, ","), Source: "shared-claim"})
+			}
+		}
 		resource = catalog.resource(node, resource)
 		for member, child := range node {
 			childResource := resource
@@ -1445,6 +1575,9 @@ func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4Prepare
 		}
 	}
 	catalog.observeLogs(obs)
+	for _, claim := range r4PreparedSharedClaims(obs) {
+		t.Logf("r4-shared-claim: role=%s path=%s rows=%s pinned=%t", obs.Role, claim.Path, claim.Rows, claim.Pinned)
+	}
 	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
 	t.Cleanup(func() { r4PreparedSourceFacts.Delete(key) })
 }
@@ -1751,6 +1884,15 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		for attr, count := range bound {
 			if count != min(len(entries), len(others)) {
 				failures = append(failures, fmt.Errorf("log:%s.%s mixes source-bound and unbound lines", stream, attr))
+			}
+		}
+	}
+	// A claim several issues rows hold names no row by its value (catalog.resource), so its time
+	// binds only where the caller pinned the row it means.
+	for _, side := range []*r4Observation{left, right} {
+		for _, claim := range r4PreparedSharedClaims(side) {
+			if !claim.Pinned {
+				failures = append(failures, fmt.Errorf("%s %s.claim.at: issues rows %s hold this claim and no source pins the row it means", side.Role, claim.Path, claim.Rows))
 			}
 		}
 	}
