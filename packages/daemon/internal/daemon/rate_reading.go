@@ -80,7 +80,8 @@ const (
 	// repository correction read of the repository Dispatch resolves the issue to.
 	callerIntakePrepare = "intake_prepare"
 	// callerBootRename is the boot's rename pass (renameAtBoot): its reads of a configured pair's
-	// names and installations.
+	// installations. Its reads of the pair's names and default branches go through
+	// defaultBranches.fetch, so they count as callerDefaultBranch.
 	callerBootRename = "boot_rename"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
