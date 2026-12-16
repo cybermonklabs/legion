@@ -67,6 +67,7 @@ import Cores.Workflow.ReportRuleSettle
 import Cores.Workflow.Rows.FailedFix
 import Cores.Workflow.Faults.FailedFixUncounted
 import Cores.Workflow.Faults.FailedFixCountsAll
+import Cores.Workflow.SettleDetermined
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

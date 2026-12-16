@@ -1976,6 +1976,271 @@
       "name": "Workflow.validReportAdvancesRule_iff",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_validReportAdvancesRule_iff"
+    },
+    {
+      "name": "Workflow.settleMovesTo_iff",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_settleMovesTo_iff"
+    },
+    {
+      "name": "Workflow.settlesRule_iff",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_settlesRule_iff"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settle_moves_determines",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settle_moves_determines"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settle_moves_is_the_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settle_moves_is_the_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settle_moves_iff",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settle_moves_iff"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settled_determines",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settled_determines"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settled_is_the_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settled_is_the_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.oldMovesBody_of",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_oldMovesBody_of"
+    },
+    {
+      "name": "Workflow.SettleDetermined.oldSettled_of",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_oldSettled_of"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_moves_not_determined",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_moves_not_determined"
+    },
+    {
+      "name": "Workflow.SettleDetermined.solo_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_solo_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_solo_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_solo_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.solo_rejects",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_solo_rejects"
+    },
+    {
+      "name": "Workflow.SettleDetermined.solo_shape_rejects",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_solo_shape_rejects"
+    },
+    {
+      "name": "Workflow.SettleDetermined.soloOut_writes",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_soloOut_writes"
+    },
+    {
+      "name": "Workflow.SettleDetermined.holdOut_writes",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_holdOut_writes"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_issue",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_issue"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_tree",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_tree"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_owner",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_owner"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_mergerOwed",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_mergerOwed"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_receipts",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_receipts"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_attests",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_attests"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_evidence",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_evidence"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_told",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_told"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_pullRequest",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_pullRequest"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_implementer",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_implementer"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_tasks",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_tasks"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_rows",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_rows"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_lastEffect",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_lastEffect"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_planRoles",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_planRoles"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_ownArchitect",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_ownArchitect"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_childrenWait",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_childrenWait"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_childrenWaitedAt",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_childrenWaitedAt"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_openChildren",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_openChildren"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_beneath",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_beneath"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_resting",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_resting"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_roundCap",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_roundCap"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_linked",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_linked"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_closeHeld",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_closeHeld"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_entries",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_entries"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_agentWaiters",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_agentWaiters"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_runningAgentsKnown",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_runningAgentsKnown"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_runningAgents",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_runningAgents"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_effects",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_effects"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_effects_read",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_effects_read"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_at",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_at"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_generation",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_generation"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_lingers",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_lingers"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_outOfWorkflow",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_outOfWorkflow"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_openRuns",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_openRuns"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_treeWaits",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_treeWaits"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_mergeCannotLand",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_mergeCannotLand"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_runs_owed",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_runs_owed"
     }
   ],
   "faults": [

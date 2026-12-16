@@ -555,3 +555,272 @@ func TestLean_ReportRuleSettle_validReportAdvancesRuleSettle_of(t *testing.T) {
 func TestLean_ReportRuleSettle_valid_report_advances_rule_settle(t *testing.T) {
 	r3bWorkflowReportRuleSettle.Check(t, "Workflow.valid_report_advances_rule_settle")
 }
+
+var r3cWorkflowReportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
+	"Workflow.settleMovesTo_iff",
+	"Workflow.settlesRule_iff")
+
+func TestLean_ReportRuleSettle_settleMovesTo_iff(t *testing.T) {
+	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settleMovesTo_iff")
+}
+
+func TestLean_ReportRuleSettle_settlesRule_iff(t *testing.T) {
+	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settlesRule_iff")
+}
+
+var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleDetermined",
+	"Workflow.SettleDetermined.free_agentWaiters",
+	"Workflow.SettleDetermined.free_at",
+	"Workflow.SettleDetermined.free_attests",
+	"Workflow.SettleDetermined.free_beneath",
+	"Workflow.SettleDetermined.free_childrenWait",
+	"Workflow.SettleDetermined.free_childrenWaitedAt",
+	"Workflow.SettleDetermined.free_closeHeld",
+	"Workflow.SettleDetermined.free_effects",
+	"Workflow.SettleDetermined.free_effects_read",
+	"Workflow.SettleDetermined.free_entries",
+	"Workflow.SettleDetermined.free_evidence",
+	"Workflow.SettleDetermined.free_generation",
+	"Workflow.SettleDetermined.free_implementer",
+	"Workflow.SettleDetermined.free_issue",
+	"Workflow.SettleDetermined.free_lastEffect",
+	"Workflow.SettleDetermined.free_lingers",
+	"Workflow.SettleDetermined.free_linked",
+	"Workflow.SettleDetermined.free_mergeCannotLand",
+	"Workflow.SettleDetermined.free_mergerOwed",
+	"Workflow.SettleDetermined.free_openChildren",
+	"Workflow.SettleDetermined.free_openRuns",
+	"Workflow.SettleDetermined.free_outOfWorkflow",
+	"Workflow.SettleDetermined.free_ownArchitect",
+	"Workflow.SettleDetermined.free_owner",
+	"Workflow.SettleDetermined.free_planRoles",
+	"Workflow.SettleDetermined.free_pullRequest",
+	"Workflow.SettleDetermined.free_receipts",
+	"Workflow.SettleDetermined.free_resting",
+	"Workflow.SettleDetermined.free_roundCap",
+	"Workflow.SettleDetermined.free_rows",
+	"Workflow.SettleDetermined.free_runningAgents",
+	"Workflow.SettleDetermined.free_runningAgentsKnown",
+	"Workflow.SettleDetermined.free_runs_owed",
+	"Workflow.SettleDetermined.free_tasks",
+	"Workflow.SettleDetermined.free_told",
+	"Workflow.SettleDetermined.free_tree",
+	"Workflow.SettleDetermined.free_treeWaits",
+	"Workflow.SettleDetermined.holdOut_writes",
+	"Workflow.SettleDetermined.oldMovesBody_of",
+	"Workflow.SettleDetermined.oldSettled_of",
+	"Workflow.SettleDetermined.old_moves_not_determined",
+	"Workflow.SettleDetermined.old_solo_copy",
+	"Workflow.SettleDetermined.settle_moves_determines",
+	"Workflow.SettleDetermined.settle_moves_iff",
+	"Workflow.SettleDetermined.settle_moves_is_the_copy",
+	"Workflow.SettleDetermined.settled_determines",
+	"Workflow.SettleDetermined.settled_is_the_copy",
+	"Workflow.SettleDetermined.soloOut_writes",
+	"Workflow.SettleDetermined.solo_copy",
+	"Workflow.SettleDetermined.solo_rejects",
+	"Workflow.SettleDetermined.solo_shape_rejects")
+
+func TestLean_SettleDetermined_free_agentWaiters(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_agentWaiters")
+}
+
+func TestLean_SettleDetermined_free_at(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_at")
+}
+
+func TestLean_SettleDetermined_free_attests(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_attests")
+}
+
+func TestLean_SettleDetermined_free_beneath(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_beneath")
+}
+
+func TestLean_SettleDetermined_free_childrenWait(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_childrenWait")
+}
+
+func TestLean_SettleDetermined_free_childrenWaitedAt(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_childrenWaitedAt")
+}
+
+func TestLean_SettleDetermined_free_closeHeld(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_closeHeld")
+}
+
+func TestLean_SettleDetermined_free_effects(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_effects")
+}
+
+func TestLean_SettleDetermined_free_effects_read(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_effects_read")
+}
+
+func TestLean_SettleDetermined_free_entries(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_entries")
+}
+
+func TestLean_SettleDetermined_free_evidence(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_evidence")
+}
+
+func TestLean_SettleDetermined_free_generation(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_generation")
+}
+
+func TestLean_SettleDetermined_free_implementer(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_implementer")
+}
+
+func TestLean_SettleDetermined_free_issue(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_issue")
+}
+
+func TestLean_SettleDetermined_free_lastEffect(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lastEffect")
+}
+
+func TestLean_SettleDetermined_free_lingers(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lingers")
+}
+
+func TestLean_SettleDetermined_free_linked(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_linked")
+}
+
+func TestLean_SettleDetermined_free_mergeCannotLand(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_mergeCannotLand")
+}
+
+func TestLean_SettleDetermined_free_mergerOwed(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_mergerOwed")
+}
+
+func TestLean_SettleDetermined_free_openChildren(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_openChildren")
+}
+
+func TestLean_SettleDetermined_free_openRuns(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_openRuns")
+}
+
+func TestLean_SettleDetermined_free_outOfWorkflow(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_outOfWorkflow")
+}
+
+func TestLean_SettleDetermined_free_ownArchitect(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_ownArchitect")
+}
+
+func TestLean_SettleDetermined_free_owner(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_owner")
+}
+
+func TestLean_SettleDetermined_free_planRoles(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_planRoles")
+}
+
+func TestLean_SettleDetermined_free_pullRequest(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_pullRequest")
+}
+
+func TestLean_SettleDetermined_free_receipts(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_receipts")
+}
+
+func TestLean_SettleDetermined_free_resting(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_resting")
+}
+
+func TestLean_SettleDetermined_free_roundCap(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_roundCap")
+}
+
+func TestLean_SettleDetermined_free_rows(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_rows")
+}
+
+func TestLean_SettleDetermined_free_runningAgents(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_runningAgents")
+}
+
+func TestLean_SettleDetermined_free_runningAgentsKnown(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_runningAgentsKnown")
+}
+
+func TestLean_SettleDetermined_free_runs_owed(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_runs_owed")
+}
+
+func TestLean_SettleDetermined_free_tasks(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_tasks")
+}
+
+func TestLean_SettleDetermined_free_told(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_told")
+}
+
+func TestLean_SettleDetermined_free_tree(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_tree")
+}
+
+func TestLean_SettleDetermined_free_treeWaits(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_treeWaits")
+}
+
+func TestLean_SettleDetermined_holdOut_writes(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.holdOut_writes")
+}
+
+func TestLean_SettleDetermined_oldMovesBody_of(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.oldMovesBody_of")
+}
+
+func TestLean_SettleDetermined_oldSettled_of(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.oldSettled_of")
+}
+
+func TestLean_SettleDetermined_old_moves_not_determined(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_moves_not_determined")
+}
+
+func TestLean_SettleDetermined_old_solo_copy(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_solo_copy")
+}
+
+func TestLean_SettleDetermined_settle_moves_determines(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settle_moves_determines")
+}
+
+func TestLean_SettleDetermined_settle_moves_iff(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settle_moves_iff")
+}
+
+func TestLean_SettleDetermined_settle_moves_is_the_copy(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settle_moves_is_the_copy")
+}
+
+func TestLean_SettleDetermined_settled_determines(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settled_determines")
+}
+
+func TestLean_SettleDetermined_settled_is_the_copy(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settled_is_the_copy")
+}
+
+func TestLean_SettleDetermined_soloOut_writes(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.soloOut_writes")
+}
+
+func TestLean_SettleDetermined_solo_copy(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.solo_copy")
+}
+
+func TestLean_SettleDetermined_solo_rejects(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.solo_rejects")
+}
+
+func TestLean_SettleDetermined_solo_shape_rejects(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.solo_shape_rejects")
+}

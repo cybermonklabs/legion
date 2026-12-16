@@ -6,10 +6,11 @@ import Cores.Acceptance.Settle.Common
 doc.go:562-567: where `T`'s line merges and the place is its last step, "the merge's gate is read: where it is shut T
 waits for attestation and the move stops there"; doc.go:557-558, "a pass the merge's gate holds moves and tells
 nothing"; doc.go:573-574, before the gate is read each task whose attestation is complete is made done and the ancestry
-read is asked. `MovedStep`'s held clause states that move whole (`HeldMove`): the rounds' writing (`RoundsWrite`: only
-the tasks, the told messages of an input's head, the last effect id and the running agents' cache change, the effects
-are numbered from the last one, and each is an ancestry read or an input head's passed message told once) and the tasks
-the rounds leave with `T` waiting for attestation. `SettleChain` starts with the rounds' writing too.
+read is asked. `MovedStep`'s held clause states that move whole (`HeldMove`: the gate read, then `T` waits for
+attestation), and `SettleChain` starts with the rounds whole (`RoundsWrite`); both write within the rounds' frame
+(`RoundsFrame`: only the tasks, the told messages of an input's head, the last effect id and the running agents' cache
+change, the effects are numbered from the last one, and each is an ancestry read or an input head's passed message told
+once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
 `gateBase` is `gateCase` (m waits for attestation at its last step before its merge, its row completed; `o` is not
 done, so the gate is shut) with a core-owned held start of `o` (episode 3) and the allocator at 3. The copy's settle of
@@ -54,30 +55,14 @@ theorem base_facts :
 /-! ## Any chain from `gateBase` -/
 
 /-- Along any chain of the settle's steps from `gateBase`, the rounds and the held move of `m` write only what
-`RoundsWrite` names, and every task stays as it was: nothing is complete, and `m` already waits for attestation. -/
+`RoundsFrame` names, and every task stays as it was: nothing is complete, and `m` already waits for attestation. The
+chain is the copy's settle, which is the identity there (`base_facts`). -/
 theorem gate_chain {A : Stepping} (h : SettleChain gateBase A) :
-    RoundsWrite gateBase A ∧ A.s.tasks = gateBase.s.tasks := by
-  obtain ⟨X, hK, -, ht, hend, hs, hR0⟩ := h
-  have hlen : (finishedTasks gateBase.s).length = 2 := by decide +kernel
-  rw [hlen] at hend hs
-  have h0 := hs 0 (by decide)
-  have h1 := hs 1 (by decide)
-  unfold SettleStep at h0 h1
-  dsimp only at h0 h1
-  have hX2 : X 2 = X 1 := h1.2.2 (by decide +kernel) (by decide +kernel)
-  have hM := h0.2.1 base_facts.2.2.1
-  unfold MovedStep at hM
-  dsimp only at hM
-  have hG : ¬ GateOpensAt (X 0) 0 := by
-    rw [gateOpensAt_iff hK, ht]
-    decide +kernel
-  obtain ⟨-, -, -, hRW, hT⟩ := hM.2 base_facts.2.2.2.1 hG
-  have hF : finishedTasks (X 0).s = roundsOf gateBase.s 3 (finishedTasks gateBase.s) := by
-    show roundsOf (X 0).s ((X 0).s.tasks.length + 1) (X 0).s.tasks = _
-    rw [roundsOf_keeps hK, ht, hlen]
-  rw [hF] at hT
-  rw [← hend, hX2]
-  exact ⟨hR0.trans hRW, by rw [hT]; decide +kernel⟩
+    RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks := by
+  rw [chain_is_the_copy (by decide +kernel) rfl rfl h]
+  have hs := base_facts.1
+  refine ⟨⟨by unfold Keeps4; decide +kernel, by decide +kernel, fun T hT => by rw [hs]; exact hT, [],
+    by decide +kernel, by decide +kernel, by simp⟩, congrArg State.tasks hs⟩
 
 theorem keeps4_fields {a b : State} (h : Keeps4 a b) :
     b.agentWaiters = a.agentWaiters ∧ b.rows = a.rows ∧ b.owner = a.owner ∧ b.attests = a.attests ∧
@@ -86,7 +71,7 @@ theorem keeps4_fields {a b : State} (h : Keeps4 a b) :
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A first pass at `gateBase` that meets `settle_moves`' statement leaves its chain's output. -/
-theorem settled_chain {A : Stepping} (h : MovesBody gateBase A) : RoundsWrite gateBase A ∧ A.s.tasks = gateBase.s.tasks := by
+theorem settled_chain {A : Stepping} (h : MovesBody gateBase A) : RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks := by
   obtain ⟨-, -, -, -, m, -, -, hr⟩ := h
   exact gate_chain (hr (by decide +kernel) (by decide +kernel)).2
 
@@ -94,7 +79,7 @@ theorem settled_chain {A : Stepping} (h : MovesBody gateBase A) : RoundsWrite ga
 retro and no join is carried, so each pass changes only the tasks' join marks. -/
 theorem gate_later {A B C D : Stepping} (hA : AttestationsSettled gateBase A) (hB : RunsEnded none A B)
     (hC : HeldReleased B C) (hD : JoinedAgain C D) :
-    RoundsWrite gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
+    RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
       D.s.agentWaiters = A.s.agentWaiters ∧ D.s.rows = A.s.rows ∧ D.s.owner = A.s.owner ∧
       D.s.attests = A.s.attests ∧ D.s.told = A.s.told ∧ D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧
       D.s.lastEffect = A.s.lastEffect ∧ D.effects = A.effects := by
@@ -117,7 +102,7 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsSettled gateBase A) (h
   simp [SettleKeeps.numbered, SettleKeeps.lastOf]
 
 /-- `gateBase`'s owner, rows, held start, attestation and allocator, which no held move writes. -/
-theorem gate_kept {A : Stepping} (h : RoundsWrite gateBase A) :
+theorem gate_kept {A : Stepping} (h : RoundsFrame gateBase A) :
     A.s.agentWaiters = [w0] ∧ A.s.rows = gateBase.s.rows ∧ A.s.owner = "L-1/architect" ∧ A.s.attests = true ∧
       A.s.lastEffect = 3 + Int64.ofNat A.effects.length ∧
       (∀ f ∈ A.effects, f.kind = EffectTell → ∃ T ∈ A.s.told, T ∉ gateBase.s.told) := by
@@ -168,7 +153,7 @@ def junkTell : Effect :=
 def tellOut : Stepping := { gateBase with s.lastEffect := 4, effects := [junkTell] }
 
 /-- A chain's output at `gateBase` is none of the planted outputs. -/
-theorem chain_rejects {A : Stepping} (hRW : RoundsWrite gateBase A) (hT : A.s.tasks = gateBase.s.tasks) :
+theorem chain_rejects {A : Stepping} (hRW : RoundsFrame gateBase A) (hT : A.s.tasks = gateBase.s.tasks) :
     A ≠ heldOut ∧ A ≠ doneOut ∧ A ≠ waiterOut ∧ A ≠ rowOut ∧ A ≠ allocOut ∧ A ≠ ownerOut ∧ A ≠ attestsOut ∧
       A ≠ tellOut := by
   obtain ⟨hw, hr, ho, ha, hn, hf⟩ := gate_kept hRW
@@ -193,7 +178,7 @@ theorem planted_moves_rejected :
     ¬ SettleMovesFor (patched gateBase rowOut) ∧ ¬ SettleMovesFor (patched gateBase allocOut) ∧
     ¬ SettleMovesFor (patched gateBase ownerOut) ∧ ¬ SettleMovesFor (patched gateBase attestsOut) ∧
     ¬ SettleMovesFor (patched gateBase tellOut) := by
-  have key : ∀ out : Stepping, SettleMovesFor (patched gateBase out) → RoundsWrite gateBase out ∧
+  have key : ∀ out : Stepping, SettleMovesFor (patched gateBase out) → RoundsFrame gateBase out ∧
       out.s.tasks = gateBase.s.tasks := fun out h => by
     have hb := h gateBase (by decide +kernel)
     rw [patched_bad] at hb
@@ -223,7 +208,7 @@ theorem planted_passes_rejected :
     ¬ SettlePassesFor (settleWith (patched gateBase attestsOut)) ∧
     ¬ SettlePassesFor (settleWith (patched gateBase tellOut)) := by
   have key : ∀ out : Stepping, SettlePassesFor (settleWith (patched gateBase out)) →
-      ∃ A, RoundsWrite gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
+      ∃ A, RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
         (later out).s.agentWaiters = A.s.agentWaiters ∧ (later out).s.rows = A.s.rows ∧
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
