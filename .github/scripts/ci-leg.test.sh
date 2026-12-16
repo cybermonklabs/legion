@@ -19,11 +19,11 @@
 #     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
-#     identities of `runtime-inputs browser <lane>` in place of the services' (the lane
-#     pull-request on a pull request, full on a group), built and run from the checkout's root with
-#     the container's image and options, and refused with no output, one assignment, a failed run
-#     or a job service; a non-browser leg and a browser leg with no Playwright target keep the
-#     services' identities;
+#     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
+#     on a group), built and run from the checkout's root with the container's image and options,
+#     and refused with no output, one assignment or a failed run; a non-browser leg identifies no
+#     service, and a browser leg with no Playwright target identifies its container's image and
+#     options, and fails without BROWSER_IMAGE;
 #   - the ordinary run's command line, the fuzz and property variables, the change base
 #     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
 #     while the step succeeds, and a fresh dispatch;
@@ -196,7 +196,6 @@ case "$command" in
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
-    printf 'runtime LEGION_TEST_RUNTIME_ID=%s\n' "${LEGION_TEST_RUNTIME_ID-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -354,9 +353,9 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
+    STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -624,16 +623,6 @@ unset REGISTRY_BASE_SHA
 check "a no-base run does not inherit a stale registry base" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=unset")"
 
-new_case "the runtime identity reaches the ordinary and fresh Bazel runs"
-select_leg test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
-leg service test-arm64 1
-leg ordinary test-arm64 1
-leg daily test-arm64 1
-expected_runtime=$(cd "$root" && { sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc; } | sha256sum)
-expected_runtime=${expected_runtime%% *}
-check "both runs receive the image, tool and Bazel option identity" \
-  "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=$expected_runtime")" 2)"
-
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'
 export CI_COMPARISON_KIND=none
@@ -696,12 +685,11 @@ new_case "the service step writes runtime.bazelrc once, with every identity, and
 select_leg test-arm64 1 '["//:pass_test"]'
 mkdir -p "$temp/runtime.bazelrc.d"
 printf 'test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc\n\n' > "$temp/runtime.bazelrc.d/ids.bazelrc"
-export CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
 leg service test-arm64 1
 rc="$temp/runtime.bazelrc"
 check "exits 0" "$(is "$status" 0)"
-check "runs runtime-inputs over the job's services into the file" \
-  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --services-json {\"postgres\":{\"id\":\"c0ffee\"}} --images-json  --settings-json  --bazelrc $rc")"
+check "runs runtime-inputs over no job service and no container, a host leg's, into the file" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {} --settings-json {} --bazelrc $rc")"
 check "starts no container of its own" "$(is "$docker_calls" "")"
 expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
@@ -720,8 +708,8 @@ select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "two service identity lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "2 0")"
-check "a services JSON left unset is passed as empty, which runtime-inputs reads as no services" \
-  "$(contains "$calls" "services --services-json  --images-json")"
+check "the job's services are no input: runtime-inputs reads no --services-json" \
+  "$(is "$(count "$calls" "--services-json")" 0)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
 # `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
@@ -736,7 +724,7 @@ for route in pull_request group; do
   new_case "a Playwright browser leg on the $route route freezes the $lane lane's browser identities"
   select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
     ".route = \"$route\" | .legs[\"test-browser\"][\"1\"].playwright = true"
-  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options CI_LEG_SERVICES_JSON=null
+  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
   leg service test-browser 1
   check "exits 0" "$(is "$status" 0)"
   check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
@@ -757,12 +745,24 @@ check "exits 0" "$(is "$status" 0)"
 check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
 check "holds the services' identities" "$(is "$(cat "$temp/runtime.bazelrc")" "test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)")"
+check "passes no container: a host leg runs in none, whatever BROWSER_IMAGE says" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {} --settings-json {} --bazelrc $temp/runtime.bazelrc")"
 
-new_case "a browser leg with no Playwright target holds the services' identities"
+new_case "a browser leg with no Playwright target identifies its container's image and options"
 select_leg test-browser 1 '["//:pass_test"]'
+export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
 leg service test-browser 1
 check "exits 0" "$(is "$status" 0)"
 check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
+check "passes the image and the options as the container service's inputs" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {\"container\":\"$browser_image\"} --settings-json {\"container\":{\"options\":\"$browser_options\"}} --bazelrc $temp/runtime.bazelrc")"
+
+new_case "a browser leg without its container's image fails by name"
+select_leg test-browser 1 '["//:pass_test"]'
+leg service test-browser 1
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "BROWSER_IMAGE is unset: every test of a test-browser leg runs in the job's container")"
+check "writes no runtime.bazelrc" "$(is "$(test -e "$temp/runtime.bazelrc" && echo rc)" "")"
 
 # browser_refused <what> <the reason's text>: the service step of a Playwright browser leg fails,
 # writing and recording no runtime.bazelrc.
@@ -773,7 +773,7 @@ browser_refused() {
   check "$1: writes no runtime.bazelrc and records none" \
     "$(is "$(test -e "$temp/runtime.bazelrc" && echo rc)$(test -e "$temp/leg/runtime.bazelrc.sha256" && echo sha)" "")"
 }
-for refusal in missing partial failed services; do
+for refusal in missing partial failed; do
   new_case "a Playwright browser leg's service step refuses: $refusal"
   select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' '.legs["test-browser"]["1"].playwright = true'
   export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
@@ -791,11 +791,6 @@ for refusal in missing partial failed services; do
       export STUB_BROWSER_EXIT=1
       browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
       check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
-      ;;
-    services)
-      export CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
-      browser_refused "a job service" "a test-browser leg takes its service identities from runtime-inputs browser, which holds no job service"
-      check "a job service: runs no runtime-inputs" "$(is "$(count "$calls" "runtime-inputs")" 0)"
       ;;
   esac
 done

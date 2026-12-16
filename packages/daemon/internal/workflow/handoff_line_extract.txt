@@ -1,12 +1,12 @@
 # A copy of the sentence a started worker's task names its predecessor's handoff record in (task,
-# effects.go), with the values the daemon writes into it as placeholders: {word} is the handoff's
-# phase word (plan, implement, test or review), {version} the version Dispatch gave the record the
-# daemon wrote, {issue} the issue's key, {role} the role whose report it is, {session} the session
-# the record was written for, and {report} the report itself, verbatim. Two scripts hand an agent
-# the task line the daemon would have written, and each reads the sentence from here rather than
-# keeping a copy of its own: packages/pi-legion/scripts/skill-scenarios/rig.sh, whose tester-proof
-# scenario hands the tester the implementer's record, and scripts/e2e/plan-pointer-drive.ts, whose
-# task hands the implementer the planner's.
+# effects_tasks.go), with the values the daemon writes into it as placeholders: {word} is the
+# handoff's phase word (plan, implement, test or review), {version} the version Dispatch gave the
+# record the daemon wrote, {issue} the issue's key, {role} the role whose report it is, {session}
+# the session the record was written for, and {report} the report itself, verbatim. Two scripts
+# hand an agent the task line the daemon would have written, and each reads the sentence from here
+# rather than keeping a copy of its own: packages/pi-legion/scripts/skill-scenarios/rig.sh, whose
+# tester-proof scenario hands the tester the implementer's record, and
+# scripts/e2e/plan-pointer-drive.ts, whose task hands the implementer the planner's.
 #
 # internal/workflow's TestTheHandoffLineExtractIsTheSentenceTheTaskWrites holds this copy, with its
 # placeholders filled, equal to what task writes. So a sentence changed in the daemon and not here

@@ -62,7 +62,7 @@ const (
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it: the App identity (adoptingAsTheDaemonDoes), the step check
+// as daemon_supervision.go wires it: the App identity (adoptingAsTheDaemonDoes), the step check
 // (Deps.StepStands), the root architect's two answers (Deps.RootHears, Deps.RootTask), and the
 // ready and failure facts each claim's machine reports (workflowRuntime.terminal).
 type adoptionRig struct {

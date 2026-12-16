@@ -654,7 +654,7 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 // that owes a pass, event id task-confirmed:<claim>:...) since the last boot either commit, in
 // processed_events, or fail, in the daemon's log (confirmationsSettled); and no task confirmation
 // of any claim, such as the architect of a root a step admitted, committed or failed in the last
-// 5 s. A failed confirmation is dropped for the next tick to decide (workflow.go's
+// 5 s. A failed confirmation is dropped for the next tick to decide (workflow_supervision.go's
 // taskConfirmed), and at INFRA's hourly wake no tick comes within the wait, so a planner whose
 // confirmation failed waits on nothing the timer's retry could be paid by.
 func (r *loadRig) launchesSettled() bool {

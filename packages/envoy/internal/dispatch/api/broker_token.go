@@ -100,7 +100,8 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 
 // daemonTokenScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
 // alone, which proves that token for the records a daemon writes of an issue, its step records,
-// its plans and its role holders (isIssueDaemon). It is a slice of its own, as brokerPersonScopes is, so no
+// its plans, its role holders and the step_session of its own project's handoffs (isIssueDaemon).
+// It is a slice of its own, as brokerPersonScopes is, so no
 // request allocates one and nothing appends to another credential's scopes. Read it, never write
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
@@ -295,7 +296,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// (daemonTokenScopes). The broker grants it to a Legion daemon's own token only. A named
 	// token that names no project, including the shared public-session account's token, which
 	// names a person, gets no scope: legion-status on it would prove it a daemon's own token for
-	// the step records, the plans and the role holders of no one project (isIssueDaemon). Dispatch does not
+	// the step records, the plans, the role holders and the handoffs' step_session of no one
+	// project (isIssueDaemon). Dispatch does not
 	// check the token's session: the broker decides
 	// who holds the scope. No credential holds it beside person, and no act records it: the act
 	// of a proven session (bearerSessionActor) and of a person (actingPerson) record the
