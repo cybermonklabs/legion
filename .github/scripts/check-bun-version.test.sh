@@ -393,6 +393,35 @@ printf 'FROM ghcr.io:5000/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3
 run_check "$root"
 check "another port is another registry, and no row of this file, so the base is no Bun of ours" "$(is "$status" 0)"
 
+# A FROM's flags (`--platform=…`) come before its image, and are no image: each rule reads the
+# image the FROM names after them, under either spelling of the package's host.
+for host in ghcr.io ghcr.io:443; do
+  root=$(fixture "mirror-bun-platform-drift-$host")
+  mirror_row "$root" docker.io/oven/bun:1.4.2-slim
+  printf 'FROM --platform=$BUILDPLATFORM %s/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' "$host" \
+    > "$root/worker.Dockerfile"
+  run_check "$root"
+  check "a $host base after --platform on a row copying another Bun release fails" "$(is "$status" 1)"
+  check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
+  root=$(fixture "mirror-bun-platform-pinned-$host")
+  mirror_row "$root" docker.io/oven/bun:1.3.14-slim
+  printf 'FROM --platform=$BUILDPLATFORM %s/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' "$host" \
+    > "$root/worker.Dockerfile"
+  run_check "$root"
+  check "a $host base after --platform on the pinned row passes" "$(is "$status" 0)"
+done
+
+root=$(fixture oven-bun-platform-hardcoded)
+printf 'FROM --platform=linux/amd64 oven/bun:1.4.2-slim AS cli\n' > "$root/worker.Dockerfile"
+run_check "$root"
+check "an oven/bun base after --platform with a hardcoded tag fails" "$(is "$status" 1)"
+check "names the image, not the flag" "$(contains "$out" 'oven/bun:1.4.2-slim hardcodes its Bun tag')"
+
+root=$(fixture oven-bun-platform-arg)
+printf 'ARG BUN_VERSION=1.3.14\nFROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$root/worker.Dockerfile"
+run_check "$root"
+check "an oven/bun base after --platform on the ARG tag passes" "$(is "$status" 0)"
+
 echo "case: rule 7 — a tool manager that installs bun"
 for manifest in mise.toml .mise.toml mise.local.toml .mise.local.toml .config/mise.toml \
   .config/mise/config.toml .mise/config.toml; do

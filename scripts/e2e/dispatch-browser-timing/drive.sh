@@ -42,7 +42,7 @@ if [ -z "$site" ] || [ -z "$out" ] || [ -z "$fixed" ] || [ -z "$base" ]; then
   refuse "--site, --out, --fixed and --base are required"
 fi
 specs=${specs:-$fixed}
-for tool in git jq kubectl curl tar sha256sum node; do
+for tool in git jq kubectl curl tar sha256sum node python3; do
   command -v "$tool" > /dev/null || refuse "$tool is not on PATH"
 done
 [ -n "${KUBECONFIG:-}" ] || refuse "KUBECONFIG must name the kubeconfig of the cluster the Jobs run in"
@@ -85,7 +85,7 @@ image=$(git -C "$repo" show "$specs:.github/workflows/dispatch-browser.yaml" |
 # A commit from #9777 on writes ghcr.io:443, so the runner pulls it with no login
 # (.github/scripts/check-ci-images.sh rule 4); the Jobs name the same image by its host alone,
 # through the one normalization every reader of the package's name shares.
-image=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' \
+image=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' \
   "$here/../../../.github/scripts" "$image")
 [[ "$image" =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] ||
   refuse "$specs's dispatch-browser.yaml names no image for its alone job"

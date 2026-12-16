@@ -82,11 +82,22 @@ def canonical_reference(reference: str) -> str:
     """`reference` with canonical_host applied to its registry host, so either spelling of the
     package reads as `ghcr.io/…`. A first path element with a port is always a host, since a
     repository's path components hold no colon; a reference without one is left as it is. The
-    shell readers call this (`python3 -c`), so no second copy of the rule is written in bash.
-    Usage from a shell: python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images
-    import canonical_reference; print(canonical_reference(sys.argv[2]))' <this directory> <ref>"""
+    shell readers call this (`python3 -c`), so no second copy of the rule is written in bash, and
+    with PYTHONDONTWRITEBYTECODE=1, so the call leaves no .pyc in the tree it reads. Usage from a
+    shell: PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]);
+    from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))'
+    <this directory> <ref>"""
     host, slash, rest = reference.partition("/")
     return f"{canonical_host(host)}/{rest}" if slash and ":" in host else reference
+
+
+def from_image(instruction: str) -> str:
+    """The image a Dockerfile `FROM` instruction names: its first word after `FROM` that is not
+    a flag (`--platform=…`), or "" where it names none. `FROM [--platform=<p>] <image> [AS <n>]`
+    puts its flags first, so the word after `FROM` is not always the image."""
+    words = instruction.split()
+    rest = [word for word in words[1:] if not word.startswith("--")]
+    return rest[0] if rest else ""
 
 
 def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
