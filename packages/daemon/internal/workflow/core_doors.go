@@ -102,7 +102,9 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	return e.startWaited(ctx, tx, s, role, begun, owedStartMarks(owed, obligationGeneration))
+	marks := owedStartMarks(owed, obligationGeneration)
+	marks.resumeTask, marks.roundNamed = begun.Promoted, begun.Promoted
+	return e.startWaited(ctx, tx, s, role, begun, marks)
 }
 
 // TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its

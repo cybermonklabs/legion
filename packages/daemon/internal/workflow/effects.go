@@ -1332,7 +1332,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
-	return false, e.handOff(ctx, s, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission})
+	return false, e.handOff(ctx, s, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission, Promoted: true})
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and

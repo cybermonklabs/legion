@@ -369,6 +369,10 @@ type WaitedStart struct {
 	Readmission    *Readmission
 	// AgentWaitEffect is not read back with the kept start; it writes the marker column alone.
 	AgentWaitEffect int64 `json:"-"`
+	// Promoted marks admission's promotion of the worker (the engine's StartPromotedWorker): its
+	// start resumes the task stored with its round's sentences already named. It travels with a
+	// start handed to the workflow core in the fact that made it, and is not kept on the row.
+	Promoted bool `json:"-"`
 }
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
