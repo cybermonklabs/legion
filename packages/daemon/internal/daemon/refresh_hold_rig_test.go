@@ -264,6 +264,17 @@ func holdIn(t *testing.T, pool *store.Pool, token claim.Token, generation uint64
 	return hold, kept
 }
 
+// heldSince is the start the store keeps for the hold of token's launch generation, which the
+// telling's once-only marks carry (refreshHoldEventID, refreshHoldTaskEventID).
+func (r *heldRig) heldSince(token claim.Token, generation uint64) time.Time {
+	r.t.Helper()
+	hold, kept := r.holdOf(token, generation)
+	if !kept {
+		r.t.Fatalf("the store keeps no hold of %s at generation %d", token, generation)
+	}
+	return hold.HeldSince
+}
+
 // wantHold fails the test unless the store keeps token's launch generation held since since and
 // told at told, the zero time for a hold not told.
 func (r *heldRig) wantHold(token claim.Token, generation uint64, since, told time.Time) {
@@ -377,17 +388,11 @@ func (f heldFaultTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 }
 
 func (f heldFaultTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if f.faults.holdRead && strings.Contains(sql, "select held_since, told_at from stale_refresh_holds") {
+	if f.faults.holdRead && strings.Contains(sql, "select held_since, told_at from stale_refresh_holds") ||
+		f.faults.claimRead && strings.Contains(sql, "select activity_at, activity_background, activity_kinds from claims") {
 		return heldFaultRow{}
 	}
 	return f.Tx.QueryRow(ctx, sql, args...)
-}
-
-func (f heldFaultTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if f.faults.claimRead && strings.Contains(sql, "from claims c") {
-		return nil, errHeldFault
-	}
-	return f.Tx.Query(ctx, sql, args...)
 }
 
 // heldFaultRow is a row whose read the fault stand-in refused.

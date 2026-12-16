@@ -331,39 +331,30 @@ func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
 const refusedNoReaderOutcome = "not delivered: the listener refused the message itself: "
 
 // refusedNoReaderEnd selects the record write for a row whose message the listener refused
-// (messageRefused, finishRefused). Only architect and controller notices are decoded.
-// noReaderNoticeRow selects the original row, and noReaderRecordEndedTx writes the end for that
-// row's recipient, as it does for ordinary endings. The outcome includes the refusal as the row
-// and its ERROR line keep it (kept), with no moment of delivery. endRefused runs the write before
-// the delete in the finish's own transaction, so both commit together or neither does. Other rows
-// return no write.
-func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
-	recipient := store.NoReaderArchitect
-	switch row.Kind {
-	case record.OutboxKindNotice:
-	case record.OutboxKindControllerNotice:
-		recipient = store.NoReaderController
-	default:
-		return nil, nil
-	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-	}
+// (messageRefused, finishRefused), from its payload, which finishRefused decodes for architect and
+// controller notices alone. noReaderNoticeRow selects the original row, and noReaderRecordEndedTx
+// writes the end for that row's recipient, as it does for ordinary endings. The outcome includes
+// the refusal as the row and its ERROR line keep it (kept), with no moment of delivery. endRefused
+// runs the write before the delete in the finish's own transaction, so both commit together or
+// neither does. Other rows return no write.
+func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, payload record.OutboxPayload, kept string) func(context.Context, pgx.Tx) error {
 	var notice record.Notice
+	recipient := store.NoReaderArchitect
 	switch value := payload.(type) {
 	case record.Notice:
 		notice = value
 	case record.ControllerNotice:
-		notice = record.Notice(value)
+		notice, recipient = record.Notice(value), store.NoReaderController
+	default:
+		return nil
 	}
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
 		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", refusedNoReaderOutcome+kept)
-	}, nil
+	}
 }
 
 // noReaderNoticeDelivered writes that the listener took the publish of row, the notice of a pod no

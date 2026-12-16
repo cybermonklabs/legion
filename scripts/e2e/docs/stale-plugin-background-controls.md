@@ -16,8 +16,9 @@ The main run of `stale-plugin-background.sh` holds that an automatic plugin-cont
 Each arm here takes one part of that away and runs the main run (`--part main`) over the fixed side it gives.
 An arm bites when its run fails at the check named for it below and every check the driver runs before that one passed.
 A run that passes, that fails at another check, whose race is void, or that ends before its first check is no control.
-For `m-wake` and `m-final`, the expected first failure must also have a complete interruption witness: the driver observed the original child R end without its marker before failure and teardown.
+For `m-wake`, `m-final` and `unfixed`, the expected first failure must also have a complete interruption witness of that check: the driver observed the original child end without its marker before failure and teardown, child R at R's wake, and at the boot the child of the claim the boot relaunched.
 A generation move alone, a child still running, a completed marker or a read error is no control.
+For `d-generation`, the expected failure must also carry H's row, read after the old generation's report, at H's current generation with no running work; the answer 204 alone is no control.
 These arms test background-work survival and the service an old plugin receives while its refresh waits.
 The unit mutants remove the same parts from production code, and the unit tests must fail each mutant.
 
@@ -39,7 +40,7 @@ The arms run in this order.
 
 | arm | its fixed side | must fail at |
 | :--- | :--- | :--- |
-| `unfixed` | the selected pre-repair tree with only the contract entries `HEAD` adds (`--fixed-tree`, below): the code from before the fix at `HEAD`'s contract | `boot-hold`: no hold line is written, and the claim that takes the free credit at boot is relaunched at once, its child, where it has one, ended before its marker |
+| `unfixed` | the selected pre-repair tree with only the contract entries `HEAD` adds (`--fixed-tree`, below): the code from before the fix at `HEAD`'s contract | `boot-hold`: no hold line is written, and the claim that takes the free credit at boot, B, the first claim the boot pass reads in the store's token order, is relaunched at once, its child B0 observed ended before its marker, with the interruption witness below |
 | `m-sweep` | the lane's decision (`supervise.Machine.refreshPlugin`) reads no replacement hold and holds a stale claim for its turn alone, as before the fix; the re-registration's hold and the wake's recheck are kept | `boot-hold`: no hold line with `trigger=boot` is written, and the claim that takes the free credit is relaunched at once, where no wake's recheck reaches it |
 | `m-register` | a stale re-registration (`staleRegistration` from `reregister`) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
 | `m-wake` | a parked wake's recheck (`staleReplacementOverturned`) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's parked wake replaces R, and the original child R is observed ended before its marker and before teardown, with the interruption witness below |
@@ -48,7 +49,7 @@ The arms run in this order.
 | `m-controller` | step 1 of the hold rule, the controller's own claim, is removed from `supervise.claimHold`, which `supervise.ReplacementHold` and the machine's read of it both begin with, so the project controller is held as a worker is | `controller-relaunch`: the controller, in its turn at the fixed daemon's boot, is held for that turn and not relaunched at once |
 | `d-activity` | `claims/activity` (`api/activity.go`) refuses a stale claim again, with the claim routes' 409 (`api.server.refuseIfStaleClaim`) | `host-activity`: the host's report, sent while H is idle, is refused 409 |
 | `d-bypass` | `api.server.staleClaim` answers that no claim is stale, so every route serves an old client; the machine's own reading of `supervise.StaleRefusesCalls` is kept | `host-grant-refused`: the grant `request_backward_move` asks for is minted |
-| `d-generation` | `claims/activity` also takes a secret the claim was issued at an earlier launch, and writes that report onto the launch the claim records now; the daemon keeps each secret's hash beside the generation it was issued at, in its memory (`issuedSecrets` and `rememberSecret`, which `register` calls, and `authenticatedEarlier`, all added to `api/claims.go` with the `sync` import they need, and tried by the route in `api/activity.go` where the claim's own secret does not match) | `host-old-generation`: the old bundle's zero-work report, sent with the secret of H's old launch, is answered 204, and H's row at its new launch reads settled |
+| `d-generation` | `claims/activity` also takes a secret the claim was issued at an earlier launch, and writes that report onto the launch the claim records now; the daemon keeps each secret's hash beside the generation it was issued at, in its memory (`issuedSecrets` and `rememberSecret`, which `register` calls, and `authenticatedEarlier`, all added to `api/claims.go` with the `sync` import they need, and tried by the route in `api/activity.go` where the claim's own secret does not match) | `host-old-generation`: the old bundle's zero-work report, sent with the secret of H's old launch, is answered 204, and H's row, read after that answer, holds no running work at its new launch, which the fail line's `row-after-old-report` fields show |
 
 Why the checks before each arm's own still pass:
 
@@ -91,7 +92,10 @@ The diff is of the daemon alone, so the patch being written is never part of it.
 Each arm's run is given its own evidence directory, which the script empties first, and the driver's `main/checks.txt` there holds one line `check <name>: pass|fail|void <detail>` for each check it ran.
 The script reads the order the driver runs its checks in from `TestStalePluginBackgroundLive`'s `r.step` calls (`internal/daemon/stale_plugin_background_live_test.go`) and keeps no copy of it; the `inputs` check fails where an arm names a check the driver does not run.
 An arm bites when `checks.txt` holds a pass line for each check before the arm's own, in that order, and the arm's own fail line as its last.
-When the expected check is `race-child-alive`, it must also accept `interrupted-work.jsonl` from that same `main/` evidence directory under the contract below.
+When the expected check is `race-child-alive`, and for `unfixed` at `boot-hold`, it must also accept `interrupted-work.jsonl` from that same `main/` evidence directory under the contract below, naming that check.
+`m-sweep` fails at `boot-hold` too and needs no witness: its fixed side posts every held claim with no credit, so the claim whose machine asks the refresh gate first takes the free credit, and that can be M, which has no child.
+For `d-generation`, the fail line's detail must hold the driver's field form `row-after-old-report answered=<status> current=<generation> generation=<generation> state=<state> running=false`, followed by the report's time and kinds, with the row's generation equal to the current one.
+The route answers 204 for a report it drops as for one it writes, so the answer alone shows nothing of the row.
 It prints `arm <arm>: bites at <check> in <n>s: <detail>`, `arm <arm>: no control in <n>s: <why>`, or `arm <arm>: void in <n>s: <line>` for a race the pacing did not give, and every arm runs whatever the others gave.
 A run the main script refuses (exit 2, before its first check) ends this run at that arm with exit 2, since every later arm would be refused the same way.
 
@@ -103,28 +107,29 @@ The last line is `stale plugin background controls e2e: PASS (<arm> bites …) i
 ### The interruption witness
 
 `interrupted-work.jsonl` must contain exactly one JSON object.
+It names the check whose failure follows: `race-child-alive` for child R at R's wake, pinned before the wake, or `boot-hold` for the child of a claim the boot relaunched, pinned before the fixed daemon's boot.
 The Go driver writes it only after observing the pinned original child ended and its marker read returned ENOENT, before calling the named failure that starts cleanup.
 It neither ends the child nor creates its flag to get that observation.
 The [driver's decision table](./stale-plugin-background.md#unexpected-generation-at-the-final-wake) distinguishes observed termination from read errors and completion.
 
 | field | required value |
 | :--- | :--- |
-| `check` | string `"race-child-alive"` |
-| `child` | string `"R"` |
-| `pid` | positive integer, original child's PID captured before the wake |
-| `startTicks` | positive integer, original child's birth identity captured before the wake |
-| `fromGeneration` | positive integer, R's original generation |
+| `check` | string `"race-child-alive"` for `m-wake` and `m-final`, `"boot-hold"` for `unfixed` |
+| `child` | string `"R"` for `race-child-alive`; for `boot-hold` any non-empty string, the name of the relaunched claim's child (`"B0"` where the boot relaunches B) |
+| `pid` | positive integer, original child's PID captured before the wake or the fixed daemon's boot |
+| `startTicks` | positive integer, original child's birth identity captured before the wake or the fixed daemon's boot |
+| `fromGeneration` | positive integer, the claim's generation before the move |
 | `toGeneration` | integer greater than `fromGeneration` |
 | `observedAt` | non-empty string, time of the end and marker observation |
 | `childEnded` | boolean `true` |
 | `markerAbsent` | boolean `true` |
 
 The shell reader checks every required field and type, not the failure's prose.
-It rejects missing, empty or unreadable files, invalid JSON, multiple records, missing fields, wrong names or types, non-positive identities, a generation that did not advance, a live child and a present marker.
+It rejects missing, empty or unreadable files, invalid JSON, multiple records, missing fields, a witness of another check, wrong names or types, non-positive identities, a generation that did not advance, a live child and a present marker.
 There is no self-certified teardown field: the driver's observation and write must precede its failure call.
 An error during the bounded observation never authorizes a witness; a later valid end observation may.
-Other arms are judged by their ordered checks and need no interruption witness.
-The Go writer test compares its actual output with `scripts/e2e/lib/stale-plugin-interruption.fixture.json`, and the Bun shell-verdict test reads the same fixture for its accepted row.
+Every other arm needs no interruption witness.
+The Go writer test compares its actual output with `scripts/e2e/lib/stale-plugin-interruption.fixture.json`, the `race-child-alive` record, and with that record's `check` and `child` replaced by `"boot-hold"` and `"B0"`; the Bun shell-verdict test reads the same fixture, with the same replacement, for its accepted rows.
 `TestObservedChildEndNeverCreditsAReadFailure` exercises capture and end observations with fake file reads.
 Both Go regression tests run from untagged `stale_plugin_interruption_test.go` in the normal `daemon_test` target.
 The real process-lifecycle adapter uses the `e2e` build tag.

@@ -10,6 +10,7 @@ const script = join(import.meta.dir, "../stale-plugin-background-limit-controls.
 const functions = scriptFunctions(script);
 const judgeArm = functions("judge_arm");
 const validLimitWitness = functions("valid_limit_witness");
+const limitTellings = functions("limit_tellings");
 const helperGuard = nameMissingHelpers(script);
 const programs = ["bash", "wc", "jq"];
 const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
@@ -103,6 +104,7 @@ function judge(
       `set -euo pipefail
 ${helperGuard}
 ${validLimitWitness}
+${limitTellings}
 ${judgeArm}
 order=(${order.join(" ")})
 judge_arm "$1" "$2" "$3"
@@ -252,13 +254,65 @@ describe("the m-limit-kill control", () => {
   });
 });
 
+// A telling as the driver's followTellings records it in tellings.jsonl.
+const telling = (worker: string) =>
+  `${JSON.stringify({ topic: `notifications.role.legion-${worker}-architect`, worker, seen: "2026-12-16T09:30:00Z", notice: { kind: "refresh-held" } })}\n`;
+
+describe("the m-limit-silent control", () => {
+  const check = "limit-told";
+  const lines = [
+    ...earlier(check),
+    `check ${check}: fail L's owner topic took 0 refresh-held tellings`,
+  ];
+
+  test("bites where the driver read no telling and wrote no record", () => {
+    expect(judge(null, { check, lines }).outcome).toBe("bites");
+  });
+
+  test("bites where the record holds tellings of other roles alone", () => {
+    expect(judge(telling("B"), { check, lines, file: "tellings.jsonl" }).outcome).toBe("bites");
+  });
+
+  test("does not bite where L was told: the failure is not a missing telling", () => {
+    expect(judge(telling("L"), { check, lines, file: "tellings.jsonl" }).outcome).toBe("none");
+  });
+
+  test("does not bite on a record it cannot read", () => {
+    expect(judge(null, { check, lines, file: "tellings.jsonl", unreadable: true }).outcome).toBe(
+      "none"
+    );
+  });
+});
+
+describe("the m-limit-repeat control", () => {
+  const check = "limit-told-once";
+  const lines = [...earlier(check), `check ${check}: fail L's owner was told 20 times`];
+
+  test("bites where the record holds two tellings of L", () => {
+    expect(
+      judge(telling("L") + telling("L"), { check, lines, file: "tellings.jsonl" }).outcome
+    ).toBe("bites");
+  });
+
+  for (const [what, record] of [
+    ["no record", null],
+    ["one telling of L", telling("L")],
+    ["two tellings of B alone", telling("B") + telling("B")],
+  ] as const) {
+    test(`does not bite with ${what}: the failure is not a repeated telling`, () => {
+      expect(judge(record, { check, lines, file: "tellings.jsonl" }).outcome).toBe("none");
+    });
+  }
+
+  test("does not bite on a record it cannot read", () => {
+    expect(judge(null, { check, lines, file: "tellings.jsonl", unreadable: true }).outcome).toBe(
+      "none"
+    );
+  });
+});
+
 describe("the other limit arms' judgment", () => {
   for (const check of ["limit-told", "limit-told-once"]) {
-    test(`bites at ${check} without a witness`, () => {
-      const lines = [...earlier(check), `check ${check}: fail the arm's expected failure`];
-      expect(judge(null, { check, lines }).outcome).toBe("bites");
-    });
-
     test(`does not bite at ${check} where limit-child-alive failed first`, () => {
       expect(judge(witness, { check }).outcome).toBe("none");
     });

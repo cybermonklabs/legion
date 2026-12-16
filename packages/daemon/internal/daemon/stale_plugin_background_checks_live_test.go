@@ -16,15 +16,18 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ---- the main run's Oh My Pi and tmux part ---------------------------------------------------------
 
 // bootHold is boot-hold: the fixed daemon's boot pass holds W, R, D and H as background and M as
-// unreported, relaunching none of them, parking no wake for any, and ending no child. Every fail
-// line names the claims that have no hold line with trigger=boot yet, the fact a build before the
-// fix (no hold line at all) or one whose boot pass reads no hold (no line with trigger=boot) shows.
+// unreported, relaunching none of them, parking no wake for any, and ending no child, and B and L,
+// held there for the sweep's beacon and the limit case, keep their generations and children. Every
+// fail line names the claims that have no hold line with trigger=boot yet, the fact a build before
+// the fix (no hold line at all) or one whose boot pass reads no hold (no line with trigger=boot)
+// shows. B and L are read too because a build before the fix spends the boot's one free credit on
+// the first claim in token order, B, and the first sweep's on L. A claim with a child relaunched at
+// the boot fails once the child pinned before the boot is observed (observeInterruption).
 func (r *staleBackgroundLive) bootHold() {
 	background, unreported := string(supervise.HoldBackground), string(supervise.HoldUnreported)
 	want := map[string]string{"W": background, "R": background, "D": background, "H": background, "M": unreported}
@@ -40,13 +43,19 @@ func (r *staleBackgroundLive) bootHold() {
 	}
 	deadline := time.Now().Add(staleSweepWithin)
 	for {
-		for _, name := range names {
+		for _, name := range []string{"B", "L", "W", "R", "D", "H", "M"} {
 			w := r.byName[name]
-			if now := r.row(w.token); now.Generation != r.before[w.token].Generation {
-				r.fail("no hold line with trigger=boot for %v; %s was relaunched at the boot: generation %d, was %d",
-					unheld(), w.token, now.Generation, r.before[w.token].Generation)
+			was := r.before[w.token].Generation
+			now := r.row(w.token)
+			ended := w.child != nil && !r.childRunning(w.child)
+			if ended && now.Generation == was {
+				// A relaunch writes the generation before the runtime stops the child.
+				now = r.row(w.token)
 			}
-			if w.child != nil && !r.childRunning(w.child) {
+			if now.Generation != was {
+				r.relaunchedAtBoot(w, was, now.Generation, unheld())
+			}
+			if ended {
 				r.fail("no hold line with trigger=boot for %v; child %s ended before its marker", unheld(), w.child.name)
 			}
 		}
@@ -72,7 +81,19 @@ func (r *staleBackgroundLive) bootHold() {
 		}
 	}
 	r.holdMark = r.daemon.count()
-	r.pass("W, R, D and H held background and M unreported at the boot, at their generations, no wake waiting, children W, R0, D0 and H1 running")
+	r.pass("W, R, D and H held background and M unreported at the boot, at their generations, no wake waiting; B and L kept their generations; children B0, L0, W, R0, D0 and H1 running")
+}
+
+// relaunchedAtBoot fails boot-hold for w, which the boot relaunched from generation from to to; a
+// claim with a child fails only after the observation of that child, pinned before the boot.
+func (r *staleBackgroundLive) relaunchedAtBoot(w *staleWorker, from, to uint64, unheld []string) {
+	relaunched := fmt.Sprintf("no hold line with trigger=boot for %v; %s was relaunched at the boot: generation %d, was %d", unheld, w.token, to, from)
+	if w.child == nil {
+		r.fail("%s", relaunched)
+	}
+	seen, observed := r.observeInterruption(w.child, w.original, from, to)
+	r.fail("%s; original child %s %d/%d ended=%t markerAbsent=%t observed=%t readError=%q",
+		relaunched, w.child.name, seen.PID, seen.StartTicks, seen.ChildEnded, seen.MarkerAbsent, observed, seen.ReadError)
 }
 
 // controllerRelaunch is controller-relaunch: the controller, stale and in its turn, is relaunched
@@ -206,16 +227,7 @@ func (r *staleBackgroundLive) raceChildAlive() {
 		now = r.row(rw.token)
 	}
 	if now.Generation != gen {
-		// A generation write precedes the runtime's stop. Keep the daemon alive until the
-		// original child is observed ended or marked, or staleRelaunchWithin expires.
-		// No fatal read, lifecycle await or cleanup may interrupt this observation.
-		var seen staleChildEnd
-		observed := testwait.Holds(staleRelaunchWithin, 50*time.Millisecond, func() bool {
-			seen = observeChildEnd(r.raceOriginal, r.raceChild.markerFile, os.ReadFile)
-			return seen.ReadError == "" && (seen.ChildEnded || !seen.MarkerAbsent)
-		})
-		r.appendEvidence("child-observations.jsonl", seen)
-		r.writeInterruptionWitness(gen, now.Generation, seen)
+		seen, observed := r.observeInterruption(r.raceChild, r.raceOriginal, gen, now.Generation)
 		r.fail("R was relaunched at its wake's turn: generation %d, was %d; original child %d/%d ended=%t markerAbsent=%t observed=%t readError=%q",
 			now.Generation, gen, seen.PID, seen.StartTicks, seen.ChildEnded, seen.MarkerAbsent, observed, seen.ReadError)
 	}
@@ -450,7 +462,9 @@ func (r *staleBackgroundLive) hostRefreshOnce() {
 // prompt the stand-in answers with an `async` bash call that starts child H3, and H's row reads
 // running at its new generation. The host then emits one turn, whose session_stop makes the old
 // bundle send its turn-end report naming no job, with the secret of H's old generation: 403, and
-// the row still reads running, its activity_at unchanged.
+// the row still reads running, its activity_at unchanged. The route answers 204 for a report it
+// drops as for one it writes, so the row is read after any answer, and a fail at another answer
+// names that read (rowAfterOldReport).
 func (r *staleBackgroundLive) hostOldGeneration() {
 	h := r.byName["H"]
 	gen := r.row(h.token).Generation
@@ -466,16 +480,29 @@ func (r *staleBackgroundLive) hostOldGeneration() {
 		r.fail("H's running report is at generation %d, not its new %d", running.Generation, gen)
 	}
 	answer := r.host.call(r, map[string]any{"op": "turn"})
-	if status := statusOf(answer, ""); status != http.StatusForbidden {
-		r.fail("the old generation's turn-end report was answered %d %v; want 403", status, answer["code"])
-	}
+	status := statusOf(answer, "")
 	after := r.row(h.token)
+	if status != http.StatusForbidden {
+		r.fail("the old generation's turn-end report was answered %d %v; want 403; %s", status, answer["code"], rowAfterOldReport(status, gen, after))
+	}
 	if after.Generation != gen || !reportsRunning(after, sent) || !sameTime(after.ActivityAt, running.ActivityAt) {
 		r.fail("H's row at generation %d moved under the old generation's report: was %s, now %s", gen, running.describe(), after.describe())
 	}
 	r.watchLifecycle(h, h3)
 	r.flag(h3)
 	r.pass("the old generation's zero-work turn-end report was answered 403; generation %d's row still reads %s", gen, after.describe())
+}
+
+// rowAfterOldReport is H's row as host-old-generation reads it after the old generation's report,
+// beside that report's answer and the generation H's new process runs at, in the field form
+// stale-plugin-background-controls.sh's judgement of d-generation matches rather than prose.
+func rowAfterOldReport(answered int, current uint64, row staleRow) string {
+	at := "none"
+	if row.ActivityAt != nil {
+		at = row.ActivityAt.Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("row-after-old-report answered=%d current=%d generation=%d state=%s running=%t reportAt=%s kinds=%q",
+		answered, current, row.Generation, row.State, row.ActivityBackground, at, row.ActivityKinds)
 }
 
 // noRefusal is no-refusal: from the fixed daemon's boot to now, it refused no ready and no activity

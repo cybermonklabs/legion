@@ -11,6 +11,7 @@ package daemon
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,7 +116,7 @@ func TestAHeldRefreshTellsItsOwnerOnlyPastTheLimit(t *testing.T) {
 				heldLastSentence,
 			})
 			r.wantHold(worker.Token, 1, tellerStart, tellerStart.Add(tellerLimit+time.Second))
-			if !r.marked("refresh-hold:" + string(worker.Token) + ":1") {
+			if !r.marked(refreshHoldEventID(worker.Token, 1, r.heldSince(worker.Token, 1))) {
 				t.Errorf("no once-only mark of the telling of %s's launch 1", worker.Token)
 			}
 		})
@@ -168,7 +169,7 @@ func TestAHeldRefreshNamesWhatItKnowsOfTheTaskAndTheReport(t *testing.T) {
 			"The plugin refresh of implementer on " + tellerRoot + " is held since " + tellerStartText + ".",
 			"The limit is " + tellerLimitText + ".",
 			"Reason: the process reported that its background work runs.",
-			"Last report: unread (read claims: " + errHeldFault.Error() + ").",
+			"Last report: unread (read the activity of claim " + string(worker.Token) + " at generation 1: " + errHeldFault.Error() + ").",
 			"Task " + tellerTask + " (implementing) waits for the refresh.",
 			"The hold continues and the work continues.",
 			phaseWorkerActions,
@@ -266,7 +267,7 @@ func TestATaskThatWaitsPastTheLimitAfterTheTellingIsToldOnce(t *testing.T) {
 		phaseWorkerActions,
 		heldLastSentence,
 	})
-	if !r.marked("refresh-hold:" + string(worker.Token) + ":1:outbox:9") {
+	if !r.marked(refreshHoldTaskEventID(worker.Token, 1, r.heldSince(worker.Token, 1), "outbox:9")) {
 		t.Errorf("no once-only mark of the telling of outbox:9")
 	}
 	r.clock.advance(time.Hour)
@@ -331,7 +332,9 @@ func TestAHeldRefreshThatEndsBeforeTheLimitTellsNobody(t *testing.T) {
 
 // A daemon that restarts inside the limit keeps the hold's start, which the store holds, and the
 // daemon after it tells the owner past that start's limit. A daemon that restarts after the
-// telling tells nothing more, though the earlier telling's row was delivered and gone.
+// telling tells nothing more of the launch, though the earlier telling's row was delivered and
+// gone, and still knows the moment of that telling: a task queued after it and before the restart
+// is told once past its own limit, by name.
 func TestAHeldRefreshKeepsItsStartAndItsTellingAcrossARestart(t *testing.T) {
 	t.Parallel()
 	r := newHeldRig(t)
@@ -353,10 +356,25 @@ func TestAHeldRefreshKeepsItsStartAndItsTellingAcrossARestart(t *testing.T) {
 	if _, err := r.pool.Exec(r.ctx, "delete from outbox where issue = $1", tellerRoot); err != nil {
 		t.Fatalf("deliver the telling: %v", err)
 	}
+	r.clock.advance(time.Minute)
+	later := withWaitingTask(worker, "outbox:9", phase.Testing, r.clock.Now())
+	r.tell(later, held)
 	r.s = r.daemon()
 	r.clock.advance(time.Hour)
-	r.tell(worker, held)
+	r.tell(later, held)
 	r.wantNoTelling("after a restart that followed the telling")
+	r.clock.advance(tellerLimit - time.Hour)
+	r.tell(later, held)
+	r.wantNoTelling("at the later task's limit after the restart")
+	r.clock.advance(time.Second)
+	r.tell(later, held)
+	notice := r.soleTelling("past the later task's limit after the restart").notice
+	if notice.Phase != phase.Testing || !strings.Contains(notice.Reason, "Task outbox:9 (testing) waits for the refresh.") {
+		t.Fatalf("the telling after the restart is of %q and says %q, want the later task outbox:9 of testing named", notice.Phase, notice.Reason)
+	}
+	if !r.marked(refreshHoldTaskEventID(worker.Token, 1, r.heldSince(worker.Token, 1), "outbox:9")) {
+		t.Errorf("no once-only mark of the telling of outbox:9")
+	}
 }
 
 // A telling the store cannot keep tells nothing, writes one Warn line, and leaves the hold as it
@@ -383,7 +401,6 @@ func TestAHeldRefreshTheStoreCannotKeepTellsNothingAndTriesAgain(t *testing.T) {
 			r := newHeldRig(t)
 			worker := r.heldWorker()
 			held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
-			event := "refresh-hold:" + string(worker.Token) + ":1"
 			if tc.atStart {
 				r.s = r.faultyDaemon(tc.faults)
 				r.tell(worker, held)
@@ -403,6 +420,7 @@ func TestAHeldRefreshTheStoreCannotKeepTellsNothingAndTriesAgain(t *testing.T) {
 				return
 			}
 			r.tell(worker, held)
+			event := refreshHoldEventID(worker.Token, 1, r.heldSince(worker.Token, 1))
 			r.clock.advance(tellerLimit + time.Second)
 			r.s = r.faultyDaemon(tc.faults)
 			r.tell(worker, held)

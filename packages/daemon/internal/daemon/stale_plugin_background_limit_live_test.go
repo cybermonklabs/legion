@@ -74,19 +74,6 @@ type staleTelling struct {
 	row    staleRow
 }
 
-// pinLimitChild pins child L0 before the fixed daemon boots, while it runs with no marker, and
-// starts the limit case's clock: limit-child-alive's witness names that process alone, and
-// limitFrom is no later than any hold the fixed daemon starts.
-func (r *staleBackgroundLive) pinLimitChild() {
-	l := r.byName["L"]
-	original, err := captureChildIdentity(l.child.pidFile, l.child.markerFile, os.ReadFile)
-	if err != nil {
-		r.t.Fatalf("pin child L0 before the fixed daemon's boot: %v", err)
-	}
-	r.limitOriginal = original
-	r.limitFrom = time.Now()
-}
-
 // queueLimitTask gives L a task of the operator's right after the fixed daemon's boot. L is
 // stale, so the task waits for L's replacement, and L's telling names it.
 func (r *staleBackgroundLive) queueLimitTask() {
@@ -348,7 +335,7 @@ func (r *staleBackgroundLive) limitChildAlive() {
 	if now.Generation != gen {
 		var seen staleChildEnd
 		observed := testwait.Holds(staleRelaunchWithin, 50*time.Millisecond, func() bool {
-			seen = observeChildEnd(r.limitOriginal, l.child.markerFile, os.ReadFile)
+			seen = observeChildEnd(l.original, l.child.markerFile, os.ReadFile)
 			return seen.ReadError == "" && (seen.ChildEnded || !seen.MarkerAbsent)
 		})
 		r.appendEvidence("limit-child-observations.jsonl", seen)

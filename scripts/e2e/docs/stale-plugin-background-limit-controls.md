@@ -27,10 +27,8 @@ It takes the selected tree into its own directory once and builds the driver onc
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
 `.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: three main runs are no part of the nightly pass.
-Its `timeout_minutes` of 190 is 1.5 times the expected container runtime of a passing run of the command above, rounded up to the next five minutes; no run has measured it yet.
-The expected runtime is 7,533 seconds, from the main run's measured phases in run 49520716423: 65 seconds of the job's steps before the proof, 184 seconds of the shared history and driver build, and for each arm 183 seconds of its two sides' builds, profiles and preflight, 11 seconds of the run's prerequisites, 564 seconds from the old daemon's boot to the fixed daemon's (8m24s, and a minute more for worker L's launch), its run to its expected failure and 10 seconds of teardown.
-`m-limit-silent` and `m-limit-kill` fail by 27 minutes after the fixed boot (the limit and `limit-child-alive`'s margin), so each arm takes 2,388 seconds; `m-limit-repeat` fails by 29 minutes after it (two pass lines more), so 2,508 seconds.
-1.5 times 7,533 seconds is 11,299.5 seconds, 188.3 minutes, rounded up to 190.
+Its `timeout_minutes` of 175 is 1.5 times the measured container runtime of a passing run of the command above, rounded up to the next five minutes.
+The passing job of run 49702646624, every arm biting at its own check, took 6,898 seconds, and 1.5 times 6,898 seconds is 10,347 seconds, 172.45 minutes, rounded up to 175.
 An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 80-minute deadline is itself no control.
 
 ## The arms
@@ -68,6 +66,9 @@ Each arm's run is given its own evidence directory, which the script empties fir
 The script reads the order the driver runs its checks in from `TestStalePluginBackgroundLive`'s `r.step` calls (`internal/daemon/stale_plugin_background_live_test.go`) and keeps no copy of it; the `inputs` check fails where an arm names a check the driver does not run.
 An arm bites when `checks.txt` holds a pass line for each check before the arm's own, in that order, and the arm's own fail line as its last.
 When the expected check is `limit-child-alive`, it must also accept `limit-interrupted-work.jsonl` from that same `main/` evidence directory under the contract below.
+When it is `limit-told` or `limit-told-once`, it must also read the driver's `tellings.jsonl` there, which records each `refresh-held` telling the driver read with the worker it tells of: `limit-told` bites only where no telling of L is recorded (no file is none), and `limit-told-once` only where two or more are.
+So a failure of the check's own harness, such as too few pass lines in its wait, is no control.
+A record it cannot read is no bite.
 It prints `arm <arm>: bites at <check> in <n>s: <detail>`, `arm <arm>: no control in <n>s: <why>`, or `arm <arm>: void in <n>s: <line>` for a void run, and every arm runs whatever the others gave.
 A run the main script refuses (exit 2, before its first check) ends this run at that arm with exit 2, since every later arm would be refused the same way.
 

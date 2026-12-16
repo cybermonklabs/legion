@@ -183,7 +183,8 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 
 // refusedHandsTheOwnersNotice is whether finishRefused's branch for a message the listener
 // refused (messageRefused) calls the hand-off under a check that the row is the owner's notice
-// row (record.OutboxKindNotice).
+// row: a condition that names record.OutboxKindNotice, or an assertion of the row's payload to
+// record.Notice, which only such a row decodes to.
 func refusedHandsTheOwnersNotice(fn *ast.FuncDecl) bool {
 	handed := false
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -193,7 +194,7 @@ func refusedHandsTheOwnersNotice(fn *ast.FuncDecl) bool {
 		}
 		ast.Inspect(branch.Body, func(inner ast.Node) bool {
 			gate, ok := inner.(*ast.IfStmt)
-			if ok && namesIdent(gate.Cond, "OutboxKindNotice") && callsNamed(gate.Body, heldCopyHandOff) {
+			if ok && (namesIdent(gate.Cond, "OutboxKindNotice") || assertsTheOwnersNotice(gate.Init)) && callsNamed(gate.Body, heldCopyHandOff) {
 				handed = true
 			}
 			return !handed
@@ -201,6 +202,24 @@ func refusedHandsTheOwnersNotice(fn *ast.FuncDecl) bool {
 		return false
 	})
 	return handed
+}
+
+// assertsTheOwnersNotice is whether init, an if statement's init or nil, asserts a value to
+// record.Notice.
+func assertsTheOwnersNotice(init ast.Stmt) bool {
+	found := false
+	if init == nil {
+		return false
+	}
+	ast.Inspect(init, func(n ast.Node) bool {
+		if assert, ok := n.(*ast.TypeAssertExpr); ok {
+			if named, ok := assert.Type.(*ast.SelectorExpr); ok && named.Sel.Name == "Notice" {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // suspendedOwnerHandsBeforeTheWake is whether deliverNotice checks for an owner whose claim is

@@ -31,7 +31,8 @@
 #   no-install-not-counted  the stale-plugin pass posts nothing for the claim, and the state's
 #                           claimsToRefresh reads 0 with that stale claim the project's one.
 # The sweeps are read by the drift warning because the stale-plugin pass writes its own line only
-# where it posts a claim, and it never posts one whose launch installs no plugin.
+# where it posts a claim, and it never posts one whose launch installs no plugin; a sweep writes
+# the warning before its pass, so the driver waits for a third, which follows the second's pass.
 # This script's own steps print `== <name>`, what they observed and `ok <name> (<s>s)`; the first
 # that fails ends the run non-zero, naming it, and the verdict names the first of the four checks
 # the driver printed no pass line for.

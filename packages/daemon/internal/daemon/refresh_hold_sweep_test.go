@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // newHeldSweepRig is a pod update rig whose machines' feeds note every StalePlugin event they take
@@ -107,7 +108,8 @@ func (fullGate) Correct(int) {}
 // reaching that machine and no other event after the task, the sweep's teller alone, reading the
 // hold the machine published at the process's re-registration, starts the hold and tells the
 // owner once past the limit, naming the task that waits. A telling only the pass's post or an
-// event could raise fails this test.
+// event could raise fails this test. Once the process reports that nothing of its own runs, the
+// role is refreshed once, and the task goes to the relaunched process.
 func TestATaskThatReachesAHeldIdleRoleWaitsAndTheSweepAloneTellsItsOwner(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleImplementer
@@ -158,6 +160,41 @@ func TestATaskThatReachesAHeldIdleRoleWaitsAndTheSweepAloneTellsItsOwner(t *test
 	if p := rig.claimOf(worker).Pending; p == nil || p.ID != tellerTask {
 		t.Fatalf("the task after the telling = %+v, want %s still waiting", p, tellerTask)
 	}
+
+	held := rig.workers[worker]
+	rig.intoPod(worker, podUpdatePod)
+	rig.reportsSettled(worker)
+	if got := posts.of(rig.tokens[worker]); !slices.Equal(got, []string{"activity"}) {
+		t.Fatalf("the settled report posted the held role's machine StalePlugin with the triggers %v, want one with the trigger activity", got)
+	}
+	rig.awaitClaim(worker, "the relaunch the settled report raised", func(c supervise.Claim) bool { return c.Generation == 2 })
+	rig.registerInto(worker, podUpdatePod)
+	testwait.Eventually(t, "the waiting task to be sent to the relaunched process", func() bool {
+		return len(rig.workers[worker].Prompts()) != 0
+	})
+	if sent := rig.workers[worker].Prompts(); len(sent) != 1 || sent[0].DeliveryID != tellerTask {
+		t.Fatalf("the relaunched process was sent %+v, want the task %s alone", sent, tellerTask)
+	}
+	if sent := held.Prompts(); len(sent) != 0 {
+		t.Fatalf("the held process was sent %+v, want nothing", sent)
+	}
+	if c := rig.claimOf(worker); c.Generation != 2 || len(rig.launchesOf(worker)) != 1 || len(rig.rt.CallsOf("Resume")) != 1 {
+		t.Fatalf("after the settled report the role is at launch %d with %d launches and %d resumes, want one refresh: launch 2, one launch, one resume",
+			c.Generation, len(rig.launchesOf(worker)), len(rig.rt.CallsOf("Resume")))
+	}
+}
+
+// reportsSettled is role's process reporting that nothing of its own runs, as the activity route
+// takes the report of a stale claim: handed to the claim's machine (supervise.RequestActivity), then
+// the claim's refresh raised with the trigger activity (raiseStaleRefresh), whose post is decided
+// before it returns.
+func (r *podUpdateRig) reportsSettled(role claim.Role) {
+	r.t.Helper()
+	c := r.claimOf(role)
+	r.handle(role, supervise.RequestActivity{Claim: c.Token, Generation: c.Generation, Session: c.Session,
+		Activity: claim.SessionActivity{At: r.clock.Now().UTC()}})
+	r.s.raiseStaleRefresh(r.ctx, c.Token, "activity")
+	r.awaitPosted(role)
 }
 
 // A hold of a failed read, whose store row reads settled while the refresh gate is full, is one
@@ -381,17 +418,52 @@ func TestAHeldRefreshIsNeverToldOfAClaimTheLaneLeavesAlone(t *testing.T) {
 	}
 	t.Run("the controller", func(t *testing.T) {
 		t.Parallel()
-		r := newHeldRig(t)
-		controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController,
-			Generation: 1, State: supervise.StateIdle, Session: "ses_controller"}
-		if supervise.ReplacementHold(controller, supervise.ActivityReport{At: tellerStart, Background: true}, nil) != supervise.HoldNone {
-			t.Fatalf("premise: the replacement hold holds the controller's relaunch")
+		rig, _ := newHeldSweepRig(t)
+		controller := claim.RoleController
+		rig.adoptsStaleController()
+		rig.reportsBackgroundWork(controller, "async-job")
+		for range 2 {
+			claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+			if err != nil {
+				t.Fatalf("read the claims for the sweep: %v", err)
+			}
+			rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
+			rig.awaitPosted(controller)
+			if hold, _ := rig.published(controller); hold != supervise.HoldNone {
+				t.Fatalf("the controller's machine publishes the hold %q, want none", hold)
+			}
+			rig.s.tellHeldRefreshes(rig.ctx, claims)
+			rig.clock.advance(tellerLimit + time.Second)
 		}
-		r.wantNoTelling("with the controller never held")
-		if hold, kept := r.holdOf(controller.Token, 1); kept {
+		if told := rig.tellings(); len(told) != 0 {
+			t.Fatalf("the outbox holds the tellings %+v, want none", told)
+		}
+		if hold, kept := holdIn(t, rig.pool, rig.tokens[controller], 1); kept {
 			t.Fatalf("the store keeps the hold %+v of the controller, want none", hold)
 		}
 	})
+}
+
+// adoptsStaleController stores the project controller's claim and gives the rig's supervisor its
+// machine, as a boot restores it: idle in a Sandbox of its own, its session registered on a plugin
+// contract this daemon does not speak. The rig names it by its role from then on.
+func (r *podUpdateRig) adoptsStaleController() {
+	r.t.Helper()
+	token := claim.ControllerToken(podUpdateProject)
+	const pod = "5b8e2f14-7c3a-4d91-b6e0-2a9f4c1d7e38"
+	c := supervise.Claim{Token: token, Project: podUpdateProject, Role: claim.RoleController, Generation: 1, State: supervise.StateIdle,
+		Session: "ses_controller", SessionFile: "/sessions/controller.jsonl", CapabilityHash: []byte(claim.RoleController),
+		PluginContract: api.DaemonAPIVersion() - 1,
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(pod, 1),
+			Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-" + podUpdateProject + "-controller", PodUID: pod,
+				Container: runtime.ControllerPodContainer, Generation: 1}}}
+	if err := r.st.PutClaim(r.ctx, c); err != nil {
+		r.t.Fatalf("store the controller's claim: %v", err)
+	}
+	if _, err := r.sup.restore(r.ctx, []supervise.Claim{c}); err != nil {
+		r.t.Fatalf("restore the controller's claim: %v", err)
+	}
+	r.tokens[claim.RoleController] = token
 }
 
 // rigMachine is role's machine in rig.

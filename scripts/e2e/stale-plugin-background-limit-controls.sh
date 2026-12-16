@@ -173,13 +173,25 @@ valid_limit_witness() {
   ' "$witness" >/dev/null 2>&1
 }
 
+# limit_tellings FILE WORKER prints how many tellings of WORKER's hold the driver's tellings.jsonl
+# FILE records, 0 where the driver read none and wrote no file; it fails on a file it cannot read.
+limit_tellings() {
+  local file=$1 worker=$2
+  if [ ! -e "$file" ]; then
+    echo 0
+    return
+  fi
+  jq -e -s --arg worker "$worker" '[.[] | select(type == "object" and .worker == $worker)] | length' "$file" 2>/dev/null
+}
+
 # judge_arm WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for one arm's
 # run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a pass
 # line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
-# line, as its last. limit-child-alive additionally requires the driver's complete limit witness
-# in the same evidence directory.
+# line, as its last. Each arm also needs the evidence of its own failure in the same evidence
+# directory, so a harness failure at its check is no bite: limit-child-alive the driver's complete
+# limit witness, limit-told no telling of L in tellings.jsonl, and limit-told-once two or more.
 judge_arm() {
-  local want=$1 status=$2 checks=$3 at=0 line name verdict detail witness
+  local want=$1 status=$2 checks=$3 at=0 line name verdict detail witness told
   outcome=none why=''
   if [ "$status" -eq 0 ]; then
     why="the run passed every check"
@@ -208,13 +220,29 @@ judge_arm() {
         ;;
       fail)
         if [ "$name" = "$want" ] && [ "$at" -eq "$(wc -l <"$checks")" ]; then
-          if [ "$want" = limit-child-alive ]; then
-            witness=${checks%/*}/limit-interrupted-work.jsonl
-            if ! valid_limit_witness "$witness"; then
-              why="$want failed without one valid witness of L0's interrupted work in $witness"
-              return
-            fi
-          fi
+          case "$want" in
+            limit-child-alive)
+              witness=${checks%/*}/limit-interrupted-work.jsonl
+              if ! valid_limit_witness "$witness"; then
+                why="$want failed without one valid witness of L0's interrupted work in $witness"
+                return
+              fi
+              ;;
+            limit-told | limit-told-once)
+              if ! told=$(limit_tellings "${checks%/*}/tellings.jsonl" L); then
+                why="$want failed, and ${checks%/*}/tellings.jsonl cannot be read"
+                return
+              fi
+              if [ "$want" = limit-told ] && [ "$told" -ne 0 ]; then
+                why="$want failed, but tellings.jsonl records $told telling(s) of L: the failure is not a missing telling"
+                return
+              fi
+              if [ "$want" = limit-told-once ] && [ "$told" -lt 2 ]; then
+                why="$want failed, but tellings.jsonl records $told telling(s) of L: the failure is not a repeated telling"
+                return
+              fi
+              ;;
+          esac
           outcome=bites why=$detail
         elif [ "$name" = "$want" ]; then
           why="$want failed, and the run printed further checks after it"

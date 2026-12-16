@@ -53,12 +53,14 @@ function judge(
   {
     lines = failed(),
     status = 1,
+    arm = "m-wake",
     check = want,
     unreadable = false,
     misplaced = false,
   }: {
     lines?: string[] | null;
     status?: number;
+    arm?: string;
     check?: string;
     unreadable?: boolean;
     misplaced?: boolean;
@@ -89,9 +91,10 @@ ${helperGuard}
 ${validInterruptionWitness}
 ${judgeArm}
 order=(${order.join(" ")})
-judge_arm "$1" "$2" "$3"
+judge_arm "$1" "$2" "$3" "$4"
 printf '%s\\n%s\\n' "$outcome" "$why"`,
       "judge-arm",
+      arm,
       check,
       String(status),
       checks,
@@ -150,6 +153,7 @@ describe("the final-wake interruption control", () => {
 
   const invalid: [string, unknown][] = [
     ["check", "race-report"],
+    ["check", "boot-hold"],
     ["check", true],
     ["child", "R0"],
     ["child", 1],
@@ -232,19 +236,91 @@ describe("the final-wake interruption control", () => {
   });
 });
 
+describe("the unfixed arm's boot-hold interruption control", () => {
+  const relaunched =
+    "no hold line with trigger=boot for [W R D H M]; legion-p-p-1-implementer was relaunched at the boot: generation 3, was 2; " +
+    'original child B0 4211/924000 ended=true markerAbsent=true observed=true readError=""';
+  const lines = [`check boot-hold: fail ${relaunched}`];
+  // TestInterruptionWitnessMatchesShellFixture holds the Go writer's boot-hold witness to this record.
+  const bootRecord = { ...fixture, check: "boot-hold", child: "B0" };
+  const unfixed = (evidence: string | null) =>
+    judge(evidence, { arm: "unfixed", check: "boot-hold", lines });
+
+  test("accepts boot-hold's failure with its interruption witness", () => {
+    expect(unfixed(`${JSON.stringify(bootRecord)}\n`)).toEqual({
+      outcome: "bites",
+      why: relaunched,
+    });
+  });
+
+  test("rejects boot-hold's failure without a witness", () => {
+    expect(unfixed(null).outcome).toBe("none");
+  });
+
+  test("rejects a witness of another check", () => {
+    expect(unfixed(witness).outcome).toBe("none");
+  });
+
+  const invalid: [string, Record<string, unknown>][] = [
+    ["a live child", { childEnded: false }],
+    ["a present marker", { markerAbsent: false }],
+    ["no child named", { child: "" }],
+    ["a child that is no name", { child: 1 }],
+  ];
+  for (const [name, fields] of invalid) {
+    test(`rejects a witness with ${name}`, () => {
+      expect(unfixed(`${JSON.stringify({ ...bootRecord, ...fields })}\n`).outcome).toBe("none");
+    });
+  }
+
+  test("keeps m-sweep's boot-hold biting without a witness", () => {
+    expect(judge(null, { arm: "m-sweep", check: "boot-hold", lines }).outcome).toBe("bites");
+  });
+});
+
+describe("the d-generation row control", () => {
+  const answered = "the old generation's turn-end report was answered 204 <nil>; want 403";
+  const read = (fields: string) =>
+    `${answered}; row-after-old-report answered=204 ${fields} reportAt=2026-12-10T12:00:00Z kinds=""`;
+  const generation = (detail: string) =>
+    judge(null, {
+      arm: "d-generation",
+      check: "host-old-generation",
+      lines: [...earlier("host-old-generation"), `check host-old-generation: fail ${detail}`],
+    });
+
+  test("accepts the 204 beside H's row with no running work at its current generation", () => {
+    const detail = read("current=3 generation=3 state=idle running=false");
+    expect(generation(detail)).toEqual({ outcome: "bites", why: detail });
+  });
+
+  test("rejects a failure that names only the 204", () => {
+    expect(generation(answered).outcome).toBe("none");
+  });
+
+  test("rejects a row that still reads running", () => {
+    expect(generation(read("current=3 generation=3 state=idle running=true")).outcome).toBe("none");
+  });
+
+  test("rejects a row of another generation", () => {
+    expect(generation(read("current=3 generation=2 state=idle running=false")).outcome).toBe(
+      "none"
+    );
+  });
+});
+
 describe("the other arms' judgment", () => {
-  for (const check of [
-    "boot-hold",
-    "controller-relaunch",
-    "paced-take",
-    "host-register",
-    "host-activity",
-    "host-grant-refused",
-    "host-old-generation",
+  for (const [arm, check] of [
+    ["m-sweep", "boot-hold"],
+    ["m-controller", "controller-relaunch"],
+    ["m-resume", "paced-take"],
+    ["m-register", "host-register"],
+    ["d-activity", "host-activity"],
+    ["d-bypass", "host-grant-refused"],
   ]) {
-    test(`still bites at ${check} without an interruption witness`, () => {
+    test(`${arm} still bites at ${check} without an interruption witness`, () => {
       const lines = [...earlier(check), `check ${check}: fail the arm's expected failure`];
-      expect(judge(null, { check, lines }).outcome).toBe("bites");
+      expect(judge(null, { arm, check, lines }).outcome).toBe("bites");
     });
   }
 });

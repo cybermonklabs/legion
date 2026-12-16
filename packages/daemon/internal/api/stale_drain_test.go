@@ -385,7 +385,6 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		drain          = "the drain: served to a stale claim while its refresh is held (TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld)"
 		noCredential   = "no credential authenticates this route, so no claim's is refused"
 		operatorBearer = "the operator's bearer authenticates this route, and no claim credential does"
-		bootToken      = "a launch's boot token authenticates this route, and no claim credential does (repositoryVisibility)"
 	)
 	refusedClaimRoute := func(body any) staleCredentialRow { return staleCredentialRow{body: body} }
 	refusedCoded := func(body any) staleCredentialRow { return staleCredentialRow{body: body, coded: true} }
@@ -417,7 +416,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 			SessionID: worker.session, Secret: worker.secret, Tree: worker.tree, Issue: issue}),
 		"POST /legion/v1/controller/secret":            {skip: operatorBearer},
 		"POST /legion/v1/controller/github-credential": {skip: "the controller capability `legion controller start` fetched authenticates this route, and no claim credential does"},
-		"POST /legion/v1/repositories/visibility":      {skip: bootToken},
+		"POST /legion/v1/repositories/visibility":      {skip: "a launch's boot token authenticates this route, and no claim credential does"},
 		"POST /legion/v1/controller/notice":            refusedCoded(ControllerNoticeRequest{GrantID: grantID, Key: record.OutboxKey(1)}),
 		"POST /legion/v1/handoff/complete":             refusedCoded(HandoffCompleteRequest{GrantID: grantID, Summary: "implemented"}),
 		"POST /legion/v1/issues/status": refusedCoded(IssueStatusRequest{

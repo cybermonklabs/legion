@@ -202,16 +202,18 @@ var (
 )
 
 // staleWorker is one seeded worker claim: the issue it is the only role of, its token, the
-// marker its start task carries, and the child that task starts (nil for M and I). served is M's
-// alone: the stand-in's hold on its start turn's first request, let go at once, which says the
-// task reached the model.
+// marker its start task carries, the child that task starts (nil for M and I), and that child's
+// process as pinned before the fixed daemon's boot (pinChildren). served is M's alone: the
+// stand-in's hold on its start turn's first request, let go at once, which says the task reached
+// the model.
 type staleWorker struct {
-	name   string
-	issue  string
-	token  claim.Token
-	marker string
-	child  *staleChild
-	served *heldRequest
+	name     string
+	issue    string
+	token    claim.Token
+	marker   string
+	child    *staleChild
+	original staleChildIdentity
+	served   *heldRequest
 }
 
 // staleChild is one background child: its name, and the three files it reads and writes.
@@ -278,14 +280,13 @@ type staleBackgroundLive struct {
 	// awaits.
 	rWatch *replacement
 	// limitFrom is when the main run started the fixed daemon (zero in the failed-read run): the
-	// limit case counts from it. limitOriginal pins child L0 before that boot. limitTask is L's
-	// task, queued right after it, and laterTask B's, queued once B's first telling is read.
-	// limitChecks is set once the limit case starts (awaitPassesInTime).
-	limitFrom     time.Time
-	limitOriginal staleChildIdentity
-	limitTask     *api.DeliveryView
-	laterTask     *api.DeliveryView
-	limitChecks   bool
+	// limit case counts from it. limitTask is L's task, queued right after it, and laterTask B's,
+	// queued once B's first telling is read. limitChecks is set once the limit case starts
+	// (awaitPassesInTime).
+	limitFrom   time.Time
+	limitTask   *api.DeliveryView
+	laterTask   *api.DeliveryView
+	limitChecks bool
 	// tellings is every refresh-held notice the listener took, as followTellings first read it,
 	// and tellingsRead how many of the listener's publishes it has read.
 	tellings     []staleTelling
@@ -875,8 +876,9 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 }
 
 // swapDaemons ends the setup before boot-hold: the old daemon stops, every pane and child still
-// runs, M's report is cleared at its generation, and the fixed daemon boots on profile `new`. In
-// the main run, child L0 is pinned before that boot and L's task is queued right after it.
+// runs, M's report is cleared at its generation, each child is pinned (pinChildren), and the
+// fixed daemon boots on profile `new`. In the main run, the limit case's clock starts just before
+// that boot and L's task is queued right after it.
 func (r *staleBackgroundLive) swapDaemons() {
 	t := r.t
 	if r.faultFile == "" {
@@ -922,13 +924,30 @@ func (r *staleBackgroundLive) swapDaemons() {
 		extra = append(extra, staleFaultFileEnv+"="+r.faultFile)
 	}
 	_, limit := r.byName["L"]
+	r.pinChildren()
 	if limit {
-		r.pinLimitChild()
+		r.limitFrom = time.Now()
 	}
 	r.startDaemon("fixed", r.fixedLegion, extra...)
 	r.daemon = r.fixed.log
 	if limit {
 		r.queueLimitTask()
+	}
+}
+
+// pinChildren pins each worker's child while it runs with no marker, before the fixed daemon
+// boots: an interruption witness of boot-hold or limit-child-alive names that process alone,
+// never a later one its pid file names.
+func (r *staleBackgroundLive) pinChildren() {
+	for _, w := range r.order {
+		if w.child == nil {
+			continue
+		}
+		original, err := captureChildIdentity(w.child.pidFile, w.child.markerFile, os.ReadFile)
+		if err != nil {
+			r.t.Fatalf("pin child %s before the fixed daemon's boot: %v", w.child.name, err)
+		}
+		w.original = original
 	}
 }
 

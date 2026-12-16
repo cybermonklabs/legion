@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -230,62 +232,120 @@ func TestAHeldRefreshTellsItsOwnerAboveAChildArchitectThatFailed(t *testing.T) {
 	}
 }
 
-// The owner's claim is suspended, not by the idle release, in a tree that does not linger, and an
-// earlier notice to that owner still waits. Two tellings follow: each reaches the controller once,
-// with the telling's own fields, ahead of the fence that holds it behind the earlier notice; the
-// owner's rows keep waiting, and once its claim resumes, the owner is told the earlier notice and
-// then each telling, in order, and the controller nothing more. No refresh-held-alert is queued.
+// A telling whose owner walk cannot read the tree at its delivery, the store failing the read, has
+// met no ending: nothing is published, nothing is handed to the controller, and its row stands with
+// that failure as its last error. Its next attempt, with the read answered, tells the owning
+// architect once.
+func TestAHeldRefreshTellsItsOwnerOnTheAttemptAfterItsOwnerWalkFailed(t *testing.T) {
+	t.Parallel()
+	armed := &armedFailure{}
+	r := newHeldCopyRig(t, heldCopyOptions{records: func(records record.Store) record.Store {
+		return failingIssueRecords{Store: records, armed: armed}
+	}})
+	r.withClaims(rootWorking(r))
+	root := architectTopic(t, "LEGION-1")
+	told := heldCopyTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	row := r.queue("LEGION-2", told)
+	armed.on.Store(true)
+	r.drain(1)
+
+	if armed.on.Load() {
+		t.Fatalf("the delivery read no issue, want the walk's read failed")
+	}
+	var attempts int
+	var lastError string
+	if err := r.pool.QueryRow(r.ctx, "select attempts, last_error from outbox where id = $1", row.ID).Scan(&attempts, &lastError); err != nil {
+		t.Fatalf("read the telling's row after the failed read, want it standing: %v", err)
+	}
+	if attempts != 1 || !strings.Contains(lastError, "read the tree of notice row") || !strings.Contains(lastError, "the database closed the connection") {
+		t.Fatalf("the telling's row stands after %d attempts with the last error %q, want one attempt failed at the walk's read", attempts, lastError)
+	}
+	if published := r.listener.attemptsOf(root) + r.listener.attemptsOf(controllerRoleTopic); published != 0 {
+		t.Fatalf("%d publishes after the failed read, want none", published)
+	}
+	if copies := r.copies(); len(copies) != 0 {
+		t.Fatalf("controller copy rows %v after the failed read, want none: the read's failure is no ending", copies)
+	}
+
+	r.drain(1)
+	if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
+		t.Fatalf("LEGION-1's architect took %v, want the telling once", taken)
+	}
+	if left := r.tellings(); len(left) != 0 {
+		t.Errorf("the telling rows %v are still queued, want the row finished", left)
+	}
+	if copies, taken := r.copies(), r.copiesTaken(); len(copies) != 0 || len(taken) != 0 {
+		t.Errorf("controller copy rows %v and copies taken %v, want none: the telling reached its owner", copies, taken)
+	}
+}
+
+// The owner's claim is suspended, not by the idle release, in a tree that does not linger, with or
+// without an earlier notice to that owner still waiting. Two tellings follow: each reaches the
+// controller once, with the telling's own fields, ahead of any fence that holds it behind the
+// earlier notice; the owner's rows keep waiting, and once its claim resumes, the owner is told the
+// earlier notice where one waits and then each telling, in order, and the controller nothing more.
+// No refresh-held-alert is queued.
 func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedThroughTheControllerAheadOfTheFence(t *testing.T) {
 	t.Parallel()
-	for _, launched := range []bool{false, true} {
-		name := "controller: operator"
-		if launched {
-			name = "controller: daemon"
+	for _, earlierWaits := range []bool{true, false} {
+		for _, launched := range []bool{false, true} {
+			name := "no earlier notice waits"
+			if earlierWaits {
+				name = "an earlier notice waits"
+			}
+			if launched {
+				name += ", controller: daemon"
+			} else {
+				name += ", controller: operator"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := newHeldCopyRig(t, heldCopyOptions{launched: launched})
+				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)})
+				root := architectTopic(t, "LEGION-1")
+				r.listener.refuse(root, heldCopyNoHolder(root))
+				var want []string
+				if earlierWaits {
+					earlier := record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: claim.RolePlanner, Phase: phase.Planning,
+						Reason: "The planner of LEGION-2 reports background work that runs past 4h0m0s."}
+					r.queue("LEGION-2", earlier)
+					want = append(want, string(earlier.Kind)+": "+earlier.Reason)
+				}
+				first := heldCopyTelling(claim.RoleTester, "LEGION-3", phase.Testing, "outbox:41")
+				second := heldCopyTelling(claim.RolePlanner, "LEGION-2", phase.Planning, "outbox:52")
+				r.queue("LEGION-3", first)
+				r.queue("LEGION-2", second)
+				want = append(want, string(first.Kind)+": "+first.Reason, string(second.Kind)+": "+second.Reason)
+				r.drain(3)
+
+				copies := r.copiesTaken()
+				if len(copies) != 2 {
+					t.Fatalf("the controller's role topic took %d copies, want one for each telling", len(copies))
+				}
+				wantHeldCopy(t, copies[0], first, heldCopySentences(claim.RoleTester, "LEGION-3", "outbox:41"))
+				wantHeldCopy(t, copies[1], second, heldCopySentences(claim.RolePlanner, "LEGION-2", "outbox:52"))
+				if waiting := r.tellings(); len(waiting) != 2 {
+					t.Fatalf("the owner's telling rows %v, want both still waiting for the owner", waiting)
+				}
+				if told := r.listener.takenBy(root); len(told) != 0 {
+					t.Fatalf("the suspended owner took %v, want nothing", told)
+				}
+				r.wantNoAlert()
+
+				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, "")})
+				r.listener.refuse(root, nil)
+				r.drain(6)
+				if told := r.listener.takenBy(root); !slices.Equal(told, want) {
+					t.Fatalf("the resumed owner took %q, want %q in that order", told, want)
+				}
+				if copies := r.copiesTaken(); len(copies) != 2 {
+					t.Errorf("the controller's role topic took %d copies once the owner resumed, want still two", len(copies))
+				}
+				if waiting := r.tellings(); len(waiting) != 0 {
+					t.Errorf("the owner's telling rows %v are still queued, want them published", waiting)
+				}
+			})
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newHeldCopyRig(t, heldCopyOptions{launched: launched})
-			r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)})
-			root := architectTopic(t, "LEGION-1")
-			r.listener.refuse(root, heldCopyNoHolder(root))
-			earlier := record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: claim.RolePlanner, Phase: phase.Planning,
-				Reason: "The planner of LEGION-2 reports background work that runs past 4h0m0s."}
-			r.queue("LEGION-2", earlier)
-			first := heldCopyTelling(claim.RoleTester, "LEGION-3", phase.Testing, "outbox:41")
-			second := heldCopyTelling(claim.RolePlanner, "LEGION-2", phase.Planning, "outbox:52")
-			r.queue("LEGION-3", first)
-			r.queue("LEGION-2", second)
-			r.drain(3)
-
-			copies := r.copiesTaken()
-			if len(copies) != 2 {
-				t.Fatalf("the controller's role topic took %d copies, want one for each telling", len(copies))
-			}
-			wantHeldCopy(t, copies[0], first, heldCopySentences(claim.RoleTester, "LEGION-3", "outbox:41"))
-			wantHeldCopy(t, copies[1], second, heldCopySentences(claim.RolePlanner, "LEGION-2", "outbox:52"))
-			if waiting := r.tellings(); len(waiting) != 2 {
-				t.Fatalf("the owner's telling rows %v, want both still waiting for the owner", waiting)
-			}
-			if told := r.listener.takenBy(root); len(told) != 0 {
-				t.Fatalf("the suspended owner took %v, want nothing", told)
-			}
-			r.wantNoAlert()
-
-			r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, "")})
-			r.listener.refuse(root, nil)
-			r.drain(6)
-			want := []string{string(earlier.Kind) + ": " + earlier.Reason, string(first.Kind) + ": " + first.Reason,
-				string(second.Kind) + ": " + second.Reason}
-			if told := r.listener.takenBy(root); len(told) != len(want) || told[0] != want[0] || told[1] != want[1] || told[2] != want[2] {
-				t.Fatalf("the resumed owner took %q, want %q in that order", told, want)
-			}
-			if copies := r.copiesTaken(); len(copies) != 2 {
-				t.Errorf("the controller's role topic took %d copies once the owner resumed, want still two", len(copies))
-			}
-			if waiting := r.tellings(); len(waiting) != 0 {
-				t.Errorf("the owner's telling rows %v are still queued, want them published", waiting)
-			}
-		})
 	}
 }
 

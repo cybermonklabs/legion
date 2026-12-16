@@ -12,19 +12,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // refreshHoldEventID is the once-only mark of the telling of the hold of token's launch generation
-// (processed_events, under terminalSource), and refreshHoldTaskEventID the mark of the telling of
-// a task, delivery, that came to wait after that one.
-func refreshHoldEventID(token claim.Token, generation uint64) string {
-	return fmt.Sprintf("refresh-hold:%s:%d", token, generation)
+// that began at since (processed_events, under terminalSource), and refreshHoldTaskEventID the
+// mark of the telling of a task, delivery, that came to wait after that one. The start is in both:
+// it never moves while its row stands (store.StartStaleRefreshHold), so a restart tells nothing
+// twice, and a hold whose row the migration's way back deleted starts again with a start of its
+// own at the roll forward, and is told again, though nothing deletes the marks.
+func refreshHoldEventID(token claim.Token, generation uint64, since time.Time) string {
+	return fmt.Sprintf("refresh-hold:%s:%d:%d", token, generation, since.UnixNano())
 }
 
-func refreshHoldTaskEventID(token claim.Token, generation uint64, delivery string) string {
-	return fmt.Sprintf("refresh-hold:%s:%d:%s", token, generation, delivery)
+func refreshHoldTaskEventID(token claim.Token, generation uint64, since time.Time, delivery string) string {
+	return fmt.Sprintf("refresh-hold:%s:%d:%d:%s", token, generation, since.UnixNano(), delivery)
 }
 
 // refreshHeld is the teller of a held stale-plugin refresh: each decision of a machine's
@@ -49,11 +53,18 @@ func refreshHoldTaskEventID(token claim.Token, generation uint64, delivery strin
 // decision or sweep tries again. The telling holds the refresh as it was: it changes no credit, no
 // pacing, no task and no session.
 func (s *supervision) refreshHeld(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld) {
+	s.refreshHeldAt(ctx, c, held, s.plan.clock.Now())
+}
+
+// refreshHeldAt is refreshHeld at now, the moment the telling counts from and its told mark keeps:
+// the decision's own, or, for the sweep (tellHeldRefreshes), a moment taken before it read the
+// claim. A task queued after that read, which the claim the teller was handed does not show, is
+// then queued after the told mark, and is told past the limit by a telling of its own.
+func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld, now time.Time) {
 	queue := s.plan.enqueueOnceWith
 	if queue == nil || held.Hold == supervise.HoldNone {
 		return
 	}
-	now := s.now()
 	limit := s.cfg.WorkerBackground
 	var told store.StaleRefreshHold
 	queued, err := queue(ctx, c.Issue, func(ctx context.Context, tx pgx.Tx) (*onceNotice, error) {
@@ -129,8 +140,9 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
 		if !supervised {
 			continue
 		}
+		now := s.plan.clock.Now()
 		view := m.View()
-		if view.RefreshHold == supervise.HoldNone || view.RefreshHoldGeneration != view.Generation {
+		if view.RefreshHold == supervise.HoldNone {
 			continue
 		}
 		c := view.Claim
@@ -145,16 +157,8 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
 		if !takes {
 			continue
 		}
-		s.refreshHeld(ctx, c, supervise.RefreshHeld{Hold: view.RefreshHold, Generation: view.RefreshHoldGeneration})
+		s.refreshHeldAt(ctx, c, supervise.RefreshHeld{Hold: view.RefreshHold, Generation: view.RefreshHoldGeneration}, now)
 	}
-}
-
-// now is the daemon's clock, the clock a task's QueuedAt is stamped on.
-func (s *supervision) now() time.Time {
-	if s.plan.clock == nil {
-		return time.Now()
-	}
-	return s.plan.clock.Now()
 }
 
 // heldRefreshDue is the once-only mark of the telling hold owes at now, "" for none, and the task
@@ -168,12 +172,12 @@ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.D
 		if !workflow.PastBound(hold.HeldSince, limit, now) {
 			return "", nil
 		}
-		return refreshHoldEventID(c.Token, hold.Generation), task
+		return refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), task
 	}
 	if task == nil || !task.QueuedAt.After(hold.ToldAt) || !workflow.PastBound(task.QueuedAt, limit, now) {
 		return "", nil
 	}
-	return refreshHoldTaskEventID(c.Token, hold.Generation, task.ID), task
+	return refreshHoldTaskEventID(c.Token, hold.Generation, hold.HeldSince, task.ID), task
 }
 
 // waitingTask is c's task that waits for the refresh: its pending delivery while no turn has taken
@@ -186,15 +190,15 @@ func waitingTask(c supervise.Claim) *supervise.Delivery {
 }
 
 // launchReport is the activity report the store holds for launch generation of token's claim, read
-// through tx, and whether it holds one: a row of another launch, or of a launch that reported
-// nothing, holds none (store.Store.ClaimActivity's rule). The read runs in a savepoint, so one that
-// fails leaves tx usable and the telling goes on, naming the report unread.
+// through tx by the rule the hold was decided by (store.ClaimActivityTx), and whether it holds one.
+// The read runs in a savepoint, so one that fails leaves tx usable and the telling goes on, naming
+// the report unread.
 func launchReport(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	read, err := tx.Begin(ctx)
 	if err != nil {
 		return supervise.ActivityReport{}, false, err
 	}
-	c, err := store.ClaimTx(ctx, read, token)
+	report, held, err := store.ClaimActivityTx(ctx, read, token, generation)
 	if err != nil {
 		if undone := read.Rollback(ctx); undone != nil {
 			return supervise.ActivityReport{}, false, errors.Join(err, undone)
@@ -204,10 +208,7 @@ func launchReport(ctx context.Context, tx pgx.Tx, token claim.Token, generation 
 	if err := read.Commit(ctx); err != nil {
 		return supervise.ActivityReport{}, false, err
 	}
-	if c.Generation != generation || c.ActivityAt.IsZero() {
-		return supervise.ActivityReport{}, false, nil
-	}
-	return supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: c.ActivityKinds}, true, nil
+	return report, held, nil
 }
 
 // The acts that end a held refresh, as a telling names them. A tree's root architect is not
@@ -283,13 +284,13 @@ func (t heldTelling) holdReason() string {
 	if t.holdErr == nil {
 		return "Reason: the daemon could not read the last report of the process."
 	}
-	return fmt.Sprintf("Reason: the daemon could not read the last report of the process: %s.", t.holdErr)
+	return fmt.Sprintf("Reason: the daemon could not read the last report of the process: %s.", storetext.FarSideError(t.holdErr.Error()))
 }
 
 func (t heldTelling) lastReport() string {
 	switch {
 	case t.reportErr != nil:
-		return fmt.Sprintf("Last report: unread (%s).", t.reportErr)
+		return fmt.Sprintf("Last report: unread (%s).", storetext.FarSideError(t.reportErr.Error()))
 	case !t.reported:
 		return "Last report: none for this launch."
 	case !t.report.Background:

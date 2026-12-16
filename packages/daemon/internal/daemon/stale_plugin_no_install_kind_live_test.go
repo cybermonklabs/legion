@@ -19,8 +19,9 @@
 // sends ready at boot and on Envoy role regain, not on a daemon restart. The authenticated body
 // is forwarded unchanged, and only HEAD's actual answer counts. The operator then delivers a
 // uniquely marked task; the model must see that task and the worker must report activity.
-// Two image-drift warnings for the kept Sandbox count HEAD's orphan sweeps. The stale-plugin
-// pass posts nothing for this no-install claim.
+// Image-drift warnings for the kept Sandbox count HEAD's orphan sweeps: the third shows that the
+// second sweep's stale-plugin pass has run. The stale-plugin pass posts nothing for this
+// no-install claim.
 //
 // The four checks print `check <name>: pass <detail>`, or `check <name>: fail <detail>` and end
 // the test there:
@@ -142,9 +143,9 @@ const (
 	noInstallBoot = 5 * time.Minute
 	// noInstallTurn bounds readiness and the model's receipt of the operator's task.
 	noInstallTurn = 10 * time.Minute
-	// noInstallSweeps bounds the two orphan sweeps after the second boot, each a minute apart
+	// noInstallSweeps bounds three orphan sweeps after the second boot, each a minute apart
 	// (orphanSweepInterval), the shim's redial of the new worker stream among them.
-	noInstallSweeps = 6 * time.Minute
+	noInstallSweeps = 8 * time.Minute
 )
 
 // noInstallPoll is how often a wait asks the daemon or the cluster.
@@ -795,8 +796,12 @@ func (r *noInstallKind) acceptedCalls() error {
 	return nil
 }
 
-// keptOverTheUpgrade waits for two HEAD orphan sweeps and holds the claim to the older daemon's
-// generation, incarnation, pod identity, plugin contract and single registration.
+// keptOverTheUpgrade waits for two whole HEAD orphan sweeps and holds the claim to the older
+// daemon's generation, incarnation, pod identity, plugin contract and single registration. A
+// sweep writes the Sandbox runtime's drift warning (runtime.ReconcileOrphans) before its
+// stale-plugin pass (refreshStalePlugins), and a pass that posts nothing writes nothing, so the
+// third sweep's warning is what shows that the second sweep's pass has run before notCounted reads
+// what the passes posted.
 func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 	sandboxName := r.process.Locator.Sandbox.Name
 	prefix := "sandbox runtime: " + sandboxName + " runs image "
@@ -805,11 +810,11 @@ func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 		drifts = r.logs.matchingFrom(r.headFrom, func(l loggedRecord) bool {
 			return strings.HasPrefix(l.Message, prefix) && l.Attrs["sandbox"] == sandboxName
 		})
-		return len(drifts) >= 2
+		return len(drifts) >= 3
 	})
 	held := r.d.claim(r.token)
 	if !swept {
-		return "", fmt.Errorf("the head's daemon wrote %d drift warnings for %s within %s of its boot, want two sweeps' (the claim is %s at generation %d)",
+		return "", fmt.Errorf("the head's daemon wrote %d drift warnings for %s within %s of its boot, want three sweeps' (the claim is %s at generation %d)",
 			len(drifts), sandboxName, noInstallSweeps, held.State, held.Generation)
 	}
 	if err := r.acceptedCalls(); err != nil {
@@ -833,8 +838,8 @@ func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 	if image != r.oldImage {
 		return "", fmt.Errorf("the worker's pod runs %s, want the older image %s it was launched on", image, r.oldImage)
 	}
-	return fmt.Sprintf("the daemon booted again on %s; over its drift warnings for %s at %s and %s, %s kept generation %d and process %s on %s at contract %d, with one registration in the run",
-		r.headImage, sandboxName, drifts[0].at.Format(time.RFC3339), drifts[1].at.Format(time.RFC3339), r.token, held.Generation,
+	return fmt.Sprintf("the daemon booted again on %s; over its drift warnings for %s at %s, %s and %s, %s kept generation %d and process %s on %s at contract %d, with one registration in the run",
+		r.headImage, sandboxName, drifts[0].at.Format(time.RFC3339), drifts[1].at.Format(time.RFC3339), drifts[2].at.Format(time.RFC3339), r.token, held.Generation,
 		held.Locator.Incarnation, image, held.PluginContract), nil
 }
 

@@ -717,12 +717,15 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
-		if row.Kind == record.OutboxKindNotice {
-			payload, err := record.DecodeOutboxPayload(row)
+		var payload record.OutboxPayload
+		if row.Kind == record.OutboxKindNotice || row.Kind == record.OutboxKindControllerNotice {
+			decoded, err := record.DecodeOutboxPayload(row)
 			if err != nil {
 				return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 			}
-			owners, _ := payload.(record.Notice)
+			payload = decoded
+		}
+		if owners, ok := payload.(record.Notice); ok {
 			notice, key := owners.Published(row.ID)
 			if err := r.handToController(ctx, tellsHeldRefresh, row.Issue, row.ID, notice, key, "", "the listener refused the message itself"); err != nil {
 				return err
@@ -730,10 +733,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		// Nobody else is told, and the line is what says the message is lost. It is at Error, since
 		// the daemon built a message the listener will never take.
-		noReader, err := r.refusedNoReaderEnd(row, kept)
-		if err != nil {
-			return err
-		}
+		noReader := r.refusedNoReaderEnd(row, payload, kept)
 		return r.endRefused(ctx, row, noReader, func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 		}, false)

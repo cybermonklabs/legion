@@ -1687,6 +1687,13 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 // 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
 // daemon use the report without holding a task that adopts the shared working copy.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
+	_, err := d.postActivity(token, session, secret, background)
+	return err
+}
+
+// postActivity is reportActivity's post, and answers whether the daemon stored the report: a 204,
+// and not the retired claim's refusal, which the real client accepts and which records nothing.
+func (d *daemon) postActivity(token claim.Token, session, secret string, background claim.BackgroundWork) (bool, error) {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
 		SessionID:  session,
@@ -1694,18 +1701,18 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background},
 	})
 	if err != nil {
-		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
+		return false, fmt.Errorf("encode the turn's report of %s: %w", token, err)
 	}
 	replies, cancel := replyContext(d.t)
 	defer cancel()
 	request, err := http.NewRequestWithContext(replies, http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
 	if err != nil {
-		return fmt.Errorf("build the turn's report of %s: %w", token, err)
+		return false, fmt.Errorf("build the turn's report of %s: %w", token, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := d.client.Do(request)
 	if err != nil {
-		return fmt.Errorf("post the turn's report of %s: %w", token, err)
+		return false, fmt.Errorf("post the turn's report of %s: %w", token, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
@@ -1713,11 +1720,11 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 		var refusal api.Failure
 		if response.StatusCode == http.StatusConflict && json.Unmarshal(body, &refusal) == nil &&
 			refusal.Code == "CLAIM_RETIRED" && refusal.Error != "" {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
+		return false, fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
 	}
-	return nil
+	return true, nil
 }
 
 func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {

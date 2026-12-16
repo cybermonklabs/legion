@@ -96,7 +96,7 @@ This precision rule applies only to the driver's command and marker bounds, not 
 
 | check | driven by | read back as |
 | :--- | :--- | :--- |
-| `boot-hold` | the old daemon's stop and the fixed daemon's boot, with W, R, D and H each running a child and M's report cleared | the hold lines of W, R, D and H with `trigger=boot` and `hold=background` and M's with `hold=unreported`, at their generations; none of them in `wakesWaiting`; every child running; a fail names the claims with no `trigger=boot` hold line |
+| `boot-hold` | the old daemon's stop and the fixed daemon's boot, with W, R, D and H each running a child and M's report cleared | the hold lines of W, R, D and H with `trigger=boot` and `hold=background` and M's with `hold=unreported`, at their generations; B and L at theirs too; none of them in `wakesWaiting`; every child running; a fail names the claims with no `trigger=boot` hold line, and a claim the boot relaunched, with its child [observed](#a-relaunch-at-the-boot) where it has one |
 | `controller-relaunch` | the controller in its turn, held at its model request | the controller relaunched at once, with no wake waiting and no hold line, and its new process registered at the fixed contract |
 | `missing-report` | two pass lines of the stale-plugin lane | M kept its generation |
 | `paced-take` | D0's flag | D relaunched once, bound to D0's marker |
@@ -114,7 +114,7 @@ This precision rule applies only to the driver's command and marker bounds, not 
 | `host-read-record` | the bundle's `legion` tool `read_record` | 200 with H's issue record |
 | `host-grant-refused` | the bundle's `legion` tool `request_backward_move` to `planning` | `POST /legion/v1/grants` answered 409 `STALE_PLUGIN_CONTRACT` in the host's request log, and no backward-move request |
 | `host-refresh-once` | H1's flag, then H2's once the turn H1's result started in H's pane has ended, then the host's settled report | the pane's own report from that turn, made with its replaced secret, changing nothing, and one relaunch of H bound to both markers |
-| `host-old-generation` | a task delivered to H's new process whose bash call starts child H3, then one turn the host emits | the old bundle's zero-work turn-end report, made with the old generation's secret, answered 403, and the new generation's row still reading running with its report time unchanged |
+| `host-old-generation` | a task delivered to H's new process whose bash call starts child H3, then one turn the host emits | the old bundle's zero-work turn-end report, made with the old generation's secret, answered 403, and the new generation's row still reading running with its report time unchanged; H's row is read after any answer, and a fail at another answer names the answer and that row as `row-after-old-report answered=<status> current=<generation> generation=<generation> state=<state> running=<bool> reportAt=<time> kinds=<kinds>` |
 | `no-refusal` | the fixed daemon's whole log | no stale refusal of `claims/ready` or `claims/activity` for W, R, D or H |
 | `limit-child-alive` | the time, from the fixed boot to that boot plus the limit and a margin | L kept its generation and its original child L0 runs; on a relaunch, the limit witness below and a fail |
 | `limit-told` | the decision or sweep that finds each hold past the limit | L's first telling and B's first telling, each past its hold's start plus the limit, on its owner's topic, with each field of the telling's words: L's naming its task, B's naming none; each hold begun at the fixed boot; no telling to any other topic |
@@ -188,6 +188,13 @@ The witness is one JSON object in `interrupted-work.jsonl`, beside `checks.txt`,
 Only an observed end of the original child and ENOENT on its marker authorize that row.
 Read failures and a generation move alone never do.
 
+### A relaunch at the boot
+
+Before the fixed daemon boots, the driver pins each worker's child (B0, L0, W, R0, D0 and H1) by its PID and start ticks, as it pins child R before R's wake.
+`boot-hold` reads B and L beside W, R, D and H because a build before the fix spends the boot's one free credit on the first claim in token order, B, and the first sweep's on L.
+Where `boot-hold` reads one of those claims at a moved generation, the driver observes its pinned child as it observes child R above, keeps that observation in `child-observations.jsonl`, and writes `interrupted-work.jsonl` with `check` `"boot-hold"` and `child` that child's name before the failure, only where it saw the child ended with no marker.
+M, which has no child, fails at a moved generation with no observation and no witness.
+
 ## The failed-read run
 
 Its fixed side is `HEAD` with [`lib/stale-plugin-fault-activity-read.go.txt`](../lib/stale-plugin-fault-activity-read.go.txt) written beside `internal/daemon/daemon.go`.
@@ -221,7 +228,7 @@ The daemons, their tmux runtime, the panes, the plugins and their clients, the s
 
 `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background.log`, `bindings.txt`, each build's log and one subdirectory per run, which the run empties first.
 Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read, from a child's flag until the replacement it binds is seen), `rows.jsonl` (each row a check read that differs from that claim's last one), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
-For an unexpected generation at R's final wake, `child-observations.jsonl` keeps the explicit final observation of the pinned child, including read errors.
+For an unexpected generation at R's final wake, or of a claim with a child at the boot, `child-observations.jsonl` keeps the explicit final observation of the pinned child, including read errors.
 `interrupted-work.jsonl` exists only when that observation proves the original child ended without its marker, and is written before the named failure starts teardown.
 The main run's limit case adds `tellings.jsonl` (each `refresh-held` notice the listener took, with its topic and when the driver first read it), `pass-waits.jsonl` (when each wait on pass lines before the limit case ended, beside the fixed boot plus the limit), and, where L's generation moves in `limit-child-alive`, `limit-child-observations.jsonl` and, only for an observed end of L0 with no marker, `limit-interrupted-work.jsonl`.
 Before it ends the panes, the driver adds what a reader of a failure needs: `model-requests.jsonl` (every request each model stand-in took, with its last message's text), `model-rules.jsonl` (each scripted answer and whether a request took it), `sessions/` (every Oh My Pi session file of the run) and `panes/` (each tmux pane's screen).

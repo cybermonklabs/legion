@@ -1153,16 +1153,19 @@ func (a *lookIDAgent) begin(prompt string) {
 // reportIdle is the agent's plugin reporting through the activity route that its session runs
 // nothing, as the plugin reports at each turn's end (finish) and at its first reading between
 // turns, SESSION_ACTIVITY_PERIOD_MS after its session starts (pi-legion/extensions/legion.ts). It
-// logs any failure to post the report, as the plugin logs one and goes on, and answers whether the
-// daemon gave an answer the real client accepts (reportActivity), which a retired claim's refusal
-// is, though it records nothing.
+// logs a report that was not stored, as the plugin logs a failed post and goes on, and answers
+// whether the daemon stored it (a 204): a retired claim's refusal, which the real client accepts,
+// records nothing, and answers false.
 func (a *lookIDAgent) reportIdle() bool {
 	a.f.t.Helper()
-	if err := a.f.d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
-		a.f.t.Logf("the activity report of %s was not sent: %v", a.token, err)
-		return false
+	stored, err := a.f.d.postActivity(a.token, a.session, a.secret, claim.BackgroundWork{})
+	switch {
+	case err != nil:
+		a.f.t.Logf("the activity report of %s was not stored: %v", a.token, err)
+	case !stored:
+		a.f.t.Logf("the activity report of %s was not stored: the daemon refused it as a retired claim's", a.token)
 	}
-	return true
+	return stored
 }
 
 // finish is the agent's turn ending: its activity report (reportIdle), then agent_end and any
@@ -3474,9 +3477,9 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 	}
 	r.note("look 1's task, which gives the look id this release made for it, reached the tester, which does not answer it")
 	if !tester.reportIdle() {
-		r.t.Fatalf("the daemon gave no answer the real client accepts to the tester's report that its session runs nothing, which the boot's stale-plugin lane reads before it relaunches the claim")
+		r.t.Fatalf("the daemon did not store the tester's report that its session runs nothing (no 204), which the boot's stale-plugin lane reads before it relaunches the claim")
 	}
-	r.note("the tester's plugin reported between turns that its session runs nothing, as its first reading after the session's start reports it, and the daemon gave the answer the real client accepts")
+	r.note("the tester's plugin reported between turns that its session runs nothing, as its first reading after the session's start reports it, and the daemon stored the report (204)")
 	r.note("%s stays out of the workflow, as its merge left it", f.key)
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: given, look: 1,
 		then: "when it runs a start row of look 1 that this release queued and the way back stripped of its look id, the root out of the workflow, the row's text giving the id the way back kept", keepsID: true},

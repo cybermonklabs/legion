@@ -43,8 +43,11 @@
 # in, which this script reads from TestStalePluginBackgroundLive's r.step calls
 # (packages/daemon/internal/daemon/stale_plugin_background_live_test.go) and keeps no copy of. An
 # arm bites when every check before its own printed pass, in that order, and its own printed fail
-# as the last line. race-child-alive also needs interrupted-work.jsonl beside checks.txt, proving
-# the original child R ended without its marker before teardown, not just a generation move.
+# as the last line. race-child-alive, and unfixed's boot-hold, also need interrupted-work.jsonl
+# beside checks.txt, naming that check, proving the original child (R; at the boot, the child of
+# the claim the boot relaunched) ended without its marker before teardown, not just a generation
+# move. d-generation's fail line must carry H's row read after the old generation's report, at its
+# current generation with no running work (row-after-old-report), not the 204 alone.
 # Each arm prints `arm <arm>: bites at <check> in <n>s: <detail>`, or `arm <arm>: no control in
 # <n>s: <why>` or `arm <arm>: void in <n>s: <line>`, and every arm runs whatever the others gave.
 #
@@ -200,14 +203,17 @@ prepare_unfixed() {
   note "unfixed: the tree of $base_sha with ${entries[*]} of HEAD $head_sha, in $1"
 }
 
-# valid_interruption_witness FILE accepts exactly one original-child interruption record.
+# valid_interruption_witness FILE CHECK [CHILD] accepts exactly one original-child interruption
+# record of the check CHECK: of the child CHILD where one is given, else of any child it names.
 valid_interruption_witness() {
-  local interruption=$1
-  [ -f "$interruption" ] && jq -e -s '
+  local interruption=$1 check=$2 child=${3:-}
+  [ -f "$interruption" ] && jq -e -s --arg check "$check" --arg child "$child" '
     def positive_integer: type == "number" and . > 0 and floor == .;
     length == 1 and (.[0] |
       type == "object" and
-      .check == "race-child-alive" and .child == "R" and
+      .check == $check and
+      (.child | type == "string" and length > 0) and
+      ($child == "" or .child == $child) and
       (.pid | positive_integer) and (.startTicks | positive_integer) and
       (.fromGeneration | positive_integer) and
       (.toGeneration | type == "number" and floor == .) and
@@ -217,13 +223,17 @@ valid_interruption_witness() {
   ' "$interruption" >/dev/null 2>&1
 }
 
-# judge_arm WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for one arm's
-# run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a pass
-# line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
-# line, as its last. race-child-alive additionally requires the driver's complete interruption
-# witness in the same evidence directory. Other arms keep the check-sequence judgment alone.
+# judge_arm ARM WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for the arm
+# ARM's run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a
+# pass line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
+# line, as its last, with what that failure must show beyond its check's name. race-child-alive,
+# and unfixed's boot-hold, need the driver's complete interruption witness of that check in the
+# same evidence directory: m-sweep's boot-hold needs none, since the claim that takes its free
+# credit can be M, which has no child. d-generation's fail line must carry H's row read at its
+# current generation with no running work, since the route answers 204 even for a report it drops.
 judge_arm() {
-  local want=$1 status=$2 checks=$3 at=0 line name verdict detail interruption
+  local arm=$1 want=$2 status=$3 checks=$4 at=0 line name verdict detail interruption
+  local cleared='(^| )row-after-old-report answered=[0-9]+ current=([0-9]+) generation=([0-9]+) state=[^ ]+ running=false( |$)'
   outcome=none why=''
   if [ "$status" -eq 0 ]; then
     why="the run passed every check"
@@ -252,13 +262,27 @@ judge_arm() {
         ;;
       fail)
         if [ "$name" = "$want" ] && [ "$at" -eq "$(wc -l <"$checks")" ]; then
-          if [ "$want" = race-child-alive ]; then
-            interruption=${checks%/*}/interrupted-work.jsonl
-            if ! valid_interruption_witness "$interruption"; then
-              why="$want failed without one valid original-child interruption witness in $interruption"
-              return
-            fi
-          fi
+          interruption=${checks%/*}/interrupted-work.jsonl
+          case "$arm:$want" in
+            *:race-child-alive)
+              if ! valid_interruption_witness "$interruption" race-child-alive R; then
+                why="$want failed without one valid original-child interruption witness in $interruption"
+                return
+              fi
+              ;;
+            unfixed:boot-hold)
+              if ! valid_interruption_witness "$interruption" boot-hold; then
+                why="$want failed without one valid boot-hold interruption witness in $interruption"
+                return
+              fi
+              ;;
+            d-generation:host-old-generation)
+              if ! [[ "$detail" =~ $cleared ]] || [ "${BASH_REMATCH[2]}" != "${BASH_REMATCH[3]}" ]; then
+                why="$want failed without H's row read at its current generation with no running work: $detail"
+                return
+              fi
+              ;;
+          esac
           outcome=bites why=$detail
         elif [ "$name" = "$want" ]; then
           why="$want failed, and the run printed further checks after it"
@@ -296,7 +320,7 @@ run_arm() {
   status=$?
   set -e
   [ "$arm" != unfixed ] || rm -rf "$setup_dir/unfixed"
-  judge_arm "$want" "$status" "$dir/main/checks.txt"
+  judge_arm "$arm" "$want" "$status" "$dir/main/checks.txt"
   case "$outcome" in
     bites)
       echo "arm $arm: bites at $want in $((SECONDS - started))s: $why"

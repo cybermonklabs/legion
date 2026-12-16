@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ---- how a check runs and fails ----------------------------------------------------------------------
@@ -554,12 +555,24 @@ func (r *staleBackgroundLive) appendEvidence(name string, value any) {
 	appendEvidence(r.evidence, name, value)
 }
 
-// writeInterruptionWitness orders the witness with the run's other evidence writes.
-// Call before fail, whose Fatalf starts teardown.
-func (r *staleBackgroundLive) writeInterruptionWitness(from, to uint64, seen staleChildEnd) {
+// observeInterruption observes child's original process, pinned as original, once its claim's
+// generation has moved from from to to: until it is seen ended or marked, or staleRelaunchWithin
+// passes, since a generation write precedes the runtime's stop. The daemon is left running and the
+// child's flag is never created, and no fatal read, lifecycle await or cleanup may interrupt the
+// observation, so call it before fail, whose Fatalf starts teardown. It keeps the last observation
+// in child-observations.jsonl, writes the interruption witness of the check in progress and child
+// where that observation is an end with no marker, and answers it and whether the wait settled.
+func (r *staleBackgroundLive) observeInterruption(child *staleChild, original staleChildIdentity, from, to uint64) (staleChildEnd, bool) {
+	var seen staleChildEnd
+	observed := testwait.Holds(staleRelaunchWithin, 50*time.Millisecond, func() bool {
+		seen = observeChildEnd(original, child.markerFile, os.ReadFile)
+		return seen.ReadError == "" && (seen.ChildEnded || !seen.MarkerAbsent)
+	})
+	r.appendEvidence("child-observations.jsonl", seen)
 	r.evidenceMu.Lock()
 	defer r.evidenceMu.Unlock()
-	writeInterruptionWitness(r.evidence, from, to, seen)
+	writeInterruptionWitness(r.evidence, r.current, child.name, from, to, seen)
+	return seen, observed
 }
 
 // reportedSince compares a plugin report with since at the client's precision.
