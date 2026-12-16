@@ -19,12 +19,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -457,13 +459,15 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 		ctx := t.Context()
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
-		branchOf := map[string]string{}
+		var branchOf map[string]string
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 				GivenAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)}
 			tasks := []record.PlanTask{
-				{Issue: "CAPTURE-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", Needs: []string{"b"}, State: record.TaskWaiting},
-				{Issue: "CAPTURE-1", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+				{Issue: "CAPTURE-1", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskDone,
+					Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+				{Issue: "CAPTURE-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", Needs: []string{"b"}, State: record.TaskRunning,
+					Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 			}
 			steps := []record.PlanStep{
 				{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
@@ -471,25 +475,15 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 				{Issue: "CAPTURE-1", Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 				{Issue: "CAPTURE-1", Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 			}
-			if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 				return err
 			}
-			if err := records.PutStanding(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
-				Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
-				record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			branchOf = map[string]string{"b": tasks[0].Branch, "a": tasks[1].Branch}
+			if err := daemontest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
 				return err
 			}
-			for _, task := range []string{"b", "a"} {
-				branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, task))
-				if err != nil {
-					return err
-				}
-				branchOf[task] = branch
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-				return err
-			}
-			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"),
+			run, err := records.StartRun(ctx, tx, tasks[0].ID,
 				record.TaskPlace{Kind: record.PlaceStep, Position: 2},
 				record.RunStart{Claim: token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: 1},
 					Record: func(record.StepRef) record.StepRecord {
@@ -505,12 +499,6 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 				}
 			}
 			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-				return err
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
-				return err
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, openOn(42, branchOf["a"], "head-a"))

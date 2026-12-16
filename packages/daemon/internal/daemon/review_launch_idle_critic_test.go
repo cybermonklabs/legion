@@ -56,32 +56,15 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
+			var pool *store.Pool
 			if tc.unplanned {
-				// This case models a record from before plans were stored, which an older release left
-				// and today's next step of the issue gives its default plan: today's writer refuses an
-				// issue at implementing with no plan rows, so the row is written as that release wrote
-				// it, and the check below holds it to having no plan.
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-						repo, default_branch, github_repo) values ($1, $1, 'CAPTURE', 'root', 'implementing', 1, 'in_progress', 'U', 0,
-						'acme/widgets', 'main', 'acme/widgets')`, key); err != nil {
-						return err
-					}
-					planned, err := records.HasPlan(ctx, tx, key, 1)
-					if err != nil {
-						return err
-					}
-					if planned {
-						return fmt.Errorf("the no-plan-rows fixture holds a plan")
-					}
-					return nil
-				}); err != nil {
-					t.Fatalf("prepare the recorded issue with no plan rows: %v", err)
-				}
-			} else if !tc.unrecorded {
+				pool = issueOfTheReleaseBeforePlans(t, key)
+			} else {
+				pool = isolatedOutboxPool(t)
+			}
+			if !tc.unplanned && !tc.unrecorded {
 				standAtTheImplementer(t, pool, records, cfg, key, tc.words, tc.moved)
 			}
 			if tc.planned != "" {
@@ -95,9 +78,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			}
 			if tc.prepared {
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "default")); err != nil {
-						return err
-					}
 					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
 				}); err != nil {
 					t.Fatal(err)
@@ -140,6 +120,37 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// issueOfTheReleaseBeforePlans is the pool of a store holding issue key at implementing with no
+// plan rows, as the release before plans were stored (inFlightRelease) wrote it and today's next
+// step of the issue gives its default plan, upgraded to this head's schema. Today's writer refuses
+// an issue at implementing with no plan rows, so the row is written in that release's columns.
+func issueOfTheReleaseBeforePlans(t *testing.T, key string) *store.Pool {
+	t.Helper()
+	ctx := context.Background()
+	st, _ := storeOfRelease(t, inFlightRelease)
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		repo, default_branch, github_repo) values ($1, $1, 'CAPTURE', 'root', 'implementing', 1, 'in_progress', 'U', 0,
+		'acme/widgets', 'main', 'acme/widgets')`, key); err != nil {
+		t.Fatalf("write %s in the columns of %s: %v", key, inFlightRelease, err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade the store %s left: %v", inFlightRelease, err)
+	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		planned, err := record.NewStore().HasPlan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		if planned {
+			return fmt.Errorf("the no-plan-rows fixture holds a plan")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("prepare the recorded issue with no plan rows: %v", err)
+	}
+	return st.Pool()
 }
 
 // standAtTheImplementer starts issue key on the default steps words and stands its task at the
