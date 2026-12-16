@@ -50,8 +50,9 @@ import (
 // half and what the two share.
 
 // myRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
-// login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
-// less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
+// login) of a project they read now ($4, the projects callerProjects binds for seenProjectClause),
+// narrowed to one issue ($2, empty for any) or one project document ($3, null for any), less an
+// open ask the Inbox already lists in Waiting on you, whose row there shows its reply
 // (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
 // which askedOfPersonExpression decides: the explicit recipient, the assignee of its issue
 // when no recipient is named, and its project's default assignee while the issue holds nobody.
@@ -69,6 +70,12 @@ import (
 // open as the Inbox picks it (askOpenOf: its row's state and its node's), so the two lists leave
 // out and list the same asks.
 //
+// The project test reads the row's project by the row's own key, in a subplan of its own
+// (`offset 0` keeps the planner from making it a join), for the same reason: a test on
+// u.project_key makes the scan of the state's index read the table for each row it walks, and the
+// planner trades that scan for one of the whole table and a sort at a small pile
+// (TestTheDismissedNarrowingAnswersAtMostOnePage), where the subplan leaves the scan on the index.
+//
 // It and the statements built on it are vars, not consts, because askOpenOf builds its read of
 // the ask's node from graphstore.CurrentTupleRead.
 var myRepliesOwner = `
@@ -76,6 +83,12 @@ var myRepliesOwner = `
 	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)
+	  and not exists (
+		select 1 from user_threads own
+		where own.login = $1 and own.thread_id = u.thread_id
+		  and not ` + seenProjectClause(`own.project_key`, `$4`) + `
+		offset 0
+	  )
 	  and not exists (
 		select 1 from asks a` + askedOfPersonJoins + `
 		where a.id = u.thread_id and ` + askOpenOf("a") + ` and i.closed_at is null
@@ -98,13 +111,13 @@ var (
 	myRepliesDismissed = myRepliesOwner + ` and u.dismissed_at is not null`
 )
 
-// myRepliesDismissedCursor resumes a Dismissed page where the last one ended ($5 the dismissal
-// time as the caller's own text, $6 the thread id), written as one row comparison so it is the
+// myRepliesDismissedCursor resumes a Dismissed page where the last one ended ($6 the dismissal
+// time as the caller's own text, $7 the thread id), written as one row comparison so it is the
 // index's own condition rather than a filter over it. It is a constant of its own, beside the
-// first page's query, for the reason the states are: `($5 is null or ...)` would leave the
+// first page's query, for the reason the states are: `($6 is null or ...)` would leave the
 // planner a filter and read every dismissed row of the caller's to answer page two.
 const myRepliesDismissedCursor = `
-	  and (u.dismissed_at, u.thread_id) < ($5::text::timestamptz, $6::uuid)`
+	  and (u.dismissed_at, u.thread_id) < ($6::text::timestamptz, $7::uuid)`
 
 // myRepliesCount counts the caller's Reply rows in one state: the answer's total and the Inbox's
 // unread-thread count. It reads them into a materialized set first, so the planner reads them
@@ -133,7 +146,7 @@ var (
 // 20261105093500). Its ref always names the thread's root, never the reply: a reply carries no
 // anchor, so a link to it would skip the document redirect an anchored root takes.
 //
-// $4 is the number of rows to read, null for every row; a Dismissed page resumes from $5 and $6
+// $5 is the number of rows to read, null for every row; a Dismissed page resumes from $6 and $7
 // (myRepliesDismissedCursor).
 //
 // The unread count is one lateral over the thread's own writes, so the read stays one statement:
@@ -143,15 +156,15 @@ var (
 // than once per row. "Somebody else" is user_threads_login, the function the triggers key a row
 // on, so the count and the row's own unread flag can never disagree about who wrote a write.
 //
-// It is read in two steps. The first picks the page's thread ids out of the state's own index and
-// nothing else: every column that step reads of user_threads - the login it narrows by, the mark it
-// orders by and the thread id - is one the state's partial index holds, and its only other test is
-// keyed on the thread id too (myRepliesOwner), so the read is an index-only scan of that index in
-// the order the state answers in, with no sort and no row of the table touched. The second fetches
-// the rows the cut kept, by their primary key. One step would be neither: with the Inbox's own read
-// taking every undismissed row, a plan that fetches each row as it walks the index costs more than
-// one that scans the table, so the planner scans it - 101,540 rows read to answer 1,540 of them at
-// INFRA-450's a14 seed - and sorts what it keeps.
+// It is read in two steps. The first picks the page's thread ids out of the state's own index:
+// every column that step reads of user_threads - the login it narrows by, the mark it orders by and
+// the thread id - is one the state's partial index holds, and its other tests are keyed on the
+// thread id (myRepliesOwner), so the read is an index-only scan of that index in the order the
+// state answers in, with no sort; the project test reads each row it walks by its key, in a subplan.
+// The second fetches the rows the cut kept, by their primary key. One step would be neither: with
+// the Inbox's own read taking every undismissed row, a plan that fetches each row as it walks the
+// index costs more than one that scans the table, so the planner scans it - 101,540 rows read to
+// answer 1,540 of them at INFRA-450's a14 seed - and sorts what it keeps.
 //
 // Neither step carries an order over the joins: readMyReplies sorts the two kinds of row together
 // whatever order each half read them in, so an order here would be one sort for nothing.
@@ -183,14 +196,14 @@ const myRepliesPageRows = `
 
 // myRepliesPageCut and myRepliesDismissedCut are the two orders a state is read in, which are the
 // two the states' indexes answer in: newest reply first for the Inbox's own states, newest
-// dismissal first for the Dismissed view. Each cuts the read to $4 rows before any row of the
-// table is fetched, so a page costs one primary-key read and one set of joins per row it answers.
+// dismissal first for the Dismissed view. Each cuts the read to $5 rows before the page's rows are
+// read, so a page costs one primary-key read and one set of joins per row it answers.
 const myRepliesPageCut = `
 		order by u.replied_at desc, u.thread_id desc
-		limit $4`
+		limit $5`
 const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
-		limit $4`
+		limit $5`
 
 // askThreadTypeOf is the type an ask's thread row carries (displaymodel.MyReplyRow.AskType) for the ask
 // aliased alias, by the rule the Inbox types the ask's own row with (rowType and isDecisionAsk in
@@ -331,7 +344,7 @@ var (
 const (
 	myRepliesDismissedForwardCut = `
 		order by u.dismissed_at, u.thread_id
-		limit $4`
+		limit $5`
 	myAgentDismissedForwardCut = `
 		order by d.dismissed_at, d.message_id
 		limit $4
@@ -349,9 +362,9 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 // myRepliesDismissedForwardQuery is the Reply half's page of the Dismissed view read forward from
 // an after, below before where it is given.
 func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
-	query, next := myRepliesPage+myRepliesDismissed, 5
+	query, next := myRepliesPage+myRepliesDismissed, 6
 	if before != nil {
-		query, next = query+myRepliesDismissedCursor, 7
+		query, next = query+myRepliesDismissedCursor, 8
 	}
 	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + myRepliesDismissedForwardCut +
 		myRepliesPageRows + myRepliesPageRest
@@ -368,14 +381,15 @@ func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
 }
 
 // myDismissedReachesQuery answers whether the caller has dismissed a thread at or above one
-// position ($2 the time as the caller's own text, $3 the id), among the Reply rows and the Agent
-// roots both: an after above every mark is above the log's last written position, which R5
-// refuses (dismissedAfterWritten).
-const myDismissedReachesQuery = `
+// position ($2 the time as the caller's own text, $3 the id), among the Reply rows of a project
+// they read ($4, as myRepliesOwner binds it) and the Agent roots both: an after above every mark
+// is above the log's last written position, which R5 refuses (dismissedAfterWritten).
+var myDismissedReachesQuery = `
 	select exists (
 		select 1 from user_threads u
 		where u.login = $1 and u.dismissed_at is not null
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
+		  and ` + seenProjectClause(`u.project_key`, `$4`) + `
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
 		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
@@ -591,9 +605,15 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	response, err := s.readMyReplies(r.Context(), caller, myRepliesRead{
 		reply: wantReply, agent: wantAgent, state: state,
-		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: wantsDisplayTrees(r),
+		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, seen: seen,
+		trees: wantsDisplayTrees(r),
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -637,9 +657,10 @@ func noteInboxRead(ctx context.Context, state string, past bool, rows []displaym
 }
 
 // myRepliesRead is one read of the caller's Inbox threads, as a route has read it off its own
-// query: the kinds of row, the state, the page, where a Dismissed page resumes and the one thread
-// owner it is narrowed to. GET /api/v1/me/replies (listMyReplies) and GET /api/v2/me/threads
-// (listMyThreadsV2) each read their own query into one and answer what readMyReplies reads.
+// query: the kinds of row, the state, the page, where a Dismissed page resumes, the one thread
+// owner it is narrowed to and the projects the caller reads. GET /api/v1/me/replies
+// (listMyReplies) and GET /api/v2/me/threads (listMyThreadsV2) each read their own query into one
+// and answer what readMyReplies reads.
 type myRepliesRead struct {
 	reply, agent bool
 	state        string
@@ -653,6 +674,9 @@ type myRepliesRead struct {
 	after    *myRepliesCursor
 	issue    string
 	artifact *string
+	// seen is the projects the caller reads (callerProjects), which every Reply read binds
+	// (myRepliesOwner).
+	seen []byte
 	// trees is what the request asked for (wantsDisplayTrees): each row's subject_tree.
 	trees bool
 }
@@ -732,7 +756,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		if forward {
 			pageQuery = myRepliesDismissedForwardQuery(from)
 		}
-		countArgs := []any{login, read.issue, read.artifact}
+		countArgs := []any{login, read.issue, read.artifact, read.seen}
 		if counted {
 			var total int
 			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
@@ -1102,13 +1126,18 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	event, err := s.moveThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), *input.ReadThrough)
+	event, err := s.moveThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), *input.ReadThrough, seen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1131,14 +1160,15 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // caller's own RFC3339 text, already checked, and answers, where it moved, the event that
 // announces it, for its caller to append: the work of PUT /api/v1/me/threads/{id}/read and of a
 // thread mark's write under /api/v2. A thread the caller has no row for writes nothing, and
-// neither does a mark already at or past readThrough.
+// neither does a row of a project the caller does not read now (seen, callerProjects) or a mark
+// already at or past readThrough.
 //
 // The two lock orders differ. PUT /api/v1/me/threads/{id}/read takes the thread's owner here and
 // then, only once the mark moves, its project. Under /api/v2 the write of every mark has taken the
 // thread's owner and the thread's project before this runs, whether or not the mark moves
 // (writeMarksIn's steps 2 and 4), and calls this only for a thread it took (markHeld), so both
 // locks below are taken again and wait on nothing.
-func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
+func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string, seen []byte) (*model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
 	// On PUT /api/v1/me/threads/{id}/read the read phase holds no transaction id; under /api/v2
 	// the row locks of writeMarksIn's step 2 already gave it one. The caller's row is read first
@@ -1150,8 +1180,9 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	var project string
 	var issueKey, artifactID *string
 	err := tx.QueryRow(ctx, `
-		select project_key, issue_key, artifact_id::text from user_threads where login = $1 and thread_id = $2
-	`, login, threadID).Scan(&project, &issueKey, &artifactID)
+		select project_key, issue_key, artifact_id::text from user_threads
+		where login = $1 and thread_id = $2 and `+seenProjectClause(`project_key`, `$3`)+`
+	`, login, threadID, seen).Scan(&project, &issueKey, &artifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

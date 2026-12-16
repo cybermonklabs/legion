@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -234,9 +235,12 @@ func sqlDirection(sort querySort) string {
 }
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
-// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total. The page holds the
+// events of the projects the caller reads now and of no project, bound before its limit and its
+// offset (seenProjectClause), as GET /api/v1/events/log's.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[eventLogV2Query](r)
@@ -255,15 +259,15 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if positions.after != nil {
 		after = *positions.after
 	}
-	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	arguments := []any{after, through, access.VisibilityArgument(viewer)}
+	statement := eventSelect + ` where e.id > $1 and e.id <= $2 and ` + seenProjectClause(eventProject, "$3")
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
-		statement += ` and e.id < $3`
+		statement += fmt.Sprintf(` and e.id < $%d`, len(arguments))
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -562,8 +566,13 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if after != nil {
-		if err := s.dismissedAfterWritten(r.Context(), caller, *query.After, after); err != nil {
+		if err := s.dismissedAfterWritten(r.Context(), caller, seen, *query.After, after); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -572,7 +581,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	response, err := s.readMyReplies(r.Context(), caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
-		trees: wantsDisplayTrees(r),
+		seen: seen, trees: wantsDisplayTrees(r),
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -611,12 +620,12 @@ func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 }
 
 // dismissedAfterWritten refuses an after above the last position the caller's dismissed threads
-// hold, 400 POSITION_INVALID naming after and the two fields (R5): no thread has been dismissed at
-// or after it, so it names no row this log has written.
-func (s *server) dismissedAfterWritten(ctx context.Context, caller model.Actor, raw string, after *myRepliesCursor) error {
+// of a project they read (seen, callerProjects) hold, 400 POSITION_INVALID naming after and the two
+// fields (R5): no thread has been dismissed at or after it, so it names no row this log has written.
+func (s *server) dismissedAfterWritten(ctx context.Context, caller model.Actor, seen []byte, raw string, after *myRepliesCursor) error {
 	var reached bool
 	if err := s.deps.Store.Pool.QueryRow(ctx, myDismissedReachesQuery,
-		model.CanonicalLogin(caller.ID), after.at, after.thread).Scan(&reached); err != nil {
+		model.CanonicalLogin(caller.ID), after.at, after.thread, seen).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest dismissal of %s: %w", caller.ID, err)
 	}
 	if !reached {

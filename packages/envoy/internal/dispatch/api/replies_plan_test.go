@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -54,8 +56,11 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	dismissedPage := myRepliesDismissedPage
 	cursorAt := "2026-11-05T09:00:00Z"
 	cursorThread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
-	replyArgs := func(extra ...any) []any {
-		return append([]any{"alice", "", nil}, extra...)
+	// A person who reads some projects and not every one, so each Reply read holds its rows to
+	// them (myRepliesOwner).
+	seen := access.VisibilityArgument(model.Viewer{Person: "alice", Open: true, Sees: []string{"TEST"}})
+	replyArgs := func(issue string, extra ...any) []any {
+		return append([]any{"alice", issue, nil, seen}, extra...)
 	}
 	agentArgs := func(extra ...any) []any {
 		return append([]any{"alice", "alice", nil}, extra...)
@@ -70,17 +75,17 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		relation string
 		noSortOn string
 	}{
-		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread", "user_threads", ""},
-		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread", "user_threads", ""},
-		{"one issue's unread set", myRepliesPageQuery, append([]any{"alice", "TEST-1", nil}, &oneIssuesPage), "user_threads_unread", "user_threads", ""},
-		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
-		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
+		{"the unread count", myRepliesCountQuery, replyArgs(""), "user_threads_unread", "user_threads", ""},
+		{"every unread row", myRepliesPageQuery, replyArgs("", everyRow), "user_threads_unread", "user_threads", ""},
+		{"one issue's unread set", myRepliesPageQuery, replyArgs("TEST-1", &oneIssuesPage), "user_threads_unread", "user_threads", ""},
+		{"the inbox count", myRepliesInboxCountQuery, replyArgs(""), "user_threads_inbox", "user_threads", ""},
+		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs("", everyRow), "user_threads_inbox", "user_threads", ""},
 		// The Dismissed view has no count: its total is the page it answers on /api/v1
 		// (listMyReplies) and null on /api/v2 (listMyThreadsV2).
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs("", &dismissedPage), "user_threads_dismissed", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "user_threads", "",
+			replyArgs("", &dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "user_threads", "",
 		},
 		// The Inbox's own states read the person's dismissal marks as one set rather than asking
 		// the table about one root at a time, so what answers them is the login index, not the

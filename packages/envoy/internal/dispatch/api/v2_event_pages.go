@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -95,7 +96,8 @@ func eventPageCursors(r *http.Request, query eventPagesV2Query) ([]int64, error)
 }
 
 func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[eventPagesV2Query](r)
@@ -104,7 +106,7 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	pages, err := s.readIssueEventPagesV2(r.Context(), query, before)
+	pages, err := s.readIssueEventPagesV2(r.Context(), query, before, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -112,15 +114,17 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, eventPagesV2{Pages: pages, EventsLimit: query.EventsLimit})
 }
 
-// The requesting reader affects only payload hydration (attachAskEventFields) in
-// readOwnerEventsV2, not event membership or these four fields. This projection therefore
-// performs no reader-dependent payload or graph reads.
+// An issue of a project viewer does not read is joined as no issue (seenProjectClause), so its
+// page is the one an issue no row holds gets, as the per-issue route answers it (withinSeenItem).
+// Beyond that, the requesting reader affects only payload hydration (attachAskEventFields) in
+// readOwnerEventsV2, not event membership or these four fields, so this projection performs no
+// reader-dependent payload or graph reads.
 // The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
-func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64, viewer model.Viewer) ([]issueEventPageV2, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
-		left join issues i on i.key = requested.issue_key
+		left join issues i on i.key = requested.issue_key and `+seenProjectClause("i.project_key", "$4")+`
 		left join lateral (
 			select e.seq, e.type, e.created_at, e.actor
 			from events e
@@ -128,7 +132,7 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc
-	`, query.Issue, before, query.EventsLimit)
+	`, query.Issue, before, query.EventsLimit, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read issue event pages: %w", err)
 	}

@@ -291,7 +291,8 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The narrowing a filtered request matches its rows by. A request that named its rows is read
-	// by those ids alone (readInboxDismissThreads), so this stands unread for it.
+	// by those ids alone (readInboxDismissThreads), and only the projects the caller reads apply
+	// to it.
 	scope := inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 	if !named {
 		// Without named rows the request is the list's own filters, and it needs the mark they are
@@ -304,6 +305,10 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	if scope.seen, err = s.callerProjects(r); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(input), rows, scope)
 }
@@ -325,6 +330,10 @@ func (s *server) dismissInboxByType(w http.ResponseWriter, r *http.Request) {
 	}
 	scope, err := parseInboxTypedScope(input.inboxTypedThreadFilters)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scope.seen, err = s.callerProjects(r); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

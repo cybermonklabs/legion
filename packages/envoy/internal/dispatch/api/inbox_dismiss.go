@@ -66,15 +66,17 @@ var (
 // the page drew, which the request carries and readInboxDismissThreads writes over this one. It
 // narrows to no state: a thread the write leaves alone is locked with the rest, as the mark-all
 // locks every thread it named, and a thread the caller has no row for answers nothing and
-// changes nothing, as PUT /api/v1/me/threads/{id}/read does. That is also what makes it one
-// statement for both directions, where the state-matched read above is two.
+// changes nothing, as PUT /api/v1/me/threads/{id}/read does. So does a row of a project the
+// caller does not read now ($3, the projects callerProjects binds for seenProjectClause), which is
+// a row the caller does not have. That is also what makes it one statement for both directions,
+// where the state-matched read above is two.
 //
 // The ids are matched against the row's own columns, so the read stays on the caller's own key
 // (user_threads_pkey, which the plan test pins).
-const inboxDismissNamedThreads = `
+var inboxDismissNamedThreads = `
 	select t.thread_id::text, t.issue_key, t.artifact_id::text, t.version
 	from user_threads t
-	where t.login = $1 and t.thread_id = any($2::uuid[])
+	where t.login = $1 and t.thread_id = any($2::uuid[]) and ` + seenProjectClause(`t.project_key`, `$3`) + `
 	order by t.thread_id`
 
 // What this route's four Agent reads add to the mark-all's own (inboxAgentRootsQuery,
@@ -525,7 +527,7 @@ func readInboxDismissThreads(
 	read := newInboxReadThreads()
 	if len(rows.threads) > 0 {
 		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
-			login, rows.threads); err != nil {
+			login, rows.threads, scope.seen); err != nil {
 			return read, err
 		}
 	}

@@ -33,19 +33,21 @@ import (
 
 // inboxReplyMatchQuery builds the Reply read both write routes over these rows make: the caller's
 // rows in one state (source, one of the list route's own myRepliesUnread, myRepliesInbox and
-// myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document) whose mark -
-// the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
-// null for every one, with $6 for a thread whose issue resolves none), the projects ($7, null
-// for every one) and the thread types ($8, null for every one) the request names: only the routes
-// by type name any (parseInboxTypedScope). A thread's type is its row's kind for a comment or a
-// message thread and its ask's type for an ask's (askThreadTypeOf, api/replies.go), the type the
-// list draws the row as. It answers each thread's id, the owner this transaction locks before it
-// writes - its issue or its document - and the row's own version (user_threads.version,
-// migration 20261105093500), which is what a filtered dismissal holds the row to, the server
-// standing in for the page there (inboxDismissMarkThreads, api/inbox_dismiss.go); the mark-all
-// answers it and ignores it, since one read serves both routes. The project whose event announces
-// the write is not read here: the update answers the project of every row it moved, and those are
-// the projects this transaction locks, after the rows (lockInboxReadOwners).
+// myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document and $4 the
+// projects the caller reads, so no write reaches a thread of a project the caller does not read)
+// whose mark - the column that state is ordered by, named by mark - is at or before $5, of the
+// priorities ($6, null for every one, with $7 for a thread whose issue resolves none), the
+// projects ($8, null for every one) and the thread types ($9, null for every one) the request
+// names: only the routes by type name any (parseInboxTypedScope). A thread's type is its row's
+// kind for a comment or a message thread and its ask's type for an ask's (askThreadTypeOf,
+// api/replies.go), the type the list draws the row as. It answers each thread's id, the owner
+// this transaction locks before it writes - its issue or its document - and the row's own version
+// (user_threads.version, migration 20261105093500), which is what a filtered dismissal holds the
+// row to, the server standing in for the page there (inboxDismissMarkThreads,
+// api/inbox_dismiss.go); the mark-all answers it and ignores it, since one read serves both
+// routes. The project whose event announces the write is not read here: the update answers the
+// project of every row it moved, and those are the projects this transaction locks, after the rows
+// (lockInboxReadOwners).
 //
 // A priority is the one the thread's issue resolves to (refs.IssuePriorityTerms: its own, else the
 // nearest issue's above it), which is the priority the Inbox shows the row at and groups it by, so
@@ -83,21 +85,21 @@ func inboxReplyMatchQuery(source, mark string) string {
 			where u.login = $1 and u.thread_id = m.thread_id
 			offset 0
 		) owner on true
-		where m.` + mark + ` <= least($4::text::timestamptz, now())
-		  and ($7::text[] is null or owner.project_key = any($7::text[]))
-		  and ($8::text[] is null or case owner.kind
+		where m.` + mark + ` <= least($5::text::timestamptz, now())
+		  and ($8::text[] is null or owner.project_key = any($8::text[]))
+		  and ($9::text[] is null or case owner.kind
 			when 'ask' then (select ` + askThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
-			else owner.kind end = any($8::text[]))
+			else owner.kind end = any($9::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
 		from owned o
-		where $5::int[] is not null and o.issue_key is not null
+		where $6::int[] is not null and o.issue_key is not null
 	), ` + refs.IssuePriorityTerms + `
 	select o.thread_id::text, o.issue_key, o.artifact_id::text, o.version
 	from owned o
 	` + refs.IssuePriorityJoinOn("o.issue_key") + `
-	where $5::int[] is null or ` + refs.IssuePriorityResolved + ` = any($5::int[])
-	   or ($6::boolean and ` + refs.IssuePriorityResolved + ` is null)
+	where $6::int[] is null or ` + refs.IssuePriorityResolved + ` = any($6::int[])
+	   or ($7::boolean and ` + refs.IssuePriorityResolved + ` is null)
 	order by o.thread_id`
 }
 
@@ -329,6 +331,10 @@ func (s *server) markInboxReadUnder(
 	}
 	scope, err := scopeOf()
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scope.seen, err = s.callerProjects(r); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -628,7 +634,7 @@ func readInboxReadThreads(
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
-			login, scope.issue, scope.artifact, mark,
+			login, scope.issue, scope.artifact, scope.seen, mark,
 			scope.priorities, scope.priorityNone, scope.projects, scope.types); err != nil {
 			return read, err
 		}

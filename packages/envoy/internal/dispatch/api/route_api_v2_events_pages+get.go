@@ -17,7 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"with sort=-seq, the same before and limit, projected to only seq, type, created_at and actor, in descending " +
 			"seq order. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each " +
 			"page {issue_key, events, error}; error is null on success, and an absent issue gets empty events and " +
-			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers. A page shorter than " +
+			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers, and so does an issue of a project the " +
+			"caller cannot read. A page shorter than " +
 			"events_limit is its issue's last page. No payload, trees or total are read or returned. No issues, " +
 			"more than 50, a repeated or empty key, an invalid events_limit, or a cursor naming an unrequested issue " +
 			"or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq " +

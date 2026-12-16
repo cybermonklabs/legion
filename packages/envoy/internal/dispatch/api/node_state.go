@@ -238,20 +238,22 @@ var goneNodeUnderIssueQuery = `
 // not see, gone or not. Under an issue key no row holds that 404 is answered before any node is
 // read, gone or not (issueHeld): a request for an issue its caller may not see runs under such a key
 // (serveAsAbsent) and must read no node of that issue an address in its path or its body names. A
-// far end of a tuple a write appends - the lens a lens is triggered by, a pointer's target - is
-// found through findEndUnderIssue or pointerEnd instead, so a gone one keeps that 404; each write
-// finds its own node here first, so a far end is read only under an issue a row holds.
+// node that stands under another issue, which may be of a project the caller does not read, is
+// answered that 404 too, with no read of whether it is gone (findNodeStandingUnder). A far end of a
+// tuple a write appends - the lens a lens is triggered by, a pointer's target - is found through
+// findEndUnderIssue or pointerEnd instead, so a gone one keeps that 404; each write finds its own
+// node here first, so a far end is read only under an issue a row holds.
 func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
 	held, err := issueHeld(ctx, q, key)
 	if err != nil || !held {
 		return model.GraphNode{}, storedEnd{}, cmp.Or(err, nodeNotFound(key, id))
 	}
-	node, err := FindNodeUnderIssue(ctx, q, who, key, id)
+	node, standsUnder, err := findNodeStandingUnder(ctx, q, who, key, id)
 	if err == nil {
 		return node, farEndOf(node, id), nil
 	}
 	var refusal *apiError
-	if !errors.As(err, &refusal) || refusal.code.V1Status() != http.StatusNotFound {
+	if !standsUnder || !errors.As(err, &refusal) || refusal.code.V1Status() != http.StatusNotFound {
 		return model.GraphNode{}, storedEnd{}, err
 	}
 	kind, address, ok := decodeNodeAddress(id)

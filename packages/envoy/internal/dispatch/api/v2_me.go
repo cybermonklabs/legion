@@ -441,14 +441,37 @@ func markTargetID(kind, id string) string {
 }
 
 // requireThreadV2 answers whether the id names a thread - an ask, or the root of a comment thread
-// or a message thread, each a thread by its root's id (user_threads) - and where it does not
-// writes 404 THREAD_NOT_FOUND (requireHeldV2).
+// or a message thread, each a thread by its root's id (user_threads) - of a project the caller
+// reads now or of none, and where it does not writes 404 THREAD_NOT_FOUND (requireHeldV2), so a
+// thread of a project the caller does not read answers as an id no thread has. A thread's project
+// is its ask's (askProjectRead), its root comment's issue's or document's, or its root message's
+// issue's; a direct message's thread has none.
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
 	return s.requireHeldV2(w, r, id, "thread", `
-		select exists (select 1 from asks where id = $1)
-		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+		select exists (
+			select 1 from (
+				select coalesce(i.project_key, ar.project_key) as project from asks a
+					left join issues i on i.key = a.issue_key
+					left join artifacts ar on ar.id = a.artifact_id
+				where a.id = $1
+				union all
+				select coalesce(i.project_key, ar.project_key) from comments c
+					left join issues i on i.key = c.issue_key
+					left join artifacts ar on ar.id = c.artifact_id
+				where c.id = $1 and c.ask_id is null and c.reply_to is null
+				union all
+				select i.project_key from messages m
+					left join issues i on i.key = m.issue_key
+				where m.id = $1 and m.in_reply_to is null
+			) thread
+			where `+seenProjectClause(`thread.project`, `$2`)+`
+		)
+	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id), seen)
 }
 
 // requireMarkTarget answers whether a mark's target exists, and where it does not writes its
@@ -512,7 +535,9 @@ func defaultMark(kind, id string) markV2 {
 // document's mark is left out while its delete marks the document, as every list of documents
 // leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
 // one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
-const (
+// A thread's mark is left out while its project is one the caller does not read ($3, the projects
+// callerProjects binds for seenProjectClause), as every Inbox read leaves out its thread.
+var (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
 	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
@@ -520,7 +545,8 @@ const (
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
 		order by r.artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
+		where login = $1 and ($2::text is null or thread_id::text = $2) and ` + seenProjectClause(`project_key`, `$3`) + `
+		order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
 	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
@@ -528,10 +554,11 @@ const (
 )
 
 // marksOf is the caller's stored marks of kind, on the one target only names or on every target
-// where it is nil, by target id. Each kind's marks are keyed on the login its /api/v1 routes key
-// them on: the issue state and the agent state on the actor's id, which actingPerson has already
-// made the canonical login, and the rest on the canonical login.
-func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]markV2, error) {
+// where it is nil, by target id, seen being the projects the caller reads (callerProjects). Each
+// kind's marks are keyed on the login its /api/v1 routes key them on: the issue state and the
+// agent state on the actor's id, which actingPerson has already made the canonical login, and the
+// rest on the canonical login.
+func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string, seen []byte) ([]markV2, error) {
 	if kind == "agent" {
 		states, err := s.loadUserAgentStates(ctx, actor.ID, only)
 		if err != nil {
@@ -552,7 +579,7 @@ func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 	case "document":
 		rows, err = s.deps.Store.Pool.Query(ctx, documentMarksQuery, login, only)
 	case "thread":
-		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, only)
+		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, only, seen)
 	case "message":
 		rows, err = s.deps.Store.Pool.Query(ctx, messageMarksQuery, login, only)
 	case "ask":
@@ -617,8 +644,8 @@ func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
 }
 
 // markOf is the caller's mark of kind on id: the stored one, or its target's default state.
-func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string) (markV2, error) {
-	marks, err := s.marksOf(ctx, actor, kind, &id)
+func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string, seen []byte) (markV2, error) {
+	marks, err := s.marksOf(ctx, actor, kind, &id, seen)
 	switch {
 	case err != nil:
 		return markV2{}, err
@@ -642,13 +669,18 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	if query.Kind != nil {
 		kinds = []string{*query.Kind}
 	}
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var marks []markV2
 	for _, kind := range kinds {
 		wanted := map[string]bool{}
 		for _, id := range query.ID {
 			wanted[markTargetID(kind, id)] = true
 		}
-		of, err := s.marksOf(r.Context(), actor, kind, nil)
+		of, err := s.marksOf(r.Context(), actor, kind, nil, seen)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -673,7 +705,12 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireMarkTarget(w, r, kind, id) {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	mark, err := s.markOf(r.Context(), actor, kind, id, seen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -692,7 +729,12 @@ func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: v2BodyArm(r)}}); !ok {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	mark, err := s.markOf(r.Context(), actor, kind, id, seen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -796,10 +838,13 @@ type markDismissals struct {
 	dismiss, restore inboxDismissRows
 	read             []string
 	issues, asks     []string
+	// seen is the projects the caller reads (callerProjects), which every read of the caller's
+	// thread rows binds, so no write reaches a row of a project the caller does not read now.
+	seen []byte
 }
 
 // namedRowsScope is the narrowing a dismissal that names its rows carries, which it never reads
-// (readInboxDismissThreads), as dismissInbox passes it.
+// (readInboxDismissThreads), as dismissInbox passes it; writeMarksIn sets its projects (seen).
 var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 
 // markStale is an issue mark's write refused for its seq (userStateStale), with the stored mark.
@@ -831,8 +876,14 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 			return 0, false
 		}
 	}
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return 0, false
+	}
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
+		seen:    seen,
 	}
 	var steps []markStep
 	for _, write := range writes {
@@ -958,7 +1009,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if len(dismissals.read) > 0 {
 		owners = store.LockOwners
 	}
-	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, owners)
+	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, dismissals.seen, owners)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -986,8 +1037,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
+		scope := namedRowsScope
+		scope.seen = dismissals.seen
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
-			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
+			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, scope)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -1038,12 +1091,12 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 // threads it took (markHeld) and the roots it took, sorted. A thread the caller has no row for
 // takes nothing, as it is written nothing.
 func lockMarkThreads(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string, seen []byte,
 	owners func(context.Context, store.OwnerLocker, ...store.Owner) error,
 ) (markHeld, []string, error) {
 	read := newInboxReadThreads()
 	if len(threads) > 0 {
-		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads, login, threads); err != nil {
+		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads, login, threads, seen); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1223,7 +1276,7 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		if _, taken := held[id]; !taken {
 			return 0, nil, nil
 		}
-		event, err := s.moveThreadReadIn(ctx, tx, actor, id, *input.ReadThrough)
+		event, err := s.moveThreadReadIn(ctx, tx, actor, id, *input.ReadThrough, dismissals.seen)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true
@@ -1312,6 +1365,10 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 	}
 	scope, err := parseInboxReadScope(filters)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return 0, false
+	}
+	if scope.seen, err = s.callerProjects(r); err != nil {
 		s.writeHandlerError(w, r, err)
 		return 0, false
 	}

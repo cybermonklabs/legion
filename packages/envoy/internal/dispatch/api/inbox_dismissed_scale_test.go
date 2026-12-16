@@ -573,11 +573,15 @@ func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecord
 
 func decodeDismissedScaleCount(t *testing.T, response *httptest.ResponseRecorder, field string) int {
 	t.Helper()
-	counted := map[string]int{}
-	if err := json.Unmarshal(response.Body.Bytes(), &counted); err != nil {
+	members := map[string]json.RawMessage{}
+	var counted int
+	if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
 		t.Fatalf("decode the write's answer: %v", err)
 	}
-	return counted[field]
+	if err := json.Unmarshal(members[field], &counted); err != nil {
+		t.Fatalf("decode the write's %s: %v", field, err)
+	}
+	return counted
 }
 
 // dismissedScaleAsOf is the as_of of one list read, which is what the page sends a Mark all read

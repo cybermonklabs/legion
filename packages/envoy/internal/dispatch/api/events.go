@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,10 +38,18 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
-	from events e
+// eventProject is the project an event of eventFrom belongs to: its own, its issue's or its
+// document's, and null for an event of none.
+const eventProject = `coalesce(e.project_key, i.project_key, ar.project_key)`
+
+// eventFrom is the events table with the issue and the document each event belongs to, which
+// eventProject reads.
+const eventFrom = `from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(` + eventProject + `, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+	` + eventFrom
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
@@ -206,8 +215,9 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 
 // listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,
 // a project or nothing. It answers the events after ?after= (default 0) in ascending id order,
-// at most ?limit= of them. Any authenticated caller may read it, as the events view on a page's
-// live socket carries every event to them.
+// at most ?limit= of them, of the projects the caller reads now and of no project
+// (seenProjectClause): the statement binds them before its limit, so a page counts no event it
+// leaves out, and a caller that does not read a project learns nothing of its events.
 //
 // Ids are not commit order (events.Broker.Append), so a caller that pages by the id of the last
 // row it was answered would step over a lower id still open and never see it. The page is
@@ -219,7 +229,7 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
 // its observation would be refused.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -247,7 +257,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
+	events, err := s.readEventsAfterID(r.Context(), who, viewer, after, through, limit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -367,25 +377,28 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 }
 
 // readEventsAfterID reads one page of the global event log in id order: at most limit of the
-// events whose ids are in (after, through]. Ids are not commit order, so a reader that moves its
-// cursor to a page's last row passes a through at or below the safe horizon (events.Horizon),
-// where every event is final: no lower id the page skipped can commit later.
-func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+// events whose ids are in (after, through] of the projects viewer reads and of no project
+// (seenProjectClause). Ids are not commit order, so a reader that moves its cursor to a page's
+// last row passes a through at or below the safe horizon (events.Horizon), where every event is
+// final: no lower id the page skipped can commit later.
+func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, viewer model.Viewer, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2 and `+seenProjectClause(eventProject, "$4")+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, after, through, limit, access.VisibilityArgument(viewer))
 }
 
-// readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
-// it read with created_at afterAt (0 and the zero time before the first): the page holds rows only
-// while that row still carries that created_at, in the statement's own snapshot. A reset of the log
-// (e2e/reset.ts's delete with the table's sequence restarted, or `truncate events restart
-// identity`) holds an ACCESS EXCLUSIVE lock on events until it commits, and the statement holds its
-// ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A
-// page read after a reset is therefore empty, never a page of the new log above the old cursor,
-// which the reader would take for the events after the ones it read (events.EventLogWasReset
-// tells the two cases apart).
+// readEventsAfterIDOnLog is the event stream relay's page of the log: at most limit of the events
+// whose ids are in (after, through], of every project, since the relay reads once for every
+// subscription and each subscription holds what it sends to its own caller (liveEventReader). Its
+// cursor after is the id of an event it read with created_at afterAt (0 and the zero time before
+// the first): the page holds rows only while that row still carries that created_at, in the
+// statement's own snapshot. A reset of the log (e2e/reset.ts's delete with the table's sequence
+// restarted, or `truncate events restart identity`) holds an ACCESS EXCLUSIVE lock on events until
+// it commits, and the statement holds its ACCESS SHARE lock until it ends, so the reset lands
+// wholly before or wholly after this read. A page read after a reset is therefore empty, never a
+// page of the new log above the old cursor, which the reader would take for the events after the
+// ones it read (events.EventLogWasReset tells the two cases apart).
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
 		where e.id > $1 and e.id <= $2

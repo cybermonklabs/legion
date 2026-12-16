@@ -44,7 +44,9 @@ import (
 // An address that decodes to nothing, a node of
 // another issue or of none, and a node who may not see (the kind's predicate, which refs.Node
 // binds) all answer one 404 NOT_FOUND (nodeNotFound), the same words for each, so the answer says
-// nothing of whether such a node exists.
+// nothing of whether such a node exists. A node that stands under no issue key, live or gone
+// (nodeStandsUnderIssueQuery), is answered that 404 before it is read: it may be of a project the
+// caller does not read, and only the issue it stands under is asked of it.
 //
 // A block of a document whose block index is owed is read as documentBlockNode reads it: the node
 // of a decision or a reading the store holds and the caller may see (refs.OwedBlockNode), or 409
@@ -52,20 +54,42 @@ import (
 // under key. A block the caller may not see, of such a document, answers that 409 as a block id the
 // document does not hold answers it, so the owed path keeps refs.Node's rule too.
 func FindNodeUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
+	node, _, err := findNodeStandingUnder(ctx, q, who, key, id)
+	return node, err
+}
+
+// findNodeStandingUnder is FindNodeUnderIssue's node, and whether the node id names stands under
+// key at all, live or gone: where it does not, nothing of it was read.
+func findNodeStandingUnder(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, bool, error) {
 	ctx = refs.WithResultNodes(ctx)
 	kind, address, ok := decodeNodeAddress(id)
 	if !ok {
-		return model.GraphNode{}, nodeNotFound(key, id)
+		return model.GraphNode{}, false, nodeNotFound(key, id)
+	}
+	stored := storedEnd{kind: kind, id: address}.stored()
+	var stands bool
+	if err := q.QueryRow(ctx, nodeStandsUnderIssueQuery, stored.kind, stored.id, key).Scan(&stands); err != nil {
+		return model.GraphNode{}, false, fmt.Errorf("read whether %s %s stands under %s: %w", stored.kind, stored.id, key, err)
+	}
+	if !stands {
+		return model.GraphNode{}, false, nodeNotFound(key, id)
 	}
 	node, found, err := nodeOf(ctx, q, who, key, kind, address)
 	if err != nil {
-		return model.GraphNode{}, err
+		return model.GraphNode{}, true, err
 	}
 	if !found || node.IssueKey == nil || *node.IssueKey != key {
-		return model.GraphNode{}, nodeNotFound(key, id)
+		return model.GraphNode{}, true, nodeNotFound(key, id)
 	}
-	return node, nil
+	return node, true, nil
 }
+
+// nodeStandsUnderIssueQuery answers whether the node whose store kind and id are $1 and $2 stands
+// under the issue $3, live or gone, as goneNodeUnderIssueQuery walks it (refs.GoneStandingIssueSQL).
+// It is the one statement a write sends that names a node it may not read: a node stands under one
+// issue and is of that issue's project, so a node that stands under the issue a write is held to is
+// one its caller reads, and one that does not answers as a node no row holds, its own row unread.
+var nodeStandsUnderIssueQuery = `select coalesce((` + refs.GoneStandingIssueSQL(`$1::text`, `$2::text`) + `) = $3, false)`
 
 // issueHeld answers whether a row holds the issue key.
 func issueHeld(ctx context.Context, q store.Queryer, key string) (bool, error) {

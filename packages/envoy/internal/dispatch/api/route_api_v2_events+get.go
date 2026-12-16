@@ -11,7 +11,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/events", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
-			"log's safe horizon. Position: id, each " +
+			"log's safe horizon. It holds only the events of projects the caller reads and of no project, left out before " +
+			"limit and offset, so a page counts none of the others. Position: id, each " +
 			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +
 			"first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) " +
 			"and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads " +

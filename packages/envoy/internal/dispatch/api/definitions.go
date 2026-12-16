@@ -47,7 +47,8 @@ import (
 //     lost is answered that definition (replayDefinition).
 //   - GET /definitions/{id} reads one of the caller's own definitions, the agent's answer with it
 //     once it came; GET /me/definitions lists the caller's own, one page of them. No person reads
-//     another's: a definition is kept for the person who asked for it.
+//     another's: a definition is kept for the person who asked for it. Neither reads one whose
+//     ask or document belongs to a project the caller does not read now (definitionProject).
 //
 // A definition changes nothing in the record: it appends no event on the issue or the document,
 // whose events any signed-in caller reads. Each Define use is that person's question about those
@@ -340,7 +341,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
 		}
 	}
-	read, err := s.loadDefinition(ctx, id, person.ID)
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read, err := s.loadDefinition(ctx, id, person.ID, seen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -400,7 +406,12 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 	if !ok {
 		return
 	}
-	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID)
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID, seen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1053,12 +1064,26 @@ func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 	return read, nil
 }
 
-// loadDefinition reads person's definition id; another person's, or none, is 404
+// definitionProject is the project of the subject of the definitions row a read takes: its ask's,
+// the ask's issue's or else its document's (askProjectRead), or its document's own, and null for a
+// subject of no project, an ask on a file of an agent's conversation. A read that binds the
+// caller's projects (callerProjects) for seenProjectClause over it answers a definition of a
+// project its caller does not read now as one no row holds.
+const definitionProject = `coalesce(
+		(select coalesce(i.project_key, ar.project_key) from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where a.id = definitions.ask_id),
+		(select ar.project_key from artifacts ar where ar.id = definitions.artifact_id))`
+
+// loadDefinition reads person's definition id, seen being the projects the caller reads
+// (callerProjects); another person's, one of a project the caller does not read, or none, is 404
 // DEFINITION_NOT_FOUND.
-func (s *server) loadDefinition(ctx context.Context, id, person string) (definitionRead, error) {
+func (s *server) loadDefinition(ctx context.Context, id, person string, seen []byte) (definitionRead, error) {
 	read, err := scanDefinition(s.deps.Store.Pool.QueryRow(ctx, `
-		select `+definitionColumns+` from definitions where id = $1::uuid and person = $3`,
-		id, intervalOf(sideQuestionWait), person))
+		select `+definitionColumns+` from definitions
+		where id = $1::uuid and person = $3 and `+seenProjectClause(definitionProject, "$4"),
+		id, intervalOf(sideQuestionWait), person, seen))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return definitionRead{}, errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
 	}
@@ -1071,7 +1096,12 @@ func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
 		return
 	}
-	read, err := s.loadDefinition(r.Context(), r.PathValue("id"), person.ID)
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read, err := s.loadDefinition(r.Context(), r.PathValue("id"), person.ID, seen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1079,8 +1109,8 @@ func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// listMyDefinitions is GET /me/definitions: one page of the caller's own definitions, the newest
-// first, and how many they have.
+// listMyDefinitions is GET /me/definitions: one page of the caller's own definitions of a project
+// they read or of none, the newest first, and how many they have.
 func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok {
@@ -1088,13 +1118,19 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[myDefinitionsQuery](r).pageQuery
 	ctx := r.Context()
+	seen, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The count over every definition rides on each row of the page, so the page and its total
 	// are one reading. A page past the last definition holds no row to carry it, and is counted
 	// on its own.
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+definitionColumns+`, count(*) over () from definitions where person = $1
+		select `+definitionColumns+`, count(*) over () from definitions
+		where person = $1 and `+seenProjectClause(definitionProject, "$5")+`
 		order by created_at desc, id desc limit $3 offset $4`,
-		person.ID, intervalOf(sideQuestionWait), query.Limit, query.Offset)
+		person.ID, intervalOf(sideQuestionWait), query.Limit, query.Offset, seen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1114,8 +1150,10 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(items) == 0 && query.Offset > 0 {
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from definitions where person = $1`,
-			person.ID).Scan(&total); err != nil {
+		if err := s.deps.Store.Pool.QueryRow(ctx, `
+			select count(*) from definitions
+			where person = $1 and `+seenProjectClause(definitionProject, "$2"),
+			person.ID, seen).Scan(&total); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

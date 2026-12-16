@@ -86,6 +86,10 @@ type inboxReadScope struct {
 	urgencyNone bool
 	issue       string
 	artifact    *string
+	// seen is the projects the caller reads (callerProjects), which the Reply read binds
+	// (inboxReplyMatchQuery), so a request matches no thread of a project the caller does not
+	// read, whatever it narrows to. Each route sets it once it has read its body.
+	seen []byte
 }
 
 // inboxThreadTypes are the types the Inbox draws a thread row as, which a request's type names:
