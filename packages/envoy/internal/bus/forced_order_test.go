@@ -372,13 +372,17 @@ func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn,
 // restart must deliver something, so neither a fetch the server refused nor one that drew nothing
 // can pass for the loss. Its read after the restart ends once the consumer's leader reports that
 // it has delivered and had acked every message published (drained), or when forcedWindow passes.
+// Its consumer's create and delete and its acknowledgements wait for the server's answer to the
+// end of the shared wait, not a span of the control's own, which a loaded runner can outlast with
+// nothing wrong: its legacy context takes testnats.MaxWait, and the JetStream context
+// controlConsumer opens takes testnats.RequestTimeout.
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	const session = "ses_forced_control"
 	name := "s-" + session
 	subject := contracts.LegacyAgentSubject(session)
 	seqs := r.publish(t, subject, forcedMessages)
-	js, err := r.conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +435,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	r.awaitNewerWrites(t, mark, held.Stores)
 	r.ReleaseAndLand(t, held)
 	r.restart(t)
-	if js, err = r.conn.JetStream(natsgo.MaxWait(30 * time.Second)); err != nil {
+	if js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
 	consumer = r.controlConsumer(t, name)
@@ -474,11 +478,13 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 
 // controlConsumer is consumer name of Stream on the rig's own connection, once a pull of it there
 // can be served (pullReady). The control fails the test when it cannot, so the wait's one bound is
-// the test's own deadline (testwait.Until). Its acknowledgements wait for the server's answer as
-// long as the control's other calls do.
+// the test's own deadline (testwait.Until). Its JetStream context takes testnats.RequestTimeout,
+// so its acknowledgements, which the control makes with no deadline of their own, wait for the
+// server's answer as long as the control's other calls do (testnats.MaxWait), to the end of the
+// shared wait.
 func (r *forcedRig) controlConsumer(t *testing.T, name string) jetstream.Consumer {
 	t.Helper()
-	js, err := jetstream.New(r.conn, jetstream.WithDefaultTimeout(30*time.Second))
+	js, err := jetstream.New(r.conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,13 +543,25 @@ type heldSession struct {
 	held      forcedorder.Held
 }
 
+// heldSession makes id's consumer through the build under test, has it deliver every one of its
+// forcedMessages, acks forcedAcked of them, and holds the write of its next ack on every host. Its
+// registration and its pull are made under the shared wait's context (testwait.Context), not under
+// a bound the code under them arms for a caller with no deadline, the fresh mode's five-second
+// selection store read among them, nor under forcedLed, which forcedPull gives a context with
+// none: none of these steps is a row's subject, and a loaded runner can outlast either bound with
+// nothing wrong. A call that sent nothing because the session consumers' client read its connection
+// down (connForRequest), which a loaded runner can read for a connection that is up, is made again
+// once the connection is back (madeAgainOnceBack).
 func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	s := &heldSession{id: id, agent: contracts.LegacyAgentSubject(id)}
 	s.seqs = r.publish(t, s.agent, forcedMessages)
-	start, err := r.consumers.Ensure(ctx, id, []string{s.agent}, s.seqs[0])
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = r.consumers.Ensure(ctx, id, []string{s.agent}, s.seqs[0])
+		return err
+	}); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 	s.start, s.name = start, forcedName(start, id)
@@ -572,17 +590,31 @@ func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 
 // restartUnder runs the relay's restart of s while the replacement is held at point on every host,
 // releases the predecessor's held writes first and the replacement's after them, and answers the
-// restart, retried once as the relay retries a failed restart.
+// restart, retried once as the relay retries a failed restart. Each restart is made under the
+// shared wait's context (testwait.Context), and made again once the connection is back where it
+// sent nothing because the session consumers' client read its connection down (connForRequest,
+// madeAgainOnceBack), as the relay makes it: a restart that sent nothing created nothing, so no
+// replacement would reach the hold. The answer of the first is waited for through the shared wait
+// (testwait.Receive), not within a span of the row's own: a restart the released holds let answer
+// late on a loaded runner is answered, and one that never answers fails the row, naming it.
 func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSession) SessionConsumerStart {
 	t.Helper()
+	ctx := testwait.Context(t)
 	held := r.HoldNewer(point, Stream, s.held.Stores)
 	type answer struct {
 		start SessionConsumerStart
 		err   error
 	}
+	restart := func() (start SessionConsumerStart, err error) {
+		err = madeAgainOnceBack(ctx, func() (err error) {
+			start, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+			return err
+		})
+		return start, err
+	}
 	done := make(chan answer, 1)
 	go func() {
-		start, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
+		start, err := restart()
 		done <- answer{start, err}
 	}()
 	for _, hold := range held {
@@ -592,21 +624,16 @@ func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSess
 	for _, hold := range held {
 		hold.Release()
 	}
-	select {
-	case a := <-done:
-		if a.err == nil {
-			return a.start
-		}
-		t.Logf("the restart answered %v; the relay retries it", a.err)
-		restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
-		if err != nil {
-			t.Fatalf("the retried restart: %v", err)
-		}
-		return restarted
-	case <-time.After(30 * time.Second):
-		t.Fatal("the restart did not answer within 30 s of the replacement's release")
+	a := testwait.Receive(t, "the restart's answer once the replacement's held writes were released", done)
+	if a.err == nil {
+		return a.start
 	}
-	return SessionConsumerStart{}
+	t.Logf("the restart answered %v; the relay retries it", a.err)
+	restarted, err := restart()
+	if err != nil {
+		t.Fatalf("the retried restart: %v", err)
+	}
+	return restarted
 }
 
 // The create-error order (10012): the predecessor's write is held before its I/O, the
@@ -652,8 +679,12 @@ func TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage(t 
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_restart")
 		mark := r.Hooks.Mark()
-		restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
-		if err != nil {
+		ctx := testwait.Context(t)
+		var restarted SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+			return err
+		}); err != nil {
 			t.Fatalf("restart: %v", err)
 		}
 		if restarted.StartSeq != s.seqs[forcedAcked+1] {
@@ -702,14 +733,20 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_reregister")
-		ctx := context.Background()
-		floor, err := r.consumers.Delete(ctx, s.id, nil)
-		if err != nil || floor != s.seqs[forcedAcked] {
+		ctx := testwait.Context(t)
+		var floor uint64
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			floor, err = r.consumers.Delete(ctx, s.id, nil)
+			return err
+		}); err != nil || floor != s.seqs[forcedAcked] {
 			t.Fatalf("Delete = %d, %v; want the floor %d", floor, err, s.seqs[forcedAcked])
 		}
 		mark := r.Hooks.Mark()
-		again, err := r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)
-		if err != nil {
+		var again SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			again, err = r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)
+			return err
+		}); err != nil {
 			t.Fatalf("register again: %v", err)
 		}
 		if again.StartSeq != s.seqs[forcedAcked+1] {
@@ -738,8 +775,12 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		s := r.heldSession(t, "ses_forced_removed")
 		r.RemoveFromOutside(t, r.conn, Stream, s.name)
 		mark := r.Hooks.Mark()
-		again, err := r.consumers.Ensure(context.Background(), s.id, []string{s.agent}, 0)
-		if err != nil {
+		ctx := testwait.Context(t)
+		var again SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			again, err = r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)
+			return err
+		}); err != nil {
 			t.Fatalf("register again: %v", err)
 		}
 		r.awaitNewerWrites(t, mark, s.held.Stores)
@@ -762,25 +803,36 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 // which consumernames sends once, waits out the whole request bound (storedMessageWait). The
 // registration after the removal (forcedorder.Servers.RemoveFromOutside) must be answered with a new
 // consumer. A removal that does not wait for the meta leader to apply it fails here every time, with
-// the row's own error.
+// the row's own error. The removal waits for the meta leader to apply it before the registration
+// is sent, so a registration that passes reads an answered consumer and waits out no bound; its
+// calls are made under the shared wait's context (testwait.Context), and made again once the
+// connection is back where they sent nothing (madeAgainOnceBack). Under a removal that does not
+// wait, the registration's read is sent and never answered, so it still fails the row, at the
+// shared wait's end rather than at the request's own.
 func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
 	// hooking the server at once, and holds the meta leader at that hook's MetaApply.
 	skipOnARefusedServer(t)
 	r := newForcedRig(t, forcedorder.Topologies[1])
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const id = "ses_forced_removal_applied"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 1)
-	start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+		return err
+	}); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 	meta, reads := r.HoldTheMetaLeaderBeforeTheRemoval(t, r.conn, Stream, start.Name)
 	r.RemoveFromOutside(t, r.conn, Stream, start.Name)
-	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)
-	if err != nil {
+	var again SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		again, err = r.consumers.Ensure(ctx, id, []string{agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("register again: %v", err)
 	}
 	if again.Name == start.Name {
@@ -802,9 +854,12 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_abc")
-		ctx := context.Background()
-		b, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-		if err != nil {
+		ctx := testwait.Context(t)
+		var b SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			b, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+			return err
+		}); err != nil {
 			t.Fatalf("the first restart: %v", err)
 		}
 		pull, err := forcedPull(t, ctx, r.consumers, b, s.id)
@@ -818,8 +873,11 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		waitForAckPending(t, r.consumers, s.id, forcedMessages-forcedAcked-1)
 		storesB := r.stores(t, forcedName(b, s.id))
 		mark := r.Hooks.Mark()
-		c, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-		if err != nil {
+		var c SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			c, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+			return err
+		}); err != nil {
 			t.Fatalf("the second restart: %v", err)
 		}
 		r.awaitNewerWrites(t, mark, storesB)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // MarkerStream is the stream Provision leaves on a server it provisioned, which marks the server as
@@ -39,9 +40,17 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 // server is a fixture's (MarkerStream). A rig runs it on its own server before it starts a listener,
 // which creates none of those buckets. It acts once per server: a server that holds the marker
 // already is left as it is, so a test that deletes a bucket and starts a listener again on the same
-// server finds the bucket still missing.
+// server finds the bucket still missing. Its requests take nats.go's own wait and its creates no
+// bound but the bus's, as a program with no test deadline, the fixturebuckets command, needs; a
+// test takes ProvisionURL, whose waits are the test's.
 func Provision(conn *natsgo.Conn, replicas int) error {
-	js, err := conn.JetStream()
+	return provision(context.Background(), conn, replicas)
+}
+
+// provision is Provision with ctx bounding each bucket's create (bus.CreateCopiedBucket), through
+// a JetStream context opened on conn with jsOpts.
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, jsOpts ...natsgo.JSOpt) error {
+	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
 	}
@@ -51,7 +60,7 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
 	for _, bucket := range bus.CopiedBuckets() {
-		if _, err := bus.CreateCopiedBucket(context.Background(), conn, js, bucket, replicas); err != nil {
+		if _, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, replicas); err != nil {
 			return fmt.Errorf("create %s: %w", bucket, err)
 		}
 	}
@@ -64,12 +73,16 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 // ProvisionURL is Provision of the server at uri, a test's own, through a connection of its own
 // (testnats.Connect, with opts) that it closes before it returns, so the server's connections are
 // as the test left them. A server that admits no client without a credential is given one in opts
-// (testnats.SeedOption). A failed provisioning fails t.
+// (testnats.SeedOption). A failed provisioning fails t. Its requests wait to the end of a wait on
+// the server's own fact (testnats.MaxWait) and its creates to the test's give-up
+// (testwait.Context), not nats.go's five seconds, which a loaded runner can pass with nothing
+// wrong; each create still ends at the bus's own hang guard, which no option of a connection no
+// client owns reaches (bus.CreateCopiedBucket).
 func ProvisionURL(t testing.TB, uri string, replicas int, opts ...natsgo.Option) {
 	t.Helper()
 	conn := testnats.Connect(t, uri, opts...)
 	defer conn.Close()
-	if err := Provision(conn, replicas); err != nil {
+	if err := provision(testwait.Context(t), conn, replicas, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }
