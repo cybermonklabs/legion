@@ -907,7 +907,7 @@ type r4SettleRule struct {
 // (quiesceResult).
 var r4SettleRules = map[string][]r4SettleRule{
 	"events": {
-		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') is not distinct from 'true'",
+		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
 			unsettled: func(row map[string]any, _ identifierEffectSnapshot) bool {
 				published, has := row["published_at"]
 				payload, _ := row["payload"].(map[string]any)
