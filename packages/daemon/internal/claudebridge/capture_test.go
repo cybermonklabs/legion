@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -97,6 +98,7 @@ type captureRig struct {
 	path    string
 	url     string
 	log     *captureLog
+	stop    func() error
 	// The latest hand-over's record seq and stdin stamp, and the first write a record did not
 	// cover as it ended (checkWrite).
 	lastSeq   atomic.Uint64
@@ -146,7 +148,7 @@ func newCaptureRig(t *testing.T, provider http.Handler, opts captureRigOptions) 
 			t.Error(err)
 		}
 	})
-	rig.url = base
+	rig.url, rig.stop = base, stop
 	return rig
 }
 
@@ -507,6 +509,7 @@ func (f captureFailingFile) Sync() error {
 	return f.File.Sync()
 }
 
+// The first model answer after a hand-over holds each batch the journal cannot record.
 func TestCaptureHoldsTheResponseWhileTheJournalCannotRecordIt(t *testing.T) {
 	t.Parallel()
 	for _, unwritable := range []string{"store", "local sync"} {
@@ -533,6 +536,9 @@ func TestCaptureHoldsTheResponseWhileTheJournalCannotRecordIt(t *testing.T) {
 			}
 			body := captureReadAll(resp.Body)
 			testwait.Eventually(t, "the first block at the client", func() bool { return body.String() == first })
+			if _, _, err := rig.handOver("before-the-held-block", &atomic.Int64{}, nil); err != nil {
+				t.Fatal(err)
+			}
 
 			fail()
 			tried := attempts()
@@ -570,6 +576,9 @@ func TestCaptureRetriesTheJournalOnlyOnItsClock(t *testing.T) {
 	clock := &stopClock{}
 	rig := newCaptureRig(t, captureWhole(body), captureRigOptions{openFile: syncs.open, clock: clock})
 	client, received := captureClient(t)
+	if _, _, err := rig.handOver("before-the-answer", &atomic.Int64{}, nil); err != nil {
+		t.Fatal(err)
+	}
 	syncs.failing.Store(true)
 	answer := make(chan captureAnswer, 1)
 	req := captureRequest(t, context.Background(), rig.url, true)
@@ -765,8 +774,9 @@ var (
 // captureFederation runs, through a capture whose journal has a store, the calls Claude Code makes
 // at ANTHROPIC_BASE_URL under workload identity federation: an OAuth token exchange (request 1)
 // and a refresh (2), a hand-over, a model message (3), a second hand-over and a second refresh
-// (4). Each answer reaches the client whole. It fails t unless the model message's answer, and
-// the second refresh's, count as having reached Claude Code after their hand-over.
+// (4). Each answer reaches the client whole. It fails t unless the model message's answer counts
+// as having reached Claude Code after its hand-over, and the second refresh's, which carries no
+// model output, does not.
 func captureFederation(t *testing.T, keepsBody func(method, path string) bool) *captureRig {
 	t.Helper()
 	provider := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -820,8 +830,8 @@ func captureFederation(t *testing.T, keepsBody func(method, path string) bool) *
 		t.Fatal(err)
 	}
 	call("/v1/oauth/token", captureRefresh, captureRefreshed)
-	if forwarded, _ := rig.journal.ResponseSince(rig.id, after); !forwarded {
-		t.Fatal("the refresh answered after the hand-over left no record of its place in the journal")
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, after); forwarded {
+		t.Fatal("the refresh answered after the hand-over counts as a model response after it, so a restart would not replay the hand-over")
 	}
 	return rig
 }
@@ -1316,7 +1326,7 @@ func TestCaptureWritesNothingAfterAHandoverThatNoLaterRecordCovers(t *testing.T)
 	t.Run("a side call answered after the hand-over", func(t *testing.T) {
 		t.Parallel()
 		x := newCaptureCrossing(t, 0)
-		seq, stdin, err := x.rig.handOver("before-the-side-call", x.clock, nil)
+		seq, _, err := x.rig.handOver("before-the-side-call", x.clock, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1327,12 +1337,21 @@ func TestCaptureWritesNothingAfterAHandoverThatNoLaterRecordCovers(t *testing.T)
 		if got := captureCall(x.client, req); got.err != nil || got.body != captureCountTokens {
 			t.Fatalf("the side call got %q (%v), want %q", got.body, got.err, captureCountTokens)
 		}
-		if forwarded, _ := x.rig.journal.ResponseSince(x.rig.id, seq); !forwarded {
-			t.Fatal("a side call answered after the hand-over left no response after it in the journal")
+		side := captureOfRequest(captureResponses(x.rig.journal.Records()), 2)
+		if len(side) != 2 || side[0].Seq < seq {
+			t.Fatalf("the side call's records are %+v, want its head's and its body's after the hand-over's seq %d", side, seq)
 		}
-		x.requireCovered(t, captureHanded{seq: seq, stdin: stdin})
+		if forwarded, _ := x.rig.journal.ResponseSince(x.rig.id, seq); forwarded {
+			t.Fatal("a side call answered after the hand-over counts as a model response after it, so a restart would not replay the hand-over")
+		}
 		if got := x.body.String(); got != x.first {
 			t.Fatalf("the main answer moved on to %q, want it still waiting at its first block", got)
+		}
+		next := captureText(1, "The main answer, after the side call.")
+		x.steps <- next
+		testwait.Eventually(t, "the main answer's next block at the client", func() bool { return x.body.String() == x.first+next })
+		if forwarded, _ := x.rig.journal.ResponseSince(x.rig.id, seq); !forwarded {
+			t.Fatal("the main answer's block written after the hand-over left no model response after it in the journal")
 		}
 	})
 }
@@ -1353,6 +1372,11 @@ func TestCaptureRecordsAReleaseAfterAHandoverThatCameWhileTheStoreHeldItsBatch(t
 	}
 	body := captureReadAll(resp.Body)
 	testwait.Eventually(t, "the first block at the client", func() bool { return body.String() == first })
+	// The answer's next block is the first model answer's after this hand-over, so the capture
+	// holds it while the store refuses.
+	if _, _, err := rig.handOver("before-the-held-block", clock, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	rig.setStoreFailure(errors.New("the store is unreachable"))
 	tried := rig.storeCalls()
@@ -1480,6 +1504,12 @@ func TestCaptureAbandonedWhileHeldAppendsNothingMoreAndEndsTheProvidersRequest(t
 	}
 	body := captureReadAll(resp.Body)
 	testwait.Eventually(t, "the first block at the client", func() bool { return body.String() == first })
+	// After this hand-over the answer's next block is the first model answer's, which the capture
+	// holds; with no model answer recorded after the hand-over, the reissued answer is the first in
+	// turn.
+	if _, _, err := rig.handOver("before-the-held-block", &atomic.Int64{}, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	syncs.failing.Store(true)
 	tried := syncs.failed.Load()
@@ -1515,5 +1545,361 @@ func TestCaptureAbandonedWhileHeldAppendsNothingMoreAndEndsTheProvidersRequest(t
 	}
 	if joined := captureJoined(responses[recorded:]); joined != reissued {
 		t.Fatalf("after the abandon the journal recorded %q, want only the reissued answer %q", joined, reissued)
+	}
+}
+
+// captureModelAnswer is a model message's whole answer, one text block and one tool_use block.
+var captureModelAnswer = captureStart + captureText(0, "A model answer.") + captureToolUse(1) + captureEnd
+
+// captureTurnCall is the body of a turn's streamed model call, and captureTitleCall a stand-in for
+// the call that names the session, a model message too, unstreamed.
+const (
+	captureTurnCall  = `{"model":"claude-standin","stream":true}`
+	captureTitleCall = `{"model":"claude-standin-small","max_tokens":512,"system":"Write a short title for this conversation.","messages":[{"role":"user","content":"Fix the failing test"}]}`
+)
+
+// captureAnswering is a stand-in provider that answers a model message's call with
+// captureModelAnswer streamed, or with captureFederatedMessage where the call asks for no stream,
+// and every other call with captureCountTokens.
+func captureAnswering() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case r.URL.Path != "/provider/v1/messages":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, captureCountTokens)
+		case bytes.Contains(body, []byte(`"stream":true`)):
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, captureModelAnswer)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, captureFederatedMessage)
+		}
+	}
+}
+
+// captureCallTo is Claude Code's call method path, with body where it is not empty, to rig's
+// capture.
+func captureCallTo(t *testing.T, rig *captureRig, method, path, body string) *http.Request {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, rig.url+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req
+}
+
+// captureTurn sends a turn's model call and fails t unless captureModelAnswer comes back whole.
+func captureTurn(t *testing.T, client *http.Client, rig *captureRig) {
+	t.Helper()
+	if got := captureCall(client, captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)); got.err != nil || got.body != captureModelAnswer {
+		t.Fatalf("the model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+}
+
+// captureThrough sends req from a goroutine of its own and answers what the client read once
+// that comes within bound, failing t where it does not: an answer the capture holds never comes.
+func captureThrough(t *testing.T, client *http.Client, req *http.Request, what string) captureAnswer {
+	t.Helper()
+	answer := make(chan captureAnswer, 1)
+	go func() { answer <- captureCall(client, req) }()
+	return testwait.ReceiveWithin(t, 10*time.Second, what, "the capture lets it through while the journal refuses its records", answer)
+}
+
+// The capture tells an answer that carries no model output from a model answer by its call's
+// method and path: a token count, the model list, one model's lookup, the account and an OAuth
+// token exchange keep no hand-over from a replay; the call that names the session, a turn's model
+// call and a call the capture does not know do.
+func TestCaptureTellsAnswersWithoutModelOutputApartByTheirCall(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, method, path, body string
+		bars                     bool
+	}{
+		{name: "a token count", method: http.MethodPost, path: "/v1/messages/count_tokens?beta=true", body: `{"model":"claude-standin"}`},
+		{name: "the model list", method: http.MethodGet, path: "/v1/models?limit=1000"},
+		{name: "one model's lookup", method: http.MethodGet, path: "/v1/models/claude-standin"},
+		{name: "the account", method: http.MethodGet, path: "/v1/me"},
+		{name: "an OAuth token exchange", method: http.MethodPost, path: "/v1/oauth/token", body: captureExchange},
+		{name: "the session title's call", method: http.MethodPost, path: "/v1/messages?beta=true", body: captureTitleCall, bars: true},
+		{name: "a turn's model call", method: http.MethodPost, path: "/v1/messages?beta=true", body: captureTurnCall, bars: true},
+		{name: "a call the capture does not know", method: http.MethodPost, path: "/v1/complete", body: `{"model":"claude-standin"}`, bars: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCaptureRig(t, captureAnswering(), captureRigOptions{})
+			client, _ := captureClient(t)
+			seq, _, err := rig.handOver("before-the-call", &atomic.Int64{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := captureCall(client, captureCallTo(t, rig, row.method, row.path, row.body)); got.err != nil || got.status != http.StatusOK {
+				t.Fatalf("the call got %d (%v), want 200", got.status, got.err)
+			}
+			if records := captureOfRequest(captureResponses(rig.journal.Records()), 1); len(records) < 2 || records[0].Seq < seq {
+				t.Fatalf("the call's records are %+v, want its head's and its body's after the hand-over's seq %d", records, seq)
+			}
+			if forwarded, _ := rig.journal.ResponseSince(rig.id, seq); forwarded != row.bars {
+				t.Fatalf("after %s was answered past the hand-over, a model response follows it: %t, want %t", row.name, forwarded, row.bars)
+			}
+		})
+	}
+}
+
+// While the store refuses, the first model answer after a hand-over reaches Claude Code only once
+// the journal takes its records, which then follow the hand-over.
+func TestCaptureHoldsTheFirstModelAnswerAfterAHandoverUntilTheJournalTakesIt(t *testing.T) {
+	t.Parallel()
+	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
+	client, received := captureClient(t)
+	seq, _, err := rig.handOver("before-the-answer", &atomic.Int64{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.setStoreFailure(errors.New("the store is unreachable"))
+	tried := rig.storeCalls()
+	answer := make(chan captureAnswer, 1)
+	req := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	go func() { answer <- captureCall(client, req) }()
+	testwait.Eventually(t, "the store's refusal of the answer's record", func() bool { return rig.storeCalls() > tried })
+	if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return received.Load() > 0 }) {
+		t.Fatalf("%d bytes of the first model answer after the hand-over reached Claude Code while the store refused its records", received.Load())
+	}
+	rig.setStoreFailure(nil)
+	if got := testwait.Receive(t, "the answer once the store takes its records", answer); got.err != nil || got.body != captureModelAnswer {
+		t.Fatalf("the call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+	if forwarded, toolUse := rig.journal.ResponseSince(rig.id, seq); !forwarded || !toolUse {
+		t.Fatalf("after the held answer a model response follows the hand-over: %t, with its tool use: %t, want both", forwarded, toolUse)
+	}
+	if joined := captureJoined(captureResponses(rig.store.stored(t))); joined != captureModelAnswer {
+		t.Fatalf("the store's response bytes are %q, want each byte once: %q", joined, captureModelAnswer)
+	}
+}
+
+// Once a model answer's record follows the hand-over, a later model answer of the turn goes on to
+// Claude Code while the store refuses its records. Of its records, the one the journal wrote to
+// its file before the store refused it goes to the store once the store takes records again; those
+// the journal did not write are dropped.
+func TestCaptureLetsALaterModelAnswerOfTheTurnThroughWhileTheJournalRefusesIt(t *testing.T) {
+	t.Parallel()
+	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
+	client, _ := captureClient(t)
+	if _, _, err := rig.handOver("before-the-turn", &atomic.Int64{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	captureTurn(t, client, rig)
+	rig.setStoreFailure(errors.New("the store is unreachable"))
+	tried := rig.storeCalls()
+	later := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	if got := captureThrough(t, client, later, "the later model answer"); got.err != nil || got.body != captureModelAnswer {
+		t.Fatalf("the later model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+	if rig.storeCalls() <= tried {
+		t.Fatal("the later answer reached Claude Code without a try of the store")
+	}
+	rig.setStoreFailure(nil)
+	captureTurn(t, client, rig)
+	stored := captureOfRequest(captureResponses(rig.store.stored(t)), 2)
+	if len(stored) != 1 || stored[0].Bytes != 0 || stored[0].Final {
+		t.Fatalf("the store holds %+v of the later answer, want its head's record alone, which the journal's file held", stored)
+	}
+	if file := captureOfRequest(captureResponses(journalRead(t, rig.path)), 2); len(file) != 1 {
+		t.Fatalf("the journal's file holds %+v of the later answer, want its head's record alone: the journal wrote none of its body's", file)
+	}
+}
+
+// An answer whose turn had no hand-over since the last one a model answer was recorded after goes
+// on to Claude Code while the journal refuses its records: where no hand-over came at all, and
+// where the first model answer after the one that came was held until the journal took it.
+func TestCaptureLetsAnAnswerThroughWhereNoHandoverCameSinceTheLastHeldOne(t *testing.T) {
+	t.Parallel()
+	t.Run("no hand-over since the capture started", func(t *testing.T) {
+		t.Parallel()
+		rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
+		client, _ := captureClient(t)
+		rig.setStoreFailure(errors.New("the store is unreachable"))
+		req := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+		if got := captureThrough(t, client, req, "the model answer"); got.err != nil || got.body != captureModelAnswer {
+			t.Fatalf("the model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+		}
+	})
+	t.Run("the first model answer after the hand-over held", func(t *testing.T) {
+		t.Parallel()
+		rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
+		client, received := captureClient(t)
+		if _, _, err := rig.handOver("before-the-held-answer", &atomic.Int64{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		rig.setStoreFailure(errors.New("the store is unreachable"))
+		tried := rig.storeCalls()
+		held := make(chan captureAnswer, 1)
+		req := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+		go func() { held <- captureCall(client, req) }()
+		testwait.Eventually(t, "the store's refusal of the first answer's record", func() bool { return rig.storeCalls() > tried })
+		if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return received.Load() > 0 }) {
+			t.Fatalf("%d bytes of the first model answer after the hand-over reached Claude Code while the store refused its records", received.Load())
+		}
+		rig.setStoreFailure(nil)
+		if got := testwait.Receive(t, "the held answer once the store takes its records", held); got.err != nil || got.body != captureModelAnswer {
+			t.Fatalf("the held call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+		}
+		rig.setStoreFailure(errors.New("the store is unreachable again"))
+		later := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+		if got := captureThrough(t, client, later, "the later model answer"); got.err != nil || got.body != captureModelAnswer {
+			t.Fatalf("the later model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+		}
+	})
+}
+
+// An answer that carries no model output goes on to Claude Code while the store refuses its
+// records, also right after a hand-over, and does not count as the hand-over's first model answer:
+// the model answer after it is held until the journal takes it.
+func TestCaptureNeverHoldsAnAnswerWithoutModelOutput(t *testing.T) {
+	t.Parallel()
+	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
+	client, received := captureClient(t)
+	seq, _, err := rig.handOver("before-the-token-count", &atomic.Int64{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.setStoreFailure(errors.New("the store is unreachable"))
+	count := captureCallTo(t, rig, http.MethodPost, "/v1/messages/count_tokens?beta=true", `{"model":"claude-standin"}`)
+	if got := captureThrough(t, client, count, "the token count"); got.err != nil || got.body != captureCountTokens {
+		t.Fatalf("the token count got %q (%v), want %q", got.body, got.err, captureCountTokens)
+	}
+	before, tried := received.Load(), rig.storeCalls()
+	held := make(chan captureAnswer, 1)
+	req := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	go func() { held <- captureCall(client, req) }()
+	testwait.Eventually(t, "the store's refusal of the model answer's record", func() bool { return rig.storeCalls() > tried })
+	if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return received.Load() != before }) {
+		t.Fatalf("%d bytes of the first model answer after the hand-over reached Claude Code while the store refused its records", received.Load()-before)
+	}
+	rig.setStoreFailure(nil)
+	if got := testwait.Receive(t, "the model answer once the store takes its records", held); got.err != nil || got.body != captureModelAnswer {
+		t.Fatalf("the model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, seq); !forwarded {
+		t.Fatal("after the held model answer no model response follows the hand-over")
+	}
+}
+
+// A hand-over that comes while a later model answer goes on unrecorded makes the rest of that
+// answer the hand-over's first model answer: no byte of it reaches Claude Code after the
+// hand-over's stdin write before a record after the hand-over is durable.
+func TestCaptureHoldsTheRestOfALaterAnswerOnceAHandoverComes(t *testing.T) {
+	t.Parallel()
+	clock := &atomic.Int64{}
+	writes := newCaptureHeldWrites(clock)
+	steps := make(chan string, 3)
+	stream := captureStepped(steps)
+	var calls atomic.Int64
+	provider := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			captureAnswering()(w, r)
+			return
+		}
+		stream(w, r)
+	})
+	rig := newCaptureRig(t, provider, captureRigOptions{store: true, listener: writes.wrap})
+	writes.watch(t, rig.checkWrite)
+	client, _ := captureClient(t)
+	if _, _, err := rig.handOver("before-the-turn", clock, nil); err != nil {
+		t.Fatal(err)
+	}
+	captureTurn(t, client, rig)
+	unreachable := errors.New("the store is unreachable")
+	rig.setStoreFailure(unreachable)
+	passed := captureStart + captureText(0, "Unrecorded, before the hand-over.")
+	steps <- passed
+	resp, err := client.Do(captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := captureReadAll(resp.Body)
+	testwait.Eventually(t, "the later answer's first block at the client while the store refuses", func() bool { return body.String() == passed })
+	// The store takes the hand-over's record and refuses again before the answer's next block.
+	seq, _, err := rig.handOver("during-the-later-answer", clock, func() { rig.setStoreFailure(nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.setStoreFailure(unreachable)
+	tried := rig.storeCalls()
+	held := captureText(1, "After the hand-over, held for its record.")
+	steps <- held
+	testwait.Eventually(t, "the store's refusal of the held block's record", func() bool { return rig.storeCalls() > tried })
+	if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return body.String() != passed }) {
+		t.Fatalf("the block after the hand-over reached Claude Code while the store refused its record: %q", body.String())
+	}
+	rig.setStoreFailure(nil)
+	testwait.Eventually(t, "the held block at the client once the store takes it", func() bool { return body.String() == passed+held })
+	rig.requireNoUncoveredWrite(t)
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, seq); !forwarded {
+		t.Fatalf("the block written after the hand-over left no model response after its seq %d", seq)
+	}
+	steps <- captureEnd
+	close(steps)
+	if got, want := body.wait(t), passed+held+captureEnd; got != want {
+		t.Fatalf("the client got %q, want %q", got, want)
+	}
+}
+
+// The capture logs each outage of the journal as it sees it, from the first refused record to the
+// next durable one or its stop, with its length and what it let through, and each answer it let
+// through unrecorded once that answer ends, in a form a reader can count.
+func TestCaptureLogsEachOutageAndEachAnswerItLetThroughUnrecorded(t *testing.T) {
+	t.Parallel()
+	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
+	client, _ := captureClient(t)
+	if _, _, err := rig.handOver("before-the-turn", &atomic.Int64{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	captureTurn(t, client, rig) // request 1, recorded
+	rig.setStoreFailure(errors.New("the store is unreachable"))
+	model := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	if got := captureThrough(t, client, model, "the later model answer"); got.body != captureModelAnswer { // request 2
+		t.Fatalf("the later model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+	count := captureCallTo(t, rig, http.MethodPost, "/v1/messages/count_tokens?beta=true", `{"model":"claude-standin"}`)
+	if got := captureThrough(t, client, count, "the token count"); got.body != captureCountTokens { // request 3
+		t.Fatalf("the token count got %q (%v), want %q", got.body, got.err, captureCountTokens)
+	}
+	id := regexp.QuoteMeta(rig.id)
+	logged := func(what, pattern string) {
+		t.Helper()
+		re := regexp.MustCompile(`(?m)^capture ` + id + `: ` + pattern + `$`)
+		testwait.Eventually(t, what, func() bool { return re.MatchString(rig.log.String()) })
+	}
+	logged("the first outage's start", `journal outage started: request=2: .*the store is unreachable`)
+	logged("the later model answer's line", fmt.Sprintf(`answer unrecorded: request=2 kind=model bytes=%d tool_use=1`, len(captureModelAnswer)))
+	logged("the token count's line", fmt.Sprintf(`answer unrecorded: request=3 kind=auxiliary bytes=%d tool_use=0`, len(captureCountTokens)))
+	rig.setStoreFailure(nil)
+	captureTurn(t, client, rig) // request 4, recorded
+	logged("the first outage's end", fmt.Sprintf(`journal outage ended: by=record duration_ms=\d+ answers_unrecorded=2 bytes_unrecorded=%d`, len(captureModelAnswer)+len(captureCountTokens)))
+	rig.setStoreFailure(errors.New("the store is unreachable again"))
+	again := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	if got := captureThrough(t, client, again, "the model answer in the second outage"); got.body != captureModelAnswer { // request 5
+		t.Fatalf("the model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+	logged("the second outage's start", `journal outage started: request=5: .*the store is unreachable again`)
+	logged("the second outage's answer's line", fmt.Sprintf(`answer unrecorded: request=5 kind=model bytes=%d tool_use=1`, len(captureModelAnswer)))
+	if err := rig.stop(); err != nil {
+		t.Fatal(err)
+	}
+	logged("the second outage's end at the stop", fmt.Sprintf(`journal outage ended: by=stop duration_ms=\d+ answers_unrecorded=1 bytes_unrecorded=%d`, len(captureModelAnswer)))
+	text := rig.log.String()
+	if started, ended := strings.Count(text, ": journal outage started: "), strings.Count(text, ": journal outage ended: "); started != 2 || ended != 2 {
+		t.Fatalf("the log holds %d outage starts and %d ends, want 2 of each:\n%s", started, ended, text)
+	}
+	if lines := strings.Count(text, ": answer unrecorded: "); lines != 3 {
+		t.Fatalf("the log holds %d unrecorded answers, want 3:\n%s", lines, text)
 	}
 }

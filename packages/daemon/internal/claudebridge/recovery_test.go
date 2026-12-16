@@ -46,9 +46,10 @@ func earlierHandover(t *testing.T, before, after []JournalRecord, change func(*J
 // C1 and B3: a restart hands a frame an earlier bridge left undecided over once more only on the
 // journal's positive witness that no model response reached Claude Code after the handover: a
 // capture_start of the capture the handover names, before it, that names a Claude Code version
-// the coverage runs read and no listed setting, and no response, output or failed_write record
-// after it. Without that witness the frame is undecided and owned, never handed over again: the
-// absence of a record proves nothing.
+// the coverage runs read and no listed setting, and no model answer's response, output or
+// failed_write record after it. Without that witness the frame is undecided and owned, never
+// handed over again: the absence of a record proves nothing. An auxiliary answer's response, a
+// token count's or a sign-in's, carries no model output and is no part of that witness.
 func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	attempt := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
@@ -78,6 +79,7 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 			after: []JournalRecord{{Kind: JournalOutput, Handovers: attempt, MessageID: "assistant-one"}}},
 		{name: "a failed write after it", before: []JournalRecord{start},
 			after: []JournalRecord{{Kind: JournalFailedWrite, Handovers: attempt}}},
+		{name: "an auxiliary answer after it", before: []JournalRecord{start}, after: []JournalRecord{journalAuxiliary(t, 1)}, replay: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := "send"

@@ -34,9 +34,10 @@ package claudebridge
 // rewrites it now with another predicate. A rewrite keeps every record of an unsettled
 // delivery whole, its handover records with their exact stdin line among them, and every output,
 // sealed and failed_write record that names one. Of the response records it keeps, for each
-// handover of an unsettled delivery, the first one of the capture that handover names after it,
-// and drops the rest; it keeps each capture_start that the handover of an unsettled delivery
-// names, and the newest capture_start, whose capture may still be running and hand over later. A
+// handover of an unsettled delivery, the first model answer's one of the capture that handover
+// names after it, and drops the rest, every auxiliary answer's among them; it keeps each
+// capture_start that the handover of an unsettled delivery names, and the newest capture_start,
+// whose capture may still be running and hand over later. A
 // delivery is settled for good when a read of the transcript that succeeded found its row and a
 // sync of the transcript has made that row durable (the predicate answers true), a decided record
 // says not_taken, a decided record says taken with row_found (the take's own row, which the
@@ -153,8 +154,11 @@ const (
 	// writes and Records leaves out.
 	JournalCheckpoint JournalKind = "checkpoint"
 	// JournalResponse is a part of an answer the capture proxy forwards to Claude Code: Request,
-	// Final and CaptureID, appended before the part is forwarded, and, for the answer to a model
-	// message alone, Bytes (len of Data), Data (the exact bytes, in seq order), ToolUse and MessageID.
+	// Final, CaptureID and Auxiliary, set where the answer carries no model output, and, for the
+	// answer to a model message alone, Bytes (len of Data), Data (the exact bytes, in seq order),
+	// ToolUse and MessageID. It is appended before the part is forwarded, but where the capture
+	// forwards a part the journal refused, whose record no replay's bar needs (capture.go). A
+	// record without Auxiliary, as an older bridge wrote each, is a model answer's.
 	JournalResponse JournalKind = "response"
 	// JournalCaptureStart is the start of a capture: CaptureID, appended before any handover that
 	// names that capture, with ClaudeVersion, the version of the Claude Code it serves ("" where
@@ -290,6 +294,7 @@ type JournalRecord struct {
 	Bytes             int              `json:"bytes,omitempty"`
 	ToolUse           bool             `json:"tool_use,omitempty"`
 	Final             bool             `json:"final,omitempty"`
+	Auxiliary         bool             `json:"auxiliary,omitempty"`
 	Data              []byte           `json:"data,omitempty"`
 	CaptureID         string           `json:"capture_id,omitempty"`
 	Reason            string           `json:"reason,omitempty"`
@@ -389,17 +394,18 @@ func checkJournalRecord(r JournalRecord) error {
 	return fmt.Errorf("unknown journal record kind %q", r.Kind)
 }
 
-// ResponseSince reports whether a durable response record of capture captureID follows seq, and
-// whether one of those the journal still holds carried a tool use: a rewrite keeps only the first
-// one after each unsettled handover (keptJournal). Its false proves no response was forwarded only
-// where CaptureStarted holds for that handover's capture; otherwise what was forwarded is unknown.
-// A response of another capture went to another Claude Code process, and says nothing of what
-// reached the one the handover's capture served.
+// ResponseSince reports whether a durable response record of a model answer of capture captureID
+// follows seq, and whether one of those the journal still holds carried a tool use: a rewrite
+// keeps only the first one after each unsettled handover (keptJournal). An auxiliary answer's
+// record carries no model output and counts for nothing. Its false proves no model response was
+// forwarded only where CaptureStarted holds for that handover's capture; otherwise what was
+// forwarded is unknown. A response of another capture went to another Claude Code process, and
+// says nothing of what reached the one the handover's capture served.
 func (j *Journal) ResponseSince(captureID string, seq uint64) (forwarded, toolUse bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, entry := range j.entries[:j.durable] {
-		if r := entry.record; r.Kind == JournalResponse && r.CaptureID == captureID && r.Seq > seq {
+		if r := entry.record; r.Kind == JournalResponse && !r.Auxiliary && r.CaptureID == captureID && r.Seq > seq {
 			forwarded, toolUse = true, toolUse || r.ToolUse
 		}
 	}
@@ -747,9 +753,10 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // (receiptsOwed); the withdrawn and released records themselves stay. A provisional withdrawal
 // settles nothing: its stop may yet give the line back (JournalReleased), which then needs its
 // held and handover records, and a stop that made it confirms it. Of the response records, each
-// unsettled handover keeps the first one of the capture it names after it, which is all that
-// recovery reads of them (ResponseSince); the start of each capture an unsettled handover names,
-// and the newest start, stay. Of the sync_failed records of each transcript file, the one that
+// unsettled handover keeps the first model answer's one of the capture it names after it, which
+// is all that recovery reads of them (ResponseSince), and no auxiliary answer's stays; the start of
+// each capture an unsettled handover names, and the newest start, stay. Of the sync_failed
+// records of each transcript file, the one that
 // bars the most stays, the newest of those that bar as much; of the transcript_read records, the
 // newest; every outnumbered record; and each restored_rows record not yet older than Envoy's
 // window and restoredSkew (restoredRowsLive), with each take that rests on a row it holds, so a
@@ -821,15 +828,16 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		}
 	}
-	// awaiting is whether an unsettled handover that names the capture has no response of it kept
-	// after it yet; the first one after it answers every such handover before it.
+	// awaiting is whether an unsettled handover that names the capture has no model answer's
+	// response of it kept after it yet; the first one after it answers every such handover before
+	// it.
 	awaiting := make(map[string]bool)
 	var kept []journalEntry
 	for i, entry := range entries {
 		r := entry.record
 		switch r.Kind {
 		case JournalResponse:
-			if awaiting[r.CaptureID] {
+			if !r.Auxiliary && awaiting[r.CaptureID] {
 				awaiting[r.CaptureID] = false
 				kept = append(kept, entry)
 			}
