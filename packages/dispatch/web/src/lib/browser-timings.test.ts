@@ -3531,7 +3531,8 @@ test("the browser's anchoring after the page moved the reading column ahead of t
 
 // A move that began where the watch never sampled the column is read against nothing the column
 // showed, as a column's first scroll is: behind the reader's own input aimed at the column, a wheel
-// in it, a scroll key with the focus in it or a press on its scrollbar, it is the reader's.
+// in it, a scroll key with the focus in it or with nothing focused after a press in it, or a press
+// on its scrollbar, it is the reader's.
 test.each([
   {
     input: "the reader's wheel",
