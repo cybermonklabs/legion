@@ -18,7 +18,7 @@ type Switches struct {
 	earlierPageListsOff atomic.Bool
 	eventOmissionOff    atomic.Bool
 	generationCheckOff  atomic.Bool
-	failNextAppend      atomic.Bool
+	failNextAppend      atomic.Pointer[string]
 	storeDelay          atomic.Int64
 	observerDelay       atomic.Int64
 	holdOffArtifact     atomic.Pointer[string]
@@ -29,8 +29,8 @@ type Switches struct {
 // Its zero value is production's: every check on, no delay, no failure and production's
 // retirement hour.
 type Settings struct {
-	// CapabilityCheckOff stops the refusal of an earlier page's write of text, and of its document
-	// socket, to a document whose count of deletes is above 0.
+	// CapabilityCheckOff stops the refusal of an earlier page's document socket to a document
+	// whose count of deletes is above 0.
 	CapabilityCheckOff bool `json:"capability_check_off"`
 	// DeleteCountFenceOff stops the close of a document socket whose count of deletes is below the
 	// document's.
@@ -44,8 +44,9 @@ type Settings struct {
 	// GenerationCheckOff stops the refusal of a write of caller content that names a count of
 	// deletes other than the document's.
 	GenerationCheckOff bool `json:"generation_check_off"`
-	// FailNextAppend fails the next append of a room's edits to the store, once.
-	FailNextAppend bool `json:"fail_next_append"`
+	// FailNextAppend is the id of the one document whose next append of its room's edits to the
+	// store fails, once; empty fails none.
+	FailNextAppend string `json:"fail_next_append"`
 	// StoreDelayMS is how long, in milliseconds, each store of a room's edits waits before it
 	// runs.
 	StoreDelayMS int64 `json:"store_delay_ms"`
@@ -69,15 +70,15 @@ func (s *Switches) Set(settings Settings) {
 	s.earlierPageListsOff.Store(settings.EarlierPageListsOff)
 	s.eventOmissionOff.Store(settings.EventOmissionOff)
 	s.generationCheckOff.Store(settings.GenerationCheckOff)
-	s.failNextAppend.Store(settings.FailNextAppend)
+	s.failNextAppend.Store(&settings.FailNextAppend)
 	s.storeDelay.Store(int64(time.Duration(settings.StoreDelayMS) * time.Millisecond))
 	s.observerDelay.Store(int64(time.Duration(settings.ObserverDelayMS) * time.Millisecond))
 	s.holdOffArtifact.Store(&settings.HoldOffArtifact)
 	s.retiredAfter.Store(int64(time.Duration(settings.RetirementAfterS) * time.Second))
 }
 
-// CapabilityCheckOn reports whether an earlier page's write of text, and its document socket, are
-// refused for a document whose count of deletes is above 0 (Settings.CapabilityCheckOff).
+// CapabilityCheckOn reports whether an earlier page's document socket is refused for a document
+// whose count of deletes is above 0 (Settings.CapabilityCheckOff).
 func (s *Switches) CapabilityCheckOn() bool { return s == nil || !s.capabilityCheckOff.Load() }
 
 // DeleteCountFenceOn reports whether a document socket behind the document's count of deletes is
@@ -96,11 +97,16 @@ func (s *Switches) EventOmissionOn() bool { return s == nil || !s.eventOmissionO
 // than the document's is refused (Settings.GenerationCheckOff).
 func (s *Switches) GenerationCheckOn() bool { return s == nil || !s.generationCheckOff.Load() }
 
-// FailNextAppend reports whether the append of a room's edits that asks is to fail
-// (Settings.FailNextAppend). Only the first append to ask after the switch is set is answered
-// true, and the switch is off again once it has been: never for production's nil.
-func (s *Switches) FailNextAppend() bool {
-	return s != nil && s.failNextAppend.CompareAndSwap(true, false)
+// FailNextAppend reports whether the append of the document artifactID's edits that asks is to
+// fail (Settings.FailNextAppend). Only the first append of the document the switch names to ask
+// after it is set is answered true, and the switch names none once it has been; another
+// document's append leaves it set. Never for production's nil.
+func (s *Switches) FailNextAppend(artifactID string) bool {
+	if s == nil {
+		return false
+	}
+	armed := s.failNextAppend.Load()
+	return armed != nil && *armed != "" && *armed == artifactID && s.failNextAppend.CompareAndSwap(armed, nil)
 }
 
 // StoreDelay is how long each store of a room's edits waits before it runs
