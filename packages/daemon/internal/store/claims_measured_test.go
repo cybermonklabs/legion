@@ -89,6 +89,16 @@ func changedStatement(pair measuredPair) bool {
 	return pair.kind == "changed" || pair.now == "internal/record Postgres.StepAgentClaims 1"
 }
 
+// statementOrder is the order a statement's key names in its last field: its place, from 1, among
+// the statements of claims its function sends, as the inventory counts them.
+func statementOrder(key string) (int, error) {
+	order, err := strconv.Atoi(key[strings.LastIndexByte(key, ' ')+1:])
+	if err != nil || order < 1 {
+		return 0, fmt.Errorf("the key %q names no order of a statement", key)
+	}
+	return order, nil
+}
+
 var unreadHistoricalSQL = regexp.MustCompile(`\{[^{}]*[^{}0-9,][^{}]*\}`)
 
 // historicalTextMatches compares a sent statement with a historical fixture. Braced
@@ -1070,7 +1080,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := records.ProjectClaims(ctx, tx, "alpha", members)
 			return err
 		}),
-		"internal/store readIdleView 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+		"internal/store readIdleView 2": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
 			return err
 		}),
@@ -1091,7 +1101,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
 	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
-	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
+	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair: the
+	// statement of claims at the order its key names (statementOrder), since a function can send
+	// another statement of claims before the one a pair measures.
 	measuredNow := map[string]*pgplan.Statement{}
 	pairs := readMeasuredPairs(t)
 	for _, pair := range pairs {
@@ -1105,16 +1117,26 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("%s: %v", pair.now, err)
 			continue
 		}
-		sent := nowMeter.Statements()
-		if len(sent) == 0 || len(sent[0].Measured) != 2 {
-			t.Errorf("%s: the call sent no measured statement that reads claims", pair.now)
+		order, err := statementOrder(pair.now)
+		if err != nil {
+			t.Errorf("%s: %v", pair.now, err)
 			continue
 		}
-		measuredNow[pair.now] = sent[0]
+		sent := nowMeter.Statements()
+		if len(sent) < order {
+			t.Errorf("%s: the call sent %d statements that read claims, fewer than the %d its key names", pair.now, len(sent), order)
+			continue
+		}
+		statement := sent[order-1]
+		if len(statement.Measured) != 2 {
+			t.Errorf("%s: the call's statement %d that reads claims was not measured in both forms", pair.now, order)
+			continue
+		}
+		measuredNow[pair.now] = statement
 		if changedStatement(pair) && slices.ContainsFunc(atMain[pair.now], func(text string) bool {
-			return historicalTextMatches(text, sent[0].SQL)
+			return historicalTextMatches(text, statement.SQL)
 		}) {
-			t.Errorf("%s: the call sent no text of it that main's texts of it lack, so the run would measure a form main sent:\n%s", pair.now, sent[0].SQL)
+			t.Errorf("%s: the call sent no text of it that main's texts of it lack, so the run would measure a form main sent:\n%s", pair.now, statement.SQL)
 			continue
 		}
 		mainTexts := atMain[pair.main]
@@ -1122,13 +1144,13 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("main's %s needs one readable text, got %q", pair.main, mainTexts)
 			continue
 		}
-		if parameters(mainTexts[0]) != len(sent[0].Args) {
-			t.Errorf("main's %s takes %d parameters, the head sent %d", pair.main, parameters(mainTexts[0]), len(sent[0].Args))
+		if parameters(mainTexts[0]) != len(statement.Args) {
+			t.Errorf("main's %s takes %d parameters, the head sent %d", pair.main, parameters(mainTexts[0]), len(statement.Args))
 			continue
 		}
 		mainMeter.Reset()
 		if _, err := ReadOnly(ctx, mainStore.pool, "measure the base's statement", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
-			_, err := tx.Exec(ctx, mainTexts[0], sent[0].Args...)
+			_, err := tx.Exec(ctx, mainTexts[0], statement.Args...)
 			return struct{}{}, err
 		}); err != nil {
 			t.Errorf("main's %s: %v", pair.main, err)
@@ -1140,7 +1162,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		for form := range 2 {
-			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: sent[0].Measured[form]})
+			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: statement.Measured[form]})
 		}
 		if pair.now == everyClaimOfProject {
 			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
@@ -1150,7 +1172,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 					t.Errorf("main's %s, %s plan with no workers: %v", pair.main, form, err)
 					continue
 				}
-				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, sent[0], form, settings)
+				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, statement, form, settings)
 				if err != nil {
 					t.Errorf("%s, %s plan with no workers: %v", pair.now, form, err)
 					continue
