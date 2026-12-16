@@ -921,8 +921,9 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
-	// The checkout is what puts the tree in the workspace, so the remote's default branch carries
-	// a file for it to write there.
+	// The checkout records the tree in the workspace's commit and writes none of it (the issue's
+	// workspace takes one sparse pattern, `.git`), so the remote's default branch carries a file for
+	// its commit to list.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
 	budget := testwait.Bounded(t, 1<<60, 30*time.Second)
@@ -959,7 +960,7 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	for _, command := range commands {
 		argv := strings.Join(command.Argv, " ")
 		switch {
-		case strings.HasPrefix(argv, "jj sparse reset"):
+		case strings.HasPrefix(argv, "jj sparse set --clear --add .git"):
 			checkouts++
 			if command.Timeout != workspace.CheckoutTimeout {
 				t.Errorf("the checkout %q ran under %s, want workspace.CheckoutTimeout's %s", argv, command.Timeout, workspace.CheckoutTimeout)
