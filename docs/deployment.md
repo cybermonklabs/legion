@@ -2315,7 +2315,10 @@ Without that key it refuses every claim whose recorded process is a pod, and doe
 The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
 The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
-1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, then
+1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, the
+   issue's working copy and each task's, as
+   [Carrying unpushed work out of an issue's pod](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod)
+   says, then
    delete the project's Sandboxes (`kubectl -n <namespace> delete sandbox -l
    'legion.dev/project=<project>'`), which takes each pod and each pod's disk, and wait until none
    of the project's Sandboxes or pods is left. A pod still running beside the tmux daemon is a

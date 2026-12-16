@@ -20,7 +20,7 @@ import (
 // as it is.
 func TestADaemonSeedRefusedTwiceCloses(t *testing.T) {
 	_, allowed := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, allowed)
+	url := testnats.StartNkeyAuthorizedInProcess(t, allowed)
 	stranger := testnkeys.UserSeed(t)
 	closed := make(chan struct{})
 	conn, err := natsauth.Connect([]string{url}, stranger, "authabort-test",
