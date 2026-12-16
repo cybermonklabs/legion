@@ -24,7 +24,7 @@ import (
 // behind a proxy, holding exactly Operator(OperatorPhaseReleased) and reconnecting as a client
 // does after a drop, sends its first request, the stream's STREAM.INFO, while the proxy freezes
 // the server's replies, so its answer is withheld, and the proxy then cuts the connection. The copy
-// answers bus.ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, read
+// answers bus.ErrRequestLostWithConnection within a second of nats.go's report of the drop, read
 // from a status listener registered before the cut, while the connection is still down, and
 // writes nothing. The time from the cut is logged for diagnosis alone.
 //
@@ -105,8 +105,12 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	if !errors.Is(got.err, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("the copy answered %v, want bus.ErrRequestLostWithConnection", got.err)
 	}
-	if afterReport > 100*time.Millisecond {
-		t.Errorf("the loss answered %s after nats.go reported the drop, want within 100 ms", afterReport)
+	// The bound tells an answer at the drop from one at the copy's own bound, requestTimeout (10 s),
+	// which a request the drop did not end waits out. It is a second because the answer at the drop
+	// is late on a loaded machine: on one at a load average near 800, one answer of 2,600 came
+	// 162.6 ms after nats.go's report, and every other within 16 ms.
+	if afterReport > time.Second {
+		t.Errorf("the loss answered %s after nats.go reported the drop, want within 1 s", afterReport)
 	}
 	if operator.IsConnected() {
 		t.Error("the loss answered only after the connection was back, want it still down")
