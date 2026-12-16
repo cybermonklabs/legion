@@ -25,9 +25,15 @@ type knownTouchRig struct {
 	kv     nats.KeyValue
 }
 
+// newKnownTouchRig opens a known-session store on a held bus client (setupHeldNATS): a touch of a
+// record in chunks reads the record whole from its leader, which on setupNATS's client, whose clock
+// is the wall clock, ends at bus.RequestTimeout's 10 s, and a loaded runner outlasts that with
+// nothing wrong (CI job 152966133206 on main: "touch the known-session record of
+// ses_touch_chunks: read it whole: read key =chunk… from its stream's leader: context deadline
+// exceeded").
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
 	// Ready never answers, so no start pass runs here; TestTheSweepTouchesOnceAfterAStartAndThenEachHour covers start passes.
@@ -121,10 +127,10 @@ func TestTheSweepTouchesOnceAfterAStartAndThenEachHour(t *testing.T) {
 
 func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
+	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -181,15 +187,19 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 
 func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
+	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
-	raw, err := bus.OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bus.KnownSessionBucket)
+	// The store below writes through this handle, not one openKnownOn opened: its start touch's
+	// write, under the sweep's context, which names no deadline, waits the handle's default
+	// timeout, which on this held client is the time left to the test's give-up
+	// (bus.WithJetStreamDefaultTimeout, set by bustest.Held) and not nats.go's five seconds.
+	raw, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -50,9 +50,10 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	srv.Stop(t)
-	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return client.Conn.Status() == nats.RECONNECTING }) {
-		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
-	}
+	testwait.Until(t, "the connection to read RECONNECTING after its server stopped", func() (nats.Status, bool) {
+		status := client.Conn.Status()
+		return status, status == nats.RECONNECTING
+	})
 
 	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
@@ -147,7 +148,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
 	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
 	record, ok := known.Get(denied)
@@ -190,17 +191,19 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	// whole question, and a handful of records would be filled whether it waits or not.
 	const records = 2000
 	const topic = "notifications.team.late-open"
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	// The filling store opens on a held client of the same user (bustest.HeldClient with the seed),
+	// a fixture's so it creates the bucket, as the late-open row's does (known_test.go): its open, its
+	// writes and its cache wait run to the test's give-up on a clock nothing moves. The store under
+	// test opens on the raw connection below, whose refused requests are the row's subject, and
+	// keeps the one fixed bound knownOverGrant names (known_test.go).
+	filling := openKnownOn(t, bustest.Fixture(bustest.HeldClient(t, grant.URL, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()), time.Now)
 	for index := range records {
 		id := fmt.Sprintf("ses_late_open_%04d", index)
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
-	if err := filling.WaitForCacheReady(context.Background()); err != nil {
+	if err := filling.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the filling store's cache did not become ready: %v", err)
 	}
 	if held := len(matchedIDs(filling, topic)); held != records {

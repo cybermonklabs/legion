@@ -607,6 +607,29 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 	return info.State.Subjects[subject]
 }
 
+// ConsumersOn is how many consumers stream has, read beside the relay as StoredOn reads, so it
+// answers while the relay holds the server's replies (FreezeReplies): a consumer the server made
+// for a create whose answer the relay holds is counted here before the client hears of it. ctx
+// bounds the read, as StoredOn's does, and a read that fails fails t.
+func (s *Server) ConsumersOn(t testing.TB, ctx context.Context, stream string) int {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("read stream %s of a NATS server that is not running", stream)
+	}
+	conn := Connect(t, srv.ClientURL())
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the NATS server in this process: %v", err)
+	}
+	info, err := js.StreamInfo(stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the consumers of stream %s in the NATS server itself: %v", stream, err)
+	}
+	return info.State.Consumers
+}
+
 // Reload has the running server take config as its whole configuration, as an operator signalling
 // a reload does: the server keeps its connections and applies the new configuration to them. It
 // returns the server's own refusal when the server would not take the configuration, and nil when

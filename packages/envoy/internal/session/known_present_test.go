@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"strconv"
 	"testing"
@@ -23,12 +22,9 @@ import (
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
+	// The store opens through openKnownOn on a held client (presentStore), with no fixture, so
+	// the bucket it finds missing stays missing.
+	known := presentStore(t, uri)
 	if known.Opened() || !known.bucketMissing.Load() {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
@@ -36,23 +32,34 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
 	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_before_present"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_before_present"}); err != nil {
 		t.Fatalf("a write before the store opened its bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 	}
 
-	known.BucketPresent(context.Background())
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("the store did not open its bucket within 10 s of BucketPresent, with the bucket there")
-	}
+	known.BucketPresent(testwait.Context(t))
+	testwait.Until(t, "the store to open its bucket once told it is there (BucketPresent)", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	if _, ok := known.Get("ses_before_present"); ok {
 		t.Fatal("the write made before the store opened its bucket is in the bucket, want nothing written")
 	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_after_present"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_after_present"}); err != nil {
 		t.Fatalf("a record after the store opened its bucket: %v", err)
 	}
 	if _, ok := known.Get("ses_after_present"); !ok {
 		t.Fatal("control: the write after the store opened its bucket is not there, so the check above says nothing")
 	}
+}
+
+// presentStore is a store of this file's: opened through openKnownOn, whose bucket lookups wait
+// until the test's give-up, on a held client's connection (bustest.HeldClient), so each bound the
+// bus arms itself for a bucket call, the serving open's STREAM.INFO among them, runs on a clock
+// nothing moves before then, with its retry's waits an hour so nothing but the row moves it. The
+// connection is no fixture's: the store creates no bucket.
+func presentStore(t *testing.T, uri string) *KnownSessions {
+	t.Helper()
+	return openKnownOn(t, bustest.HeldClient(t, uri).Connection(), time.Now, withKnownSessionRetry(time.Hour, time.Hour))
 }
 
 // A store that opened its bucket needs no word from the listener when the bucket is deleted under
@@ -63,43 +70,42 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
-	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("the store never opened its provisioned bucket")
-	}
+	known := presentStore(t, uri)
+	testwait.Until(t, "the store to open its provisioned bucket", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	ended := func() bool { w := known.watch(); return w != nil && w.Err() != nil }
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
 	if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, ended) {
-		t.Fatal("the store's watcher never ended after its bucket was deleted")
-	}
+	testwait.Until(t, "the store's watcher to end after its bucket was deleted", func() (bool, bool) {
+		gone := ended()
+		return gone, gone
+	})
 	config, _ := bus.CopiedBucketConfig(bus.KnownSessionBucket, 1)
 	kv, err := js.CreateKeyValue(&config)
 	if err != nil {
 		t.Fatalf("create the bucket, as `envoy-infra buckets` would: %v", err)
 	}
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !ended() }) {
-		t.Fatal("the open store's watcher did not follow its bucket created again, with no word from the listener")
-	}
+	testwait.Until(t, "the open store's watcher to follow its bucket created again, with no word from the listener", func() (bool, bool) {
+		following := !ended()
+		return following, following
+	})
 	record := `{"session_id":"ses_written_elsewhere","last_seen":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
 	if _, err := kv.Put("ses_written_elsewhere", []byte(record)); err != nil {
 		t.Fatalf("write a record through another connection: %v", err)
 	}
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { _, ok := known.cached("ses_written_elsewhere"); return ok }) {
-		t.Fatal("the store's copy did not take a record written to the bucket created again")
-	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_own_write"}); err != nil {
+	testwait.Until(t, "the store's copy to take a record written to the bucket created again", func() (bool, bool) {
+		_, ok := known.cached("ses_written_elsewhere")
+		return ok, ok
+	})
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_own_write"}); err != nil {
 		t.Fatalf("the store's own write to the bucket created again: %v", err)
 	}
 }
@@ -115,16 +121,15 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
-	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("the store never opened its provisioned bucket")
-	}
-	ctx := context.Background()
+	known := presentStore(t, uri)
+	testwait.Until(t, "the store to open its provisioned bucket", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
+	// The calls below run under the test's deadline. Those after the delete still send requests (a
+	// leader read, then a read of the stream's state that tells the bucket is gone), which the
+	// server answers at once, so the deadline does not change what they answer.
+	ctx := testwait.Context(t)
 	admission, err := known.AdmitRegistration(ctx, "ses_before_delete", "principal-a")
 	if err != nil {
 		t.Fatalf("control: a registration's admission with the bucket there = %v, want nil", err)
@@ -141,16 +146,18 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	}
 
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
 	if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool { w := known.watch(); return w != nil && w.Err() != nil }) {
-		t.Fatal("the store's watcher never ended after its bucket was deleted")
-	}
+	testwait.Until(t, "the store's watcher to end after its bucket was deleted", func() (bool, bool) {
+		w := known.watch()
+		gone := w != nil && w.Err() != nil
+		return gone, gone
+	})
 	admission, err = known.AdmitRegistration(ctx, "ses_after_delete", "principal-a")
 	if !errors.Is(err, ErrKnownSessionsUnavailable) || !admission.notOpen {
 		t.Fatalf("a registration's admission over the deleted bucket = %+v, %v; want a not-open admission and %v", admission, err, ErrKnownSessionsUnavailable)

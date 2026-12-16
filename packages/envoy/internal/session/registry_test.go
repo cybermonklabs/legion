@@ -38,6 +38,29 @@ func setupNATS(t *testing.T) *bus.Client {
 	return client
 }
 
+// setupHeldNATS is setupNATS with the client held (bustest.Held): its requests, its start and each
+// deadline the bus arms itself for a bucket call on its connection, such as a leader read's
+// bus.RequestTimeout (10 s), wait to the test's give-up, on a clock nothing moves before then,
+// rather than to a fixed wait on the wall clock, which a loaded runner can outlast with nothing
+// wrong. A write whose context names no deadline waits its bucket handle's default timeout, and
+// every jetstream handle the bus opens on this client's connection takes the time left to the
+// give-up as that timeout (bus.WithJetStreamDefaultTimeout), a handle a test opens itself with
+// bus.OpenKeyValue among them (knownTouchStartWithSessionReadFirst's); a known-session store's
+// handle takes the store's serve wait instead (WithKnownSessionServeWait, bus.OpenKeyValueWaiting),
+// which openKnownOn gives the give-up too. The touch rig and observedKnown open their stores on this
+// client through openKnownOn (known_touch_test.go, known_test.go), as
+// docs/testing/a-go-test-that-opens-a-nats-client.md asks.
+func setupHeldNATS(t *testing.T) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append(bustest.Held(t), bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("failed to connect bus: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
+	return client
+}
+
 func TestSessionEntry_HostOrMachine(t *testing.T) {
 	t.Parallel()
 	reported := SessionEntry{MachineID: "example-listener", Host: "example-host-b"}
