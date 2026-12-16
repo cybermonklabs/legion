@@ -292,7 +292,7 @@ func (s *server) wholeReferences(ctx context.Context, caller, who model.Actor, r
 	if err != nil {
 		return nil, err
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, &projects, asked, s.deps.Origins)
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, refs.Viewer{Origins: s.deps.Origins, Projects: projects}, asked)
 	if err != nil {
 		return nil, err
 	}

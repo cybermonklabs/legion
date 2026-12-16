@@ -529,7 +529,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer.Projects = &projects
+	viewer.Projects = projects
 	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
 	// only an item of a project caller does not read carries, which is then answered alike.
 	whole, err := s.wholeID(r.Context(), kind, scope, written, caller.Recorded(), viewer)
@@ -702,7 +702,7 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 			s.writeHandlerError(w, r, err)
 			return referenceQuestions{}, nil, false
 		}
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: &projects})
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
 			return referenceQuestions{}, nil, false

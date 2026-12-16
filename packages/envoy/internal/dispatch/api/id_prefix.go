@@ -160,7 +160,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: &projects}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: projects}
 		if id != "" {
 			scope := refs.Scope{}
 			if entry.WithinIssue {
