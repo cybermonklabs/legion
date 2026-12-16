@@ -545,10 +545,7 @@ filegroup(
         [".dispatch/spec/**"],
         allow_empty = True,
     ),
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
