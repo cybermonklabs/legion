@@ -49,8 +49,17 @@ func PutPlan(ctx context.Context, tx pgx.Tx, records record.Store, v record.Plan
 	if err := records.PutPlan(ctx, tx, v, given, steps); err != nil {
 		return err
 	}
+	return PutTasks(ctx, tx, records, v.GivenAt, tasks)
+}
+
+// PutTasks takes each of tasks, tasks of a plan the store holds already, where it says, in tasks'
+// order, by the writes PutPlan makes after its version, a start's wait beginning at at: so a test
+// whose daemon moves come between a version and the starts writes those moves, then the starts. A
+// task that waits or was stopped and stands at a place starts there again through the store's one
+// write of a start. It refuses what PutPlan refuses, and each of tasks then holds the task as stored.
+func PutTasks(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time, tasks []record.PlanTask) error {
 	for i := range tasks {
-		got, err := putTask(ctx, tx, records, v.GivenAt, tasks[i])
+		got, err := putTask(ctx, tx, records, at, tasks[i])
 		if err != nil {
 			return fmt.Errorf("put task %s of %s at generation %d where it stands: %w", tasks[i].Task, tasks[i].Issue, tasks[i].Generation, err)
 		}
@@ -59,7 +68,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, records record.Store, v record.Plan
 	return nil
 }
 
-// putTask takes the stored task want names where want has it (PutPlan), a start's wait beginning at
+// putTask takes the stored task want names where want has it (PutTasks), a start's wait beginning at
 // at, and answers it as stored.
 func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time, want record.PlanTask) (record.PlanTask, error) {
 	got, err := storedTask(ctx, tx, records, want)
@@ -82,7 +91,7 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 	}
 	switch {
 	case want.Place.Started():
-		if !got.Place.Started() {
+		if got.State == record.TaskWaiting || got.State == record.TaskStopped {
 			since := at
 			if want.StepWaitSince != nil {
 				since = *want.StepWaitSince
