@@ -26,6 +26,48 @@ func ParseSelector(selector string) (importPath, name string, err error) {
 	return path, test, nil
 }
 
+var (
+	modelID      = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+	propertyName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+// ParseModelSelector reads a model id and a property name separated by one ASCII space.
+func ParseModelSelector(selector string) (model, property string, err error) {
+	model, property, ok := strings.Cut(selector, " ")
+	if !ok || !modelID.MatchString(model) || !propertyName.MatchString(property) {
+		return "", "", fmt.Errorf("%w: %q", ErrSelector, Cut(selector))
+	}
+	return model, property, nil
+}
+
+// RunnerCode delegates each selector to the CodeTests for its runner.
+type RunnerCode map[string]CodeTests
+
+func (r RunnerCode) Find(t Test) (int, error) {
+	code := r[t.Runner]
+	if code == nil {
+		return 0, runnerSelectorError(t.Runner)
+	}
+	return code.Find(t)
+}
+
+// ModelSelectors finds a models test by the shape of its selector alone: no file of the repository
+// lists the models and their properties, so a selector of the form <model id> <property> picks one
+// test, and the report of the check's job shows whether that test ran (MatchTests).
+type ModelSelectors struct{}
+
+// Find returns 1 for a well-formed models selector, and an error for another runner or a selector
+// of another form.
+func (ModelSelectors) Find(t Test) (int, error) {
+	if t.Runner != "models" {
+		return 0, runnerSelectorError(t.Runner)
+	}
+	if _, _, err := ParseModelSelector(t.Selector); err != nil {
+		return 0, err
+	}
+	return 1, nil
+}
+
 // ModelsPackagePrefix starts the package a models check's test is of in a job's report:
 // models:<model id>, as MatchTests matches a models selector.
 const ModelsPackagePrefix = "models:"

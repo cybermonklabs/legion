@@ -1,0 +1,217 @@
+load("//bazel/tools:defs.bzl", "tool_command_test")
+
+# The fixture Quint model's checks (README.md, "Checks"): each target is one check, one call of
+# .github/scripts/quint-check.sh from this directory, or of git and that script from the root, as
+# its block in README.md gives it, run in a copy of its data with the pinned Quint and, for TLC, the
+# pinned JRE and Apalache (bazel/tools/defs.bzl's quint and tlc tools). block-network: Quint fetches
+# an evaluator or Apalache it cannot find, and that read must fail here rather than pass; the
+# Apalache server a TLC check starts answers on the sandbox's own loopback. The Go comparison is
+# //packages/envoy/modelreplay/fixturelock:fixturelock_test.
+
+_CHECK = "../../../.github/scripts/quint-check.sh"
+
+_DATA = [
+    "fixture.qnt",
+    "//.github/scripts:quint-check.sh",
+]
+
+tool_command_test(
+    name = "model_typechecks",
+    size = "small",
+    command = [
+        _CHECK,
+        "typecheck",
+        "fixture.qnt",
+    ],
+    data = _DATA,
+    directory = "tests/models/fixture",
+    tags = ["block-network"],
+    tools = ["quint"],
+)
+
+tool_command_test(
+    name = "model_tests_pass",
+    size = "small",
+    command = [
+        _CHECK,
+        "test",
+        "fixture.qnt",
+        "--seed",
+        "0x51a7",
+        "--samples",
+        "10000",
+    ],
+    data = _DATA,
+    directory = "tests/models/fixture",
+    tags = ["block-network"],
+    tools = ["quint"],
+)
+
+tool_command_test(
+    name = "mutex_holds_in_the_simulator",
+    size = "small",
+    command = [
+        _CHECK,
+        "hold",
+        "fixture.qnt",
+        "--seed",
+        "0x51a7",
+        "--samples",
+        "10000",
+        "--steps",
+        "12",
+        "mutex",
+    ],
+    data = _DATA,
+    directory = "tests/models/fixture",
+    tags = ["block-network"],
+    tools = ["quint"],
+)
+
+# The witness bothEntered, as the run of its negation, which must find a violation; TLC decides
+# where the simulator finds none (--tlc-fallback).
+tool_command_test(
+    name = "both_clients_can_hold_the_lock_in_turn",
+    command = [
+        _CHECK,
+        "violate",
+        "fixture.qnt",
+        "--seed",
+        "0x51a7",
+        "--samples",
+        "10000",
+        "--steps",
+        "12",
+        "--tlc-fallback",
+        "--heap",
+        "2G",
+        "--workers",
+        "1",
+        "not(bothEntered)",
+    ],
+    data = _DATA,
+    deadline = 600,
+    directory = "tests/models/fixture",
+    tags = ["block-network"],
+    tools = [
+        "quint",
+        "tlc",
+    ],
+)
+
+# The planted fault acquire-without-guard, applied in the copy, which must break mutex.
+tool_command_test(
+    name = "mutex_catches_acquire_without_guard",
+    command = [
+        "bash",
+        "-ec",
+        """git apply tests/models/fixture/faults/acquire-without-guard.patch
+trap 'git apply -R tests/models/fixture/faults/acquire-without-guard.patch' EXIT
+(cd tests/models/fixture && ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 mutex)""",
+    ],
+    data = _DATA + ["faults/acquire-without-guard.patch"],
+    deadline = 600,
+    tags = ["block-network"],
+    tools = [
+        "quint",
+        "tlc",
+    ],
+)
+
+tool_command_test(
+    name = "mutex_holds_in_tlc",
+    command = [
+        _CHECK,
+        "tlc",
+        "--heap",
+        "2G",
+        "--workers",
+        "1",
+        "hold",
+        "fixture.qnt",
+        "fixture-hold-tlc.json",
+        "mutex",
+    ],
+    data = _DATA,
+    deadline = 600,
+    directory = "tests/models/fixture",
+    tags = ["block-network"],
+    tools = [
+        "quint",
+        "tlc",
+    ],
+)
+
+# The deep parts (README.md, "Deep parts"), which the daily schedule of ci.yaml alone runs: tagged
+# merge-group-placement, which keeps a test off pull requests, and merge-group-excluded, which keeps
+# it off merge groups and manual full dispatches (.github/ci-notes/ci-job-targets.md#slow-tests-and-placements).
+# No merge waits for them.
+
+# The hold properties in the simulator at a new seed each run, which the script draws and prints:
+# external, so that no run's pass stands for the next.
+tool_command_test(
+    name = "mutex_holds_in_the_simulator_at_a_new_seed",
+    command = [
+        _CHECK,
+        "hold",
+        "fixture.qnt",
+        "--samples",
+        "200000",
+        "--steps",
+        "30",
+        "mutex",
+    ],
+    data = _DATA,
+    deadline = 900,
+    directory = "tests/models/fixture",
+    tags = [
+        "block-network",
+        "external",
+        "merge-group-excluded",
+        "merge-group-placement",
+    ],
+    tools = ["quint"],
+)
+
+# The hold properties in TLC at the deep bounds, keeping TLC's trace of a violation (-dumpTrace)
+# among the test's outputs.
+tool_command_test(
+    name = "mutex_holds_in_tlc_at_the_deep_bounds",
+    command = [
+        _CHECK,
+        "tlc",
+        "--heap",
+        "4G",
+        "--workers",
+        "2",
+        "hold",
+        "fixture.qnt",
+        "fixture-hold-tlc.json",
+        "mutex",
+    ],
+    data = _DATA,
+    deadline = 1800,
+    directory = "tests/models/fixture",
+    tags = [
+        "block-network",
+        "merge-group-excluded",
+        "merge-group-placement",
+    ],
+    tools = [
+        "quint",
+        "tlc",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    ["fixture.qnt"],
+    visibility = ["//packages/envoy/modelreplay/fixturelock:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

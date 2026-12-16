@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-hostless-entry: Validate accepts a kind that names no host, so a file whose kind binds its
 # credential nowhere starts the broker. Caught by the comparison fuzz test: the model's
 # validate still answers false for such a file (theorem T4). Applied with patch -p1 from a copy.

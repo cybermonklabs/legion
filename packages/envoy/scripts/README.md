@@ -1124,7 +1124,7 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 ## airlock-lean-axioms.sh
 
 This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
-The `formal-models` job and `k15` of `airlock-check.sh` both run it.
+The airlock model's target `//packages/envoy/internal/cipher/proxyrules:airlock_theorems_rest_on_leans_three_axioms` and `k15` of `airlock-check.sh` both run it.
 Both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
 
 ```bash
@@ -1180,10 +1180,15 @@ the policy's and the request state machine's tests catch a defect. Each file of
 `internal/cipher/proxyrules/testdata/mutants`, `internal/cipher/proxy/testdata/mutants`,
 `internal/cipher/policy/testdata/mutants` and `internal/cipher/requests/testdata/mutants` is one
 defect as a unified diff; for each, the script copies `packages/envoy` to a fresh directory under
-`$TMPDIR`, applies that one patch there, and requires the copy to fail — a `go-*.patch` under the
-comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
-it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
-`policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
+`$TMPDIR`, applies that one patch there, and requires the copy to fail. A `go-*.patch` and a
+`lean-*.patch` name what must catch them on their header's `# caught-by:` line, and one with no
+such line of its kind fails the run: a `go-*.patch` (`# caught-by: comparison`) must fail the
+comparison, `FuzzAirlock` over its fixed cases and the committed seed corpus,
+`TestModelAgreesOnHostShapes` and `TestTheModelRefusesAHostlessEntry`, and a `lean-*.patch`
+(`# caught-by: lake build Airlock.<theorem>`) must fail `lake build` in that theorem of
+`Airlock/Proofs.lean` and in no other file; a build that passes, or fails only in other
+theorems, is not caught. A `proxy-*.patch`,
+`policy-*.patch` or `requests-*.patch` must fail every test its own `# must fail: <Test>` lines name,
 in that package. By default, a `proxy-*.patch` must fail each of those tests in both runs of the
 proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
@@ -1223,16 +1228,20 @@ BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
 ```
 
-The `go-*` mutants compare against the model this checkout built, at
+The `go-*` mutants compare against the model `AIRLOCK_MODEL` names (a relative path is taken from
+the directory the script starts in), else the one this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
-`internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
+`internal/cipher/proxyrules/lean`).
 With no name it runs every mutant; a name is a patch's file name with or without
 `.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
 tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
 `policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
 `AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`go-*` and `lean-*` mutants, which need no database, and the airlock model's targets
+`airlock_comparison_catches_each_go_mutant` and `airlock_proofs_catch_each_lean_mutant`
+(`internal/cipher/proxyrules/lean/README.md`, "Checks") run it on the 23 `go-*` and the 7 `lean-*`
+mutants of `internal/cipher/proxyrules`. No patch ever touches this repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
 those four directories still applies to the tree (`git apply --check -p1`, which writes

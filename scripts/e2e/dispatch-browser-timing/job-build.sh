@@ -54,8 +54,8 @@ pack() {
 }
 
 # install_go <checkout>: the Go the checkout's packages/envoy/go.mod names, installed by the
-# checkout's own .github/scripts/go-install-archive.sh, read back as tools/models/internal/buildjob
-# reads it. It runs outside `step`, whose `||` would turn off `set -e` inside a function.
+# checkout's own .github/scripts/go-install-archive.sh, whose GITHUB_ENV and GITHUB_PATH files it
+# reads back. It runs outside `step`, whose `||` would turn off `set -e` inside a function.
 install_go() {
   local path
   mkdir -p "$W/go-install"

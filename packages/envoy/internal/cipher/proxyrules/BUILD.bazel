@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_command_test")  # keep
 
 go_library(
     name = "proxyrules",
@@ -21,10 +21,83 @@ go_test(
     deps = ["//packages/envoy/internal/fold"],
 )
 
-# The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
-# without it they skip, as proxyrules_test's run of them does. They hold the model's build in their
-# data, so a change to the Lean sources reaches them. They are in the data of :formal_model_airlock,
-# which runs them through the models command (`models run airlock`).
+# The airlock Lean model's checks (lean/README.md, "Checks"): each target is one check, as its block in
+# lean/README.md gives it.
+
+# The Lean model's sources: the project lake builds, without its README.
+_LEAN = glob(
+    ["lean/**"],
+    exclude = [
+        "lean/README.md",
+        "lean/lake-manifest.json",
+    ],
+)
+
+# The program `lake build` writes, built once with the pinned Lean toolchain (bazel/tools's lake and
+# lean_toolchain, the release lean/lean-toolchain names) in a copy of the project, for the Go
+# comparison's targets, which name it in AIRLOCK_MODEL. lake reads lean, leanc and its C compiler
+# beside it in the toolchain, and nothing of the host's.
+# keep
+genrule(
+    name = "airlock_model",
+    srcs = _LEAN,
+    outs = ["airlock-model"],
+    cmd = """
+set -euo pipefail
+out=$$PWD/$@
+lake=$$PWD/$(execpath //bazel/tools:lake)
+work=$$(mktemp -d)
+trap 'rm -rf -- "$$work"' EXIT
+cp -RL "$$(dirname $(execpath lean/lakefile.toml))/." "$$work/"
+(cd "$$work" && HOME="$$work/.home" PATH="$$(dirname "$$lake"):/usr/bin:/bin" "$$lake" build >&2)
+cp -- "$$work/.lake/build/bin/airlock-model" "$$out"
+""",
+    tools = [
+        "//bazel/tools:lake",
+        "//bazel/tools:lean_toolchain",
+    ],
+)
+
+# `lake build` of the model: the program and every theorem of Airlock/Proofs.lean, which a proof
+# that no longer holds fails.
+# keep
+tool_command_test(
+    name = "airlock_model_builds_and_proves_its_theorems",
+    command = [
+        "lake",
+        "build",
+    ],
+    data = _LEAN,
+    deadline = 900,
+    directory = "packages/envoy/internal/cipher/proxyrules/lean",
+    tags = ["block-network"],
+    tools = ["lean"],
+)
+
+# The theorems rest on Lean's three axioms alone (packages/envoy/scripts/airlock-lean-axioms.sh,
+# which reads the build).
+# keep
+tool_command_test(
+    name = "airlock_theorems_rest_on_leans_three_axioms",
+    command = [
+        "bash",
+        "-ec",
+        """(cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
+packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean""",
+    ],
+    data = _LEAN + ["//packages/envoy/scripts:airlock-lean-axioms.sh"],
+    deadline = 900,
+    tags = ["block-network"],
+    tools = ["lean"],
+)
+
+# The Go comparison on the committed seeds and the fixed cases: FuzzAirlock's seeds,
+# TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry, with AIRLOCK_MODEL naming the
+# built model. A go test runs from this package's directory of its runfiles, where :airlock_model
+# lies, so the variable names it from there, as ./airlock-model: Go runs no program by a bare name
+# that the current directory alone holds. Its own tags: proxyrules_test's native-envoy-go, which
+# keeps a test off every graph route, belongs to that test alone, which the native envoy-go job runs
+# with no model, so FuzzAirlock skips there.
 # keep
 go_test_part(
     name = "proxyrules_airlock_test",
@@ -39,11 +112,13 @@ go_test_part(
         "-test.v",
     ],
     data = glob(["testdata/**"]) + [":airlock_model"],
+    env = {"AIRLOCK_MODEL": "./airlock-model"},
+    tags = ["block-network"],
 )
 
-# The airlock model's 120 s fuzz of the model, in :formal_model_airlock's data as the rows above
-# are. go test names the fuzz cache itself; a test binary needs
-# -test.fuzzcachedir, here under the sandbox's own /tmp.
+# The comparison under fuzzing: Go generates inputs for 120 s from the committed seeds. go test
+# names the fuzz cache itself; a test binary needs -test.fuzzcachedir, here under the sandbox's own
+# /tmp.
 # keep
 go_test_part(
     name = "proxyrules_fuzz_test",
@@ -59,71 +134,83 @@ go_test_part(
         "/tmp/proxyrules-fuzzcache",
     ],
     data = glob(["testdata/**"]) + [":airlock_model"],
+    env = {"AIRLOCK_MODEL": "./airlock-model"},
     tags = ["exclusive"],
 )
 
-# The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
-# lean/), as a target, which the two Go targets above hold: it runs from the checkout, outside the
-# sandbox, with the elan and the toolchain install-elan put on PATH (lake downloads the toolchain
-# lean-toolchain names when the cache missed it), and leaves the binary in lean/.lake, which
-# REPO.bazel keeps out of this package. Its data are the Lean project: the sources, lakefile.toml,
-# lean-toolchain, and Axioms.lean. It is in :formal_model_airlock's data, which builds the model and
-# prints its theorems' axioms through the models command (`models run airlock`).
+# Each Go mutant (`# caught-by: comparison`), applied alone to a copy of the declared files of
+# packages/envoy, must fail the comparison against the built model, and each Lean mutant (`#
+# caught-by: lake build Airlock.<theorem>`), applied alone to a copy of the project after one build
+# of it, must fail `lake build` at the theorem it names (packages/envoy/scripts/airlock-mutants.sh,
+# whose rule is the one the developer runs over every mutant of the broker).
 # keep
-step_test(
-    name = "airlock_model",
-    timeout = "long",
+tool_command_test(
+    name = "airlock_comparison_catches_each_go_mutant",
     command = [
         "bash",
-        "-c",
-        "lake build && test -x .lake/build/bin/airlock-model",
+        "-ec",
+        """export AIRLOCK_MODEL=$PWD/packages/envoy/internal/cipher/proxyrules/airlock-model
+packages/envoy/scripts/airlock-mutants.sh $(cd packages/envoy/internal/cipher/proxyrules/testdata/mutants && ls go-*.patch)""",
     ],
-    data = glob(
-        ["lean/**"],
-        exclude = ["lean/lake-manifest.json"],
-    ),
-    directory = "packages/envoy/internal/cipher/proxyrules/lean",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = glob(["testdata/**"]) + [
+        "airlock.go",
+        "airlock_fuzz_test.go",
+        "airlock_test.go",
+        ":airlock_model",
+        "//packages/envoy/internal/fold:go_files",
+        "//packages/envoy/scripts:airlock-mutants.sh",
+    ],
+    deadline = 1200,
+    tags = ["block-network"],
+    tools = ["go"],
+)
+
+# keep
+tool_command_test(
+    name = "airlock_proofs_catch_each_lean_mutant",
+    command = [
+        "bash",
+        "-ec",
+        """(cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
+packages/envoy/scripts/airlock-mutants.sh $(cd packages/envoy/internal/cipher/proxyrules/testdata/mutants && ls lean-*.patch)""",
+    ],
+    data = _LEAN + glob(["testdata/mutants/**"]) + ["//packages/envoy/scripts:airlock-mutants.sh"],
+    deadline = 1800,
+    tags = ["block-network"],
+    # airlock-mutants.sh asks for go on PATH before it reads which mutants it runs.
+    tools = [
+        "go",
+        "lean",
     ],
 )
 
-# Job test-arm64: the airlock model's run as tests/models/matrix-leg.sh runs it: `models run airlock
-# --depth ci --enforce-limit` with the settings `models select` gives, from the root: the Lean
-# build, the proofs and their axioms (packages/envoy/scripts/airlock-lean-axioms.sh), the Go
-# comparison rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in
-# copies of the tree. It needs elan on PATH (.github/actions/install-elan). Its data are the
-# comparison rows, the fuzz and the model's build, this package's tree (the Lean project and the
-# mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
-# deadline.
+# The deep part (lean/README.md, "Deep part"): the comparison under fuzzing for 1800 s, which the
+# daily schedule of ci.yaml alone runs: tagged merge-group-placement, which keeps a test off pull
+# requests, and merge-group-excluded, which keeps it off merge groups and manual full dispatches
+# (.github/ci-notes/ci-job-targets.md#slow-tests-and-placements); external, so that no run's pass
+# stands for the next. No merge waits for it.
 # keep
-step_test(
-    name = "formal_model_airlock",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "airlock",
+go_test_part(
+    name = "proxyrules_fuzz_deep_test",
+    of = "proxyrules_test",
+    args = [
+        "-test.run",
+        "^FuzzAirlock$$",
+        "-test.fuzz",
+        "^FuzzAirlock$$",
+        "-test.fuzztime",
+        "1800s",
+        "-test.fuzzcachedir",
+        "/tmp/proxyrules-fuzzcache",
     ],
-    data = [
-        ":airlock_model",
-        ":proxyrules_airlock_test",
-        ":proxyrules_fuzz_test",
-        ":tree",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/scripts:airlock-lean-axioms.sh",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
+    data = glob(["testdata/**"]) + [":airlock_model"],
+    deadline = 2400,
+    env = {"AIRLOCK_MODEL": "./airlock-model"},
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
+        "external",
+        "merge-group-excluded",
+        "merge-group-placement",
     ],
 )
 

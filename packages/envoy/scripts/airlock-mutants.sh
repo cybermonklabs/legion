@@ -9,15 +9,22 @@
 # this script copies packages/envoy to a fresh directory under $TMPDIR, applies that one patch
 # there with patch -p1, and requires the copy to fail:
 #
-#   - a Go mutant (go-*.patch) must fail the comparison fuzz test over the committed seed
-#     corpus, run as `go test -run FuzzAirlock ./internal/cipher/proxyrules/` with AIRLOCK_MODEL
-#     naming the model this checkout already built;
-#   - a model mutant (lean-*.patch) must fail `lake build` in the copy, because a proof no
-#     longer holds, or, when it still builds, fail that same comparison against the mutated
-#     model. The line says which of the two caught it, and for the build, the theorems of
-#     Airlock/Proofs.lean its errors are in. A build that fails in another file (the model or
-#     the program around it) is a mutant that does not build, and fails the run rather than
-#     counting as caught;
+#   - a Go mutant (go-*.patch) and a model mutant (lean-*.patch) each name what must catch them,
+#     on their header's line `# caught-by:`. A patch with no such line, or with one that names
+#     the other kind's catcher, fails the run, since a mutant whose catcher nobody wrote down can
+#     be caught by anything;
+#   - a Go mutant's line is `# caught-by: comparison`: it must fail the comparison, the tests
+#     FuzzAirlock (over its fixed cases and the committed seed corpus),
+#     TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry, run as `go test -count=1
+#     -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$'
+#     ./internal/cipher/proxyrules/` with AIRLOCK_MODEL naming the built model: a `--- FAIL:`
+#     line of one of the three, not a copy that does not build;
+#   - a model mutant's line is `# caught-by: lake build Airlock.<theorem>`: it must fail `lake
+#     build` in the copy, with every error the build names inside a theorem of
+#     Airlock/Proofs.lean and <theorem> among them, because that proof no longer holds. A build
+#     that fails in another file (the model or the program around it) is a mutant that does not
+#     build, and a build that passes or fails only in other theorems is one the named proof does
+#     not catch; each fails the run rather than counting as caught;
 #   - by default, a proxy mutant (proxy-*.patch, internal/cipher/proxy/testdata/mutants) must fail
 #     the tests its own header names, one `# must fail: <Test>` line each, in both runs of the
 #     package's TestMain: the run of an HTTP/1.1 client and the run of an h2-only one. It is
@@ -71,7 +78,9 @@
 # them where patch is not installed), coreutils timeout for the proxy, policy and requests
 # mutants, and, for the model mutants, lake from the Lean toolchain this environment names
 # (ELAN_HOME and PATH are taken as they are); a missing tool exits 2. The Go mutants need the
-# built model, and the proxy, policy and requests mutants need none. One PASS:, FAIL:, UNKNOWN: or
+# built model, at AIRLOCK_MODEL where it is set (a relative path is taken from the directory the
+# script starts in), else at lean/.lake/build/bin/airlock-model, where `lake build` in the model's
+# directory writes it; the proxy, policy and requests mutants need none. One PASS:, FAIL:, UNKNOWN: or
 # SKIPPED: line per mutant; the exit is 1 when any mutant was not caught, else 3 when any was not
 # run (UNKNOWN), else 0.
 set -euo pipefail
@@ -84,7 +93,8 @@ MUTANT_DIR="$AIRLOCK_PKG_DIR/testdata/mutants"
 PROXY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/proxy/testdata/mutants"
 POLICY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/policy/testdata/mutants"
 REQUESTS_MUTANT_DIR="$ENVOY_DIR/internal/cipher/requests/testdata/mutants"
-MODEL="$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model"
+MODEL="${AIRLOCK_MODEL:-$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model}"
+[[ "$MODEL" == /* ]] || MODEL="$PWD/$MODEL"
 
 usage() {
 	cat <<'EOF'
@@ -93,10 +103,12 @@ usage: airlock-mutants.sh [--skip-database-mutants] [<name>...]
 Applies each mutant of internal/cipher/proxyrules/testdata/mutants, of
 internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants and of
 internal/cipher/requests/testdata/mutants to a copy of packages/envoy under $TMPDIR and
-requires that copy to fail: a go-*.patch must fail the comparison fuzz test over the committed
-seed corpus, a lean-*.patch must fail `lake build` in a theorem of Airlock/Proofs.lean, because
-a proof no longer holds (an error in any other file fails the run), or that
-same comparison against the mutated model, and a proxy-*.patch, policy-*.patch or
+requires that copy to fail: a go-*.patch and a lean-*.patch must be caught by what their
+`# caught-by:` line names, a go-*.patch (`comparison`) by a failure of the comparison's tests,
+FuzzAirlock, TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry, against the
+built model (AIRLOCK_MODEL, else lean/.lake/build/bin/airlock-model), and a lean-*.patch
+(`lake build Airlock.<theorem>`) by a `lake build` that fails in that theorem of
+Airlock/Proofs.lean and in no other file; a proxy-*.patch, policy-*.patch or
 requests-*.patch must fail every test of its package its own `# must fail: <Test>` lines name,
 and is counted by those tests alone, after those tests pass on an unpatched copy; a mutant whose
 tests fail there is not run, is reported UNKNOWN, and the run exits 3. By default a proxy-*.patch must fail
@@ -262,26 +274,32 @@ copy_envoy() {
 	fi
 }
 
-# compare runs the comparison fuzz test over the seed corpus in <copy>, against <model>, and
-# answers 0 when the two sides disagreed, 1 when they agreed, 2 when the test did not run.
+# compare runs the comparison's three tests in <copy>, against <model>, and answers 0 when the
+# two sides disagreed, 1 when they agreed, 2 when the tests did not run. COMPARED_FAILED is set
+# to the tests of the three that failed.
 compare() {
 	local copy="$1" model="$2" log="$3"
+	COMPARED_FAILED=""
 	if (cd "$copy/packages/envoy" && GOWORK=off AIRLOCK_MODEL="$model" \
-		go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
+		go test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' \
+			./internal/cipher/proxyrules/) >"$log" 2>&1; then
 		return 1
 	fi
 	# A non-zero exit is the mutant caught only when the comparison itself failed; a copy
 	# that does not build or a model that does not answer is a broken run, not a catch.
-	if grep -q -- '--- FAIL: FuzzAirlock' "$log"; then
+	COMPARED_FAILED="$(sed -n 's/^--- FAIL: \(FuzzAirlock\|TestModelAgreesOnHostShapes\|TestTheModelRefusesAHostlessEntry\) .*/\1/p' "$log" | sort -u | paste -sd ' ' -)"
+	if [[ -n "$COMPARED_FAILED" ]]; then
 		return 0
 	fi
 	return 2
 }
 
-# failing_seed names the first corpus seed the comparison failed on, for the PASS: line, or the
-# fixed cases FuzzAirlock compares before its corpus when the failure came from one of those.
+# failing_seed names the first corpus seed FuzzAirlock failed on, for the PASS: line, or the
+# fixed cases FuzzAirlock compares before its corpus when the failure came from one of those, or
+# says FuzzAirlock passed where another of the three caught the mutant.
 failing_seed() {
 	local seed
+	[[ " $COMPARED_FAILED " == *" FuzzAirlock "* ]] || { echo "none, FuzzAirlock passed"; return; }
 	seed="$(sed -n 's|^ *--- FAIL: FuzzAirlock/\([^ ]*\).*|\1|p' "$1" | head -n 1)"
 	echo "${seed:-none, but a fixed case before the corpus}"
 }
@@ -301,7 +319,7 @@ failed_proofs() {
 			OUTSIDE="$OUTSIDE $file:$line"
 			continue
 		fi
-		theorem="$(awk -v at="$line" 'NR > at { exit } /^theorem / { name = $2 } END { print name }' "$lean_dir/$file")"
+		theorem="$(awk -v at="$line" 'NR > at { exit } $1 == "theorem" { name = $2 } $1 == "private" && $2 == "theorem" { name = $3 } END { print name }' "$lean_dir/$file")"
 		theorem="${theorem:-(no theorem above $file:$line)}"
 		case " $FAILED_THEOREMS " in
 		*" $theorem "*) ;;
@@ -492,6 +510,24 @@ for name in "${mutants[@]}"; do
 		if [[ -n "$fails_in" ]]; then
 			RUNS=("$fails_in")
 		fi
+	else
+		# A Go or model mutant names its catcher in its header, before the unified diff: one
+		# `# caught-by:` line, `comparison` for a Go mutant and `lake build Airlock.<theorem>` for
+		# a model mutant.
+		caught_by="$(sed -n '/^--- /q; s/^# caught-by: //p' "$patch_file")"
+		want=comparison
+		theorem=""
+		if [[ "$name" == lean-* ]]; then
+			want='lake build Airlock.<theorem>'
+			if [[ "$caught_by" =~ ^lake\ build\ Airlock\.([A-Za-z_][A-Za-z0-9_]*)$ ]]; then
+				theorem="${BASH_REMATCH[1]}"
+			fi
+		fi
+		if [[ "$name" == lean-* && -z "$theorem" ]] || [[ "$name" != lean-* && "$caught_by" != comparison ]]; then
+			echo "FAIL: $name — its patch names no catcher of its kind: its header needs one line '# caught-by: $want'${caught_by:+, not '# caught-by: ${caught_by//$'\n'/ and }'}"
+			failures=$((failures + 1))
+			continue
+		fi
 	fi
 	case "$name" in
 	lean-*) copy_envoy "$copy" true ;;
@@ -539,31 +575,35 @@ for name in "${mutants[@]}"; do
 
 	if [[ "$name" == lean-* ]]; then
 		lean_dir="$copy/packages/envoy/internal/cipher/proxyrules/lean"
-		if ! (cd "$lean_dir" && lake build) >"$log" 2>&1; then
-			failed_proofs "$lean_dir" "$log"
-			reason="$(grep -m1 -E '^error: ' "$log" | cut -c1-120)"
-			if [[ -n "$OUTSIDE" ]]; then
-				echo "FAIL: $name — the mutant does not build outside the proofs, at$OUTSIDE: ${reason:-see the build log}"
-				failures=$((failures + 1))
-			elif [[ -z "$FAILED_THEOREMS" ]]; then
-				echo "FAIL: $name — lake build failed and named no line of a proof: $(tail -n 3 "$log" | tr '\n' ' ')"
-				failures=$((failures + 1))
-			else
-				echo "PASS: $name — caught by lake build, a proof no longer holds: $FAILED_THEOREMS (${reason#error: }) ($((SECONDS - started))s)"
-			fi
+		if (cd "$lean_dir" && lake build) >"$log" 2>&1; then
+			echo "FAIL: $name — lake build passed, so Airlock.$theorem, which its line names, did not catch it ($((SECONDS - started))s)"
+			failures=$((failures + 1))
 			continue
 		fi
-		model="$copy/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model"
-	else
-		model="$MODEL"
+		failed_proofs "$lean_dir" "$log"
+		reason="$(grep -m1 -E '^error: ' "$log" | cut -c1-120)"
+		if [[ -n "$OUTSIDE" ]]; then
+			echo "FAIL: $name — the mutant does not build outside the proofs, at$OUTSIDE: ${reason:-see the build log}"
+			failures=$((failures + 1))
+		elif [[ -z "$FAILED_THEOREMS" ]]; then
+			echo "FAIL: $name — lake build failed and named no line of a proof: $(tail -n 3 "$log" | tr '\n' ' ')"
+			failures=$((failures + 1))
+		elif [[ " $FAILED_THEOREMS " != *" $theorem "* ]]; then
+			echo "FAIL: $name — lake build failed in $FAILED_THEOREMS, not in Airlock.$theorem, which its line names (${reason#error: }) ($((SECONDS - started))s)"
+			failures=$((failures + 1))
+		else
+			echo "PASS: $name — caught by lake build at Airlock.$theorem, a proof no longer holds: $FAILED_THEOREMS (${reason#error: }) ($((SECONDS - started))s)"
+		fi
+		continue
 	fi
+	model="$MODEL"
 
 	set +e
 	compare "$copy" "$model" "$log"
 	verdict=$?
 	set -e
 	case "$verdict" in
-	0) echo "PASS: $name — caught by the comparison fuzz test on seed $(failing_seed "$log") ($((SECONDS - started))s)" ;;
+	0) echo "PASS: $name — caught by the comparison, $COMPARED_FAILED failed; FuzzAirlock's first failing seed: $(failing_seed "$log") ($((SECONDS - started))s)" ;;
 	1)
 		echo "FAIL: $name — nothing caught it: the mutated code still agrees with the model ($((SECONDS - started))s)"
 		failures=$((failures + 1))

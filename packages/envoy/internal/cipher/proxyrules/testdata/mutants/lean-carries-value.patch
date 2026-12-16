@@ -1,3 +1,4 @@
+# caught-by: lake build Airlock.check_ok
 # lean-carries-value: the model's check drops the refusal of a request that already
 # carries the real value. Caught by lake build: check_ok states that no header of the incoming
 # request carries it, and T1 is read through it. Applied with patch -p1 from a copy.

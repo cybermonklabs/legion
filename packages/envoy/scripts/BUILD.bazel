@@ -568,16 +568,14 @@ filegroup(
     visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), and the formal-model targets
-# that run the airlock model or read the manifest
-# (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock, //tests/models).
+# The scripts the airlock Lean model's check targets run
+# (//packages/envoy/internal/cipher/proxyrules, lean/README.md's "Checks").
 exports_files(
-    ["airlock-lean-axioms.sh"],
-    visibility = [
-        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
-        "//tests/models:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
+    [
+        "airlock-lean-axioms.sh",
+        "airlock-mutants.sh",
     ],
+    visibility = ["//packages/envoy/internal/cipher/proxyrules:__pkg__"],
 )
 
 # Files the Go tests of other packages read, each named in the data of that test.

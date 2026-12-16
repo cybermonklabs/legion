@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-prefix-starts-with: an allow row's prefix is a plain starts-with, so a row of
 # "/storage-limit" allows "/storage-limitX", another route. Caught by the comparison fuzz
 # test: the model still refuses a path beside a prefix's "/" boundary. Applied with patch -p1

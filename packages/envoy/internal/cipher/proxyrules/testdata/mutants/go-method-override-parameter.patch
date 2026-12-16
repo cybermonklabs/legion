@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-method-override-parameter: Admit drops the refusal of a "_method" query parameter under an
 # allow list, so an allow of {POST, /prefix} carries the value on a request whose query names
 # DELETE and a service that reads the parameter acts on that. Caught by the comparison fuzz

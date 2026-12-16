@@ -230,6 +230,35 @@ ci_tools_archive(
     row = "quint-evaluator-aarch64",
 )
 
+# TLC and the Apalache server the TLC checks of the Quint models run (.github/scripts/quint-check.sh):
+# the Temurin JRE whole, and Apalache's distribution, whose lib/apalache.jar holds TLC and whose
+# bin/apalache-mc starts the server Quint transpiles through. Each repository's root is the directory
+# of its ci_tools_row.txt, which the tlc tool of bazel/tools/defs.bzl names as JAVA_HOME and
+# APALACHE_HOME. Apalache is a Java program, one release for both CPUs.
+ci_tools_archive(
+    name = "temurin_jre_linux_amd64",
+    build_file_content = 'filegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_arm64",
+    build_file_content = 'filegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre-aarch64",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "apalache",
+    build_file_content = 'filegroup(name = "apalache", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "apalache",
+    strip_prefix = "apalache",
+)
+
 ci_tools_archive(
     name = "docker_compose_2_12_2_linux_amd64",
     build_file_content = 'exports_files(["docker-compose"])',

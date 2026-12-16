@@ -9,8 +9,8 @@ import (
 
 func TestTheModelsRunnerTakesItsSelectorBesideGo(t *testing.T) {
 	t.Parallel()
-	// From the repository root:
-	// go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12 --jobs 1 --report ../packages/envoy/internal/dispatch/specgraph/testdata/models/report.jsonl
+	// testdata/models/report.jsonl is a report in go test -json form: package models:fixture, with
+	// a test for each property of the fixture model.
 	f, err := os.Open("testdata/models/report.jsonl")
 	if err != nil {
 		t.Fatal(err)
@@ -52,31 +52,29 @@ func TestParseModelSelector(t *testing.T) {
 	}
 }
 
-func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
+func TestModelSelectorsFindATestByTheSelectorsShape(t *testing.T) {
 	t.Parallel()
-	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}, "go": citationCode}
-	for _, row := range []struct {
-		runner, selector string
-		want             int
-	}{
-		{"models", "fixture mutex", 1},
-		{"models", "fixture lockAgrees", 1},
-		{"models", "fixture otherProperty", 0},
-		{"models", "another-model mutex", 0},
-		{"models", "missing-model mutex", 0},
-		{"go", "example.com/citations/a TestA", 1},
+	code := RunnerCode{"models": ModelSelectors{}, "go": citationCode}
+	for _, row := range []struct{ runner, selector string }{
+		{"models", "fixture mutex"},
+		{"models", "another-model lockAgrees"},
+		{"go", "example.com/citations/a TestA"},
 	} {
-		if got, err := code.Find(Test{Runner: row.runner, Selector: row.selector}); got != row.want || err != nil {
-			t.Errorf("Find(%q, %q) = %d, %v; want %d, nil", row.runner, row.selector, got, err, row.want)
+		if got, err := code.Find(Test{Runner: row.runner, Selector: row.selector}); got != 1 || err != nil {
+			t.Errorf("Find(%q, %q) = %d, %v; want 1, nil", row.runner, row.selector, got, err)
 		}
 	}
-	test := Test{Runner: "models", Selector: "fixture mutex"}
-	missing := ModelCode{Dir: t.TempDir()}
-	if n, err := missing.Find(test); n != 0 || !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("Find without a manifest = %d, %v; want 0, ErrNotExist", n, err)
-	}
-	if _, err := code.Find(Test{Runner: "other", Selector: test.Selector}); !errors.Is(err, ErrSelector) {
-		t.Errorf("Find for another runner = %v; want ErrSelector", err)
+	for _, row := range []struct {
+		code CodeTests
+		test Test
+	}{
+		{code, Test{Runner: "models", Selector: "fixture  mutex"}},
+		{code, Test{Runner: "other", Selector: "fixture mutex"}},
+		{ModelSelectors{}, Test{Runner: "go", Selector: "example.com/citations/a TestA"}},
+	} {
+		if n, err := row.code.Find(row.test); n != 0 || !errors.Is(err, ErrSelector) {
+			t.Errorf("Find(%q, %q) = %d, %v; want 0, ErrSelector", row.test.Runner, row.test.Selector, n, err)
+		}
 	}
 }
 
@@ -88,20 +86,7 @@ func TestValidateRefusesAMalformedModelsSelector(t *testing.T) {
 		t.Fatalf("Validate with a models selector: %+v; want no problems", got)
 	}
 	tree.Checks[0].Test.Selector = "fixture  mutex"
-	code := &ModelCode{Dir: t.TempDir()}
-	if got := Validate(tree, Options{ModelCode: code}); len(got) != 1 || got[0].Rule != "bad-selector" {
+	if got := Validate(tree, Options{}); len(got) != 1 || got[0].Rule != "bad-selector" {
 		t.Errorf("Validate with a malformed models selector: %+v; want bad-selector", got)
-	}
-}
-
-func TestValidateDoesNotLookUpModelPropertiesForNonProgramChecks(t *testing.T) {
-	t.Parallel()
-	tree := parseDir(t, "testdata/trees/program-check-test-part")
-	// Parse can keep a test part while reporting that the schema refuses it.
-	tree.Checks[0].Procedure = ProcedureAgent
-	tree.Checks[0].Test = &Test{Runner: "models", Selector: "fixture absent", Job: "formal-models"}
-	code := &ModelCode{Dir: t.TempDir()}
-	if got := Validate(tree, Options{ModelCode: code}); len(got) != 0 {
-		t.Fatalf("Validate with a model selector on an agent check: %+v; want no lookup problem", got)
 	}
 }

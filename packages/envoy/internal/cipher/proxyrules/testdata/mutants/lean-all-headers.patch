@@ -1,3 +1,4 @@
+# caught-by: lake build Airlock.swapHeader_of_not_allowed
 # lean-all-headers: the model's swap writes into every header. Caught by lake build:
 # swapHeader_of_not_allowed states that a header the kind does not name comes out of the swap
 # byte for byte, and that proof no longer holds; T1 and T1_structure are read through it.

@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-carries-value: check drops the refusal of a request that already carries the real
 # value, so the airlock forwards it and swaps on top of it. Caught by the comparison fuzz
 # test: the model refuses. Applied with patch -p1 from a copy of the repository.
