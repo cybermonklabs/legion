@@ -799,20 +799,17 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 // (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
 // number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
-// This build cannot create size yet, so it writes a size the document holds back in that stored
-// form, and the document's text read spells it so, whether it serves the stored text or renders
-// the document.
+// This build creates size, so the document's text read writes a size the document holds as the
+// plain integer the plan document spells (size="90"), whether it serves the stored text or renders
+// the document; a build before the raise writes it back in the stored form (pmdoc's
+// TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise).
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
-	// Not parallel: the hook that lets the upload create size is process-wide.
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
 	stamp := pmdoc.RendererVersion
 	for _, count := range []string{"90", "0", "12000"} {
-		// Only a build that creates size writes one; the reads below are this build's.
-		restore := pmdoc.CreateStagedForTest()
-		testcleanup.Add(t, restore)
 		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
-		restore()
 		written := versionText(t, database, plan.ID, 1)
 		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)
 		if stored == written {
@@ -831,8 +828,8 @@ func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 		if count != "90" {
 			continue
 		}
-		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90m" `) {
-			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written back as size=\"90m\"", live)
+		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90" `) {
+			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written as size=\"90\"", live)
 		}
 	}
 }
