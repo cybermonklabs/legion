@@ -5,7 +5,7 @@
 // again with its report while the issue is in testing, with the tester's commit as the commit the
 // shared workspace stands on, is answered by the daemon and not by the tool's push checks, which a
 // phase the role left runs none of: `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of
-// a completion taken (contract 20261214173032), in one request, at the head its report names,
+// a completion taken (contract 20261216082509), in one request, at the head its report names,
 // with no second record written; a finished tester that completes again is answered the same in
 // one request; and a reviewer whose own approval moved the issue to accepting before it
 // completed has its completion taken, and the daemon writes its review record.

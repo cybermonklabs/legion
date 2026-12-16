@@ -5,7 +5,7 @@
 --
 -- begin;
 -- drop table if exists core_start_errors;
--- delete from schema_version where version = 20261215005556;
+-- delete from schema_version where version = 20261216082505;
 -- commit;
 create table core_start_errors (
     project text not null check (project <> ''),

@@ -3,10 +3,10 @@
 -- are persisted separately so a sweep can find overdue work after a restart.
 --
 -- An open obligation's episode is the id of the effect that opened it, minted by the runner's
--- core_subjects (migration 20261214120540). So this way back must run before that migration's,
+-- core_subjects (migration 20261216082503). So this way back must run before that migration's,
 -- which drops core_subjects and restarts minted at 0: a re-upgrade that kept these tables while
 -- minted restarted would mint a new effect at an id an open obligation still names. Migrations
--- roll back highest version first, so 20261214221811 goes before 20261214120540 already; never
+-- roll back highest version first, so 20261216082504 goes before 20261216082503 already; never
 -- drop core_subjects or reset minted while any row of these tables remains.
 --
 -- The release before knows no core_outage outbox kind: none of its lanes lists it and its decoder
@@ -26,7 +26,7 @@
 -- drop table if exists core_outage_origins;
 -- drop table if exists core_obligation_points;
 -- drop table if exists core_obligation_tables;
--- delete from schema_version where version = 20261214221811;
+-- delete from schema_version where version = 20261216082504;
 -- commit;
 create table core_obligation_tables (
   core text not null,

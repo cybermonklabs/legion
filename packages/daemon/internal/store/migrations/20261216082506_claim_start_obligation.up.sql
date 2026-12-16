@@ -6,6 +6,6 @@
 --
 -- begin;
 -- alter table claims drop column if exists start_obligation;
--- delete from schema_version where version = 20261215013400;
+-- delete from schema_version where version = 20261216082506;
 -- commit;
 alter table claims add column start_obligation jsonb not null default '{}'::jsonb;

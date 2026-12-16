@@ -305,7 +305,7 @@ func (r *behindEntryFenceLive) behindAtTheHead() {
 // key that claim sends from here (its phase, the entry it serves, the commit) is step 5's. From
 // the same turn the tester sends step 5's completion again, word for word under a grant of its
 // own, as a retry after a dropped connection sends it: 409 HANDOFF_ALREADY_RECORDED, as every
-// retry of a completion taken is (contract 20261214173032). Then one with a corrected report:
+// retry of a completion taken is (contract 20261216082509). Then one with a corrected report:
 // 409 HANDOFF_RETRY_CHANGED, the same completion sent again changed. Neither is
 // HANDOFF_STALE_ENTRY, and neither tells the worker a task is owed to it, since the second testing
 // entry's task is queued for testing, which the issue has left, and is dropped rather than sent

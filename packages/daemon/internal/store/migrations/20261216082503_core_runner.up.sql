@@ -22,7 +22,7 @@
 -- back takes them off every queued start as well.
 --
 -- core_subjects holds the minted id each open obligation's episode names (migration
--- 20261214221811, core_obligation_tables and core_obligation_points). Dropping core_subjects
+-- 20261216082504, core_obligation_tables and core_obligation_points). Dropping core_subjects
 -- restarts minted at 0, so this way back must run only once that migration's way back has dropped
 -- those tables: never drop core_subjects while an open obligation remains, or a new effect would
 -- mint an id the obligation still names.
@@ -33,7 +33,7 @@
 -- drop table if exists core_subjects;
 -- update outbox set payload = payload - 'owedEffect' where kind = 'supervise' and payload ? 'owedEffect';
 -- update outbox set payload = payload - 'obligation' - 'obligationGeneration' where kind = 'supervise' and (payload ? 'obligation' or payload ? 'obligationGeneration');
--- delete from schema_version where version = 20261214120540;
+-- delete from schema_version where version = 20261216082503;
 -- commit;
 create table core_subjects (
   core text not null,
