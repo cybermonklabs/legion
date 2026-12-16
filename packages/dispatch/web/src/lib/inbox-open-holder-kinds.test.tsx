@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { fakeDocumentRuntime } from "../__tests__/document-runtime";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { statesOf } from "../__tests__/registry-states";
 import { test } from "../__tests__/unmounting-test";
@@ -19,12 +21,18 @@ import type {
   MessageRead,
   MyReplyThreadRow,
 } from "../api/types";
+import type { CreateEditor } from "../features/doc/editor";
+import { DocumentRuntime } from "../features/doc/runtime";
 import { ApprovalRequestReview } from "../features/inbox/ApprovalRequestReview";
 import { AskCard } from "../features/inbox/AskCard";
 import { answeredAsk, installAskCardApiMocks, thread } from "../features/inbox/ask-card-fixture";
+import { issueAsk } from "../features/inbox/inbox-fixture";
+import { DocumentPane } from "../features/inbox/PaneDocument";
 import { ThreadBody } from "../features/inbox/ThreadBody";
+import { ThreadPane } from "../features/inbox/ThreadPane";
+import { MarginProvider } from "../features/margin/margin-context";
 import { MarkdownBody } from "../features/refs/MarkdownBody";
-import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
 import { plannerAgentRow } from "../features/threads/replies-fixture";
 import {
@@ -84,44 +92,66 @@ const named = (elements: Iterable<Element>) =>
       `${element.localName}${element.hasAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE) ? " (text box)" : ""}: ${(element.textContent ?? "").trim().slice(0, 40)}`
   );
 
-/** Draws `owner` as the selected result's, waits until `drawn` holds, and holds that the elements
- *  the application tagged with the open's identifier are the elements the shared list's candidate
- *  selectors name in the result. */
-async function listsWhatTheApplicationTags(
+/** Draws `pane`, which holds the Inbox's pane (`#inbox-pane`), under an open's generation, runs
+ *  `open` on that pane, and unmounts it. */
+async function drawPane(
   queries: QueryClient,
-  owner: ReactNode,
-  drawn: (result: HTMLElement) => void
+  pane: ReactNode,
+  open: (result: HTMLElement) => Promise<void>
 ): Promise<void> {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queries}>
-        <InboxOpenGenerationContext value="1">
-          <section id="inbox-pane">
-            <InboxOpenPaintScope threadId="result-1">{owner}</InboxOpenPaintScope>
-          </section>
-        </InboxOpenGenerationContext>
+        <InboxOpenGenerationContext value="1">{pane}</InboxOpenGenerationContext>
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
     const result = view.container.querySelector<HTMLElement>("#inbox-pane");
     if (result === null) throw new Error("no result drawn");
-    await waitFor(() => {
-      expect(result.querySelector("[data-markdown-pending]")).toBeNull();
-      drawn(result);
-    });
-    const tagged = [...result.querySelectorAll("[elementtiming]")].filter((element) =>
-      isInboxOpenIdentifier(element.getAttribute("elementtiming") ?? "")
-    );
-    const listed = result.querySelectorAll(
-      INBOX_OPEN_HOLDER_KINDS.map(({ candidate }) => candidate).join(", ")
-    );
-    expect(tagged.length).toBeGreaterThan(0);
-    expect(named(listed)).toEqual(named(tagged));
+    await open(result);
   } finally {
     view.unmount();
     queries.clear();
   }
+}
+
+/** Waits until `drawn` holds in `result`, with no Markdown still parsing, and holds that the
+ *  elements the application tagged with an open's identifier are the elements the shared list's
+ *  candidate selectors name in the result. */
+async function listedAsTagged(
+  result: HTMLElement,
+  drawn: (result: HTMLElement) => void
+): Promise<void> {
+  await waitFor(() => {
+    expect(result.querySelector("[data-markdown-pending]")).toBeNull();
+    drawn(result);
+  });
+  const tagged = [...result.querySelectorAll("[elementtiming]")].filter((element) =>
+    isInboxOpenIdentifier(element.getAttribute("elementtiming") ?? "")
+  );
+  const listed = result.querySelectorAll(
+    INBOX_OPEN_HOLDER_KINDS.map(({ candidate }) => candidate).join(", ")
+  );
+  expect(tagged.length).toBeGreaterThan(0);
+  expect(named(listed)).toEqual(named(tagged));
+}
+
+/** Draws `owner` in the selected result's scope, as the Inbox's column draws an owner that draws
+ *  no scope of its own, and holds, once `drawn` holds, that the list names what the application
+ *  tags there (`listedAsTagged`). */
+function listsWhatTheApplicationTags(
+  queries: QueryClient,
+  owner: ReactNode,
+  drawn: (result: HTMLElement) => void
+): Promise<void> {
+  return drawPane(
+    queries,
+    <section id="inbox-pane">
+      <InboxOpenPaintScope threadId="result-1">{owner}</InboxOpenPaintScope>
+    </section>,
+    (result) => listedAsTagged(result, drawn)
+  );
 }
 
 function comment(id: string, body: string, overrides: Partial<Comment> = {}): Comment {
@@ -214,6 +244,85 @@ test("a comment thread's turns, bodies, deleted line and composer: the list name
   );
 });
 
+/** A client holding the comment thread's reads: its issue, open, and its root with one reply of
+ *  the Planner's reading `reply`. */
+function threadReads(reply: string): QueryClient {
+  spies.push(spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as IssueDetails));
+  const queries = client();
+  queries.setQueryData(issueQuery("CORE-1").queryKey, { closed_at: null } as IssueDetails);
+  queries.setQueryData(["comment", "comment-1"], {
+    comment: comment("comment-1", "The retry budget is too small."),
+    replies: [
+      comment("comment-2", reply, {
+        author: { id: "planner", kind: "session" },
+        created_at: "2026-10-12T01:00:00Z",
+        reply_to: "comment-1",
+      }),
+    ],
+  });
+  return queries;
+}
+
+for (const [outcome, event, drawn] of [
+  [
+    "loaded",
+    "load",
+    (result: HTMLElement) => {
+      expect(result.querySelector("[data-dispatch-picture] img")).not.toBeNull();
+    },
+  ],
+  [
+    "failed, in its fallback box",
+    "error",
+    (result: HTMLElement) => {
+      expect(result.querySelector("[data-dispatch-picture] img")).toBeNull();
+      expect(
+        result.querySelector(`[data-dispatch-picture] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
+      ).not.toBeNull();
+    },
+  ],
+] as const) {
+  test(`a reply's Dispatch picture, ${outcome}: the list names what the application tags`, async () => {
+    registry();
+    spies.push(
+      // The summary lists no document, so a fallback's link asks the names read, which finds
+      // nothing at the address.
+      spyOn(api, "getIssueSummary").mockResolvedValue({
+        documents: [],
+        key: "CORE-1",
+        project: "CORE",
+        status: "in_progress",
+        title: "Fix the thing",
+      }),
+      spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+        targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+      }))
+    );
+    await drawPane(
+      threadReads("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"),
+      <section id="inbox-pane">
+        <InboxOpenPaintScope threadId="result-1">
+          <section data-inbox-thread="comment-1">
+            <ThreadBody thread={commentRow} />
+          </section>
+        </InboxOpenPaintScope>
+      </section>,
+      async (result) => {
+        const image = await waitFor(() => {
+          const found = result.querySelector("[data-dispatch-picture] img");
+          if (found === null) throw new Error("the picture is not drawn yet");
+          return found;
+        });
+        // A load and a failure are the browser's own events, which no reader action stands for.
+        act(() => {
+          image.dispatchEvent(new Event(event));
+        });
+        await listedAsTagged(result, drawn);
+      }
+    );
+  });
+}
+
 for (const [state, ask] of [
   ["open", answeredAsk({ answer: null, state: "open" })],
   ["answered", answeredAsk()],
@@ -239,10 +348,76 @@ for (const [state, ask] of [
   });
 }
 
+/** The decision block `ship_it` as its document holds it. */
+const SHIP_IT_BLOCK = ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n";
+
+/** The Inbox row of the decision `SHIP_IT_BLOCK` asks, in the issue's spec. */
+const shipIt = issueAsk({
+  author: { id: "planner", kind: "session" },
+  block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+  block_id: "ship_it",
+  options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+  question: "Ship behind a flag?",
+});
+
+test("a decision's early form, its question and its card with their option rows drawn before the document places them: the list names what the application tags", async () => {
+  registry();
+  const node = loadedEngine()?.parse(SHIP_IT_BLOCK).firstChild;
+  if (node?.type.name !== "ask") throw new Error("the engine parsed no decision block");
+  const readiness: BlockReadiness = {
+    admission: { state: "writable" },
+    ask: null,
+    document: `sha256:${"a".repeat(64)}`,
+    node: node.toJSON(),
+  };
+  spies.push(
+    spyOn(api, "blockReadiness").mockResolvedValue(readiness),
+    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as IssueDetails),
+    // The document is never read, so the decision stands in its early form for the whole row.
+    spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
+    spyOn(api, "getArtifactText").mockImplementation(() => new Promise(() => {}))
+  );
+  await drawPane(
+    client(),
+    <DocumentRuntime.Provider value={fakeDocumentRuntime().runtime}>
+      <MarginProvider>
+        <DocumentPane
+          artifactId="artifact-1"
+          blockId="ship_it"
+          decision={{
+            ask: shipIt,
+            initialThread: { ask: shipIt, ...shipIt.thread },
+            open: undefined,
+            owner: undefined,
+          }}
+          head={() => null}
+          issueKey="CORE-1"
+          item={shipIt.id}
+          loadingName="spec.md"
+        />
+      </MarginProvider>
+    </DocumentRuntime.Provider>,
+    (result) =>
+      listedAsTagged(result, (drawn) => {
+        const early = drawn.querySelector(
+          `[data-inbox-pane-early] [data-inbox-decision="${shipIt.id}"]`
+        );
+        expect(early?.querySelector("[data-ask-question] p")?.textContent).toBe(
+          "Ship behind a flag?"
+        );
+        const options = [
+          ...(early?.querySelectorAll(`label > [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`) ?? []),
+        ].map(({ textContent }) => textContent ?? "");
+        expect(options.some((words) => words.startsWith("Ship"))).toBe(true);
+        expect(options).toContain("Hold");
+      })
+  );
+});
+
 const SPEC = { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 };
 
-const leadDocument: Artifact = {
-  approval: { ask_id: "ask-a", carries_version: null, latest_version: 4, state: "awaiting" },
+/** The issue's spec, which the approval requests and the anchored thread is anchored in. */
+const specDocument: Artifact = {
   created_at: "2026-10-01T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   id: "artifact-1",
@@ -255,6 +430,11 @@ const leadDocument: Artifact = {
   session_id: null,
   slug: "spec",
   versions: [],
+};
+
+const leadDocument: Artifact = {
+  ...specDocument,
+  approval: { ask_id: "ask-a", carries_version: null, latest_version: 4, state: "awaiting" },
 };
 
 const approvalRow = {
@@ -360,6 +540,88 @@ test("an Agent conversation's turns and composer: the list names what the applic
       expect(
         result.querySelector(`button[type=submit] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
       ).not.toBeNull();
+    }
+  );
+});
+
+/** Draws the thread's block, `budget`, as the editor draws the block a thread is anchored to: its
+ *  node view, holding the slot the thread is placed in. */
+function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle = await inner(root, options);
+    const schema = handle.view.state.schema;
+    const paragraph = schema.node("paragraph", { blockId: "budget" }, [
+      schema.text("Each lease gets three attempts."),
+    ]);
+    const nodeView = handle.view.props.nodeViews?.paragraph?.(
+      paragraph,
+      handle.view,
+      () => 0,
+      [],
+      null as never
+    );
+    if (nodeView === undefined) throw new Error("no paragraph node view");
+    root.replaceChildren(nodeView.dom);
+    return handle;
+  };
+}
+
+test("a comment thread alone in its early stage, then moved by its document under its block: the list names what the application tags", async () => {
+  registry();
+  const documentRead = Promise.withResolvers<Artifact>();
+  spies.push(
+    spyOn(api, "getArtifact").mockImplementation(() => documentRead.promise),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "",
+      token: "",
+      unsettled: false,
+      version: null,
+    })
+  );
+  const queries = threadReads("Agreed, raise it.");
+  // The document's reads of its blocks and its issue's asks, answered under the document page's
+  // keys.
+  queries.setQueryData(["artifact", "artifact-1", "blocks"], []);
+  queries.setQueryData(["asks", "CORE-1"], []);
+  const documents = fakeDocumentRuntime();
+  const threadIn = (stage: string) => (result: HTMLElement) => {
+    expect(result.querySelector(`${stage} [data-inbox-thread="comment-1"]`)?.textContent).toContain(
+      "Agreed, raise it."
+    );
+  };
+  await drawPane(
+    queries,
+    <DocumentRuntime.Provider
+      value={{
+        ...documents.runtime,
+        createEditor: drawAnchoredBlock(documents.runtime.createEditor),
+      }}
+    >
+      <MarginProvider>
+        <ThreadPane
+          thread={{
+            ...commentRow,
+            anchor: {
+              artifact_id: "artifact-1",
+              block_id: "budget",
+              mark_id: "mark-1",
+              orphaned: false,
+              quote: "three attempts",
+              version: 1,
+            },
+          }}
+        />
+      </MarginProvider>
+    </DocumentRuntime.Provider>,
+    async (result) => {
+      await listedAsTagged(result, threadIn("[data-inbox-pane-early]"));
+      await act(async () => documentRead.resolve(specDocument));
+      await waitFor(() => expect(documents.connections).toHaveLength(1));
+      act(() => documents.sync());
+      await listedAsTagged(result, (placed) => {
+        threadIn("[data-dispatch-thread-slot]")(placed);
+        expect(placed.querySelector("[data-inbox-pane-early]")).toBeNull();
+      });
     }
   );
 });
