@@ -50,43 +50,85 @@ func (c *watchedConn) connect(pg *pgconn.PgConn) {
 	c.connected.Store(true)
 }
 
-// identify reads the backend start of pg as it connects (observerIdentity), within
-// observerReadTimeout: on the observer's own connection, so a read on a replacement connection can
-// tell whether that backend is gone (retire), and, while the span threshold is set, on every
-// connection, so a span record names its backend's start. With the threshold set it marks the
-// connection connected first, so the read is a candidate as any statement is and its span writes
-// its records; without it TraceConnectEnd has not yet marked the connection connected, and the read
-// opens no candidate. A connection whose start it cannot read fails to connect, and pgconn closes
-// it with no Terminate: a backend of no known start could not be told apart from a later one that
-// takes its pid. The read's span then ends as a call's that left its connection closed (lost), and
-// the observer's own connection retires.
+// identify reads the backend start of pg as it connects (observerIdentity): on the observer's own
+// connection, so a read on a replacement connection can tell whether that backend is gone (retire),
+// and, while the span threshold is set, on every connection, so a span record names its backend's
+// start. With the threshold set it marks the connection connected first, so the read is a candidate
+// as any statement is and its span writes its records; without it TraceConnectEnd has not yet
+// marked the connection connected, and the read opens no candidate.
+//
+// The observer's own connection reads within observerReadTimeout and fails to connect where it
+// cannot read: a backend of no known start could not be told apart from a later one that takes its
+// pid. pgx then closes it with no Terminate, the read's span ends as a call's that left its
+// connection closed (lost), and the connection retires. Any other connection only names its
+// backend's start in its span records, which a reader can also tie by pid and the server's login
+// line, so a read that runs past observerReadTimeout or fails leaves it serving with no backend
+// start (cancelPastBound), unless the read left it closed. The read stays in identify itself, so
+// the read's initiating_path starts there.
 func (c *watchedConn) identify(ctx context.Context, pg *pgconn.PgConn) error {
 	if c.watch.spansAfter > 0 {
 		c.connect(pg)
 	}
-	ctx, cancel := context.WithTimeout(ctx, observerReadTimeout)
-	defer cancel()
-	results, err := pg.Exec(ctx, observerIdentity).ReadAll()
-	if err == nil && (len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1) {
-		err = errors.New("the read answered no single value")
+	read, stop := ctx, func() {}
+	if c.own {
+		var cancel context.CancelFunc
+		read, cancel = context.WithTimeout(ctx, observerReadTimeout)
+		defer cancel()
+	} else {
+		stop = cancelPastBound(ctx, pg)
 	}
-	var micros int64
-	if err == nil {
-		micros, err = strconv.ParseInt(string(results[0].Rows[0][0]), 10, 64)
-	}
-	if err != nil {
+	results, err := pg.Exec(read, observerIdentity).ReadAll()
+	stop()
+	micros, err := identityStart(results, err)
+	if err != nil && (c.own || pg.IsClosed()) {
 		if c.watch.spansAfter > 0 {
-			c.lost(ctx, err)
+			c.lost(read, err)
 			if c.own {
 				c.retire()
 			}
 		}
 		return fmt.Errorf("read the backend's start as the connection connects: %w", err)
 	}
-	c.mu.Lock()
-	c.backendStart = time.UnixMicro(micros)
-	c.mu.Unlock()
+	if err == nil {
+		c.mu.Lock()
+		c.backendStart = time.UnixMicro(micros)
+		c.mu.Unlock()
+	}
 	return nil
+}
+
+// cancelPastBound sends a cancel request for what pg runs (pgconn's CancelRequest) once
+// observerReadTimeout has passed: the server then ends a statement still running with its 57014
+// answer and the connection still serves, where a deadline on ctx would have pgx close it. A
+// statement the server has already answered keeps its answer. The stop it returns waits for a
+// cancel request already begun to be sent, so the cancel can reach no later statement.
+func cancelPastBound(ctx context.Context, pg *pgconn.PgConn) (stop func()) {
+	bound, cancelBound := context.WithTimeout(ctx, observerReadTimeout)
+	sent := make(chan struct{})
+	stopRequest := context.AfterFunc(bound, func() {
+		defer close(sent)
+		request, cancel := context.WithTimeout(ctx, observerReadTimeout)
+		defer cancel()
+		_ = pg.CancelRequest(request)
+	})
+	return func() {
+		if !stopRequest() {
+			<-sent
+		}
+		cancelBound()
+	}
+}
+
+// identityStart is the backend start, in microseconds since the Unix epoch, that a read of
+// observerIdentity answered with results, or that read's err.
+func identityStart(results []*pgconn.Result, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+		return 0, errors.New("the read answered no single value")
+	}
+	return strconv.ParseInt(string(results[0].Rows[0][0]), 10, 64)
 }
 
 // scheduleSpan arms the span timer for the moment the candidate's span reaches the threshold. The
@@ -175,10 +217,11 @@ func (c *watchedConn) lost(ctx context.Context, err error) {
 	c.endSpan(time.Now(), longtx.SpanTransportError, err.Error())
 }
 
-// failed is a read or a write of the connection that failed with err, which ends the candidate's
-// span in transport_error, but for the deadline pgx sets on the connection where a call's context
-// ends (pgconn's DeadlineContextWatcherHandler): that is the client giving the call up, and the
-// Terminate pgx then writes, or the call's end (lost), ends the span closed.
+// failed is err ending the connection under the client, which ends the candidate's span in
+// transport_error: a read or a write of the connection that failed, or an error answer after which
+// pgconn closes it (install). The deadline pgx sets on the connection where a call's context ends
+// (pgconn's DeadlineContextWatcherHandler) is no such end: that is the client giving the call up,
+// and the Terminate pgx then writes, or the call's end (lost), ends the span closed.
 func (c *watchedConn) failed(err error) {
 	if c.watch.spansAfter == 0 || errors.Is(err, os.ErrDeadlineExceeded) {
 		return

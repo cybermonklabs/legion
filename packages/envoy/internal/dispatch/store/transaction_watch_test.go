@@ -365,15 +365,17 @@ func buildIndexConcurrently(ctx context.Context, pool *Pool, hold time.Duration,
 	return errors.Join(buildErr, dropErr)
 }
 
-// wayRun is one way's run in one case: its store's log, when it opened its transaction, what it
-// returned, and, in a case that reads the log before the end, the log as it read then.
+// wayRun is one way's run in one case: its store's log, when it opened its transaction and when
+// its call returned, what it returned, and, in a case that reads the log before the end, the log
+// as it read then.
 type wayRun struct {
-	way    transactionWay
-	store  *Store
-	log    *watchedLog
-	opened time.Time
-	err    error
-	before string
+	way      transactionWay
+	store    *Store
+	log      *watchedLog
+	opened   time.Time
+	returned time.Time
+	err      error
+	before   string
 }
 
 // transactionCase is one case of the transaction log's tests, which every way runs: a transaction
@@ -420,6 +422,7 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 			run.opened = time.Now()
 			opened.Done()
 			run.err = run.way.open(context.Background(), run.store.Pool, c.hold, c.fail)
+			run.returned = time.Now()
 		})
 	}
 	if c.readAt > 0 {
@@ -714,17 +717,34 @@ func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) 
 }
 
 // A transaction held open 4.9 s and then committed logs nothing, on every way: with no evidence
-// threshold set, as every deployment runs, no evidence record either.
+// threshold set, as every deployment runs, no evidence record either. The hold is a client sleep
+// between round trips, so on a loaded runner a way's call can return 5 s or more after it began,
+// and its transaction was then no short one: a correct watch logs it, as one transaction of at
+// least 5 s. The test holds such a way to that, and fails where no way's call returned within 5 s.
 func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
 	t.Parallel()
-	runTransactionCase(t, transactionCase{hold: 4900 * time.Millisecond, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
-		if len(lines) > 0 {
-			t.Errorf("%s: a transaction of 4.9 s logged %+v", run.way.name, lines)
+	const hold = 4900 * time.Millisecond
+	runs := runTransactionCase(t, transactionCase{hold: hold, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		if took := run.returned.Sub(run.opened); took >= 5*time.Second {
+			if len(lines) > 0 {
+				checkOpenThenEnd(t, run, lines, hold, run.way.ends)
+			}
+		} else if len(lines) > 0 {
+			t.Errorf("%s: a transaction of 4.9 s, whose call returned after %s, logged %+v", run.way.name, took, lines)
 		}
 		if evidence := evidenceEntries(t, run.log.text.String()); len(evidence) > 0 {
 			t.Errorf("%s: with no evidence threshold set, a transaction of 4.9 s logged the evidence records %+v", run.way.name, evidence)
 		}
 	}})
+	short := 0
+	for _, run := range runs {
+		if !run.way.unwatched && run.returned.Sub(run.opened) < 5*time.Second {
+			short++
+		}
+	}
+	if short == 0 {
+		t.Errorf("no watched way's call returned within 5 s, so no way held a short transaction")
+	}
 }
 
 // With the evidence threshold at 2.5 s, a transaction held open 3 s has one evidence record on

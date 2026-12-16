@@ -357,6 +357,8 @@ A span runs from the start of the traced call that opened its candidate, or else
 A timer of the span's own writes `dispatch: transaction span open` once the span reaches the threshold, and its end writes `dispatch: transaction span ended`, with `end` `commit`, `rollback` or `unknown` at that answer, `closed` where the client wrote Terminate or its call's context ended, and `transport_error` with `error` where a read or a write of the connection failed, the server ended the session with a FATAL answer, or a read of the observer found the backend gone first.
 Each record says whether its span is exempt (`exempt`), and the stop record names each span still open (`open_spans`, `open_span_ids`); a span under the threshold writes nothing, and `longtx`'s reader skips both records.
 Each connection then reads its backend's start as it connects (`watchedConn.identify`), and that read is a candidate too: its own records name its pid and no backend start, which it is still reading.
+Only the observer's own connection fails to connect where that read fails or runs past 2 s.
+Any other connection still serves: at 2 s the watch sends the server a cancel request for the read, and where the read ends without the value, its span records name no backend start, which a reader ties by pid and the server's login line instead.
 
 The search by meaning is a path left out of the 5 s, which its spans leave out by `initiating_path`: it is held to its own statement bound instead.
 Its meaning transaction, at the present and at a cut, and the transaction of each related-item check, which opens through the same `beginMeaningScan`, sets `transaction_timeout` to 0 (`api`'s `searchMeaningTransactionTimeout`), so a login's or a database's default ends none of them with 25P04.
@@ -365,7 +367,7 @@ Its keyword fallback and a hedged keyword read are keyword transactions, under t
 
 A serving connection sends these before the watch follows it, so no candidate covers them:
 
-- With the span threshold unset, the observer's own connection's backend-start read (`transaction_spans.go:69`), sent from the pgconn AfterConnect the watch chains (`transaction_watch.go:162`).
+- With the span threshold unset, the observer's own connection's backend-start read (`transaction_spans.go:80`), sent from the pgconn AfterConnect the watch chains (`transaction_watch.go:179`).
 
 - pgconn's `ValidateConnect`, which pgx sets only where the DSN names a `target_session_attrs` other than `any`: `show transaction_read_only` or `select pg_is_in_recovery()` (pgx v5.13.0, `pgconn/config.go:1291-1351`); no code of Dispatch's sets one.
 

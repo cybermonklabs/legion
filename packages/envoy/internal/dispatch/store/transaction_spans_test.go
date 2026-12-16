@@ -370,3 +370,189 @@ func TestTheBackendStartReadAtConnectIsASpanOfItsOwn(t *testing.T) {
 		t.Errorf("backend %d wrote no span record after its backend-start read", pid)
 	}
 }
+
+// A transaction the server's transaction_timeout cuts is inside a span from before its first
+// message to the cut: under a login's default of 1.5 s, a transaction whose statement sleeps 3 s
+// ends in the server's FATAL 25P04, and its span starts no later than the xact_start
+// pg_stat_activity gives it, ends with end=transport_error and that answer as error, and lasts at
+// least the 1.5 s.
+func TestASpanCoversATransactionTheTransactionTimeoutCuts(t *testing.T) {
+	t.Parallel()
+	database := watchedDatabase(t)
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect to the test's database: %v", err)
+	}
+	defer admin.Close(ctx)
+	var name string
+	if err := admin.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read the test's database: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `alter role current_user in database `+pgx.Identifier{name}.Sanitize()+` set transaction_timeout = '1500ms'`); err != nil {
+		t.Fatalf("set the login's default transaction_timeout on the test's database: %v", err)
+	}
+	store, log := openWatched(t, database, false, WithTransactionSpansAfter(spanThreshold))
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var pid int
+	var xactStart time.Time
+	if err := tx.QueryRow(ctx, `select pid, xact_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&pid, &xactStart); err != nil {
+		t.Fatalf("read the transaction's backend: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `select pg_sleep(3)`); err == nil || !strings.Contains(err.Error(), "25P04") {
+		t.Fatalf("a statement of 3 s under a transaction_timeout of 1.5 s answered %v, want SQLSTATE 25P04", err)
+	}
+	opened, ended := oneSpan(t, log.text)
+	for _, fault := range append(spanFaults(opened, spanThreshold, false), spanEndFaults(opened, ended, longtx.SpanTransportError, 1500*time.Millisecond)...) {
+		t.Error(fault)
+	}
+	if started, err := time.Parse(spanLayout, opened.Attributes[longtx.SpanStartKey]); err != nil || started.After(xactStart) {
+		t.Errorf("span_start %s is after the transaction's xact_start %s", opened.Attributes[longtx.SpanStartKey], spanStamp(xactStart))
+	}
+	if attributes := ended.Attributes; attributes[longtx.PIDKey] != strconv.Itoa(pid) || !strings.Contains(attributes[longtx.ErrorKey], "25P04") {
+		t.Errorf("the end record names pid %s and error %q, want %d and the server's 25P04", attributes[longtx.PIDKey], attributes[longtx.ErrorKey], pid)
+	}
+}
+
+// A connection whose backend ended while it sat idle in the pool, as every backend does at a
+// server's stop, is pinged by pgxpool, from a goroutine of its own, when the pool next hands it out
+// past a second idle (its default ShouldPing). The ping is the span's first message, and the
+// server's FATAL answer, after which pgx closes the connection, ends the span as it is read, with
+// end=transport_error and that answer as error, rather than a read of the observer finding the
+// backend gone seconds later; and the span names pgxpool's ping as its initiating_path. At a
+// threshold of a nanosecond every span writes its records.
+func TestASpanThePoolsPingOfAnEndedBackendOpensEndsAtItsAnswer(t *testing.T) {
+	t.Parallel()
+	database := watchedDatabase(t)
+	store, log := openWatched(t, database, false, WithTransactionSpansAfter(time.Nanosecond))
+	ctx := context.Background()
+	idle, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	pid := idle.Conn().PgConn().PID()
+	idle.Release()
+	admin, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect to the test's database: %v", err)
+	}
+	defer admin.Close(ctx)
+	var terminated bool
+	if err := admin.QueryRow(ctx, `select pg_terminate_backend($1, 5000)`, pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate backend %d: %t, %v", pid, terminated, err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := store.Pool.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("a statement after the pool's ping of the ended backend: %v", err)
+	}
+	_, ended := spanRecords(t, log.text.String())
+	var failed []longtx.Entry
+	for _, entry := range ended {
+		if entry.Attributes[longtx.PIDKey] == strconv.FormatUint(uint64(pid), 10) && entry.Attributes[longtx.EndKey] == longtx.SpanTransportError {
+			failed = append(failed, entry)
+		}
+	}
+	if len(failed) != 1 {
+		t.Fatalf("backend %d, ended before the pool's ping, wrote the transport_error end records %v, want one written at the ping's answer", pid, failed)
+	}
+	attributes := failed[0].Attributes
+	if failure := attributes[longtx.ErrorKey]; failure == spanBackendGone || !strings.Contains(failure, "57P01") {
+		t.Errorf("the ping's span ended with the error %q, want the server's FATAL answer, SQLSTATE 57P01", failure)
+	}
+	if length, err := strconv.ParseInt(attributes[longtx.LengthUSKey], 10, 64); err != nil || length >= time.Second.Microseconds() {
+		t.Errorf("the ping's span lasted length_us %q, want under a second: its end is the answer to its first message", attributes[longtx.LengthUSKey])
+	}
+	if path := attributes[longtx.InitiatingPathKey]; !strings.Contains(path, "pgxpool.(*Pool).Acquire") {
+		t.Errorf("the ping's span names initiating_path %q, want pgxpool's ping in Acquire", path)
+	}
+}
+
+// While the span threshold is set, a connection other than the observer's own whose backend-start
+// read runs past observerReadTimeout still connects and serves: the watch sends a cancel request
+// for the read, which then ends in the server's answer, and no span record of that connection names
+// a backend_start. The test's database resolves pg_backend_pid through a schema of the test's ahead
+// of pg_catalog, whose pg_backend_pid holds that read 20 s, on every connection but the observer's,
+// once a row in held_read.hold says so after the store opens; Dedicated then connects anew.
+func TestABackendStartReadPastItsBoundLeavesItsConnectionServing(t *testing.T) {
+	t.Parallel()
+	database := watchedDatabase(t)
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect to the test's database: %v", err)
+	}
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, `create schema held_read;
+create table held_read.hold ();
+create function held_read.pg_backend_pid() returns integer language plpgsql as $$
+begin
+	if pg_catalog.current_query() = '`+observerIdentity+`'
+	   and pg_catalog.current_setting('application_name') <> '`+observerApplicationName+`'
+	   and exists (select from held_read.hold) then
+		perform pg_catalog.pg_sleep(20);
+	end if;
+	return pg_catalog.pg_backend_pid();
+end $$`); err != nil {
+		t.Fatalf("make the function that holds the backend-start read: %v", err)
+	}
+	var name string
+	if err := admin.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read the test's database: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `alter database `+pgx.Identifier{name}.Sanitize()+` set search_path = held_read, pg_catalog, "$user", public`); err != nil {
+		t.Fatalf("put held_read ahead of pg_catalog on the test's database: %v", err)
+	}
+	store, log := openWatched(t, database, false, WithTransactionSpansAfter(spanThreshold))
+	if _, err := admin.Exec(ctx, `insert into held_read.hold default values`); err != nil {
+		t.Fatalf("hold the backend-start reads: %v", err)
+	}
+	conn, err := store.Pool.Dedicated(ctx, dedicatedApplicationName)
+	if err != nil {
+		t.Fatalf("take a connection of Dedicated whose backend-start read is held past its bound: %v", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	pid := strconv.FormatUint(uint64(conn.PgConn().PID()), 10)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `select pg_catalog.pg_sleep(1.2)`); err != nil {
+		t.Fatalf("hold the transaction: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	identify := strings.TrimPrefix(runtime.FuncForPC(reflect.ValueOf((*watchedConn).identify).Pointer()).Name(), modulePrefix)
+	opened, ended := spanRecords(t, log.text.String())
+	for _, entry := range append(opened, ended...) {
+		if named := entry.Attributes[longtx.BackendStartKey]; entry.Attributes[longtx.PIDKey] == pid && named != "" {
+			t.Errorf("%s of backend %s names backend_start %q, want none: its backend-start read was cancelled", entry.Message, pid, named)
+		}
+	}
+	var read, later []longtx.Entry
+	for _, entry := range ended {
+		switch {
+		case entry.Attributes[longtx.PIDKey] != pid:
+		case strings.HasPrefix(entry.Attributes[longtx.InitiatingPathKey], identify+" < "):
+			read = append(read, entry)
+		default:
+			later = append(later, entry)
+		}
+	}
+	if len(read) != 1 {
+		t.Fatalf("backend %s's backend-start read wrote the end records %v, want one", pid, read)
+	}
+	if end := read[0].Attributes[longtx.EndKey]; end != longtx.Rollback {
+		t.Errorf("the backend-start read's span ended %q, want rollback, at the server's answer to the cancel request", end)
+	}
+	if length, err := strconv.ParseInt(read[0].Attributes[longtx.LengthUSKey], 10, 64); err != nil || length >= (10*time.Second).Microseconds() {
+		t.Errorf("the backend-start read's span lasted length_us %q, want under 10 s: the cancel request ends it 2 s into its 20 s hold", read[0].Attributes[longtx.LengthUSKey])
+	}
+	if len(later) != 1 || later[0].Attributes[longtx.EndKey] != longtx.Commit {
+		t.Errorf("backend %s wrote the end records %v after its backend-start read, want the committed transaction's", pid, later)
+	}
+}
