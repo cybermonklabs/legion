@@ -42,8 +42,8 @@ const callSlack = 15 * time.Second
 // (ReadBuffer_common asks for READ_BUFFERS_SYNCHRONOUSLY, and pgaio_io_perform_synchronously runs the
 // read), so a statement past the bound ends only once its row's inserts end, and then rolls back.
 // That is why a statement carries one such row (statementInserts). The queue's other statements,
-// which write no such row (claimBound, claimOwed, clearOwed, the coverage reads), hold it as their
-// client deadline.
+// which write no such row (claimOwed, clearOwed, the coverage reads), hold it as their client
+// deadline, and the read of the batch to claim as its server bound (claimBoundRead).
 const statementBound = 3500 * time.Millisecond
 
 // statementDeadline is the client's deadline on a statement runBounded sends, past statementBound by
@@ -51,24 +51,19 @@ const statementBound = 3500 * time.Millisecond
 // renews its claim with this need before each statement.
 const statementDeadline = 5 * time.Second
 
-// The bounds of a claim statement and of an owed write (claimSome, writeOwed; transactionWriteBound),
-// each a transaction of its own that keeps within the 2.5 s a transaction of Dispatch keeps after a
-// failover. writeStatementBound is its statement_timeout, which ends the statement's work that
-// checks for interrupts with an error that leaves the session open (SQLSTATE 57014).
-// writeTransactionBound is its transaction_timeout, which ends the whole transaction with a FATAL
-// (25P04) where the statement's timer does not reach: the commit, and a timer a role's, a
-// database's or a connection's default arms at the begin, which a positive value leaves running and
-// only 0 stops (transactionBoundSetting). writeDeadline is the client's deadline, writeClientMargin
-// past it, so PostgreSQL's own timer ends the transaction before the client gives up and closes the
-// connection, which PostgreSQL notices only when it next writes to it. Neither timer ends an HNSW
-// insert in progress (statementBound says why), so the inserts of the one row holding a vector a
-// statement carries (statementInserts) are the floor of its time.
-const (
-	writeStatementBound   = 2 * time.Second
-	writeTransactionBound = 2250 * time.Millisecond
-	writeClientMargin     = 250 * time.Millisecond
-	writeDeadline         = writeTransactionBound + writeClientMargin
-)
+// transactionBound is the transaction_timeout of a claim statement, an owed write, a coverage
+// repair's change and a claim renewal (claimSome, writeOwed, coverStatement.apply, extendClaim;
+// transactionWriteBound), each a transaction of its own. It ends the whole transaction with a FATAL
+// (25P04) where the statement's timer (statementBound) does not reach: the commit, and a timer a
+// role's, a database's or a connection's default arms at the begin, which a positive value leaves
+// running and only 0 stops (transactionBoundSetting). It is past statementBound, so a statement
+// past its own bound ends first, with an error that leaves the session open (SQLSTATE 57014), and
+// short of statementDeadline, so PostgreSQL's own timer ends the transaction before the 5 s the
+// client waits, at which it gives up and closes the connection, which PostgreSQL notices only when
+// it next writes to it. Neither timer ends an HNSW insert in progress (statementBound says why),
+// so the inserts of the one row holding a vector a statement carries (statementInserts) are the
+// floor of its time.
+const transactionBound = 4500 * time.Millisecond
 
 // boundSetting is the statement runWithin sends before the one it bounds: statement_timeout local
 // to the batch's implicit transaction, so the connection goes back to its pool with its own.
@@ -83,7 +78,7 @@ const (
 // exclusive. The meaning vector owner key is not among them: the statement tries it
 // (store.MeaningVectorOwnerTry), and the vector trigger's request then finds it held.
 //
-// transactionBoundSetting is writeBoundSetting with writeTransactionBound beside it
+// transactionBoundSetting is writeBoundSetting with transactionBound beside it
 // (serverBound.transaction), set to 0 first, since PostgreSQL arms the timer at the begin from the
 // session's default and arms one anew only from 0.
 const (
@@ -117,13 +112,11 @@ var writeBound = func() serverBound {
 	return bound
 }()
 
-// transactionWriteBound is the bound of a claim statement and of an owed write: writeStatementBound
-// on the statement, writeTransactionBound on its transaction, the client's writeDeadline, and each
-// lock wait a try.
+// transactionWriteBound is writeBound with transactionBound on its transaction: the bound of a
+// claim statement, an owed write, a coverage repair's change and a claim renewal.
 var transactionWriteBound = func() serverBound {
-	bound := boundOf(writeStatementBound, writeDeadline)
-	bound.transaction = strconv.FormatInt(writeTransactionBound.Milliseconds(), 10)
-	bound.lockTry = true
+	bound := writeBound
+	bound.transaction = strconv.FormatInt(transactionBound.Milliseconds(), 10)
 	return bound
 }()
 

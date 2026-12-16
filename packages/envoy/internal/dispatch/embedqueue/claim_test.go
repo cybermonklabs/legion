@@ -535,12 +535,12 @@ func requireBoundWarning(t *testing.T, records *logtest.Recorder, path string) {
 	}
 }
 
-// A claim statement's transaction ends at the server's own bound on it (writeTransactionBound),
-// before the client's deadline (writeDeadline), within the 2.5 s a transaction keeps after a
-// failover, under a session default of transaction_timeout of 5 s: the default's timer, armed at
-// the begin, would run on past the client's deadline. A deferred trigger sleeps at the commit of the
-// row's claim. PostgreSQL ends the transaction with SQLSTATE 25P04, the claim reports it as past its
-// server bound and writes the rollback warning with that code, and the row is left due, unclaimed.
+// A claim statement's transaction ends at the server's own bound on it (transactionBound), before
+// the client's deadline (statementDeadline), under a session default of transaction_timeout of 5 s,
+// whose timer, armed at the begin and left running by a positive value, would end it no sooner than
+// the client gives up. A deferred trigger sleeps at the commit of the row's claim. PostgreSQL ends
+// the transaction with SQLSTATE 25P04, the claim reports it as past its server bound and writes the
+// rollback warning with that code, and the row is left due, unclaimed.
 func TestAClaimEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
 	// Not parallel: it reads the rollback's warning through the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
@@ -559,9 +559,9 @@ func TestAClaimEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
 	if errors.As(err, &pgErr) {
 		code = pgErr.Code
 	}
-	if !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= writeDeadline {
+	if !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= statementDeadline {
 		t.Fatalf("the claim whose commit sleeps answered after %s with code %q: %v; want PostgreSQL to end its transaction at its own bound with 25P04, before the client's %s deadline",
-			elapsed, code, err, writeDeadline)
+			elapsed, code, err, statementDeadline)
 	}
 	requireBoundWarning(t, records, "claim")
 	var due bool
@@ -576,7 +576,7 @@ func TestAClaimEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
 // row keeps the version its claim statement wrote, its ctid and xmin as they were, so PostgreSQL
 // inserts nothing into its HNSW indexes, and its next_attempt_at stays the claim's. The renewal
 // is one statement, its own transaction, that writes the five rows holding no vector and no row
-// holding one, and it ends within its client's deadline (writeDeadline).
+// holding one, and it ends within its client's deadline (statementDeadline).
 func TestARenewalWritesNoRowHoldingAVector(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -643,8 +643,8 @@ func TestARenewalWritesNoRowHoldingAVector(t *testing.T) {
 	if statements != 1 || rows != 5 || vectors != 0 {
 		t.Errorf("the renewal wrote %d rows in %d statements, %d of them holding a vector; want the five holding none in one statement", rows, statements, vectors)
 	}
-	if elapsed >= writeDeadline {
-		t.Errorf("the renewal took %s, want under its client's %s deadline", elapsed, writeDeadline)
+	if elapsed >= statementDeadline {
+		t.Errorf("the renewal took %s, want under its client's %s deadline", elapsed, statementDeadline)
 	}
 }
 
@@ -675,9 +675,9 @@ func TestARenewalEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) 
 	started := time.Now()
 	err := extendClaim(ctx, Deps{Store: timed}, staged)
 	elapsed := time.Since(started)
-	if code := store.SQLState(err); !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= writeDeadline {
+	if code := store.SQLState(err); !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= statementDeadline {
 		t.Fatalf("the renewal whose commit sleeps answered after %s with code %q: %v; want PostgreSQL to end its transaction at its own bound with 25P04, before the client's %s deadline",
-			elapsed, code, err, writeDeadline)
+			elapsed, code, err, statementDeadline)
 	}
 	requireBoundWarning(t, records, "renewal")
 	if after := due(); !after.Equal(before) {
@@ -788,8 +788,8 @@ func TestAnOwedWriteEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.
 	if err != nil || written != 0 || len(permanent) != 0 {
 		t.Fatalf("the owed write whose commit sleeps = %d written, %d permanent, %v; want nothing written and no error", written, len(permanent), err)
 	}
-	if elapsed >= writeDeadline {
-		t.Fatalf("the owed write answered after %s, want before the client's %s deadline", elapsed, writeDeadline)
+	if elapsed >= statementDeadline {
+		t.Fatalf("the owed write answered after %s, want before the client's %s deadline", elapsed, statementDeadline)
 	}
 	requireBoundWarning(t, records, "owed")
 	var rows int
@@ -799,13 +799,12 @@ func TestAnOwedWriteEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.
 	t.Logf("the owed write's transaction ended after %s", elapsed)
 }
 
-// The read of the batch to claim ends at its own bound (claimBoundRead), within the 2.5 s a
-// transaction keeps after a failover: while another transaction holds embeddings ACCESS
-// EXCLUSIVE, the read waits for the table as it binds, and PostgreSQL ends it at its
-// statement_timeout before the client's deadline; the read answers an empty batch and no error, so
-// the pass claims nothing. It runs on one connection that has read the batch before, so its
-// statements are prepared there and the wait is the bound statement's own; the caller gives up at
-// 4 s, past both, so a read with no server bound of its own answers its client's end instead.
+// The read of the batch to claim ends at its own bound (claimBoundRead): while another transaction
+// holds embeddings ACCESS EXCLUSIVE, the read waits for the table as it binds, and PostgreSQL ends
+// it at its statement_timeout before the client's deadline; the read answers an empty batch and no
+// error, so the pass claims nothing. It runs on one connection that has read the batch before, so
+// its statements are prepared there and the wait is the bound statement's own; the caller gives up
+// at 6 s, past both, so a read with no server bound of its own answers its client's end instead.
 func TestTheBatchReadEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -821,14 +820,14 @@ func TestTheBatchReadEndsAtItsBound(t *testing.T) {
 	}
 	defer holder.Rollback(ctx)
 	mustExec(t, holder, `lock table embeddings in access exclusive mode`)
-	caller, cancel := context.WithTimeout(ctx, 4*time.Second)
+	caller, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	started := time.Now()
 	end, err := claimBound(caller, deps, 1)
 	elapsed := time.Since(started)
 	if err != nil || end != (claimEnd{}) || elapsed >= claimBoundRead.deadline {
 		t.Fatalf("the read beside the held table answered %+v, %v after %s; want an empty batch and no error, PostgreSQL ending it at its %s bound before the client's %s deadline",
-			end, err, elapsed, writeStatementBound, claimBoundRead.deadline)
+			end, err, elapsed, statementBound, claimBoundRead.deadline)
 	}
 	t.Logf("the read ended after %s", elapsed)
 }
@@ -862,9 +861,9 @@ func TestACoverageRepairEndsAtItsOwnTransactionBoundUnderASessionDefault(t *test
 	if errors.As(err, &pgErr) {
 		code = pgErr.Code
 	}
-	if !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= writeDeadline {
+	if !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= statementDeadline {
 		t.Fatalf("the repair whose commit sleeps answered after %s with code %q: %v; want PostgreSQL to end its transaction at its own bound with 25P04, before the client's %s deadline",
-			elapsed, code, err, writeDeadline)
+			elapsed, code, err, statementDeadline)
 	}
 	requireBoundWarning(t, records, "coverage")
 	after, readErr := repairStaleIssues.read(ctx, database.Pool, []any{issueKind}, coverageStatementRows, nil)

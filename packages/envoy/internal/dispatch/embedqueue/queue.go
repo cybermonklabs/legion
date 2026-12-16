@@ -315,20 +315,14 @@ const nextPendingDue = `
 		 where embedded_hash is distinct from content_hash and not dead),
 		(select min(next_attempt_at) from embeddings_issue_owed))`
 
-// dueReadBound is the server's bound on nextPendingDue, the statement_timeout of its own implicit
-// transaction (runWithin), and dueReadDeadline the client's deadline on it, past the bound so that
-// PostgreSQL's answer comes first. The read walks embeddings_pending from its head, where a
-// draining queue leaves the entries of the rows it claimed or committed until a vacuum removes
-// them; on a cold cache under load it read thousands of such index pages from storage, for
-// seconds, to answer one row. A read the bound ends costs the scan loop no row: the pass returns
-// its floor, as for a failed read, and the pass then reads again.
-const (
-	dueReadBound    = 2 * time.Second
-	dueReadDeadline = dueReadBound + 500*time.Millisecond
-)
-
-// dueRead is dueReadBound and dueReadDeadline as runWithin puts them on nextPendingDue.
-var dueRead = boundOf(dueReadBound, dueReadDeadline)
+// dueRead is the bound of nextPendingDue, its own implicit transaction (runWithin): statementBound
+// as its statement_timeout, which ends it on the server before the client's statementDeadline. The
+// read walks embeddings_pending from its head, where a draining queue leaves the entries of the
+// rows it claimed or committed until a vacuum removes them; on a cold cache under load it read
+// thousands of such index pages from storage, for seconds, to answer one row. A read the bound ends
+// costs the scan loop no row: the pass returns its floor, as for a failed read, and the pass then
+// reads again.
+var dueRead = boundOf(statementBound, statementDeadline)
 
 // scanPass is the scan loop's pass: it drains what is eligible now (scan), then returns when the
 // earliest row still pending or issue still owed falls due (nextPendingDue), and the zero time
@@ -350,7 +344,7 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 		case ctx.Err() != nil:
 		case errors.Is(err, errPassedBound), errors.Is(err, context.DeadlineExceeded):
 			slog.Warn("dispatch embedqueue: the read of when the next pending embedding is due passed its bound; the scan loop scans again after retryInterval",
-				"bound", dueReadBound, "error", err)
+				"bound", statementBound, "error", err)
 		default:
 			slog.Error("dispatch embedqueue: read when the next pending embedding is due", "error", err)
 		}
@@ -948,14 +942,14 @@ type claimEnd struct {
 // fill: every due row comes before it.
 var claimFarEnd = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// claimBoundRead is the bound of the batch's read (claimBound), within the 2.5 s a transaction keeps
-// after a failover: writeStatementBound as its statement_timeout, and the client's deadline
-// writeClientMargin past it. The read walks embeddings_pending from its head, through the entries of
-// the rows the queue claimed or committed, which stay until a vacuum removes them: on the recipe's
+// claimBoundRead is the bound of the batch's read (claimBound), its whole implicit transaction:
+// statementBound as its statement_timeout, which ends it on the server before the client's
+// statementDeadline. The read walks embeddings_pending from its head, through the entries of the
+// rows the queue claimed or committed, which stay until a vacuum removes them: on the recipe's
 // fixture with the shared buffers emptied it read 10,586 pages to answer 96 rows, 7.3 s at 0.687 ms
 // a page. A read the bound ends claims nothing that pass, and the pages it read stay in memory for
 // the next pass's read.
-var claimBoundRead = boundOf(writeStatementBound, writeStatementBound+writeClientMargin)
+var claimBoundRead = boundOf(statementBound, statementDeadline)
 
 // claimBound reads the batch of limit due rows (claimBoundStatement) under claimBoundRead and
 // answers how many of its rows each source holds, where the pending rows' claim starts (its first
@@ -983,7 +977,7 @@ func claimBound(ctx context.Context, deps Deps, limit int) (claimEnd, error) {
 	}, claimBoundStatement, limit)
 	switch {
 	case errors.Is(err, errPassedBound):
-		slog.Warn(batchReadPassedBound, "bound", writeStatementBound, "error", err)
+		slog.Warn(batchReadPassedBound, "bound", statementBound, "error", err)
 		return claimEnd{}, nil
 	case err != nil:
 		return claimEnd{}, err
@@ -1244,10 +1238,9 @@ type claimPasses struct{ kinds, ids []string }
 
 // claimSome runs one statement of scanPending's claim (claimStatement) over at most limit rows up
 // to the batch's end (claimEnd) and past the rows passes names, under the server's
-// whole-transaction bound on a write (transactionWriteBound: runBounded's, and
-// writeTransactionBound on its transaction). It appends the rows it claimed to pending and the rows
-// it passed to passes, and reports how many it settled and whether it left rows it picked for the
-// next statement (cut).
+// whole-transaction bound on a write (transactionWriteBound: runBounded's, and transactionBound on
+// its transaction). It appends the rows it claimed to pending and the rows it passed to passes, and
+// reports how many it settled and whether it left rows it picked for the next statement (cut).
 func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending []pendingRow, passes *claimPasses) (_ []pendingRow, settled int, cut bool, err error) {
 	var passedNow claimPasses
 	err = runWithin(ctx, deps.Store.Pool, transactionWriteBound, func(results pgx.BatchResults) error {
@@ -1721,7 +1714,7 @@ func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgt
 		end = statementEnd(rows, start)
 		batch := rows[start:end]
 		ids, texts, hashes, seen, owedAt := owedColumns(batch)
-		renewal.renew(ctx, writeDeadline)
+		renewal.renew(ctx, statementDeadline)
 		var wrote, refused []string
 		err := runWithin(ctx, deps.Store.Pool, transactionWriteBound, func(results pgx.BatchResults) error {
 			return results.QueryRow().Scan(&wrote, &refused)

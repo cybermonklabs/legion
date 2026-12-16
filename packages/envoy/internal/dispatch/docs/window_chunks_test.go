@@ -721,16 +721,16 @@ func TestAWindowPrewritePastTheServerBoundRollsBackAndTheNextPassWritesItsRowOnc
 	}
 }
 
-// A window transaction keeps within the 2.5 s a transaction of Dispatch keeps after a failover,
-// on PostgreSQL's own timers, whatever timer a session default arms: under a connection default
+// A window transaction ends within the 5 s every transaction of the server keeps, on PostgreSQL's
+// own timers, whatever timer a session default arms: under a connection default
 // transaction_timeout of 5 s, PostgreSQL ends a transaction whose statement sleeps, which checks for
 // interrupts, at windowStatementTimeout (57014), and one whose client stalls between two statements at
 // windowTransactionTimeout (25P04), each with nothing written, before the client's deadline and
-// under 2.5 s after the transaction began. The stall ends past windowTransactionTimeout and before
-// windowClientDeadline, so only the transaction's own timer, armed from 0 over the session's, ends
-// it there.
-func TestAWindowTransactionEndsAtItsOwnBoundUnderTwoAndAHalfSeconds(t *testing.T) {
-	// Not parallel: it holds a wall-clock bound, the 2.5 s a window transaction keeps.
+// under 5 s after the transaction began. The stall ends past windowTransactionTimeout and before
+// windowClientDeadline and the default's timer, so only the transaction's own timer, armed from 0
+// over the session's, ends it there.
+func TestAWindowTransactionEndsAtItsOwnBoundUnderFiveSeconds(t *testing.T) {
+	// Not parallel: it holds a wall-clock bound, the 5 s a window transaction keeps.
 	database, _, id := changedWindowDocument(t)
 	ctx := context.Background()
 	defaulted := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -771,8 +771,8 @@ func TestAWindowTransactionEndsAtItsOwnBoundUnderTwoAndAHalfSeconds(t *testing.T
 			if written || !errors.Is(err, errWindowPassedBound) || store.SQLState(err) != row.code {
 				t.Fatalf("the transaction = written %t, %v after %v; want nothing written and PostgreSQL's own bound (%s)", written, err, elapsed, row.code)
 			}
-			if elapsed >= 2500*time.Millisecond {
-				t.Errorf("the transaction answered %v after it began, want under 2.5 s", elapsed)
+			if elapsed >= 5*time.Second {
+				t.Errorf("the transaction answered %v after it began, want under 5 s", elapsed)
 			}
 		})
 	}

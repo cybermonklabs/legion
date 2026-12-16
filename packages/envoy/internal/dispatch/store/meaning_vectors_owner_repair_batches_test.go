@@ -112,11 +112,11 @@ func TestAnOwnerRepairStoppedBetweenBatchesResumesWhereItStopped(t *testing.T) {
 	requireMovedCopies(t, db, windows)
 }
 
-// While a large owner's copies are written, each slowed to 100 ms as a graph insert can be, the
-// batched repair keeps every transaction under its 2.5 s budget and writes the copies in a
-// transaction for each batch, and every copy is in the owner's partition at the end. The control
-// repairs the same owner as the release before the batches did, in one transaction, which stays
-// open past the budget.
+// While a large owner's copies are written, each slowed to 140 ms as a graph insert can be, the
+// batched repair keeps every transaction under the 5 s every transaction of the server keeps and
+// writes the copies in a transaction for each batch, and every copy is in the owner's partition at
+// the end. The control repairs the same owner as the release before the batches did, in one
+// transaction, which stays open past 5 s.
 func TestAnOwnerRepairKeepsEachTransactionWithinItsBudget(t *testing.T) {
 	t.Parallel()
 	const windows, copies = 40, 4
@@ -130,7 +130,7 @@ func TestAnOwnerRepairKeepsEachTransactionWithinItsBudget(t *testing.T) {
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
 			seedMovedDocument(t, db, windows)
-			slowCopies(t, db, "0.1")
+			slowCopies(t, db, "0.14")
 			stop := oldestTransaction(t, db)
 			if control {
 				tx, err := db.Pool.Begin(ctx)
@@ -144,16 +144,16 @@ func TestAnOwnerRepairKeepsEachTransactionWithinItsBudget(t *testing.T) {
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if oldest := stop(); oldest < 2500*time.Millisecond {
-					t.Fatalf("control: the single-transaction repair of %d copies stayed open %s, want past the 2.5 s budget", windows, oldest)
+				if oldest := stop(); oldest < 5*time.Second {
+					t.Fatalf("control: the single-transaction repair of %d copies stayed open %s, want past 5 s", windows, oldest)
 				}
 				return
 			}
 			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, copies); err != nil || n != 1 {
 				t.Fatalf("the repair repaired %d, %v; want the document", n, err)
 			}
-			if oldest := stop(); oldest >= 2500*time.Millisecond {
-				t.Fatalf("a transaction of the batched repair stayed open %s, want under its 2.5 s budget", oldest)
+			if oldest := stop(); oldest >= 5*time.Second {
+				t.Fatalf("a transaction of the batched repair stayed open %s, want under 5 s", oldest)
 			}
 			requireMovedCopies(t, db, windows)
 			var transactions int

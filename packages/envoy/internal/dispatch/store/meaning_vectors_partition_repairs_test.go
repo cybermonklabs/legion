@@ -183,18 +183,18 @@ func TestEveryVectorWrittenAroundAnAttachEndsInMeaningVectorsOnceTheRepairRuns(t
 // The attach's transaction ends at its transaction bound even where each statement stays within
 // its own, and under a session default of transaction_timeout of 5 s
 // (withSessionTransactionTimeout), since its first statement sets transaction_timeout to 0 before
-// 2.5 s. With the move's bound lifted to 2 s, a delete trigger makes the move of the project's
-// three rows take 1.5 s and an event trigger makes ATTACH PARTITION take 1.5 s: each is inside its
-// bound, and the two pass 2.5 s. The transaction ends at 2.5 s, rolls back, and logs ATTACH
+// 4.5 s. With the move's bound lifted to 3 s, a delete trigger makes the move of the project's
+// three rows take 2.25 s and an event trigger makes ATTACH PARTITION take 2.35 s: each is inside
+// its bound, and the two pass 4.5 s. The transaction ends at 4.5 s, rolls back, and logs ATTACH
 // PARTITION, transaction_timeout and its bound with the three rows, which stay in the default
 // partition. The next pass, the triggers gone, attaches the partition. Its controls are the attach
-// with no transaction_timeout (control cC) and the attach that sets 2.5 s without the 0 (control
+// with no transaction_timeout (control cC) and the attach that sets 4.5 s without the 0 (control
 // cZ), which the session default's timer, still running from the begin, leaves to commit after
-// 3 s.
+// 4.6 s.
 func TestAMeaningVectorPartitionAttachEndsAtItsTransactionBound(t *testing.T) {
 	// Not parallel: it sets the attach's bounds (setMeaningVectorAttachBounds) and reads the
 	// attach's line through the default logger (logtest.SetDefault).
-	setMeaningVectorAttachBounds(t, meaningVectorsAttachStepBound, 2*time.Second, meaningVectorsAttachTransactionBound)
+	setMeaningVectorAttachBounds(t, meaningVectorsAttachStepBound, 3*time.Second, meaningVectorsAttachTransactionBound)
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	for _, sql := range []string{
@@ -202,12 +202,12 @@ func TestAMeaningVectorPartitionAttachEndsAtItsTransactionBound(t *testing.T) {
 		`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
 			select 'MVTXN','issue','MVTXN-' || n,'MVTXN-' || n,'user','test',
 			  ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536) from generate_series(1, 3) n`,
-		`create function slow_default_delete() returns trigger language plpgsql as $$ begin perform pg_sleep(0.5); return old; end $$`,
+		`create function slow_default_delete() returns trigger language plpgsql as $$ begin perform pg_sleep(0.75); return old; end $$`,
 		`create trigger slow_default_delete before delete on meaning_vectors_default for each row execute function slow_default_delete()`,
 		`create function slow_vector_attach() returns event_trigger language plpgsql as $$
 			begin
 			  if current_query() like 'alter table public.meaning_vectors attach partition %' then
-			    perform pg_sleep(1.5);
+			    perform pg_sleep(2.35);
 			  end if;
 			end $$`,
 		`create event trigger slow_vector_attach on ddl_command_start when tag in ('ALTER TABLE') execute function slow_vector_attach()`,
@@ -228,8 +228,8 @@ func TestAMeaningVectorPartitionAttachEndsAtItsTransactionBound(t *testing.T) {
 	project, statement := loggedAttr(t, passed[0], "project").String(), loggedAttr(t, passed[0], "statement").String()
 	timeout, code := loggedAttr(t, passed[0], "timeout").String(), loggedAttr(t, passed[0], "code").String()
 	bound, rows := loggedAttr(t, passed[0], "bound").String(), loggedAttr(t, passed[0], "rows").Int64()
-	if project != "MVTXN" || statement != "ATTACH PARTITION" || timeout != "transaction_timeout" || code != "25P04" || bound != "2.5s" || rows != 3 {
-		t.Errorf("the attach logged project %s, statement %q, timeout %s, code %q, bound %s and %d rows; want MVTXN, ATTACH PARTITION, transaction_timeout, 25P04, 2.5s and 3",
+	if project != "MVTXN" || statement != "ATTACH PARTITION" || timeout != "transaction_timeout" || code != "25P04" || bound != "4.5s" || rows != 3 {
+		t.Errorf("the attach logged project %s, statement %q, timeout %s, code %q, bound %s and %d rows; want MVTXN, ATTACH PARTITION, transaction_timeout, 25P04, 4.5s and 3",
 			project, statement, timeout, code, bound, rows)
 	}
 	if oldest >= meaningVectorsAttachTransactionBound+200*time.Millisecond {

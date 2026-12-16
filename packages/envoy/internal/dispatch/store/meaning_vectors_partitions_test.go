@@ -281,10 +281,10 @@ func assertMeaningVectorPartitionLog(t *testing.T, output, project, level string
 }
 
 // An attach's statements each run under a bound, so its transaction, which holds the default
-// partition ACCESS EXCLUSIVE, ends within 2.5 s. A trigger on the default partition's deletes makes
+// partition ACCESS EXCLUSIVE, ends within 5 s. A trigger on the default partition's deletes makes
 // the move of the project's three rows take 3 s, as a large backlog a release before 20261216010614
-// left would: the move ends at its 900 ms bound, the attach rolls back, its transaction open under
-// 2.5 s, and logs the project, the move, its timeout and bound and the three rows, which stay in the
+// left would: the move ends at its 1.9 s bound, the attach rolls back, its transaction open under
+// 5 s, and logs the project, the move, its timeout and bound and the three rows, which stay in the
 // default partition. The next pass, the move fast again, attaches the partition and logs it with the
 // three rows it moved.
 func TestAMeaningVectorPartitionAttachPastItsBoundRollsBackWithinItAndLeavesItsRowsInTheDefaultPartition(t *testing.T) {
@@ -312,8 +312,8 @@ func TestAMeaningVectorPartitionAttachPastItsBoundRollsBackWithinItAndLeavesItsR
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if oldest := stop(); oldest >= 2500*time.Millisecond {
-		t.Errorf("the attach's transaction stayed open %s, want under 2.5 s", oldest)
+	if oldest := stop(); oldest >= 5*time.Second {
+		t.Errorf("the attach's transaction stayed open %s, want under 5 s", oldest)
 	}
 	passed := loggedLines(records, meaningVectorsAttachPassedBoundLine)
 	if len(passed) != 1 {
@@ -321,8 +321,8 @@ func TestAMeaningVectorPartitionAttachPastItsBoundRollsBackWithinItAndLeavesItsR
 	}
 	project, statement := loggedAttr(t, passed[0], "project").String(), loggedAttr(t, passed[0], "statement").String()
 	timeout, bound, rows := loggedAttr(t, passed[0], "timeout").String(), loggedAttr(t, passed[0], "bound").String(), loggedAttr(t, passed[0], "rows").Int64()
-	if project != "MVBND" || statement != "move of the project's rows" || timeout != "statement_timeout" || bound != "900ms" || rows != 3 {
-		t.Errorf("the attach logged project %s, statement %q, timeout %s, bound %s and %d rows; want MVBND, the move, statement_timeout, 900ms and 3", project, statement, timeout, bound, rows)
+	if project != "MVBND" || statement != "move of the project's rows" || timeout != "statement_timeout" || bound != "1.9s" || rows != 3 {
+		t.Errorf("the attach logged project %s, statement %q, timeout %s, bound %s and %d rows; want MVBND, the move, statement_timeout, 1.9s and 3", project, statement, timeout, bound, rows)
 	}
 	var where string
 	var count int
@@ -363,7 +363,7 @@ func TestAMeaningVectorPartitionAttachPastItsBoundRollsBackWithinItAndLeavesItsR
 // release's sync. The test requires the attach on its one pass, the chain still writing once it
 // landed, and a write copied into the partition by the chain itself, and logs the figures. Once
 // the chain and the loop stop and the repair has run, every vector the chain wrote is in the
-// partition once, the default partition holds none, and no transaction stayed open 2.5 s or more.
+// partition once, the default partition holds none, and no transaction stayed open 5 s or more.
 func TestAMeaningVectorPartitionAttachLandsWhileWritersOverlapWithNoGap(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -475,8 +475,8 @@ func TestAMeaningVectorPartitionAttachLandsWhileWritersOverlapWithNoGap(t *testi
 	if sources == 0 || copies != sources || inPartition != sources || inDefault != 0 {
 		t.Fatalf("once the repair ran, %d sources hold a vector and have %d copies, %d in the partition and %d in the default partition; want one each, in the partition", sources, copies, inPartition, inDefault)
 	}
-	if oldest >= 2500*time.Millisecond {
-		t.Errorf("a transaction stayed open %s while the project was written and attached, want under 2.5 s", oldest)
+	if oldest >= 5*time.Second {
+		t.Errorf("a transaction stayed open %s while the project was written and attached, want under 5 s", oldest)
 	}
 }
 

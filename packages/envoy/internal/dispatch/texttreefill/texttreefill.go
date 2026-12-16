@@ -101,9 +101,9 @@ var fillBatch = 1000
 // reads, since a delete marks each tuple it takes: at most a heap page for each of its rows, and
 // for each tree stored out of line a leaf of the TOAST index and the TOAST pages of its chunks,
 // about 8 KB of stored tree a page. 1,000 rows and 4 MiB are at most 1,000 + 1,000 + 530 blocks,
-// about 2,530, which at 0.687 ms a block read, production's, is 1.74 s: under the 2.5 s a
-// statement may take while the database's cache is cold. The rows alone do not bound it: a
-// thousand trees are about 40 MB at production's average, some 5,100 TOAST pages more, 4.9 s. A
+// about 2,530, which at 0.687 ms a block read, production's, is 1.74 s: well within the 5 s a
+// transaction keeps while the database's cache is cold. The rows alone do not bound it: a thousand
+// trees are about 40 MB at production's average, some 5,100 TOAST pages more, 4.9 s, at its edge. A
 // row whose tree alone is larger than 4 MiB is a batch of its own, its tree's pages and two more.
 // The dirtied pages are written later, by the checkpointer; what the batch's commit waits for is
 // its WAL, at most a full-page image of each page it dirtied.

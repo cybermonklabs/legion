@@ -302,8 +302,9 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 // blocks, analyzed, and with every buffer of the database emptied first, a statement of 250
 // replies' own rows touched at most 731 pages and one of 250 blocks 2,072 - about 8 a block,
 // however many replies name it - 1.4 s at the 0.687 ms per page read Cloud SQL took in production,
-// under the 2.5 s a transaction may stay open after a failover, where one statement that read
-// 1,500 replies each with the block it names touched 6,068, 4.2 s.
+// where one statement that read 1,500 replies each with the block it names touched 6,068, 4.2 s,
+// near the 5 s a transaction keeps. The slice holds a statement's reads to its own 250 however
+// long a comment list grows.
 const replyBlockSlice = 250
 
 // replyBlockItemLimit is the most blocks an item may hold for its named blocks to be read in one

@@ -2624,10 +2624,11 @@ func (*dueReadHold) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQu
 
 func (*dueReadHold) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// A slow due-time read ends within 2.5 s and costs no row its scan. A pending row falls due a
+// A slow due-time read ends within its client's deadline (statementDeadline, 5 s) and costs no row
+// its scan. A pending row falls due a
 // minute on, and a first pass returns its due time. The next pass's due-time read waits for
 // embeddings_issue_owed, which a holder locks as the read goes out; the pass returns retryInterval
-// on, the floor it returns for a failed read, within 2.5 s of the lock, and warns once, writing no
+// on, the floor it returns for a failed read, within 5 s of the lock, and warns once, writing no
 // error. Once the holder ends, the next pass reads the row's due time again, and the pass after
 // the row falls due embeds it.
 //
@@ -2636,7 +2637,7 @@ func (*dueReadHold) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndD
 // its own, before the batch whose statement_timeout bounds the read, and the prepare takes the
 // table's lock too.
 func TestASlowDueTimeReadEndsAtItsBoundAndARowDueLaterIsScannedOnTime(t *testing.T) {
-	// Not parallel: it checks a 2.5 s bound of real time, which the parallel tests' load could make
+	// Not parallel: it checks a 5 s bound of real time, which the parallel tests' load could make
 	// a correct read miss, and it reads the pass's warning through the default logger.
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -2674,7 +2675,7 @@ func TestASlowDueTimeReadEndsAtItsBoundAndARowDueLaterIsScannedOnTime(t *testing
 	if err := testwait.Receive(t, "the holder to lock embeddings_issue_owed as the due-time read goes out", held); err != nil {
 		t.Fatalf("lock embeddings_issue_owed: %v", err)
 	}
-	const readBound = 2500 * time.Millisecond
+	const readBound = statementDeadline
 	var next time.Time
 	select {
 	case next = <-done:

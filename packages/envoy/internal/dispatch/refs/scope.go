@@ -564,18 +564,18 @@ var scopeSourcesQuery = `
 	) sources
 	order by kind, id`
 
-// The bound of the scope read (ScopeSources), one implicit transaction within the 2.5 s a
-// transaction of Dispatch keeps after a failover: scopeSourcesBound is its statement_timeout,
-// which PostgreSQL ends it at (SQLSTATE 57014), and scopeSourcesDeadline the client's deadline,
-// past it, so PostgreSQL's answer comes first. Read through its indexes, a document's scope reads
-// only the rows that name it: on the recipe's fixture with the shared buffers emptied, 1,923 pages
-// (1.35 s at 0.687 ms a page) for a document of 2,230 sources. One of thousands more can read past
-// the bound on a cold cache (6,889 sources read 14,466 pages, 10 s, and 88 ms warm). The bound
-// ends such a read, the source stays owed for the block index's next tick, and that tick's read
-// finds in memory the pages this one read.
+// The bound of the scope read (ScopeSources), one implicit transaction under the 5 s every
+// transaction of the server keeps: scopeSourcesBound is its statement_timeout, which PostgreSQL
+// ends it at (SQLSTATE 57014), and scopeSourcesDeadline the client's deadline, past it, so
+// PostgreSQL's answer comes first. Read through its indexes, a document's scope reads only the rows
+// that name it: on the recipe's fixture with the shared buffers emptied, 1,923 pages (1.35 s at
+// 0.687 ms a page) for a document of 2,230 sources. One of thousands more can read past the bound
+// on a cold cache (6,889 sources read 14,466 pages, 10 s, and 88 ms warm). The bound ends such a
+// read, the source stays owed for the block index's next tick, and that tick's read finds in memory
+// the pages this one read.
 const (
-	scopeSourcesBound    = 2 * time.Second
-	scopeSourcesDeadline = scopeSourcesBound + 250*time.Millisecond
+	scopeSourcesBound    = 3500 * time.Millisecond
+	scopeSourcesDeadline = 5 * time.Second
 )
 
 // scopeSourcesBoundSetting is what the scope read sends before its statement, in one batch: its

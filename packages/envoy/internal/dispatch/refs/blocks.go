@@ -1323,8 +1323,9 @@ type blockState struct {
 // cold index one row's statement read 1,018 to 2,735 blocks in two diagnostic runs, and nothing
 // ends its inserts early, since pgvector checks for no interrupt and PostgreSQL reads each page
 // synchronously inside a critical section. So one row is the floor of a statement, and the
-// server's statement_timeout of a window transaction (windowWorkTimeout, internal/dispatch/docs)
-// ends its other parts, lock waits and the coverage triggers' statements, and decides its outcome.
+// server's statement_timeout of a window transaction (windowStatementTimeout in
+// internal/dispatch/docs) ends its other parts, lock waits and the coverage triggers' statements,
+// and decides its outcome.
 const WindowStatementInserts = 1
 
 // WindowStatementRows is how many rows retaining a vector of kind one bounded statement may

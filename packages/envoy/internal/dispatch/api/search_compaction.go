@@ -38,23 +38,6 @@ const (
 // eight segments took 74-86 ms, reading 494-940 pages.
 var bm25CompactionBounds = store.BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond}
 
-// bm25CompactionQuiet is how long a session must have run before a step or a rebuild runs on it:
-// each step's transaction, and each rebuild's session before its REINDEX, reads the age of its own
-// backend (pg_stat_activity.backend_start) and does nothing on one younger (store.ErrBM25Quiet). A
-// Cloud SQL failover gives Dispatch a new primary with cold caches while the Dispatch process keeps
-// running, and the new primary may be a standby promoted while it ran, whose postmaster is old;
-// what it always gives Dispatch is new sessions. Verification c-cold-index (LINUX-2878) emulates
-// the failover with a new postmaster and holds every transaction to 2.5 s from its start to the end
-// of the window the cold case judges (scripts/short-transactions.sh cold-case, loadtest/README.md
-// "The cold cases"): recovery and the client's reconnect, which the case allows 300 s
-// (--reconnect-limit), then a fresh measured load of DEFAULT_DURATION_S, 720 s, then its 5 s tail
-// and the statements read after it, about 1,031 s at the most. A merge in that window reads its
-// segments from the cold cache and may pass 2.5 s, so none runs there; 20 minutes covers the
-// 1,031 s with three minutes for the reads after the tail. The shared pool closes a connection
-// after an hour of life or 30 minutes idle (pgxpool's defaults, which store.Open keeps), so a
-// connection reused by the ticks spends most of its life past the period.
-const bm25CompactionQuiet = 20 * time.Minute
-
 // After a step times out, the index waits before its next step: bm25BackoffFirst after the first
 // timeout, twice the last wait after each later one, at most bm25BackoffMax. A merge that cannot
 // finish within the statement timeout would otherwise cost each tick that bound and finish nothing.
@@ -102,10 +85,8 @@ const (
 	bm25TimedOut    bm25Outcome = "timed out"
 	bm25LockRefused bm25Outcome = "lock refused"
 	bm25Failed      bm25Outcome = "failed"
-	// bm25BackingOff is an index a tick did not step, a back-off holding it off, and bm25Quiet one
-	// whose step's session was younger than bm25CompactionQuiet. Neither writes a line.
+	// bm25BackingOff is an index a tick did not step, a back-off holding it off. It writes no line.
 	bm25BackingOff bm25Outcome = "backing off"
-	bm25Quiet      bm25Outcome = "quiet"
 )
 
 // bm25Pass is one index's part of a tick: the levels read before its step, whether they said the
@@ -144,10 +125,8 @@ type bm25Compaction struct {
 	// buildMemory is the memory a rebuild gathers a segment in (store.SearchIndexBuildMemory),
 	// which a debt reading takes a fresh build's segments from.
 	buildMemory int64
-	// quiet is bm25CompactionQuiet, unless a test that steps at once shortens it.
-	quiet   time.Duration
-	backoff map[string]bm25Backoff
-	logged  map[string]bm25Pass
+	backoff     map[string]bm25Backoff
+	logged      map[string]bm25Pass
 	// rebuildCtx is the context a rebuild runs on: the loop's, with transaction tracking of its
 	// own, since it runs beside the ticks.
 	rebuildCtx context.Context
@@ -161,8 +140,7 @@ func newBM25Compaction(ctx context.Context, database *store.Store, c clock.Clock
 	return &bm25Compaction{
 		database: database, clock: c, steps: store.BM25StepBounds, reads: bm25CompactionBounds,
 		debt: bm25RebuildDebt, interval: bm25RebuildInterval, urgentDebt: bm25RebuildUrgentDebt, urgentInterval: bm25RebuildUrgentInterval,
-		buildMemory: store.SearchIndexBuildMemory, quiet: bm25CompactionQuiet,
-		backoff: map[string]bm25Backoff{}, logged: map[string]bm25Pass{},
+		buildMemory: store.SearchIndexBuildMemory, backoff: map[string]bm25Backoff{}, logged: map[string]bm25Pass{},
 		rebuildCtx: store.WithTransactionTracking(ctx),
 	}
 }
@@ -171,8 +149,7 @@ func newBM25Compaction(ctx context.Context, database *store.Store, c clock.Clock
 // (20261216004846), until ctx ends. The boot starts it in every process
 // (cmd/dispatch/startup_store_loops.go). Its ticks are duty.RunLeasedAfterEachPass's under
 // bm25CompactionLease: bm25CompactionStep after a tick that ran a pass, bm25CompactionInterval
-// after one that did not, and the full interval after a tick another process's lease held. A tick
-// in which a step's session was younger than bm25CompactionQuiet starts no rebuild.
+// after one that did not, and the full interval after a tick another process's lease held.
 //
 // A tick reads which indexes are built, steps each built one (bm25Compaction.step), each read and
 // step a transaction of its own under bm25CompactionBounds and store.BM25StepBounds, and then starts at
@@ -222,15 +199,11 @@ func (c *bm25Compaction) tick(ctx context.Context) bm25Tick {
 		c.log(pass)
 		tick.passes = append(tick.passes, pass)
 	}
-	if slices.ContainsFunc(tick.passes, func(pass bm25Pass) bool { return pass.outcome == bm25Quiet }) {
-		return tick
-	}
 	tick.rebuild = c.rebuildOwed(ctx, tick.passes)
 	return tick
 }
 
-// step reads index's levels, steps it unless a back-off holds it off or its step's session is
-// younger than the quiet period (store.ErrBM25Quiet), and reads its levels again.
+// step reads index's levels, steps it unless a back-off holds it off, and reads its levels again.
 // A larger merge's back-off lets a step of a full level 0 through, since pg_textsearch merges the
 // lowest full level first (store.BM25Index.LevelZeroFull); a level-0 merge's holds off every step.
 // A timed-out step sets or doubles the index's back-off, of its own kind; a larger merge that
@@ -250,7 +223,7 @@ func (c *bm25Compaction) step(ctx context.Context, index string) bm25Pass {
 		return pass
 	}
 	started := time.Now()
-	ran, err := c.database.CompactBM25Step(ctx, index, c.steps, c.quiet)
+	ran, err := c.database.CompactBM25Step(ctx, index, c.steps)
 	pass.took = time.Since(started)
 	switch {
 	case err != nil:
@@ -259,9 +232,6 @@ func (c *bm25Compaction) step(ctx context.Context, index string) bm25Pass {
 		pass.outcome = bm25Passed
 	default:
 		pass.outcome = bm25NothingToDo
-	}
-	if pass.outcome == bm25Quiet {
-		return pass
 	}
 	switch {
 	case pass.outcome == bm25TimedOut:
@@ -288,13 +258,10 @@ func nextBM25Backoff(last bm25Backoff, now time.Time, levelZero bool) bm25Backof
 	return bm25Backoff{wait: wait, until: now.Add(wait), levelZero: levelZero}
 }
 
-// classifyBM25Error names what err ended a read or a step with: a session younger than the quiet
-// period (store.ErrBM25Quiet), its statement_timeout (57014), its lock_timeout (55P03), or anything
-// else.
+// classifyBM25Error names what err ended a read or a step with: its statement_timeout (57014), its
+// lock_timeout (55P03), or anything else.
 func classifyBM25Error(err error) bm25Outcome {
 	switch {
-	case errors.Is(err, store.ErrBM25Quiet):
-		return bm25Quiet
 	case store.IsLockNotAvailable(err):
 		return bm25LockRefused
 	case store.TryEndedAtBound(err):
@@ -305,9 +272,9 @@ func classifyBM25Error(err error) bm25Outcome {
 
 // log writes pass's line: every step that merged, timed out, was refused or failed, and a step
 // with nothing to do whose levels differ from the last line of its index, so an idle index writes
-// one line and not one a tick. A pass whose index backs off or is quiet writes none.
+// one line and not one a tick. A pass whose index backs off writes none.
 func (c *bm25Compaction) log(pass bm25Pass) {
-	if pass.outcome == bm25BackingOff || pass.outcome == bm25Quiet {
+	if pass.outcome == bm25BackingOff {
 		return
 	}
 	last, logged := c.logged[pass.index]
@@ -391,7 +358,7 @@ func (c *bm25Compaction) rebuildOwed(ctx context.Context, passes []bm25Pass) str
 			c.mu.Unlock()
 		}()
 		started := time.Now()
-		err := c.database.RebuildSearchIndex(c.rebuildCtx, index, c.reads, c.quiet)
+		err := c.database.RebuildSearchIndex(c.rebuildCtx, index, c.reads)
 		switch {
 		case err == nil:
 			levels, readErr := c.database.ReadBM25Index(c.rebuildCtx, index, c.reads)
@@ -400,8 +367,6 @@ func (c *bm25Compaction) rebuildOwed(ctx context.Context, passes []bm25Pass) str
 		case c.rebuildCtx.Err() != nil:
 		case errors.Is(err, store.ErrSearchIndexBuildHeld):
 			slog.Info(bm25RebuildHeldLine, "index", index, "retry", bm25RebuildRetry.String())
-		case errors.Is(err, store.ErrBM25Quiet):
-			slog.Info(bm25RebuildQuietLine, "index", index, "retry", bm25RebuildRetry.String())
 		default:
 			slog.Error(bm25RebuildFailedLine, "index", index, "error", err, "retry", bm25RebuildRetry.String())
 		}
@@ -423,14 +388,12 @@ func (c *bm25Compaction) owed(pass bm25Pass) int {
 }
 
 // The lines the bm25 compaction writes: each pass, a failed read of which indexes are built or of
-// the leftovers, and a rebuild's start, end, hold-off by another session's key or by its session's
-// quiet period, and failure.
+// the leftovers, and a rebuild's start, end, hold-off by another session's key, and failure.
 const (
 	bm25CompactionPassLine       = "dispatch: bm25 compaction pass"
 	bm25CompactionReadFailedLine = "dispatch: the bm25 compaction could not read the search indexes; trying again at the next tick"
 	bm25RebuildStartLine         = "dispatch: rebuilding a bm25 index concurrently"
 	bm25RebuildEndLine           = "dispatch: rebuilt a bm25 index concurrently"
 	bm25RebuildHeldLine          = "dispatch: another session holds the search index build's advisory lock, so the bm25 index was not rebuilt; trying again later"
-	bm25RebuildQuietLine         = "dispatch: the rebuild's session started within the quiet period, so the bm25 index was not rebuilt; trying again later"
 	bm25RebuildFailedLine        = "dispatch: the concurrent rebuild of a bm25 index failed; trying again later"
 )
