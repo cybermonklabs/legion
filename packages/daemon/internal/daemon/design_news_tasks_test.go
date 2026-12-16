@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -28,10 +29,11 @@ func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
 	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Do a.", State: record.TaskWaiting},
-		{Issue: key, Generation: 1, Task: "b", PlanVersion: 2, BlockText: "Do b.", State: record.TaskWaiting},
+		{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Do a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}},
+		{Issue: key, Generation: 1, Task: "b", PlanVersion: 2, BlockText: "Do b.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 	}
-	places := map[string]record.TaskPlace{"a": {Kind: record.PlaceStep, Position: 3}, "b": {Kind: record.PlaceStep, Position: 1}}
 	roles := planwords.BuiltinRoles()
 	step := func(task string, position int, role, key string, agent claim.Agent) record.PlanStep {
 		return record.PlanStep{Issue: tasks[0].Issue, Generation: 1, Task: task, Position: position, Role: role, AgentKey: key,
@@ -43,13 +45,8 @@ func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	}
 	var member *record.Issue
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.PutPlan(r.ctx, tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(r.ctx, tx, r.records, version, tasks, steps); err != nil {
 			return err
-		}
-		for task, place := range places {
-			if err := r.records.MoveTask(r.ctx, tx, storedTaskID(r.t, tx, r.records, key, 1, task), place, record.TaskRunning); err != nil {
-				return err
-			}
 		}
 		var err error
 		member, err = r.records.Issue(r.ctx, tx, key)

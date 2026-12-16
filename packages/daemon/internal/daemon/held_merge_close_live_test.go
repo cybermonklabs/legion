@@ -222,7 +222,7 @@ func (r *heldMergeCloseLive) seed() {
 			if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
 				return err
 			}
-			if err := r.seedPlan(ctx, tx, c, true); err != nil {
+			if err := r.seedPlan(ctx, tx, c, record.TaskStopped, record.TaskPlace{}); err != nil {
 				return err
 			}
 			_, err := seedIssueAt(ctx, tx, r.records, child, phase.Held)
@@ -236,7 +236,7 @@ func (r *heldMergeCloseLive) seed() {
 		if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
 			return err
 		}
-		if err := r.seedPlan(ctx, tx, running, false); err != nil {
+		if err := r.seedPlan(ctx, tx, running, record.TaskWaiting, record.TaskPlace{}); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, r.records, child, phase.Implementing); err != nil {
@@ -292,20 +292,22 @@ func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status str
 }
 
 // seedPlan records version 1 of c's plan at generation 1, given by the root's architect: task a,
-// whose steps are the implementer's and the reviewer's, given waiting and on c's own issue branch,
-// and stopped where it waits when stopped says so, as the owner's stop of a task before its first
-// step leaves it (record.Store's StopTask).
-func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMergeChild, stopped bool) error {
+// standing in state at place, whose steps are the implementer's and the reviewer's, on c's own issue
+// branch.
+func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMergeChild, state record.TaskState, place record.TaskPlace) error {
 	version := record.PlanVersion{Issue: c.key, Generation: 1, Version: 1, ArtifactID: "plan-" + c.key, Source: record.PlanSourceOwner,
 		GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now()}
-	task := record.PlanTask{Issue: c.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting}
+	task := record.PlanTask{Issue: c.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: state, Place: place}
+	if state == record.TaskStopped {
+		task.StoppedReason = "the owner stopped it"
+	}
 	steps := []record.PlanStep{
 		{Issue: c.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: planwords.TypeImplementation,
 			Agent: claim.RoleAgentName(claim.RoleImplementer)},
 		{Issue: c.key, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: planwords.TypeReview,
 			Agent: claim.RoleAgentName(claim.RoleReviewer)},
 	}
-	if err := r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+	if err := recordtest.PutPlan(ctx, tx, r.records, version, []record.PlanTask{task}, steps); err != nil {
 		return err
 	}
 	stored, err := r.records.Plan(ctx, tx, c.key, 1)
@@ -316,13 +318,8 @@ func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMer
 	if !ok {
 		return fmt.Errorf("the plan of %s holds no task a", c.key)
 	}
-	if _, err := r.records.AssignTaskBranch(ctx, tx, planned.ID); err != nil {
-		return err
-	}
-	if !stopped {
-		return nil
-	}
-	return r.records.StopTask(ctx, tx, planned.ID, "the owner stopped it")
+	_, err = r.records.AssignTaskBranch(ctx, tx, planned.ID)
+	return err
 }
 
 // childToken is the claim token of role on c, as the daemon spells it.

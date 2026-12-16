@@ -568,27 +568,21 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
-		var first []string
 		for _, task := range given.Tasks {
 			version.Added = append(version.Added, task.ID)
-			tasks = append(tasks, record.PlanTask{Issue: r.issue, Generation: issue.Generation, Task: task.ID, PlanVersion: given.Version, BlockText: task.Text,
-				Needs: task.Needs, State: record.TaskWaiting})
+			row := record.PlanTask{Issue: r.issue, Generation: issue.Generation, Task: task.ID, PlanVersion: given.Version, BlockText: task.Text,
+				Needs: task.Needs, State: record.TaskWaiting}
 			if len(task.Needs) == 0 {
-				first = append(first, task.ID)
+				row.State, row.Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 			}
+			tasks = append(tasks, row)
 			for i, step := range task.Steps {
 				steps = append(steps, record.PlanStep{Issue: r.issue, Generation: issue.Generation, Task: task.ID, Position: i + 1, Role: step.Role,
 					Type: record.BuiltinDeployment.Roles[step.Role].Type, Agent: claim.RoleAgentName(claim.Role(step.Role))})
 			}
 		}
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 			return err
-		}
-		for _, id := range first {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, r.issue, issue.Generation, id),
-				record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-				return err
-			}
 		}
 		stored, err := records.Plan(ctx, tx, r.issue, issue.Generation)
 		if err != nil {

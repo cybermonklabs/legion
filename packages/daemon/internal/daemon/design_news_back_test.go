@@ -13,17 +13,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // planSteps writes the plan the owner gave key for generation 1: one task, a, whose steps are
-// words, each `role` or `role:key`, given waiting and moved to its step position.
+// words, each `role` or `role:key`, standing at its step position.
 func (r *newsReconcileRig) planSteps(key string, position int, words ...string) {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
-	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position}}
 	roles := planwords.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
@@ -32,11 +34,7 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 			Type: roles[role].Type})
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return r.records.MoveTask(r.ctx, tx, storedTaskID(r.t, tx, r.records, key, 1, "a"),
-			record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning)
+		return recordtest.PutPlan(r.ctx, tx, r.records, version, []record.PlanTask{task}, steps)
 	})
 }
 

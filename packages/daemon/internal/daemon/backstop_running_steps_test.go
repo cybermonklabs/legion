@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -44,10 +45,9 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
-	places := map[string]record.TaskPlace{"a": {Kind: record.PlaceStep, Position: 1}, "b": {Kind: record.PlaceStep, Position: 2}}
-	for _, task := range []string{"a", "b"} {
+	for i, task := range []string{"a", "b"} {
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-			State: record.TaskWaiting})
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
 		steps = append(steps,
 			record.PlanStep{Issue: issue.Key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation",
 				Agent: claim.Agent("implementer-" + task)},
@@ -67,13 +67,8 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 		if err := records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
-		}
-		for task, place := range places {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, task), place, record.TaskRunning); err != nil {
-				return err
-			}
 		}
 		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
@@ -245,16 +240,13 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 		}
 		version := record.PlanVersion{Issue: pauseIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		tasks := []record.PlanTask{{Issue: pauseIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskWaiting}}
+		tasks := []record.PlanTask{{Issue: pauseIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
 		steps := []record.PlanStep{
 			{Issue: pauseIssue, Generation: 1, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 			{Issue: pauseIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 		}
-		if err := r.pauses.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		if err := r.pauses.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.pauses.records, pauseIssue, 1, "a"),
-			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, r.pauses.records, version, tasks, steps); err != nil {
 			return err
 		}
 		if err := r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 1}); err != nil {
