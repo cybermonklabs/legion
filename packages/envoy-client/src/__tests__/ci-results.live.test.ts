@@ -78,8 +78,8 @@ const gates = temporaryDirectory("ci-results-gates");
  * and Dispatch then checks the token the broker minted for it, which ends with the grant. That is
  * CPU work on a loaded runner, not a wait. On a 4-CPU arm64 machine with 112 busy loops pinned to
  * the CPUs the test runs on, a 3 s grant failed all 40 first writes at the CONNECT, the slowest
- * reaching it 4.9 s after the step began; with 56 loops, a whole first write took at most 2.3 s
- * from the exchange. Fifteen seconds is about three times the slowest of these.
+ * refused write ending 4.9 s after the test started the step; with 56 loops, a whole first write
+ * took at most 2.3 s from the exchange. Fifteen seconds is about three times the slowest of these.
  */
 const SHORT_GRANT_SECONDS = 15;
 
