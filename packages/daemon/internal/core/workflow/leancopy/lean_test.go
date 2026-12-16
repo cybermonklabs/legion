@@ -120,7 +120,8 @@ func TestLean_mootAgentTask_spec(t *testing.T) { proofsAttest.Check(t, "Workflow
 
 var agentWaitRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AgentWaitRules",
 	"Workflow.staleWait_eq", "Workflow.agentBusy_iff", "Workflow.waitReady_iff", "Workflow.runsUnder_iff",
-	"Workflow.taskWithId_eq", "Workflow.taskWithId_any", "Workflow.sameAgent_iff")
+	"Workflow.taskWithId_eq", "Workflow.taskWithId_any", "Workflow.sameAgent_iff",
+	"Workflow.agentBusyUnder_iff", "Workflow.startBusy_iff")
 
 func TestLean_staleWait_eq(t *testing.T)   { agentWaitRules.Check(t, "Workflow.staleWait_eq") }
 func TestLean_agentBusy_iff(t *testing.T)  { agentWaitRules.Check(t, "Workflow.agentBusy_iff") }
@@ -129,6 +130,11 @@ func TestLean_runsUnder_iff(t *testing.T)  { agentWaitRules.Check(t, "Workflow.r
 func TestLean_taskWithId_eq(t *testing.T)  { agentWaitRules.Check(t, "Workflow.taskWithId_eq") }
 func TestLean_taskWithId_any(t *testing.T) { agentWaitRules.Check(t, "Workflow.taskWithId_any") }
 func TestLean_sameAgent_iff(t *testing.T)  { agentWaitRules.Check(t, "Workflow.sameAgent_iff") }
+
+func TestLean_agentBusyUnder_iff(t *testing.T) {
+	agentWaitRules.Check(t, "Workflow.agentBusyUnder_iff")
+}
+func TestLean_startBusy_iff(t *testing.T) { agentWaitRules.Check(t, "Workflow.startBusy_iff") }
 
 func TestLean_enters_from(t *testing.T)       { proofs.Check(t, "Workflow.enters_from") }
 func TestLean_busy_review_entry(t *testing.T) { proofs.Check(t, "Workflow.busy_review_entry") }

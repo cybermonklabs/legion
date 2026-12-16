@@ -477,8 +477,12 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
 #guard_msgs in #print axioms staleWait_eq
 /-- info: 'Workflow.runsUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runsUnder_iff
+/-- info: 'Workflow.agentBusyUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms agentBusyUnder_iff
 /-- info: 'Workflow.agentBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms agentBusy_iff
+/-- info: 'Workflow.startBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms startBusy_iff
 /-- info: 'Workflow.waitReady_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitReady_iff
 

@@ -46,7 +46,11 @@
       "Cores.Acceptance.Workflow.InvalidSpendsKey",
       "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "Cores.Acceptance.Workflow.StartOutputCorrupted",
-      "Cores.Acceptance.Workflow.OtherEventOfKind"
+      "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "Cores.Workflow.StartHandedOff",
+      "Cores.Workflow.StartOneDecider",
+      "Cores.Workflow.Faults.StartAlwaysWaits",
+      "Cores.Workflow.Faults.StartWhileBusy"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -4382,6 +4386,106 @@
       "name": "Workflow.Faults.ResetAllocator.reset_allocator_reuses_an_effect_id",
       "module": "Cores.Workflow.Faults.ResetAllocator",
       "test": "TestLean_Faults_ResetAllocator_reset_allocator_reuses_an_effect_id"
+    },
+    {
+      "name": "Workflow.await_agent_opens_at_most_one",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_await_agent_opens_at_most_one"
+    },
+    {
+      "name": "Workflow.await_agent_free_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_await_agent_free_coverage"
+    },
+    {
+      "name": "Workflow.agentBusyUnder_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_agentBusyUnder_iff"
+    },
+    {
+      "name": "Workflow.startBusy_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_startBusy_iff"
+    },
+    {
+      "name": "Workflow.StartHandedOff.free_starts",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_free_starts"
+    },
+    {
+      "name": "Workflow.StartHandedOff.busy_waits",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_busy_waits"
+    },
+    {
+      "name": "Workflow.StartHandedOff.busy_twice_opens_one_wait",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_busy_twice_opens_one_wait"
+    },
+    {
+      "name": "Workflow.StartHandedOff.owed_not_checked_again",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_owed_not_checked_again"
+    },
+    {
+      "name": "Workflow.StartHandedOff.one_live_start",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_one_live_start"
+    },
+    {
+      "name": "Workflow.StartHandedOff.stored_claim_waits",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_stored_claim_waits"
+    },
+    {
+      "name": "Workflow.StartHandedOff.line_claim_starts",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_line_claim_starts"
+    },
+    {
+      "name": "Workflow.Faults.StartAlwaysWaits.fires",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "test": "TestLean_Faults_StartAlwaysWaits_fires"
+    },
+    {
+      "name": "Workflow.Faults.StartAlwaysWaits.control",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "test": "TestLean_Faults_StartAlwaysWaits_control"
+    },
+    {
+      "name": "Workflow.Faults.StartAlwaysWaits.refutes",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "test": "TestLean_Faults_StartAlwaysWaits_refutes"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.fires",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_fires"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.control",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_control"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.refutes",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_refutes"
+    },
+    {
+      "name": "Workflow.no_double_start",
+      "module": "Cores.Workflow.StartOneDecider",
+      "test": "TestLean_no_double_start"
+    },
+    {
+      "name": "Workflow.no_lost_start",
+      "module": "Cores.Workflow.StartOneDecider",
+      "test": "TestLean_no_lost_start"
+    },
+    {
+      "name": "Workflow.owed_start_not_checked_again",
+      "module": "Cores.Workflow.StartOneDecider",
+      "test": "TestLean_owed_start_not_checked_again"
     }
   ],
   "faults": [
@@ -5601,6 +5705,26 @@
       "test": "TestLean_Faults_ReviewReturnRefused2_poisoned_refused",
       "valid": "Workflow.Faults.ReviewReturnWholeSol.poisoned_satisfies_whole",
       "valid_test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_satisfies_whole"
+    },
+    {
+      "id": "start-always-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "refutes": "Workflow.AwaitAgentOwesFreeStart",
+      "witness": "Workflow.Faults.StartAlwaysWaits.refutes",
+      "test": "TestLean_Faults_StartAlwaysWaits_refutes",
+      "valid": "Workflow.Faults.StartAlwaysWaits.control",
+      "valid_test": "TestLean_Faults_StartAlwaysWaits_control"
+    },
+    {
+      "id": "start-while-busy",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "Workflow.Faults.StartWhileBusy.refutes",
+      "test": "TestLean_Faults_StartWhileBusy_refutes",
+      "valid": "Workflow.Faults.StartWhileBusy.control",
+      "valid_test": "TestLean_Faults_StartWhileBusy_control"
     }
   ]
 }
