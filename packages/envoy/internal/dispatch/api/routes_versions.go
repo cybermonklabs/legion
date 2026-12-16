@@ -333,7 +333,8 @@ type authorityRule struct {
 
 // projectPath names the object of a route's path whose project a write belongs to, which is the
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
-// path's issue, project, artifact, ask, comment, message or check result.
+// path's issue, project, artifact, ask, comment, message or check result, or, for the document
+// check alone (documentPathOf), of the document a mark's path names.
 type projectPath int
 
 const (
@@ -346,6 +347,7 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	projectPathMarkedDocument
 )
 
 // documentOwnerKind is whose documents a route's path looks a document up among by its slug or
@@ -382,6 +384,13 @@ type routeRow struct {
 	Description string
 	// Handler answers the route.
 	Handler http.HandlerFunc
+	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
+	// the route answers a document's markdown in the form that header asks for (readsAsks). Every
+	// answer the document check or the handler writes names Dispatch-Asks in Vary (varyOnAsks), so
+	// no cache between a reader and Dispatch hands a reader that sent it the answer written for one
+	// that did not, and the document check's refusal of a document the caller cannot see carries
+	// the Vary a missing document's refusal carries (withinSeenDocument).
+	VariesOnAsks bool
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
 	// which neither path decodes (apiRoute.decoded). A row that answers for /api/v1 routes which
@@ -612,6 +621,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		VariesOnAsks: declaration.VariesOnAsks,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

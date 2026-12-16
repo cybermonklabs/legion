@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -506,10 +505,9 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
 // /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one, a deleted
-// document left out unless the query asks include_deleted=true.
+// document left out unless the query asks include_deleted=true. include=text answers the markdown
+// in the form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -531,10 +529,9 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/projects/{key}/artifacts lists them, issue=none in place of unlinked=true, and slug=
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
 // project's own, as those reads, and without issue= each of its issues' too. A deleted document
-// is left out unless the query asks include_deleted=true.
+// is left out unless the query asks include_deleted=true. include=text answers the markdown in the
+// form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -562,10 +559,9 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 
 // getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, as GET
 // /api/v1/artifacts/{id} reads it (loadArtifactForRequest, which refuses a deleted document), with
-// what include= adds in place of the /text and /blocks reads.
+// what include= adds in place of the /text and /blocks reads. include=text answers the markdown in
+// the form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -986,10 +982,10 @@ type artifactSubscribersV2Query struct {
 }
 
 // listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document held to be of a project
-// the caller sees (seenDocument) before it is refused as no project document.
+// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document read first
+// (pathDocument) and then refused as no project document.
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.seenDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
@@ -1002,13 +998,12 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 
 // unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
 // removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
-// document read first (removedDocument), held to be of a project the caller sees unless the caller
-// removes as a person, then the writer subscriptionRemover resolves from the body the decoder read,
-// a body the request may leave out, then the refusal of an artifact that is no project document.
-// The caller is resolved once, for all three.
+// document read first (pathDocument), then the writer subscriptionRemover resolves from the body the
+// decoder read, a body the request may leave out, then the refusal of an artifact that is no project
+// document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
-	artifact, ok := s.removedDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
 	}

@@ -464,8 +464,6 @@ jobs:
       # The runner is discarded after the job, so testcontainers' reaper has nothing to clean up.
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
-      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
-      MIGRATION_BASE: ${{ inputs.migration-base }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -637,11 +635,10 @@ jobs:
       - &prepare
         name: Prepare this leg's tests
         run: bash .github/scripts/ci-leg.sh prepare "$GITHUB_JOB" "${{ matrix.leg }}"
-      # A step that writes per-target identities goes here, before the rc file is frozen.
+      # A step that writes per-target identities goes here, before the rc file is frozen. The
+      # job's services key no test: a test that reads one is external (ci-leg.sh's header).
       - &service
         name: Write and freeze this leg's runtime.bazelrc
-        env:
-          CI_LEG_SERVICES_JSON: ${{ toJSON(job.services) }}
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
       - &ordinary
         name: Run this leg's ordinary bazel test
@@ -744,8 +741,6 @@ jobs:
       LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
-      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
-      MIGRATION_BASE: ${{ inputs.migration-base }}
       # The release route's previous build (the two-build wrappers' PREVIOUS); empty elsewhere.
       TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
     steps:
@@ -773,6 +768,19 @@ jobs:
       # go-envoy-infra, as on the arm64 legs, for plugin_schema's stamped provider build.
       - *writable-go-modules-infra
       - *restore-go-envoy-infra
+      # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
+      # build cache, which ci-caches.yaml's envoy-darwin-vet fill saves on main and the vet reads
+      # through LEGION_DARWIN_VET_GOCACHE (bazel/go/defs.bzl, go_vet_darwin).
+      # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
+      - if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+      - name: Point the darwin vet at its build cache
+        if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
+        run: echo "LEGION_DARWIN_VET_GOCACHE=$RUNNER_TEMP/go-build-darwin" >> "$GITHUB_ENV"
       # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
       # release tags, and copy a verified cache entry instead of building.
       - name: Fetch main's history and the release tags, without their files
@@ -910,10 +918,10 @@ jobs:
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
-      # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
-      MIGRATION_BASE: ${{ inputs.migration-base }}
-      # The container's image and options, which the service step's `runtime-inputs browser` reads
-      # into the shards' service identities, so a change to either reaches their keys.
+      # The container's image and options, which every test of this class runs in: the service step
+      # keys them in its LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS (a Playwright leg through
+      # `runtime-inputs browser`, which reads them with the shards' other runtime inputs), so a
+      # change to either reaches their keys.
       # why: .github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs
       BROWSER_IMAGE: *browser-image
       BROWSER_CONTAINER_OPTIONS: *browser-options

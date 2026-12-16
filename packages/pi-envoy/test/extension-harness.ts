@@ -156,7 +156,7 @@ const originalTmuxPane = process.env.TMUX_PANE;
 const originalDispatchSessionId = process.env.DISPATCH_SESSION_ID;
 const originalDispatchHost = process.env.DISPATCH_HOST;
 const originalDispatchStateDir = process.env.DISPATCH_STATE_DIR;
-// The state root a row points elsewhere, to see where the session's record goes: put back as HOME
+// The state root a row points elsewhere, to see where the session's ledger goes: put back as HOME
 // is.
 const originalXdgStateHome = process.env.XDG_STATE_HOME;
 // What picks the envoy.json the extension reads, and the credentials a Legion pane carries beside
@@ -185,11 +185,11 @@ const originalConfigVariables = configVariables.map((name) => [name, process.env
 // What a row sets for itself and the code under test reads: Envoy's timings (the context frame's
 // interval, the resubscribe delay, the subscribe flush's bound, a shell command's limit, the place
 // cache's lifetime, the heartbeat, the pass deadline and the self-check's bound), each read when
-// an extension instance is created, AskGate's mode, its review's limit and the project its
-// decision records go to, and slack_post's Web API. A row aborted at Bun's own timeout never runs
-// its `finally`, so a row that sets one must not decide a later row's: `resetFileState` deletes
-// each before and after every row (the place cache's lifetime is set again by `setUpRow`), and
-// `useExtensionHarness` puts each back to the caller's value after every row and after the file.
+// an extension instance is created, and slack_post's Web API. A row aborted at Bun's own timeout
+// never runs its `finally`, so a row that sets one must not decide a later row's: `resetFileState`
+// deletes each before and after every row (the place cache's lifetime is set again by `setUpRow`),
+// and `useExtensionHarness` puts each back to the caller's value after every row and after the
+// file.
 const rowSetVariables = [
   "ENVOY_CONTEXT_FRAME_INTERVAL_MS",
   "ENVOY_RESUBSCRIBE_DELAY_MS",
@@ -199,12 +199,9 @@ const rowSetVariables = [
   "ENVOY_HEARTBEAT_MS",
   "ENVOY_PASS_DEADLINE_MS",
   "ENVOY_SELF_CHECK_TIMEOUT_MS",
-  "OMP_ASKGATE",
-  "OMP_ASKGATE_TIMEOUT_MS",
-  "OMP_ASKGATE_RECORD_PROJECT",
   "SLACK_POST_API_URL",
 ] as const;
-/** The envoy.json every test starts with: no section, so AskGate is off and only a test's variables name Dispatch or Envoy. */
+/** The envoy.json every test starts with: no section, so only a test's variables name Dispatch or Envoy. */
 const EMPTY_ENVOY_JSON = "{}\n";
 export let configDirectory = "";
 
@@ -293,9 +290,7 @@ function setUpRow(): void {
   delete process.env.DISPATCH_SESSION_ID;
   // The extension picks its envoy.json when its module loads, and each test loads it fresh: a file
   // that holds no section, so Dispatch and Envoy come from the variables the test sets and never
-  // from the caller's own envoy.json or Oh My Pi profile, and AskGate stays off: the gate loads Oh
-  // My Pi modules this workspace does not install, and its handlers would take the fixture's one
-  // slot per event (`createPi`). The tests in "AskGate" turn it on.
+  // from the caller's own envoy.json or Oh My Pi profile.
   for (const name of configVariables) delete process.env[name];
   configDirectory = mkdtempSync(join(tmpdir(), "envoy-config-"));
   process.env.ENVOY_CONFIG_FILE = join(configDirectory, "envoy.json");
@@ -488,7 +483,7 @@ export function useExtensionHarness(): void {
   // Names a row sets for itself and the code under test reads, and the one `setUpRow` sets for
   // every Bun process a row or the extension starts (`bunCacheOff`, which turns Bun's runtime
   // transpiler cache off). A row's names are the role profile (LEGION_ROLE_PROFILE),
-  // `rowSetVariables` (Envoy's timings and AskGate's and slack_post's settings), its identity
+  // `rowSetVariables` (Envoy's timings and slack_post's settings), its identity
   // (`machineID()` reports ENVOY_MACHINE_ID, else AGENTBOX_HOST) and the session role. This puts
   // each back to the caller's value after every row and after the file, so the next file in this
   // bun process reads what its caller set, never what a row here left. `setUpRow` gives each its

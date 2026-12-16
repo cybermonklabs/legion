@@ -2893,7 +2893,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7002-7008`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:6981-6987`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -2951,7 +2951,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // turn, which no prompt ran and which the daemon judges from its turn-outcome report
     // (dispatch://INFRA-4508). A refusal that can clear fails nothing, so the reminders keep their
     // pace. At six such turns in a row the daemon sends the `provider-errors` notice once
-    // (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
+    // (`providerErrorRunReached` in the daemon's `workflow_supervision.go` says to whom).
     test("a turn the provider refused earns no continuation and no record, and is woken by one timer", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);

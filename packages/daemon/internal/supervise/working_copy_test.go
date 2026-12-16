@@ -75,6 +75,7 @@ const (
 // an issue's close names no phase and opens with the same line, composed at the close, so it is
 // asked as a phase's is. Any other task of no phase, an operator's own, is never asked about.
 func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *testing.T) {
+	t.Parallel()
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
 		h := newBareHarness(t)
 		h.deps.WorkingCopy = answer.answer
@@ -189,6 +190,7 @@ func repositoryText(repository *ghrepo.Repository) string {
 // let-go that clears the locator clears it too, so it never outlives the process it describes, and
 // the next launch records the repository of its own process.
 func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
+	t.Parallel()
 	acme, zeta := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
 	launched := func(t *testing.T, repository ghrepo.Repository, place func(h *harness)) *harness {
 		t.Helper()

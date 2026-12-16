@@ -153,6 +153,8 @@ It needs no selection artifact or job output; the report does not delay selectio
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
+A leg chooses no base of its own: `edited-migrations-base.sh --hold` fetches `base.txt`'s commit and fails unless it is an ancestor of the leg's checkout.
+Main can move between `targets` and a leg, and on a merge group whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
 The priority check and pr-title's payload reader use that same range through .github/scripts/merge-group-entries.sh.
 
