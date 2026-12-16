@@ -400,10 +400,10 @@ func TestRegisterPlanReconstructsLegacyGrammarBeforeRecordingItsFact(t *testing.
 	}
 }
 
-// passOverEarlierPlan stores version passed of document as LEGION-209's plan at generation 1,
-// given by LEGION-211's architect, its task a stored with no grammar provenance (a legacy row
-// holding a dollar), and makes LEGION-211 leave the tree: its architect is then an earlier owner,
-// so before the issue's work the workflow passes that plan over.
+// passOverEarlierPlan stores version passed of document as the child's plan at generation 1, given
+// by the sub-architect, its task a stored with no grammar provenance (a legacy row holding a
+// dollar), and makes the sub-architect's issue leave the tree: its architect is then an earlier
+// owner, so before the issue's work the workflow passes that plan over.
 func passOverEarlierPlan(t *testing.T, w planWorld, document string, passed int) {
 	t.Helper()
 	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
