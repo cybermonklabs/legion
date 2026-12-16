@@ -206,12 +206,31 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		ofB := start(b, "b-run")
 		readsPullRequest("attempt 1 of a", newer, prA)
 		readsPullRequest("b's run", ofB, prB)
-		if _, err := tx.Exec(ctx, `update plan_tasks set branch = '' where issue = $1 and generation = $2 and task = $3`,
-			issue.Key, int64(issue.Generation), b.String()); err != nil {
-			t.Fatalf("take b's branch off its row: %v", err)
+		// b's next branch comes as the daemon gives one: its owner stops b, a later version removes
+		// it, and the version after gives it again, whose start takes the next give of its slug,
+		// since GitHub keeps the branch the removed b held.
+		if _, _, err := records.EndRun(ctx, tx, ofB, ""); err != nil {
+			t.Fatalf("end b's run: %v", err)
 		}
-		replaced, err := records.AssignTaskBranch(ctx, tx, b)
+		must(t, records.StopTask(ctx, tx, b, "the owner stopped it"))
+		version := func(n int, ids ...string) {
+			var given []record.PlanTask
+			var givenSteps []record.PlanStep
+			for _, id := range ids {
+				given = append(given, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: n, BlockText: "Build " + id + ".",
+					State: record.TaskWaiting})
+				givenSteps = append(givenSteps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: implementer,
+					Type: record.BuiltinDeployment.Roles[implementer].Type})
+			}
+			must(t, records.PutPlan(ctx, tx, record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: n, ArtifactID: planAuthor,
+				Source: record.PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, given, givenSteps))
+		}
+		version(2, "a")
+		must(t, records.DeleteTasks(ctx, tx, issue.Key, issue.Generation, []string{"b"}))
+		version(3, "a", "b")
+		_, err = records.StartTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "b").ID, place, at)
 		must(t, err)
+		replaced := taskOf(t, tx, issue.Key, issue.Generation, "b").Branch
 		if replaced == branchA || replaced == branchB {
 			t.Fatalf("b's next branch is %s, want one neither task held (a %s, b %s)", replaced, branchA, branchB)
 		}
