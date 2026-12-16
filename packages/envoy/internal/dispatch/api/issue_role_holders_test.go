@@ -588,6 +588,53 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	requireHolders("after the shared token's publication with the setting off", published)
 }
 
+// TestARoleHolderIsPlacedOnlyByTheDaemonsProvenWrite: the shared token's publication, as the
+// Legion daemon of the issue's project, stores its holder and places it in no project
+// (session_projects): that credential proves no session. The daemon's own broker token, which
+// proves its session and holds legion-status, publishes a holder that is placed in the issue's
+// project. putIssueRoleHolders tells the placement trigger (migration 20261216042556) which write
+// it is by legion.role_holders_proven.
+//
+// Control: set legion.role_holders_proven on for every write, and ses-shared is placed.
+func TestARoleHolderIsPlacedOnlyByTheDaemonsProvenWrite(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	createAdviceProject(t, rig.handler, brokerTestProject)
+	issue := createAdviceIssue(t, rig.handler, brokerTestProject, "Role holders placed by proof", nil).Key
+	placed := func(session string) bool {
+		t.Helper()
+		var held bool
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select exists (select 1 from session_projects where session_id = $1 and project_key = $2)
+		`, session, brokerTestProject).Scan(&held); err != nil {
+			t.Fatalf("read whether %s is placed in %s: %v", session, brokerTestProject, err)
+		}
+		return held
+	}
+
+	shared := putRoleHoldersAs(t, rig.handler, issue, map[string]any{
+		"holders": []issueRoleHolder{{Role: "tester", Session: "ses-shared"}}, "actor": daemonSessionOf(brokerTestProject),
+	})
+	requireTaken(t, "the shared token's publication as the daemon", shared, http.StatusOK)
+	if held := sortedPairs(readRoleHolders(t, rig.handler, issue).Holders); !slices.Equal(held, []issueRoleHolder{{Role: "tester", Session: "ses-shared"}}) {
+		t.Fatalf("after the shared token's publication %s's role holders are %v, want ses-shared as tester", issue, held)
+	}
+	if placed("ses-shared") {
+		t.Errorf("the shared token's publication placed ses-shared in %s; that credential proves no session", brokerTestProject)
+	}
+
+	const daemonToken = "a-daemon-token"
+	rig.broker.Says(daemonToken, liveDaemonToken(caller.jkt))
+	proven := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", daemonToken, map[string]any{
+		"holders": []issueRoleHolder{{Role: "tester", Session: "ses-proven"}},
+	}))
+	requireTaken(t, "the publication on the daemon's own broker token", proven, http.StatusOK)
+	if !placed("ses-proven") {
+		t.Errorf("the daemon's own broker token published ses-proven, and it is not placed in %s", brokerTestProject)
+	}
+}
+
 // A body that is not the whole set of an issue is refused before the database sees it, and an
 // issue that Dispatch does not know is refused with the code the daemon ends a publication on.
 func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {

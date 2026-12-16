@@ -682,18 +682,25 @@ func RecordListedReach(ctx context.Context, q store.Queryer, session string, pro
 // list is the session's history, so a token that has since expired or dropped the project is
 // recorded too, which hides no more than the session may have read.
 //
-// It takes the listed-projects lock, (hashtext('dispatch-session-listed'), 0), exclusive first, in
-// a statement of its own, so its read of session_listed_projects, a later statement, sees every
-// list a request committed before it, and a request whose list insert waits for it reads the
-// project as private when it records its reach (RecordListedReach). One key for every project, so
-// a switch of several projects in one transaction cannot deadlock with a list that names them:
-// lists take the lock shared beside each other, and switches take it one at a time. It names every
-// table by its schema and sets no search_path, as session_content_visible does. The migration
-// holds this text: TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated
-// database holds differs from it.
+// It runs only under READ COMMITTED, and refuses any other level (object_not_in_prerequisite_state),
+// as the repository's other lock-then-read triggers do (priority_members_recompute). It takes the
+// listed-projects lock, (hashtext('dispatch-session-listed'), 0), exclusive first, in a statement
+// of its own, so its read of session_listed_projects, a later statement with a snapshot of its
+// own, sees every list a request committed before it, and a request whose list insert waits for it
+// reads the project as private when it records its reach (RecordListedReach); under a fixed
+// snapshot that read would miss a list committed while it waited. One key for every project, so a
+// switch of several projects in one transaction cannot deadlock with a list that names them: lists
+// take the lock shared beside each other, and switches take it one at a time. It names every table
+// by its schema and sets no search_path, as session_content_visible does. The migration holds this
+// text: TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database
+// holds differs from it.
 func projectMadePrivateFunctionBody() string {
 	return `
 begin
+	if pg_catalog.current_setting('transaction_isolation') <> 'read committed' then
+		raise exception 'record_project_made_private requires READ COMMITTED isolation (got %): under a fixed snapshot its read of the token lists would miss one committed while it waited on the listed-projects lock', pg_catalog.current_setting('transaction_isolation')
+			using errcode = 'object_not_in_prerequisite_state';
+	end if;
 	perform pg_advisory_xact_lock(hashtext('dispatch-session-listed'), 0);
 	insert into public.session_reached_projects (session_id, project_key)
 	select distinct held.session, new.key

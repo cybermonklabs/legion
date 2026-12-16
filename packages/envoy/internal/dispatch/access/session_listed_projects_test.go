@@ -2,12 +2,52 @@ package access
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// TestASwitchToPrivateRunsOnlyUnderReadCommitted: record_project_made_private takes the
+// listed-projects lock and reads the token lists in a later statement, which sees a list committed
+// while it waited only under READ COMMITTED. So a switch of PUB to private in a REPEATABLE READ
+// transaction is refused at its commit (object_not_in_prerequisite_state, 55000), and PUB stays
+// public; the same switch under READ COMMITTED commits.
+//
+// Control: drop the isolation check from the function (both copies), and the REPEATABLE READ
+// switch commits.
+func TestASwitchToPrivateRunsOnlyUnderReadCommitted(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatalf("begin a REPEATABLE READ switch: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private' where key = 'PUB'`); err != nil {
+		t.Fatalf("make PUB private: %v", err)
+	}
+	err = tx.Commit(ctx)
+	var refusal *pgconn.PgError
+	if !errors.As(err, &refusal) || refusal.Code != "55000" {
+		t.Fatalf("committing a REPEATABLE READ switch of PUB to private answered %v, want object_not_in_prerequisite_state (55000)", err)
+	}
+	var visibility string
+	if err := database.Pool.QueryRow(ctx, `select visibility from projects where key = 'PUB'`).Scan(&visibility); err != nil {
+		t.Fatalf("read PUB's visibility: %v", err)
+	}
+	if visibility != "public" {
+		t.Fatalf("after the refused switch PUB is %s, want public", visibility)
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PUB'`); err != nil {
+		t.Fatalf("the same switch under READ COMMITTED: %v", err)
+	}
+}
 
 // reachedPair is whether session_reached_projects holds (session, project).
 func reachedPair(t *testing.T, database *store.Store, session, project string) bool {
