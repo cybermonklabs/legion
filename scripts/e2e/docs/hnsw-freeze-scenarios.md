@@ -45,7 +45,7 @@ The cases check:
 
 - g: one process queues its vacuum while a second process skips the normal duty lease; only one vacuum is active and one run completes.
 
-Each case also checks a completed startup inventory against the complete catalog class, including below-threshold tables.
+Each case also checks a completed startup inventory, including below-threshold tables, against the population its first pass could read: every HNSW heap present before the process started, and nothing the catalog lacks at the check.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
 In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive` target that Bazel runs alone in its test leg, on a pull request whose change reaches it as on every merge group and daily run.

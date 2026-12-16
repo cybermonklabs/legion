@@ -21,10 +21,13 @@ import (
 )
 
 // Process is one actual envoy-dispatch. Stop waits for its exit; Logs is safe during writes.
+// HNSWAtStart is every heap with an HNSW index, read just before the harness started the process:
+// heaps can only join that population while it runs, so its first pass read at least these.
 type Process struct {
-	Logs func() string
-	Stop func() error
-	URL  string
+	Logs        func() string
+	Stop        func() error
+	URL         string
+	HNSWAtStart []string
 }
 
 // Harness owns a fresh migrated database. Start must start an actual server, with env overriding
@@ -100,12 +103,28 @@ func (h Harness) threshold(ctx context.Context) (int64, error) {
 	}
 	return threshold, err
 }
-func (h Harness) start(label string, threshold int64, every time.Duration) (Process, error) {
+func (h Harness) start(ctx context.Context, label string, threshold int64, every time.Duration) (Process, error) {
 	env := map[string]string{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL": every.String()}
 	if threshold > 0 {
 		env["DISPATCH_TEST_HNSW_FREEZE_THRESHOLD"] = strconv.FormatInt(threshold, 10)
 	}
-	return h.Start(label, env)
+	atStart, err := h.hnswHeaps(ctx)
+	if err != nil {
+		return Process{}, err
+	}
+	p, err := h.Start(label, env)
+	p.HNSWAtStart = atStart
+	return p, err
+}
+
+// hnswHeaps is every heap with an HNSW index, by its schema-qualified name: the population the
+// freeze inventories.
+func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
+	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw')`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func field(line, key string) string { value, _ := horizontest.Field(line, key); return value }
@@ -144,6 +163,11 @@ func (h Harness) run(ctx context.Context, p Process, name, outcome string, after
 	return result, err
 }
 
+// inventory checks the process's one first-pass inventory against the population that pass could
+// read. Heaps only join it while the process runs (a server builds a project's meaning-vector
+// graph on its own), so the pass read at least the heaps present at the process's start and at
+// most those present now: the line must name every one of the first, each with its age, once, and
+// nothing outside the second.
 func (h Harness) inventory(ctx context.Context, p Process) error {
 	return h.wait(ctx, "the complete first-pass inventory barrier", func() (bool, error) {
 		entries := lines(p.Logs(), inventoryMessage, "")
@@ -163,27 +187,27 @@ func (h Harness) inventory(ctx context.Context, p Process) error {
 		if listed == nil {
 			return false, failed("inventory", "inventory is null, not []")
 		}
-		rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw')`)
+		now, err := h.hnswHeaps(ctx)
 		if err != nil {
 			return false, err
 		}
-		want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return false, err
+		present := map[string]bool{}
+		for _, name := range now {
+			present[name] = true
 		}
 		seen := map[string]bool{}
 		for _, entry := range listed {
 			if entry.Age == nil || seen[entry.Table] {
 				return false, failed("inventory", "missing age or duplicate: %+v", entry)
 			}
+			if !present[entry.Table] {
+				return false, failed("inventory", "listed %s, which the catalog %v does not hold", entry.Table, now)
+			}
 			seen[entry.Table] = true
 		}
-		if len(seen) != len(want) {
-			return false, failed("inventory", "listed %v, catalog %v", seen, want)
-		}
-		for _, name := range want {
+		for _, name := range p.HNSWAtStart {
 			if !seen[name] {
-				return false, failed("inventory", "omitted %s", name)
+				return false, failed("inventory", "omitted %s, an HNSW heap before the process started", name)
 			}
 		}
 		return true, nil
@@ -316,7 +340,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 			return err
 		}
 	}
-	p, err := h.start(which, h.Threshold, time.Second)
+	p, err := h.start(ctx, which, h.Threshold, time.Second)
 	if err != nil {
 		return err
 	}
@@ -382,7 +406,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 }
 
 func (h Harness) empty(ctx context.Context) (err error) {
-	p, err := h.start("f", math.MaxInt64, time.Hour)
+	p, err := h.start(ctx, "f", math.MaxInt64, time.Hour)
 	if err != nil {
 		return err
 	}
@@ -418,7 +442,7 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	if err = h.DB.Pool.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&aged); err != nil {
 		return err
 	}
-	p, err := h.start("e", h.Threshold, time.Second)
+	p, err := h.start(ctx, "e", h.Threshold, time.Second)
 	if err != nil {
 		return err
 	}
@@ -497,7 +521,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if err = h.DB.Pool.QueryRow(ctx, `select autovacuum_count from pg_stat_all_tables where relid='freeze_proof.first'::regclass`).Scan(&completedBefore); err != nil {
 		return err
 	}
-	p, err := h.start(which, h.Threshold, time.Second)
+	p, err := h.start(ctx, which, h.Threshold, time.Second)
 	if err != nil {
 		return err
 	}
@@ -607,12 +631,12 @@ func (h Harness) two(ctx context.Context) (err error) {
 	if _, err = tx.Exec(ctx, `lock table freeze_proof.first in share update exclusive mode`); err != nil {
 		return err
 	}
-	a, err := h.start("g-a", h.Threshold, time.Second)
+	a, err := h.start(ctx, "g-a", h.Threshold, time.Second)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, a.Stop()) }()
-	b, err := h.start("g-b", h.Threshold, time.Second)
+	b, err := h.start(ctx, "g-b", h.Threshold, time.Second)
 	if err != nil {
 		return err
 	}

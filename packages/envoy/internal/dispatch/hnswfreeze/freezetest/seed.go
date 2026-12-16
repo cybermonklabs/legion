@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // factsStartBound reads only complete rows using the proof's text-log convention.
@@ -130,6 +131,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			{"priority_members_fields", h.DB.PriorityMembersFieldsFillDone},
 			{"priority_members_order", h.DB.PriorityMembersOrderFillDone},
 			{"issue_resolved", h.DB.IssueResolvedFillDone},
+			{"meaning_vector_graphs", h.DB.MeaningVectorWorkSettled},
 		} {
 			done, err := probe.read(ctx)
 			if err != nil {
@@ -233,11 +235,30 @@ func unchanged(before, after []heapSize) bool {
 	return true
 }
 
+// HoldOrdinaryAutovacuum turns ordinary autovacuum off on every heap with an HNSW index, so none
+// moves a control's relfrozenxid; no wraparound vacuum is forced in the seeded measurement and no
+// instance setting changes. The seed's driver calls it on the migrated database before seeding,
+// and Seed again before its first size read, since a server builds the meaning-vector graph of a
+// partition the seed created and that heap joins the population only then. It returns the heaps.
+func HoldOrdinaryAutovacuum(ctx context.Context, db *store.Store) ([]string, error) {
+	heaps, err := (Harness{DB: db}).hnswHeaps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, heap := range heaps {
+		// hnswHeaps quotes each part with format's %I, so the name is safe to splice.
+		if _, err := db.Pool.Exec(ctx, `alter table `+heap+` set (autovacuum_enabled=false)`); err != nil {
+			return heaps, fmt.Errorf("hold autovacuum off %s: %w", heap, err)
+		}
+	}
+	return heaps, nil
+}
+
 // Seed measures the checkout's unmodified --scale 1 fixture. The caller has already seeded it.
 // main starts the recorded main binary, not a mock or a switch in the product. All three
 // measurement arms reuse this one database serially, after its persisted fills owe nothing.
 func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err error) {
-	warm, err := h.start("seed-warm", math.MaxInt64, time.Second)
+	warm, err := h.start(ctx, "seed-warm", math.MaxInt64, time.Second)
 	if err != nil {
 		return err
 	}
@@ -252,6 +273,15 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 		return failed("seed_high_threshold", "warm server ran a vacuum")
 	}
 	if err = warm.Stop(); err != nil {
+		return err
+	}
+	// The warm server built each project's meaning-vector graph, so heaps the seed created have
+	// joined the HNSW population since prepare held autovacuum off the ones migration made.
+	held, err := HoldOrdinaryAutovacuum(ctx, h.DB)
+	if err != nil {
+		return err
+	}
+	if err = h.record("seed-autovacuum-held", map[string]any{"tables": held}); err != nil {
 		return err
 	}
 	before, err := h.sizes(ctx)
@@ -289,7 +319,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if err = h.record("seed-main-control", map[string]any{"before": before, "after": after, "freeze_lines": 0}); err != nil {
 		return err
 	}
-	head, err := h.start("seed-high-control", math.MaxInt64, time.Second)
+	head, err := h.start(ctx, "seed-high-control", math.MaxInt64, time.Second)
 	if err != nil {
 		return err
 	}
@@ -331,7 +361,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if len(facts.Debt) > 0 {
 		return failed("seed_pre_low_facts", "Legion facts still owe work after the high control stopped: %v", facts.Debt)
 	}
-	low, err := h.start("seed-low", 1, time.Hour)
+	low, err := h.start(ctx, "seed-low", 1, time.Hour)
 	if err != nil {
 		return err
 	}

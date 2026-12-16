@@ -82,7 +82,7 @@ The command's `--timeout` bounds the whole drive, not the product's VACUUM state
 The direct CLI default is four hours; the shared helper's seed invocation alone passes `--timeout 7h`.
 See the [seed guide](../hnsw-freeze-seed.md) for the enclosing Job and timeout recipe.
 Scenario lock waits use the product's real 30 seconds.
-Before each seed measurement or control, the driver passively observes persisted fill and queue markers and catalog search-index readiness.
+Before each seed measurement or control, the driver passively observes persisted fill and queue markers, catalog search-index readiness, and each project's meaning-vector partition and graph.
 It also observes this build's document block-index debt, whole/block grammar and item block-index debt, pending document settlements and embedding-window debt.
 It reuses the document block-index consumer's SQL and the window consumers' APIs, including their retired-document and marking-rule semantics.
 It reads grammar queues, item block-index markers and pending settlements directly in one SQL snapshot.

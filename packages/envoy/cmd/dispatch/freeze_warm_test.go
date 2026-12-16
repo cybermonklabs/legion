@@ -146,7 +146,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
 		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
-		"comment_windows_empty", "message_windows_empty", "ask_windows_empty",
+		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
 	}
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
@@ -352,6 +352,53 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "rebuilt-search-index"); err != nil {
 			t.Fatalf("Warm did not become ready after building the missing search index: %v", err)
+		}
+	})
+
+	// A server builds each project's meaning-vector graph on its own once the fill is done
+	// (api.RunMeaningVectorIndexBuild); a graph that appears while a control runs adds an HNSW
+	// heap to the set the control compares, so Warm owes the graph like any other fill.
+	t.Run("missing_meaning_vector_graph", func(t *testing.T) {
+		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("make every project's meaning-vector partition: %v", err)
+		}
+		if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+			t.Fatalf("build every partition's graph: %v", err)
+		}
+		var partition string
+		if err := database.Pool.QueryRow(ctx, `select c.relname from pg_inherits h
+			join pg_class c on c.oid = h.inhrelid join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+			where h.inhparent = 'public.meaning_vectors'::regclass order by c.relname limit 1`).Scan(&partition); err != nil {
+			t.Fatalf("find a project's meaning-vector partition: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, "drop index "+partition+"_hnsw"); err != nil {
+			t.Fatalf("drop the graph of %s: %v", partition, err)
+		}
+		probeCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var sample map[string]any
+		h.Record = func(label string, value any) error {
+			sample = value.(map[string]any)
+			t.Logf("%s: %+v", label, sample)
+			cancel()
+			return nil
+		}
+		if _, err := h.Warm(probeCtx, p, "missing-meaning-vector-graph"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Warm returned %v with %s's graph missing; want cancellation after observing not-ready", err, partition)
+		}
+		for _, key := range readyProbes {
+			want := key != "meaning_vector_graphs"
+			if sample[key] != want {
+				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+			}
+		}
+		built, err := database.BuildMeaningVectorIndexes(ctx)
+		if err != nil || len(built) != 1 || built[0] != partition+"_hnsw" {
+			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s_hnsw", built, err, partition)
+		}
+		h.Record = record
+		if _, err := h.Warm(ctx, p, "rebuilt-meaning-vector-graph"); err != nil {
+			t.Fatalf("Warm did not become ready after building the missing graph: %v", err)
 		}
 	})
 

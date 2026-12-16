@@ -62,6 +62,10 @@ The completion barrier requires all of these facts:
 
 - `PriorityMembersFillDone`, `PriorityMembersFieldsFillDone`, `PriorityMembersOrderFillDone` and `IssueResolvedFillDone` return true.
 
+- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
+  The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
+  A graph built while a control runs would add an HNSW heap to the set the control compares.
+
 - `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.
 
 - `legion_facts_quiet` is true and `legion_facts_owed` names no debt.
@@ -100,6 +104,10 @@ The completion barrier requires all of these facts:
     The proof runs the seeder at its measured head and records the actual yielded or whole standing; it forces neither.
     Empty debt means no committed debt was observed, not that this build recomputed the project whole.
 
+The warm process builds the meaning-vector graphs, so a partition can join the HNSW heaps after its first pass logged its inventory.
+Each startup inventory check therefore takes the population that pass could read: the line must name, once and with its age, every HNSW heap present before the process started, and nothing the catalog lacks at the check.
+After the warm process stops, the driver holds ordinary autovacuum off every HNSW heap again, those the seed's partitions added included, before it reads the baseline.
+
 The main-build control and a fresh high-threshold head control then run serially.
 Each rechecks every completion probe, emits no freeze run line, and leaves the frozen xid of every HNSW heap unchanged.
 After the high control stops gracefully and passes its unchanged-frozen-XID check, the driver takes a new facts snapshot with that server's retained registry identity, health commit, raw first-pass field and loop-start upper bound.
@@ -108,7 +116,7 @@ The structured `seed-pre-low-facts` record must have empty debt before `seed-low
 Any debt fails `seed_pre_low_facts` immediately, rather than waiting after the low process could already freeze.
 The low-threshold head then starts and rechecks every Warm probe after restart as well.
 It freezes each HNSW heap, and each completed log is checked against `pg_class`, the heap's VERBOSE report and zero index scans.
-The proof disables ordinary autovacuum only on its own HNSW fixture tables so it cannot invalidate the controls; it never cancels a backend or changes an instance flag.
+The proof disables ordinary autovacuum only on the HNSW heaps, on the migrated database before seeding and again before the baseline, so it cannot invalidate the controls; it never cancels a backend or changes an instance flag.
 
 The [shared helper](lib/hnsw-freeze.md) builds the two actual server binaries and the unmodified seed command.
 `--base-commit` must name the recorded main commit, not a feature-disabled head binary.

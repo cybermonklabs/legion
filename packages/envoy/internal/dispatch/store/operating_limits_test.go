@@ -35,6 +35,36 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 	}
 }
 
+func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
+	t.Parallel()
+	want := map[string]int{
+		"sharedPoolSize":            sharedPoolSize,
+		"RoomsPoolSize":             RoomsPoolSize,
+		"roomAppendsPoolSize":       roomAppendsPoolSize,
+		"healthPoolSize":            healthPoolSize,
+		"LeasePoolSize":             LeasePoolSize,
+		"outboxPoolSize":            outboxPoolSize,
+		"compactionPoolSize":        compactionPoolSize,
+		"textTreePoolSize":          textTreePoolSize,
+		"registryPoolSize":          registryPoolSize,
+		"horizonPoolSize":           horizonPoolSize,
+		"listenerConnections":       listenerConnections,
+		"HNSWFreezeConnections":     HNSWFreezeConnections,
+		"ConnectionsPerProcess":     ConnectionsPerProcess,
+		"2 * ConnectionsPerProcess": 2 * ConnectionsPerProcess,
+		"listenerConnections - 1":   listenerConnections - 1,
+	}
+	got := storeLimitValues()
+	for name, count := range want {
+		if value := strconv.Itoa(count); got[name] != value {
+			t.Errorf("store limit %q = %q, want %q", name, got[name], value)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("store has %d rows, want %d: %v", len(got), len(want), got)
+	}
+}
+
 func storeLimitValues() map[string]string {
 	values := make(map[string]string)
 	for _, row := range oplimit.All() {

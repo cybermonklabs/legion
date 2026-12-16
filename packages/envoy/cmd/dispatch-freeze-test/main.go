@@ -457,26 +457,9 @@ func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options,
 		if _, err = db.BuildSearchIndexes(ctx); err != nil {
 			return db, name, dsn, err
 		}
-	} else {
-		// Keep ordinary autovacuum from changing a control's relfrozenxid. No wraparound is
-		// forced in this corpus measurement, and no instance setting is changed.
-		rows, read := db.Pool.Query(ctx, `select n.nspname,c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw')`)
-		if read != nil {
-			return db, name, dsn, read
-		}
-		tables, read := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
-			var schema, name string
-			err := row.Scan(&schema, &name)
-			return pgx.Identifier{schema, name}, err
-		})
-		if read != nil {
-			return db, name, dsn, read
-		}
-		for _, table := range tables {
-			if _, err = db.Pool.Exec(ctx, `alter table `+table.Sanitize()+` set (autovacuum_enabled=false)`); err != nil {
-				return db, name, dsn, err
-			}
-		}
+	} else if _, err = freezetest.HoldOrdinaryAutovacuum(ctx, db); err != nil {
+		// Seed holds it again before its baseline, for the heaps the seeder's partitions add.
+		return db, name, dsn, err
 	}
 	return db, name, dsn, nil
 }
