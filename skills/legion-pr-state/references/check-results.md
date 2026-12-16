@@ -71,6 +71,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Then it uses `request_backward_move` to return the issue to `implementing`.
    The `reason` of that move names the cleanup commit and the neutrality report.
    The reviewer requests changes.
+   In the one pass after the third round, they give the change to the implementer on Envoy instead.
    Run no check on that rejected own commit as a substitute for returning it.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
