@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `docs/ci-results.md`'s section "A run Dispatch reads" describes the runs of `ci.yaml` in place of
+  those of `ci-results-push.yaml` and `ci-results.yaml`: each leg of its Bazel test jobs uploads its
+  spec report, `spec-report--<job id>--<leg>`, the tree it tested and its go test -json report, and
+  Dispatch reads it with its own GitHub App. It refuses a run from a fork, and one whose leg tested
+  another tree than the run's commit's, as a pull request's run does whose head does not hold its
+  base.
+time: 2026-12-16T10:26:32Z
+custom:
+    Issue: INFRA-3570

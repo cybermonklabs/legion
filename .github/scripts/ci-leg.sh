@@ -21,11 +21,14 @@
 #                          the fact, since a run of ci.yaml always has its base. GITHUB_EVENT_NAME,
 #                          which the runner sets in every step, reaches the tests the same way.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
-# files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
-# uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
-# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd,
-# fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
-# is called from.
+# files, as the artifact bazel-bep-<job>-<leg>; $RUNNER_TEMP/spec-report/, the spec report
+# evidence writes, its two files tree and report.jsonl, which it uploads as
+# spec-report--<job>--<leg> for Dispatch; each
+# in place of the one an earlier attempt of the run uploaded for the leg where a re-run runs the
+# leg again;
+# $RUNNER_TEMP/runtime.bazelrc, whose SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where
+# prepare builds them, natsd, fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It
+# runs from the checkout's root, whatever directory it is called from.
 #
 # The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
 # the event; the step conditions read what restores writes, and the script decides the rest):
@@ -158,7 +161,12 @@
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs and its Go tests' test2json events (each
-#             executed result's file listed in the ledger's executed.jsonl), then the rest of the
+#             executed result's file listed in the ledger's executed.jsonl), for the ordinary run
+#             writes $RUNNER_TEMP/spec-report/, the spec report Dispatch reads for the program
+#             checks of the spec files: tree, the root tree of the commit the leg checked out, and
+#             report.jsonl, the events of each Go test result of the run, executed or reused, and
+#             each go test report the BEP names in its targets' test outputs (a formal model's,
+#             forced-order.sh's), empty where the run left no BEP; then the rest of the
 #             run's Go ledger, where the run has one: a copy of its BEP as bep.json, and
 #             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
 #             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go

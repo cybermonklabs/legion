@@ -904,40 +904,41 @@ var (
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
-	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
-	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
-	// of the run showed), beside the codes above whose condition the read holds a run to as the
-	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
-	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
-	// refused run is a record, and the read answers no request. Each is declared as a /api/v1 code
-	// beside its kin, at the status the results route answers a refusal of that kind with: 403 for
-	// a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's
-	// artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	// The refusals Dispatch's own read of a CI run records (delivery.CIResults.Read, which keeps
+	// the code in spec_check_run_reads.reason_code with words that name what GitHub's record of the
+	// run showed), beside the codes above whose condition the read holds a run to as the results
+	// route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
+	// SPEC_FILES_REFUSED and CHECK_NOT_THIS_JOBS. No route answers these: a refused run is a
+	// record, and the read answers no request. Each is declared as a /api/v1 code beside its kin,
+	// at the status the results route answers a refusal of that kind with: 403 for a run whose
+	// results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a leg's artifact that
+	// is not the report the leg uploaded, as CHECK_NOT_IN_FILES is.
 	//
-	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
-	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
-	// run of .github/workflows/ci-results.yaml on main.
-	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
-	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
-	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
-	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
-	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
-	// run's commit does not have the shape delivery's callerShape documents.
-	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
-	// ArtifactMissing refuses a run whose reporting job has no artifact
-	// spec-report--<job id>--<attempt>.
+	// RunNotCI refuses a run of another workflow file than .github/workflows/ci.yaml, the one
+	// workflow whose runs Dispatch records the results of.
+	RunNotCI = v1Only("RUN_NOT_CI", http.StatusForbidden)
+	// RunOfAFork refuses a run whose head repository is not its own repository, a pull request's
+	// run from a fork among them: it runs code nobody pushed to the repository.
+	RunOfAFork = v1Only("RUN_OF_A_FORK", http.StatusForbidden)
+	// TreeNotTheCommits refuses a run with a leg that tested another tree than the run's commit's,
+	// as a pull request's run does, which tests GitHub's merge of its head into its base, where the
+	// head does not hold its base.
+	TreeNotTheCommits = v1Only("TREE_NOT_THE_COMMITS", http.StatusForbidden)
+	// ArtifactMissing refuses a run with a leg of a job a check names that uploaded no artifact
+	// spec-report--<job id>--<leg> while it ran.
 	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
-	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
+	// ArtifactNotTheRuns refuses a run whose listed artifact of a leg's report GitHub names as an
 	// artifact of another run.
 	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
-	// ArtifactExpired refuses a run whose artifact of a job's report GitHub lists as expired, or
+	// ArtifactExpired refuses a run whose artifact of a leg's report GitHub lists as expired, or
 	// answers as gone.
 	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
-	// ArtifactNotItsDigest refuses a run whose artifact of a job's report has bytes that are not its
+	// ArtifactNotItsDigest refuses a run whose artifact of a leg's report has bytes that are not its
 	// sha256 digest, or a digest that is no sha256.
 	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
-	// ArtifactShapeRefused refuses a run whose artifact of a job's report is not a zip of the one
-	// file report.jsonl within the bound, a go test -json report.
+	// ArtifactShapeRefused refuses a run whose artifact of a leg's report is not a zip of the two
+	// files tree and report.jsonl within the bounds, a tree's 40 hex digits and a go test -json
+	// report.
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 
 	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and

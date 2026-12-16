@@ -1,13 +1,13 @@
 kind: Added
 body: |-
-  The GitHub intake hands each completed run of `ci-results-push.yaml` or `ci-results.yaml` of a
+  The GitHub intake hands each completed run of `ci.yaml` of a
   project's default repository to the reader of CI-results runs, whether or not the deployment has
   delivery settings, and logs a recorded or refused read at INFO, `dispatch delivery: read a
   CI-results run`. An envelope whose read failed or was pending is acknowledged with no read
   stored, and the CI reconcile pass reads that run.
 
   The CI reconcile pass reads each CI-results run no event brought, or whose read the intake could
-  not store: after the heads it lists the runs of `ci-results-push.yaml` and `ci-results.yaml` of
+  not store: after the heads it lists the runs of `ci.yaml` of
   each project's default repository created since its last listing, never before 7 days ago, and
   at a process's first pass and once a day after, a sweep of the runs created in the last 72 days,
   the longest a run can hold a fresh report: a re-run keeps its run's creation time, GitHub lets a

@@ -672,6 +672,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           overwrite: true
+      # Dispatch reads each spec program check's result from this report, its two files tree and
+      # report.jsonl (leg-evidence.sh); overwrite, as above, keeps one a leg, the newest attempt's.
+      - &report
+        name: Keep this leg's spec report for Dispatch
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: spec-report--${{ github.job }}--${{ matrix.leg }}
+          path: ${{ runner.temp }}/spec-report/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
       - &verdict
         name: Judge this leg
         if: always()
@@ -900,6 +912,7 @@ jobs:
       - *evidence
       - *daily
       - *upload
+      - *report
       - *verdict
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
@@ -942,6 +955,7 @@ jobs:
       - *evidence
       - *daily
       - *upload
+      - *report
       - *verdict
 
   # The five native envoy-go legs, kept native until their port lands. Its display name keeps the

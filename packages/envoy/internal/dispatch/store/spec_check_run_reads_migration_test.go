@@ -19,7 +19,7 @@ func insertRunRead(ctx context.Context, store *Store, repository string, attempt
 	_, err := store.Pool.Exec(ctx, `
 		insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
 			outcome, reason_code, reason, results)
-		values ($1, 41, $2, 'ACME', '.github/workflows/ci-results-push.yaml', 'push', repeat('a', 40), $3, $4, $5, $6)`,
+		values ($1, 41, $2, 'ACME', '.github/workflows/ci.yaml', 'push', repeat('a', 40), $3, $4, $5, $6)`,
 		repository, attempt, outcome, code, words, results)
 	return err
 }
@@ -72,7 +72,7 @@ func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 		t.Fatalf("migrate to %d: %v", specCheckRunReadsVersion, err)
 	}
 
-	code, words := "CALLER_NOT_THE_SHAPE", "the caller holds a second job"
+	code, words := "RUN_NOT_CI", "a run of another workflow"
 	if err := insertRunRead(ctx, store, "example-org/example-repo", 1, "recorded", nil, nil, 3); err != nil {
 		t.Fatalf("a recorded read: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 		from spec_check_run_reads`).Scan(&kept); err != nil {
 		t.Fatalf("read the kept reads: %v", err)
 	}
-	if want := "1 recorded - 3, 2 refused CALLER_NOT_THE_SHAPE 0"; kept != want {
+	if want := "1 recorded - 3, 2 refused RUN_NOT_CI 0"; kept != want {
 		t.Fatalf("the table keeps %q, want %q", kept, want)
 	}
 }

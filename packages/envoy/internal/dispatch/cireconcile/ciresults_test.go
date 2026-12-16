@@ -23,17 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The CI-results runs these tests list: scheduled runs of ci-results.yaml on main of the harness's
-// repository at runsHead, whose one job go-checks reports one passing test, TestWidget, of the one
-// check of the spec files at runsHead.
+// The CI-results runs these tests list: scheduled runs of ci.yaml on main of the harness's
+// repository at runsHead, whose root tree is runsTree, and whose one leg of the job test-arm64
+// reports one passing test, TestWidget, of the one check of the spec files at runsHead.
 const (
 	runsHead    = "3333333333333333333333333333333333333333"
+	runsTree    = "6666666666666666666666666666666666666666"
 	runsPackage = "example.com/widgets"
 	runsJobID   = 601
 )
 
 // runsSpecFiles is .dispatch/spec at runsHead: one statement and one program check of the job
-// go-checks, whose test is TestWidget.
+// test-arm64, whose test is TestWidget.
 var runsSpecFiles = map[string]string{"widgets.yaml": `---
 type: requirement
 id: the-widgets-hold
@@ -49,7 +50,7 @@ procedure: program
 test:
   runner: go
   selector: ` + runsPackage + ` TestWidget
-  job: go-checks
+  job: test-arm64
 claim: The widget test passes.
 procedure_text:
   - The program runs the widget test one time.
@@ -57,20 +58,16 @@ failing_example:
   - A widget test that fails.
 `}
 
-// runsWorkflow is ci-results.yaml at runsHead: its one job, go-checks.
-const runsWorkflow = `name: CI results
-on:
-  workflow_call:
-  schedule:
-    - cron: '23 3 * * *'
-jobs:
-  go-checks:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: go test ./...
-`
+// The times of each attempt's one leg relative to its run's creation: it starts a minute after
+// it, uploads its report at five and completes at ten.
+const (
+	runsLegStarts    = time.Minute
+	runsLegUploads   = 5 * time.Minute
+	runsLegCompletes = 10 * time.Minute
+)
 
-// runsReport is go-checks' go test -json report: TestWidget passes.
+// runsReport is the leg's report: a zip of the tree it tested, runsTree, and its go test -json
+// report, in which TestWidget passes.
 func runsReport(t *testing.T) []byte {
 	t.Helper()
 	var report bytes.Buffer
@@ -92,12 +89,14 @@ func runsReport(t *testing.T) []byte {
 	}
 	var zipped bytes.Buffer
 	writer := zip.NewWriter(&zipped)
-	file, err := writer.Create("report.jsonl")
-	if err != nil {
-		t.Fatalf("create the report's zip entry: %v", err)
-	}
-	if _, err := file.Write(report.Bytes()); err != nil {
-		t.Fatalf("write the report's zip entry: %v", err)
+	for _, entry := range [][2]string{{"tree", runsTree + "\n"}, {"report.jsonl", report.String()}} {
+		file, err := writer.Create(entry[0])
+		if err != nil {
+			t.Fatalf("create the report's zip entry %s: %v", entry[0], err)
+		}
+		if _, err := file.Write([]byte(entry[1])); err != nil {
+			t.Fatalf("write the report's zip entry %s: %v", entry[0], err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close the report's zip: %v", err)
@@ -106,15 +105,15 @@ func runsReport(t *testing.T) []byte {
 }
 
 // ciResultsRuns is the GitHub a pass reads CI-results runs of, on the harness's stand-in: the
-// listing of each of the two workflows' runs of the harness's repository, each run, its attempt's
-// jobs, the report each attempt of it uploaded (spec-report--go-checks--<attempt>), as GitHub
-// lists a run's artifacts by name, and each one's download, a redirect to a storage of its own, and
-// the files at runsHead. The listing of ci-results.yaml answers the runs of runs created in the
-// window its created= names, both ends included, newest first and paged, as GitHub answers one, and
-// records each window it was asked for in asked; the push workflow lists none. A run add lists is
-// an hour older than now, the clock h's Reconciler lists runs up to (Reconciler.clock): ciClock's
-// moment, never the wall's, until a test gives the Reconciler a clock of its own (clockAt). Each
-// attempt's jobs are the one job go-checks, but for a run in jobless, of which GitHub lists none.
+// listing of ci.yaml's runs of the harness's repository, each run, its attempt's jobs, the report
+// its leg uploaded (spec-report--test-arm64--1, the latest attempt's), as GitHub lists a run's
+// artifacts by name, and each one's download, a redirect to a storage of its own, and the files
+// at runsHead. The listing of ci.yaml answers the runs of runs created in the window its created=
+// names, both ends included, newest first and paged, as GitHub answers one, and records each
+// window it was asked for in asked; another workflow's lists none. A run add lists is an hour
+// older than now, the clock h's Reconciler lists runs up to (Reconciler.clock): ciClock's moment,
+// never the wall's, until a test gives the Reconciler a clock of its own (clockAt). Each attempt's
+// jobs are the one leg test-arm64 (1), but for a run in jobless, of which GitHub lists none.
 type ciResultsRuns struct {
 	mu      sync.Mutex
 	runs    map[int64]map[string]any
@@ -186,8 +185,10 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 			return
 		}
 		attempt, _ := strconv.Atoi(r.PathValue("attempt"))
+		created := g.createdAt(t, id)
 		h.github.encode(w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
-			"id": runsJobID, "name": "go-checks", "status": "completed", "conclusion": "success", "run_attempt": attempt, "head_sha": runsHead,
+			"id": runsJobID, "name": "test-arm64 (1)", "status": "completed", "conclusion": "success", "run_attempt": attempt, "head_sha": runsHead,
+			"started_at": created.Add(runsLegStarts).Format(time.RFC3339), "completed_at": created.Add(runsLegCompletes).Format(time.RFC3339),
 			"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", gitHubRepository, runsJobID),
 		}}})
 	})
@@ -197,14 +198,11 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		latest, _ := g.runs[id]["run_attempt"].(int)
 		artifacts := []map[string]any{}
-		for attempt := 1; attempt <= latest; attempt++ {
-			name := fmt.Sprintf("spec-report--go-checks--%d", attempt)
-			if asked := r.URL.Query().Get("name"); asked != "" && asked != name {
-				continue
-			}
+		if asked := r.URL.Query().Get("name"); latest > 0 && (asked == "" || asked == "spec-report--test-arm64--1") {
 			artifacts = append(artifacts, map[string]any{
-				"id": int64(attempt)*100000 + id, "name": name, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]),
-				"expired": false, "workflow_run": map[string]any{"id": id, "head_sha": runsHead},
+				"id": int64(latest)*100000 + id, "name": "spec-report--test-arm64--1", "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]),
+				"expired": false, "created_at": g.createdAt(t, id).Add(runsLegUploads).Format(time.RFC3339),
+				"workflow_run": map[string]any{"id": id, "head_sha": runsHead},
 			})
 		}
 		h.github.encode(w, map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
@@ -212,6 +210,13 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", storage)
 		w.WriteHeader(http.StatusFound)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("sha") != runsHead {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		h.github.encode(w, map[string]any{"sha": runsHead, "tree": map[string]any{"sha": runsTree}})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("ref") != runsHead+":"+specresults.Dir {
@@ -232,26 +237,29 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 		}
 		h.github.encode(w, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("path") != contracts.CIResultsPath || r.URL.Query().Get("ref") != runsHead {
-			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-			return
-		}
-		h.github.encode(w, map[string]any{"type": "file", "path": contracts.CIResultsPath, "size": len(runsWorkflow), "encoding": "base64",
-			"content": base64.StdEncoding.EncodeToString([]byte(runsWorkflow))})
-	})
 	h.reconciler.CIResults = delivery.NewCIResults(h.pool, h.reconciler.GitHub)
 	return g
 }
 
-// add lists run id, a scheduled run of ci-results.yaml on main at runsHead with status, an hour
-// older than the Reconciler's clock.
+// createdAt is run id's creation time, as GitHub names it; the caller holds g.mu.
+func (g *ciResultsRuns) createdAt(t *testing.T, id int64) time.Time {
+	t.Helper()
+	text, _ := g.runs[id]["created_at"].(string)
+	created, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		t.Errorf("run %d's created_at: %v", id, err)
+	}
+	return created
+}
+
+// add lists run id, a scheduled run of ci.yaml on main at runsHead with status, an hour older than
+// the Reconciler's clock.
 func (g *ciResultsRuns) add(id int64, status string) {
 	g.addAt(id, status, g.now().UTC().Add(-time.Hour))
 }
 
-// addAt lists run id, a scheduled run of ci-results.yaml on main at runsHead with status, created
-// at created.
+// addAt lists run id, a scheduled run of ci.yaml on main at runsHead with status, created at
+// created.
 func (g *ciResultsRuns) addAt(id int64, status string, created time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -259,7 +267,7 @@ func (g *ciResultsRuns) addAt(id int64, status string, created time.Time) {
 	g.runs[id] = map[string]any{
 		"id": id, "run_attempt": 1, "path": contracts.CIResultsPath, "event": "schedule", "status": status, "conclusion": "success",
 		"head_branch": "main", "head_sha": runsHead, "created_at": at, "updated_at": at,
-		"repository": map[string]any{"full_name": gitHubRepository}, "referenced_workflows": []any{},
+		"repository": map[string]any{"full_name": gitHubRepository}, "head_repository": map[string]any{"full_name": gitHubRepository},
 	}
 }
 
@@ -303,7 +311,7 @@ func (g *ciResultsRuns) requeue(id int64, attempt int, started time.Time) {
 	g.runs[id]["run_started_at"] = started.UTC().Format(time.RFC3339)
 }
 
-// windows is every window the listing of ci-results.yaml was asked for from index from on, oldest
+// windows is every window the listing of ci.yaml was asked for from index from on, oldest
 // first.
 func (g *ciResultsRuns) windows(from int) []window {
 	g.mu.Lock()
@@ -312,7 +320,7 @@ func (g *ciResultsRuns) windows(from int) []window {
 }
 
 // afterTheRecentListing is windows, the windows a process's first pass asked the listing of
-// ci-results.yaml for, without the first, which fails the test unless it is the process's recent
+// ci.yaml for, without the first, which fails the test unless it is the process's recent
 // window as the pass at at opens and ends it: from CIResultsRecentReach and one loop period of r
 // (Reconciler.period, Interval for the harness's Reconciler, whose PassTimeout is zero) before at,
 // to at, the pass's moment (Reconciler.recentSince and recentUntil). A process's first listing
@@ -395,7 +403,7 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
 		RunKey: specresults.RunKey{Repository: rowRepository, RunID: 8002, Attempt: 1}, Project: "CIR1",
 		WorkflowPath: contracts.CIResultsPath, Event: "schedule", HeadSHA: runsHead,
-	}, "RUN_NOT_THE_PAIRS", "an earlier read refused it"); err != nil {
+	}, "RUN_NOT_CI", "an earlier read refused it"); err != nil {
 		t.Fatalf("record the read of run 8002: %v", err)
 	}
 
@@ -425,18 +433,18 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	}
 }
 
-// TestARateLimitEndsAPassAtTheCIResultsRuns: a rate limit GitHub answers the listing of
-// ci-results-push.yaml's runs with ends the pass there, so it lists no run of ci-results.yaml; one
-// it answers the read of a listed run with ends the pass at that run, which stays unread. Either
-// way the line says the pass was rate limited.
+// TestARateLimitEndsAPassAtTheCIResultsRuns: a rate limit GitHub answers the listing of ci.yaml's
+// runs with ends the pass there, so it reads no run; one it answers the read of a listed run with
+// ends the pass at that run, which stays unread. Either way the line says the pass was rate
+// limited.
 func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 	t.Parallel()
-	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs"
+	listing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPath + "/runs"
 	for _, row := range []struct {
 		name, limited string
 		counts        [6]int
 	}{
-		{name: "at the listing", limited: pushListing},
+		{name: "at the listing", limited: listing},
 		{name: "at a run's read", limited: runRead(8001), counts: [6]int{1, 0, 0, 0, 0, 0}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -457,7 +465,7 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 			if stored, found := h.readOf(8001); found {
 				t.Fatalf("the rate-limited pass recorded %+v, want run 8001 unread", stored)
 			}
-			if row.limited == pushListing && h.github.byRoute()["GET /repos/{owner}/{repo}/actions/workflows/{file}/runs"] != 1 {
+			if row.limited == listing && h.github.byRoute()["GET /repos/{owner}/{repo}/actions/workflows/{file}/runs"] != 1 {
 				t.Fatalf("the pass listed %d times, want once: the limit at the first listing ends the pass",
 					h.github.byRoute()["GET /repos/{owner}/{repo}/actions/workflows/{file}/runs"])
 			}
@@ -481,12 +489,11 @@ func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
 
 // TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure: GitHub answers the listing of a
 // workflow file the repository does not hold 404, which every repository a project defaults to but
-// one whose CI runs the two workflows answers. The pass reads that as no run, names nothing at WARN,
-// and lists the other workflow's runs. GitHub's 500 to the listing is the control: a failure the
-// pass names at WARN, after which it still lists the other workflow's runs.
+// one whose CI runs ci.yaml answers. The pass reads that as no run, names nothing at WARN, and
+// reads no run. GitHub's 500 to the listing is the control: a failure the pass names at WARN.
 func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 	t.Parallel()
-	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs"
+	listing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPath + "/runs"
 	const warning = "ci reconcile listed no CI-results runs of a workflow"
 	for _, row := range []struct {
 		status int
@@ -500,18 +507,16 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 			h := newHarness(t, verdictAppID)
 			runs := newCIResultsRuns(t, h)
 			runs.add(8001, "completed")
-			h.github.answerStatus(pushListing, row.status)
+			h.github.answerStatus(listing, row.status)
 
 			h.pass()
 			if warned := h.logged(warning); warned != row.warned {
 				t.Fatalf("the pass logged %q: %v, want %v; logged:\n%s", warning, warned, row.warned, h.logs.String())
 			}
-			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
-				t.Fatalf("the record of run 8001's read = %+v, %v; want recorded: the other workflow's runs are listed", stored, found)
+			if stored, found := h.readOf(8001); found {
+				t.Fatalf("the pass recorded run 8001's read %+v, want none: GitHub listed no run", stored)
 			}
-			// Run 8001, created an hour before the pass, is listed by the hour's listing, which
-			// reads it (readRecentRuns), and again by the sweep.
-			if got, want := runCounts(t, h.passLine()), [6]int{2, 1, 1, 0, 0, 0}; got != want {
+			if got, want := runCounts(t, h.passLine()), [6]int{0, 0, 0, 0, 0, 0}; got != want {
 				t.Fatalf("the pass line's run counts = %v, want %v", got, want)
 			}
 		})

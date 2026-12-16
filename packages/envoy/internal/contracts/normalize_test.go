@@ -1919,8 +1919,8 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 }
 
 // A run that a pull request names is published nowhere, on neither topic, whatever branch it ran
-// on: the pull request's checks settlement carries it. A run of either CI-results workflow is the
-// one exception (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed).
+// on: the pull request's checks settlement carries it. A completed run of CIResultsPath is the one
+// exception (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed).
 func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestHasNeither(t *testing.T) {
 	t.Parallel()
 	body := githubFixture(t, "workflow-run-default-branch-schedule")
@@ -1930,29 +1930,43 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestHasNeither(t *te
 	}
 }
 
-// A run of CIResultsPath or CIResultsPushPath is published whatever pull requests it names, as a run
-// that names none is: Dispatch hears of a CI-results run from its workflow_run event. A scheduled
-// run of ci-results.yaml on the default branch has its default-branch copy first, and a push run of
-// ci-results-push.yaml on a branch of its own is published on its workflow topic alone. Each
-// payload names the run's pull requests.
+// A completed run of CIResultsPath is published whatever pull requests it names, as a run that
+// names none is: Dispatch hears of a run whose results it records from its workflow_run event. A
+// scheduled run of ci.yaml on the default branch has its default-branch copy first, and a
+// pull_request run of ci.yaml on a branch of its own is published on its workflow topic alone.
+// Each payload names the run's pull requests. The same run's requested and in_progress
+// deliveries, which no reader takes, are published nowhere, and neither is a completed run of
+// another workflow that names a pull request.
 func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, fixture, path, event, branch string
-		topics                             []string
+		name, fixture, path, event, branch, action string
+		topics                                     []string
 	}{
 		{
-			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
-			path: CIResultsPath, event: "schedule", branch: "main",
+			name: "a scheduled run of ci.yaml on main", fixture: "workflow-run-default-branch-schedule",
+			path: CIResultsPath, event: "schedule", branch: "main", action: "completed",
 			topics: []string{
-				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
-				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
+				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci_yaml.completed.schedule",
+				"notifications.github.cybermonklabs.legion.workflow.ci_yaml.completed",
 			},
 		},
 		{
-			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
-			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
-			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
+			name: "a pull_request run of ci.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
+			path: CIResultsPath, event: "pull_request", branch: "acme-1-browser-shards", action: "completed",
+			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci_yaml.completed"},
+		},
+		{
+			name: "an in_progress pull_request run of ci.yaml", fixture: "workflow-run-other-branch-dispatch",
+			path: CIResultsPath, event: "pull_request", branch: "acme-1-browser-shards", action: "in_progress",
+		},
+		{
+			name: "a requested pull_request run of ci.yaml", fixture: "workflow-run-other-branch-dispatch",
+			path: CIResultsPath, event: "pull_request", branch: "acme-1-browser-shards", action: "requested",
+		},
+		{
+			name: "a completed pull_request run of another workflow", fixture: "workflow-run-other-branch-dispatch",
+			path: ".github/workflows/e2e.yaml", event: "pull_request", branch: "acme-1-browser-shards", action: "completed",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1961,6 +1975,7 @@ func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing
 			run := mapValue(body["workflow_run"])
 			run["path"], run["event"], run["head_branch"] = tc.path, tc.event, tc.branch
 			run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
+			body["action"] = tc.action
 			items := workflowRunEnvelopes(body)
 			if got := envelopeTopics(items); !slices.Equal(got, tc.topics) {
 				t.Fatalf("topics = %q, want %q", got, tc.topics)
@@ -3164,16 +3179,17 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	}
 }
 
-// A workflow run that names a pull request is published nowhere, unless its path is exactly one of
-// the two CI-results workflows' (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed):
-// a file of another name, or of either name in another directory, is dropped.
+// A workflow run that names a pull request is published nowhere, unless its path is exactly
+// CIResultsPath (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed): a file of
+// another name, of that name in another case or with another extension, or of that name in another
+// directory, is dropped.
 func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{
 		".github/workflows/checks.yml",
-		".github/workflows/ci-results.yml",
-		".github/workflows/CI-Results.yaml",
-		"tools/.github/workflows/ci-results-push.yaml",
+		".github/workflows/ci.yml",
+		".github/workflows/CI.yaml",
+		"tools/.github/workflows/ci.yaml",
 	} {
 		items := GithubEnvelopes(GithubEnvelopeInput{
 			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",

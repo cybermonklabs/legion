@@ -36,6 +36,38 @@
 #                       below wrote it) and left a BEP: bep.json, a copy of the BEP, and
 #                       go-targets.txt, the labels of leg/go-tests the BEP configured (executed or
 #                       reused); with no leg/go-tests it says so and writes no go-targets.txt.
+# For the ordinary run it writes the spec report too, which the leg uploads as the artifact
+# spec-report--<job>--<leg> and Dispatch reads for the program checks of the spec files, under
+# $RUNNER_TEMP/spec-report/, outside leg/ so that a leg whose run left no BEP holds no
+# leg/ordinary/, which a reader of the leg artifacts takes for a run (go_cpu_record.py):
+#   tree                the root tree of the commit the leg tested, `git rev-parse HEAD^{tree}` in
+#                       the checkout this script is in, and a line feed: Dispatch records the
+#                       report's results at the run's commit only where that commit has this tree,
+#                       which a pull request's run, testing GitHub's merge of its head into its
+#                       base, has only where the head holds its base. Where git cannot name it, it
+#                       is named on stderr and not written, and Dispatch refuses the report.
+#   report.jsonl        the test2json events of every result of a Go test (as above) in the BEP,
+#                       executed or reused (cachedLocally or executionInfo.cachedRemotely), since a
+#                       reused pass is a pass at this tree; each result's events whole, in BEP
+#                       order, converted as above, so an executed result's are its go-test-events
+#                       file byte for byte. A reused result's package Elapsed is its BEP attempt
+#                       duration where the BEP gives one; where it gives none, the package's
+#                       terminal event has no Elapsed, since test2json's own would time the
+#                       conversion, not the test, and the result is still reported, since the
+#                       report needs no duration. A reused result whose test.log is not on the
+#                       runner (a remote hit Bazel did not download) is named on stderr and left
+#                       out, and its check gets no result. After the Go results it holds each go
+#                       test -json report the BEP names among a result's test outputs, every
+#                       attempt's, executed or reused, in BEP order, whole: formal-models.jsonl,
+#                       which tests/models/matrix-leg.sh run writes (the models command's report, a
+#                       package models:<id> per model), and forced-order-*.jsonl, which
+#                       packages/envoy/scripts/forced-order.sh writes (the events of the go test it
+#                       runs itself); one that is not on the runner, or is not JSON lines of
+#                       objects, is named on stderr and left out.
+#                       Both files are written, report.jsonl possibly empty, on every ordinary call
+#                       after the usage is checked, so a leg whose run left no BEP or that has no
+#                       leg/go-tests has them too; the fresh run writes neither, and converts no
+#                       reused result.
 # leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>: the run's Go ledger before Bazel
 # starts, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads from the run's
 # go-test-events/: bazel/invocations.jsonl names the one invocation, `{"name": "<job>-<leg>"}`, and
@@ -44,12 +76,12 @@
 # This is the evidence copy the bazel-test action made beside its BEP, for one BEP and one
 # directory. A BEP line that is not JSON (a run cut off while writing its last event) is skipped,
 # so the events before it are still kept; the leg's verdict reads the BEP itself and calls such a
-# file incomplete. A run that left no BEP has nothing to keep: the script exits 0 and the leg's
-# verdict names the missing file. With no leg/go-tests it says so and converts nothing. An executed
-# Go result whose test.log is not on the runner, one with no attempt duration, no go on PATH, or a
-# conversion that fails exits 1, as the action's step did; the rest of the Go ledger is kept on
-# every exit after the usage is checked, and a failure to keep it exits 1. A usage it does not know
-# exits 2.
+# file incomplete. A run that left no BEP has nothing to keep: the script exits 0 (the ordinary
+# run's report.jsonl empty) and the leg's verdict names the missing file. With no leg/go-tests it
+# says so and converts nothing. An executed Go result whose test.log is not on the runner, one with
+# no attempt duration, no go on PATH for any Go result, or a conversion that fails exits 1, as the
+# action's step did; the rest of the Go ledger is kept on every exit after the usage is checked, and
+# a failure to keep it exits 1. A usage it does not know exits 2.
 set -euo pipefail
 
 usage='usage: leg-evidence.sh <job> <leg> <ordinary|fresh>'
@@ -82,6 +114,10 @@ esac
 out="$temp/leg/$run"
 bep="$out/bep.json"
 gotests=$temp/leg/go-tests
+report=
+[ "$run" != ordinary ] || report=$temp/spec-report/report.jsonl
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+scratch=
 
 # The rest of the run's Go ledger (the header says what): 0 where it is kept or the run has no
 # ledger or no BEP, 1, naming the reason, where it cannot be written.
@@ -116,13 +152,26 @@ keep_ledger() {
 finish() {
   local status=$?
   trap - EXIT
+  [ -z "$scratch" ] || rm -f -- "$scratch"
   keep_ledger || [ "$status" -ne 0 ] || status=1
   exit "$status"
 }
 trap finish EXIT
 
+if [ -n "$report" ]; then
+  mkdir -p "${report%/*}"
+  : > "$report"
+  tree=${report%/*}/tree
+  rm -f -- "$tree"
+  if tested=$(git -C "$root" rev-parse --verify --quiet 'HEAD^{tree}'); then
+    printf '%s\n' "$tested" > "$tree"
+  else
+    echo "leg-evidence.sh: $job leg $leg: git names no tree of HEAD in $root, so the spec report holds no tree, and Dispatch refuses it" >&2
+  fi
+fi
+
 if [ ! -f "$bep" ]; then
-  echo "leg-evidence.sh: $job leg $leg: the $run run left no $bep, so there is no evidence to keep"
+  echo "leg-evidence.sh: $job leg $leg: the $run run left no $bep, so there is no evidence to keep${report:+ and its report.jsonl is empty}"
   exit 0
 fi
 
@@ -160,31 +209,36 @@ while IFS= read -r uri; do
 done <<< "$logs"
 
 events=0
+reported=0
 if [ ! -f "$gotests" ]; then
   echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so no $run Go test result is converted to test2json events" >&2
 else
-  # Each executed result of a listed Go test: label, run, shard, attempt, test.log URI, its BEP
-  # id and its attempt's seconds, one tab-separated line each.
-  results=$(jq -R -r --rawfile listed "$gotests" '
+  # Each result of a listed Go test the run executed, and in the ordinary run each one it reused,
+  # for the report: label, run, shard, attempt, test.log URI, its BEP id, `executed` or `reused`,
+  # and its attempt's seconds as JSON (null for a reused result with no duration), one
+  # tab-separated line each, in BEP order.
+  results=$(jq -R -r --rawfile listed "$gotests" --arg run "$run" '
     ($listed | split("\n") | map(select(length > 0))) as $go |
     fromjson? | select(.id.testResult) |
     select(.id.testResult.label as $label | any($go[]; . == $label)) |
-    select((.testResult.cachedLocally // false) == false and
-           (.testResult.executionInfo.cachedRemotely // false) == false) |
     .id.testResult as $id |
     .testResult as $res |
+    (if ($res.cachedLocally // false) or ($res.executionInfo.cachedRemotely // false)
+     then "reused" else "executed" end) as $execution |
+    select($execution == "executed" or $run == "ordinary") |
     ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
     (if $res.testAttemptDurationMillis != null then
        $res.testAttemptDurationMillis | tonumber / 1000
      elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
        $res.testAttemptDuration | rtrimstr("s") | tonumber
+     elif $execution == "reused" then
+       null
      else
        "::error::leg-evidence.sh: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration\n" | halt_error(1)
      end) as $elapsed |
-    [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
+    [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $execution, ($elapsed | tojson)] | @tsv
   ' "$bep")
-  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-  while IFS=$'\t' read -r label bazel_run shard attempt uri id elapsed; do
+  while IFS=$'\t' read -r label bazel_run shard attempt uri id execution elapsed; do
     [ -n "$label" ] || continue
     target=${label#"${label%%//*}"}
     target=${target#//}
@@ -200,6 +254,10 @@ else
     [ -n "$module" ] || continue
     log=${uri#file://}
     if [ "$log" = "$uri" ] || [ ! -f "$log" ]; then
+      if [ "$execution" = reused ]; then
+        echo "leg-evidence.sh: $job leg $leg: reused result $label ($bazel_run/$shard/$attempt) has no test.log on this runner at $uri; it is not in $report" >&2
+        continue
+      fi
       echo "::error::leg-evidence.sh: $job leg $leg: executed result $label ($bazel_run/$shard/$attempt) has no test.log on this runner at $uri" >&2
       exit 1
     fi
@@ -208,22 +266,64 @@ else
       exit 1
     fi
     path=$(awk '$1 == "module" { print $2; exit }' "$root/$module/go.mod")
-    file="bazel-$job-$leg-${package//\//-}-$name-$bazel_run-$shard-$attempt.jsonl"
-    mkdir -p "$out/go-test-events/bazel/$job-$leg"
+    # An executed result's events go to its own file, which the report then copies; a reused
+    # result's to a scratch file, so a failed conversion leaves no part of a result in the report.
+    if [ "$execution" = executed ]; then
+      file="bazel-$job-$leg-${package//\//-}-$name-$bazel_run-$shard-$attempt.jsonl"
+      mkdir -p "$out/go-test-events/bazel/$job-$leg"
+      converted=$out/go-test-events/$file
+    else
+      [ -n "$scratch" ] || scratch=$(mktemp "$temp/leg-evidence.XXXXXX")
+      converted=$scratch
+    fi
     # GOTOOLCHAIN=local: the conversion is the same in any Go, so it downloads none.
     if ! GOTOOLCHAIN=local go tool test2json -t -p "$path${package#"$module"}" < "$log" |
       jq -c --argjson elapsed "$elapsed" '
         del(.Time) |
         if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
-        then .Elapsed = $elapsed else . end
-      ' > "$out/go-test-events/$file"; then
+        then (if $elapsed == null then del(.Elapsed) else .Elapsed = $elapsed end) else . end
+      ' > "$converted"; then
       echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log $log to test2json events failed" >&2
       exit 1
     fi
-    jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
-      >> "$out/go-test-events/bazel/$job-$leg/executed.jsonl"
-    events=$((events + 1))
+    if [ "$execution" = executed ]; then
+      jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
+        >> "$out/go-test-events/bazel/$job-$leg/executed.jsonl"
+      events=$((events + 1))
+    fi
+    if [ -n "$report" ]; then
+      cat -- "$converted" >> "$report"
+      reported=$((reported + 1))
+    fi
   done <<< "$results"
 fi
 
-echo "leg-evidence.sh: $job leg $leg: kept $(wc -l < "$out/test-results.jsonl") $run test result(s), $copied test.log director(ies) and $events Go test events file(s) in $out"
+# Each go test -json report the BEP names among a result's test outputs in the ordinary run, every
+# attempt's, executed or reused, for the report: in BEP order, each whole, as its writer wrote it.
+# Two writers leave one there: tests/models/matrix-leg.sh run, the formal model's report
+# (test.outputs/formal-models.jsonl, a package models:<id> per model), and
+# packages/envoy/scripts/forced-order.sh, the events of the go test it runs itself
+# (test.outputs/forced-order-*.jsonl). The BEP names each attempt's outputs apart, a retried
+# attempt's under test_attempts/attempt_<n>.outputs/, so a retried model's report is each attempt's.
+outputs=0
+if [ -n "$report" ]; then
+  named=$(jq -R -r 'fromjson? | select(.id.testResult) | .testResult.testActionOutput[]? |
+    select(.name == "test.outputs/formal-models.jsonl" or (.name | test("^test\\.outputs/forced-order-[^/]*\\.jsonl$"))) |
+    .uri' "$bep")
+  while IFS= read -r uri; do
+    [ -n "$uri" ] || continue
+    file=${uri#file://}
+    if [ "$file" = "$uri" ] || [ ! -f "$file" ]; then
+      echo "leg-evidence.sh: $job leg $leg: the test output $uri is not on this runner; it is not in $report" >&2
+      continue
+    fi
+    if ! jq -n -e '[inputs | type == "object"] | all' "$file" > /dev/null 2>&1; then
+      echo "leg-evidence.sh: $job leg $leg: $file is no go test -json report; it is not in $report" >&2
+      continue
+    fi
+    cat -- "$file" >> "$report"
+    outputs=$((outputs + 1))
+  done <<< "$named"
+fi
+
+echo "leg-evidence.sh: $job leg $leg: kept $(wc -l < "$out/test-results.jsonl") $run test result(s), $copied test.log director(ies) and $events Go test events file(s) in $out${report:+; its report.jsonl holds $reported Go test result(s) and $outputs report(s) from test outputs}"

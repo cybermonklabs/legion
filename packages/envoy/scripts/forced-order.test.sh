@@ -103,7 +103,7 @@ GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
 # The failing fixture prints a line shaped like a package's `ok` line.
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
 fixture="$out/summary-module"
-mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
+mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local" "$out/bazel-outputs" "$out/bazel-tmp"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n' >"$fixture/go.mod"
 cat >"$fixture/mixed/summary_test.go" <<'EOF'
 package mixed
@@ -197,7 +197,7 @@ EOF
 chmod +x "$out/interleaved-bin/go"
 
 status=0
-env -u RUNNER_TEMP TMPDIR="$out/local" GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=0 \
+env -u RUNNER_TEMP -u TEST_UNDECLARED_OUTPUTS_DIR TMPDIR="$out/local" GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=0 \
   "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
   >"$out/local.log" 2>&1 || status=$?
 if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderPasses' "$out/local.log" &&
@@ -212,10 +212,28 @@ else
   failed=$((failed + 1))
 fi
 
+# A Bazel test's run sees no RUNNER_TEMP: it keeps its events in its test outputs, which the leg's
+# spec report holds, and leaves no file in its temporary directory.
+status=0
+env -u RUNNER_TEMP TEST_UNDECLARED_OUTPUTS_DIR="$out/bazel-outputs" TMPDIR="$out/bazel-tmp" GOWORK=off REAL_GO="$(type -P go)" \
+  PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=0 \
+  "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
+  >"$out/bazel.log" 2>&1 || status=$?
+events=("$out/bazel-outputs"/forced-order-*.jsonl)
+if [ "$status" -eq 0 ] && [ "${#events[@]}" -eq 1 ] && [ -s "${events[0]}" ] &&
+  jq -es 'map(select(.Test and .Action == "pass") | .Package) == ["example.com/summary/pass", "example.com/summary/mixed"]' "${events[0]}" >/dev/null &&
+  [ -z "$(find "$out/bazel-tmp" -mindepth 1 -print)" ]; then
+  echo "PASS bazel: a Bazel test's run keeps its events in its test outputs"
+else
+  echo "FAIL bazel: exit $status, events ${events[*]}"
+  cat "$out/bazel.log"
+  failed=$((failed + 1))
+fi
+
 # test2json can split long output lines across events. Another package's unterminated
 # chunk must not hide the skip-only package's ok event or its replacement FAIL line.
 status=0
-env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=1 \
+env -u RUNNER_TEMP -u TEST_UNDECLARED_OUTPUTS_DIR GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=1 \
   "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
   >"$out/partial-chunk.log" 2>&1 || status=$?
 if [ "$status" -ne 0 ] &&
@@ -231,7 +249,7 @@ fi
 
 # An open line from the passing package must not swallow the failing test's verdict.
 status=0
-env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_INTERLEAVED_FAILURE=1 \
+env -u RUNNER_TEMP -u TEST_UNDECLARED_OUTPUTS_DIR GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_INTERLEAVED_FAILURE=1 \
   "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
   >"$out/interleaved-failure.log" 2>&1 || status=$?
 if [ "$status" -eq 1 ] &&
@@ -247,5 +265,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+echo "forced-order.test.sh: $failed failed of 12"
 [ "$failed" -eq 0 ]

@@ -19,15 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciResultsEnvelope is the payload of the listener's workflow envelope of run 7001 of repo, a run of
-// path with action whose run_attempt is attempt, as contracts.GithubEnvelopes writes one: every
-// member a string.
+// ciResultsEnvelope is the payload of the listener's workflow envelope of run 7001 of repo, a
+// pull_request run of path with action whose run_attempt is attempt, as contracts.GithubEnvelopes
+// writes one: every member a string.
 func ciResultsEnvelope(t *testing.T, repo, path, action, attempt string) string {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{
-		"kind": "workflow", "action": action, "repo": repo, "path": path, "event": "push", "branch": "topic",
+		"kind": "workflow", "action": action, "repo": repo, "path": path, "event": "pull_request", "branch": "topic",
 		"head_branch": "topic", "status": "completed", "conclusion": "failure", "head_sha": ciResultsHead,
-		"run_id": strconv.Itoa(ciResultsRunID), "run_attempt": attempt, "pr_numbers": "7",
+		"run_id": strconv.Itoa(ciResultsRunID), "run_attempt": attempt, "pr_numbers": "42",
 	})
 	if err != nil {
 		t.Fatalf("encode the workflow envelope: %v", err)
@@ -62,18 +62,20 @@ func storedReadOf(t *testing.T, pool *store.Pool, repo string) (specresults.Stor
 }
 
 // TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults: the listener's envelope of a completed
-// push run of ci-results-push.yaml, and of a scheduled run of ci-results.yaml, of a project's
-// default repository is handed to the reader of CI-results runs, which records the run's results,
-// with no delivery_settings row saved: the read reads no delivery setting. The envelope is
-// acknowledged, and the intake logs the read at INFO.
+// pull_request run of ci.yaml, and of a scheduled run of it, of a project's default repository is
+// handed to the reader of CI runs, which records the run's results, with no delivery_settings row
+// saved: the read reads no delivery setting. The envelope is acknowledged, and the intake logs the
+// read at INFO.
 func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, path string
-		change     func(*ciResultsGitHub)
+		name, event string
+		change      func(*ciResultsGitHub)
 	}{
-		{name: "a push run of ci-results-push.yaml", path: contracts.CIResultsPushPath, change: func(*ciResultsGitHub) {}},
-		{name: "a scheduled run of ci-results.yaml", path: contracts.CIResultsPath, change: (*ciResultsGitHub).scheduled},
+		{name: "a pull_request run of ci.yaml", event: "pull_request", change: func(*ciResultsGitHub) {}},
+		{name: "a scheduled run of ci.yaml", event: "schedule", change: func(g *ciResultsGitHub) {
+			g.run["event"], g.run["head_branch"], g.run["pull_requests"] = "schedule", "main", []any{}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := ciResultsIntakePool(t)
@@ -84,12 +86,14 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
 
-			publishGitHubEnvelope(t, natsClient, ciResultsSubject(row.path, "completed"), ciResultsEnvelope(t, deliveryRepo, row.path, "completed", "1"))
+			path := contracts.CIResultsPath
+			publishGitHubEnvelope(t, natsClient, ciResultsSubject(path, "completed"), ciResultsEnvelope(t, deliveryRepo, path, "completed", "1"))
 			awaitAcknowledged(t, natsClient)
 
 			stored, found := storedReadOf(t, pool, deliveryRepo)
-			if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 || stored.Project != ciResultsProject || stored.WorkflowPath != row.path {
-				t.Fatalf("the record of the read = %+v, %v; want recorded for %s with 2 results, of %s", stored, found, ciResultsProject, row.path)
+			if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 || stored.Project != ciResultsProject ||
+				stored.WorkflowPath != path || stored.Event != row.event {
+				t.Fatalf("the record of the read = %+v, %v; want recorded for %s with 2 results, of %s on %s", stored, found, ciResultsProject, path, row.event)
 			}
 			results, err := specresults.Results(t.Context(), pool, ciResultsProject, ciResultsHead, "")
 			if err != nil || len(results) != 2 {
@@ -103,6 +107,44 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 			}
 			if !logged {
 				t.Errorf("no INFO \"dispatch delivery: read a CI-results run\" naming the recorded read; logged %v", logs())
+			}
+		})
+	}
+}
+
+// TestIntakeReadsACIRunOfTheDeployRepositoryAndStoresItsPRChecksRun: where the deploy
+// repository is a project's default repository and its pull requests' checks run in ci.yaml, a
+// completed run of ci.yaml is both a run whose results the reader of CI runs records and the
+// delivery timeline's pull-request checks run: route records the results and stores the run as a
+// pr_checks run, and a failed read of the results keeps the run from neither.
+func TestIntakeReadsACIRunOfTheDeployRepositoryAndStoresItsPRChecksRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		change  func(*ciResultsGitHub)
+		outcome string
+	}{
+		{name: "a read that records the results", change: func(*ciResultsGitHub) {}, outcome: specresults.ReadRecorded},
+		{name: "a read that a refusal of the run ends", change: func(g *ciResultsGitHub) {
+			g.run["head_repository"] = map[string]any{"full_name": "someone/widgets"}
+		}, outcome: specresults.ReadRefused},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := ciResultsIntakePool(t)
+			github := newCIResultsGitHub(t)
+			github.change(row.change)
+			intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, NewAttributor())
+			settings := &DeliverySettings{DeployRepo: deliveryRepo, DeployWorkflowPath: ".github/workflows/deploy.yml", PRChecksWorkflowPath: contracts.CIResultsPath}
+			if _, err := intake.route(t.Context(), settings, &contracts.Envelope{Payload: ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPath, "completed", "1")}); err != nil {
+				t.Fatalf("route: %v", err)
+			}
+			if stored, found := storedReadOf(t, pool, deliveryRepo); !found || stored.Outcome != row.outcome {
+				t.Fatalf("the record of the read = %+v, %v; want %s", stored, found, row.outcome)
+			}
+			var kind string
+			if err := pool.QueryRow(t.Context(), `select kind from delivery_runs where repo = $1 and run_id = $2`, deliveryRepo, ciResultsRunID).Scan(&kind); err != nil || kind != string(DeliveryRunKindPRChecks) {
+				t.Fatalf("the stored run's kind = %q, %v; want %s", kind, err, DeliveryRunKindPRChecks)
 			}
 		})
 	}
@@ -142,8 +184,8 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
 
-			topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
-			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", row.attempt))
+			topic := ciResultsSubject(contracts.CIResultsPath, "completed")
+			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPath, "completed", row.attempt))
 			if spans := acknowledgePastPageWaits(t, natsClient, waits); !slices.Equal(spans, row.waits) {
 				t.Fatalf("%s waited %v before asking GitHub again, want %v", row.name, spans, row.waits)
 			}
@@ -201,16 +243,17 @@ func acknowledgePastPageWaits(t *testing.T, natsClient *bus.Client, waits *clock
 	return spans
 }
 
-// TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun: a completed run of another workflow path, a
-// completed run of ci-results-push.yaml of a repository no project defaults to, and a requested and
-// an in_progress run of a project's default repository are not CI-results runs to read: route asks
-// GitHub nothing for any of them and records no read.
+// TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun: a completed run of another workflow path, the
+// push caller that ran the checks a second time among them, a completed run of ci.yaml of a
+// repository no project defaults to, and a requested and an in_progress run of ci.yaml of a
+// project's default repository are not runs whose results to read: route asks GitHub nothing for
+// any of them and records no read.
 func TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, repo, path, action string }{
-		{name: "another workflow path", repo: deliveryRepo, path: ".github/workflows/ci.yaml", action: "completed"},
-		{name: "another repository", repo: "acme/gadgets", path: contracts.CIResultsPushPath, action: "completed"},
-		{name: "a requested run", repo: deliveryRepo, path: contracts.CIResultsPushPath, action: "requested"},
+		{name: "another workflow path", repo: deliveryRepo, path: ".github/workflows/ci-results-push.yaml", action: "completed"},
+		{name: "another repository", repo: "acme/gadgets", path: contracts.CIResultsPath, action: "completed"},
+		{name: "a requested run", repo: deliveryRepo, path: contracts.CIResultsPath, action: "requested"},
 		{name: "an in_progress run", repo: deliveryRepo, path: contracts.CIResultsPath, action: "in_progress"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -234,7 +277,7 @@ func TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun(t *testing.T) {
 
 // TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo: two projects may default to one
 // repository (projects.default_repo has no unique index). The intake reads such a repository's
-// completed CI-results run for the first project by key, and the read refuses it with words naming
+// completed run of ci.yaml for the first project by key, and the read refuses it with words naming
 // both projects rather than recording it for one of them.
 func TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo(t *testing.T) {
 	t.Parallel()
@@ -242,7 +285,7 @@ func TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo(t *testing.T) {
 	seedProjectRepository(t, t.Context(), pool, "CIRT", "CI results too", deliveryRepo)
 	github := newCIResultsGitHub(t)
 	intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, NewAttributor())
-	if handled, err := intake.route(t.Context(), nil, &contracts.Envelope{Payload: ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")}); handled || err != nil {
+	if handled, err := intake.route(t.Context(), nil, &contracts.Envelope{Payload: ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPath, "completed", "1")}); handled || err != nil {
 		t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
 	}
 	stored, found := storedReadOf(t, pool, deliveryRepo)

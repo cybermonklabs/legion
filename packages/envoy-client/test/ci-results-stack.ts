@@ -63,8 +63,10 @@ const { PATH: SHELL_PATH = "" } = process.env;
 const PROJECT = "ACME";
 /** The repository whose runs the result entry takes. */
 const REPOSITORY = "local-org/local-repo";
-/** The workflow the result entry lists, as ci-results.yaml is listed in production, and the file
- *  Dispatch reads at a run's commit to know which job makes a check run. */
+/** The workflow the result entry lists: a results workflow of its own, the shape a deployment
+ *  whose jobs write their results with a results token lists, and the file Dispatch reads at a
+ *  run's commit to know which job makes a check run. Legion's own `ci.yaml` writes no result with
+ *  a token: each of its test legs uploads its report, and Dispatch reads the run. */
 export const WORKFLOW = ".github/workflows/ci-results.yaml";
 /** The ref the result entry takes {@link WORKFLOW} at: the repository's default branch, whose copy
  *  the workflow on each run's branch calls as a reusable workflow, so each run's job is written in

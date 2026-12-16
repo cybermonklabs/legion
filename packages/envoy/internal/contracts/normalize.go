@@ -40,27 +40,22 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
-// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
-// (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
-// their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
-// of a branch, whose one job calls main's copy of it. GithubEnvelopes relays a run of either
-// whatever pull requests it names, and Dispatch's reader of such a run (package delivery's
-// CIResults) holds a run to these two paths.
-const (
-	CIResultsPath     = ".github/workflows/ci-results.yaml"
-	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
-)
+// CIResultsPath is the workflow file whose runs Dispatch records the results of, as GitHub's path
+// names it (workflow_run.path): each leg of its Bazel test jobs uploads its spec report, and
+// Dispatch's reader of such a run (package delivery's CIResults) holds a run to this path.
+// GithubEnvelopes relays a completed run of it whatever pull requests it names.
+const CIResultsPath = ".github/workflows/ci.yaml"
 
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
 // publishes them, and none for a delivery it publishes nowhere.
 //
 // A workflow_run that names a pull request is published nowhere, since the pull request's checks
-// settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
-// a CI-results run from its workflow_run event, and a push run of a branch that an open pull
-// request of the repository's own has as its head names that pull request.
+// settlement carries it, unless it is a completed run of CIResultsPath: Dispatch hears of a run
+// whose results it records from its workflow_run event, and a pull request's run names that pull
+// request. Its requested and in_progress deliveries are no reader's, and stay unpublished.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
-		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
+		(!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) || stringValue(input.Body["action"]) != "completed") {
 		return nil
 	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
@@ -155,13 +150,13 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	return item, true
 }
 
-// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
-// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
-// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
+// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath,
+// compared exactly as GitHub names a path. GithubEnvelopes relays a completed run of such a path
+// whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
 // completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
 // intake reads are told by one test.
 func IsCIResultsPath(path string) bool {
-	return path == CIResultsPath || path == CIResultsPushPath
+	return path == CIResultsPath
 }
 
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is

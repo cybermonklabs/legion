@@ -21,27 +21,49 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // The run these tests read: attempt 1 of run 7001 of acme/widgets, project CIRS's default
-// repository, at ciResultsHead, whose push run called ci-results.yaml of main at ciResultsMain, and
-// its job go-checks, whose check run is 501 and whose report is artifact 9001.
+// repository, a pull_request run of ci.yaml at ciResultsHead on the branch topic, and two legs of
+// its job test-arm64: leg 1, whose check run is 501 and whose report is artifact 9001, and leg 2,
+// whose check run is 502 and whose report is artifact 9002.
 const (
-	ciResultsProject  = "CIRS"
-	ciResultsRunID    = 7001
-	ciResultsHead     = "1111111111111111111111111111111111111111"
-	ciResultsMain     = "2222222222222222222222222222222222222222"
-	ciResultsCheckRun = 501
-	ciResultsArtifact = 9001
-	ciResultsPackage  = "example.com/widgets"
+	ciResultsProject = "CIRS"
+	ciResultsRunID   = 7001
+	ciResultsHead    = "1111111111111111111111111111111111111111"
+	ciResultsOther   = "2222222222222222222222222222222222222222"
+	// ciResultsTree is the root tree of ciResultsHead, which each leg's report names as the tree
+	// it tested, and ciResultsMerged another, a merge's of the head into its base.
+	ciResultsTree    = "4444444444444444444444444444444444444444"
+	ciResultsMerged  = "5555555555555555555555555555555555555555"
+	ciResultsJob     = "test-arm64"
+	ciResultsPackage = "example.com/widgets"
 )
+
+// The legs of ciResultsJob, each with its check run and its report's artifact.
+var ciResultsLegs = [2]struct {
+	leg      string
+	checkRun int64
+	artifact int64
+}{{"1", 501, 9001}, {"2", 502, 9002}}
 
 // ciResultsKey is the run and attempt each test reads.
 var ciResultsKey = specresults.RunKey{Repository: deliveryRepo, RunID: ciResultsRunID, Attempt: 1}
+
+// The times GitHub names of the run's attempt 1: each leg ran from legStarted to legCompleted, and
+// uploaded its report at legUploaded. A re-run's attempt 2 ran its legs from rerunStarted to
+// rerunCompleted, and uploaded at rerunUploaded.
+var (
+	legStarted     = time.Date(2026, 12, 1, 10, 1, 0, 0, time.UTC)
+	legUploaded    = time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
+	legCompleted   = time.Date(2026, 12, 1, 10, 15, 0, 0, time.UTC)
+	rerunStarted   = time.Date(2026, 12, 1, 11, 1, 0, 0, time.UTC)
+	rerunUploaded  = time.Date(2026, 12, 1, 11, 10, 0, 0, time.UTC)
+	rerunCompleted = time.Date(2026, 12, 1, 11, 15, 0, 0, time.UTC)
+)
 
 // ciResultsCheck is one program check of the spec files, of the test name in ciResultsPackage and
 // the job, about thing.
@@ -64,83 +86,19 @@ failing_example:
 `, id, ciResultsPackage, test, job, thing, thing, thing)
 }
 
-// The job formal-models that a test adds to the run (ciResultsGitHub.modelsJob): its check run is
-// 503 and its report artifact 9003. ciResultsComparison is the package of the go test of the Go
-// comparison of the model fixture, which the models command copies into its report.
-const (
-	ciResultsModelsCheckRun = 503
-	ciResultsModelsArtifact = 9003
-	ciResultsComparison     = "github.com/sjawhar/envoy/modelreplay/fixturelock"
-)
-
-// ciResultsModelsCheck is one program check of the spec files, of the property of the model
-// fixture and the job formal-models, that thing holds.
-func ciResultsModelsCheck(id, property, thing string) string {
-	return fmt.Sprintf(`---
-type: check
-id: %s
-serves: the-widgets-hold
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: fixture %s
-  job: formal-models
-claim: The fixture model holds that %s.
-procedure_text:
-  - The program checks the fixture model one time.
-failing_example:
-  - A fixture model in which it is false that %s.
-`, id, property, thing, thing)
-}
-
 // ciResultsSpecFiles is .dispatch/spec at ciResultsHead: one statement and four program checks,
-// three of the job go-checks (widget-passes, gadget-holds and gizmo-passes, whose test the report
-// does not hold) and one of the job lint-checks, which ci-results.yaml at ciResultsMain does not
-// hold.
+// three of the job test-arm64 (widget-passes, gadget-holds and gizmo-passes, whose test no report
+// holds) and one of the job test-x86_64, of which the attempt has no leg.
 var ciResultsSpecFiles = map[string]string{"widgets.yaml": `---
 type: requirement
 id: the-widgets-hold
 kind: behavior
 text:
   - The widgets hold on each commit.
-` + ciResultsCheck("widget-passes", "TestWidget", "go-checks", "widget") +
-	ciResultsCheck("gadget-holds", "TestGadget", "go-checks", "gadget") +
-	ciResultsCheck("gizmo-passes", "TestGizmo", "go-checks", "gizmo") +
-	ciResultsCheck("lint-passes", "TestLint", "lint-checks", "lint")}
-
-// ciResultsWorkflow is ci-results.yaml at ciResultsMain and at ciResultsHead: its one job,
-// go-checks, with no name and no matrix.
-const ciResultsWorkflow = `name: CI results
-on:
-  workflow_call:
-  schedule:
-    - cron: '23 3 * * *'
-jobs:
-  go-checks:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: go test ./...
-`
-
-// ciResultsCaller is ci-results-push.yaml at ciResultsHead, with job as the body of ci-results.
-func ciResultsCaller(job string) string {
-	return `name: CI results push
-on:
-  push:
-    branches-ignore: [main]
-permissions:
-  contents: read
-jobs:
-  ci-results:
-` + job
-}
-
-// ciResultsCall is the body of the caller's one job that rule 19 (p) holds, word for word.
-const ciResultsCall = `    permissions:
-      contents: read
-    uses: acme/widgets/.github/workflows/ci-results.yaml@main
-`
+` + ciResultsCheck("widget-passes", "TestWidget", ciResultsJob, "widget") +
+	ciResultsCheck("gadget-holds", "TestGadget", ciResultsJob, "gadget") +
+	ciResultsCheck("gizmo-passes", "TestGizmo", ciResultsJob, "gizmo") +
+	ciResultsCheck("lint-passes", "TestLint", "test-x86_64", "lint")}
 
 // goTestReport is a go test -json report of ciResultsPackage as go test writes one: each test, a
 // name and its outcome (pass or fail), with its frames and one line of output, and the package's
@@ -197,114 +155,52 @@ func reportLines(t *testing.T, events ...map[string]any) string {
 	return report.String()
 }
 
-// modelsPackage is the package models:<model> of a report of the models command, as its Run.Write
-// writes one (tools/models/internal/report): the run of each of properties, a name and the verdict
-// line the command writes for it, which passes, with the frames the command writes, then the
-// package's line, which no frame marks where the model passes, and its end.
-func modelsPackage(t *testing.T, model string, properties ...[2]string) string {
-	t.Helper()
-	pkg := specgraph.ModelsPackagePrefix + model
-	events := []map[string]any{{"Action": "start", "Package": pkg}}
-	for _, property := range properties {
-		name, verdict := property[0], property[1]
-		events = append(events,
-			map[string]any{"Action": "run", "Package": pkg, "Test": name},
-			map[string]any{"Action": "output", "Package": pkg, "Test": name, "OutputType": "frame", "Output": "=== RUN   " + name + "\n"},
-			map[string]any{"Action": "output", "Package": pkg, "Test": name, "Output": verdict + "\n"},
-			map[string]any{"Action": "output", "Package": pkg, "Test": name, "OutputType": "frame", "Output": "--- PASS: " + name + " (15.30s)\n"},
-			map[string]any{"Action": "pass", "Package": pkg, "Test": name, "Elapsed": 15.3},
-		)
-	}
-	events = append(events,
-		map[string]any{"Action": "output", "Package": pkg, "Output": "ok  \t" + pkg + "\t31.900s\n"},
-		map[string]any{"Action": "pass", "Package": pkg, "Elapsed": 31.9},
-	)
-	return reportLines(t, events...)
-}
-
-// fixtureComparison is the go test -json events of the Go comparison of the model fixture as go
-// test writes them, which the models command copies after its own packages under their own
-// package and test names: the pass of TestTheLockAgreesWithTheFixtureModel of ciResultsComparison
-// and of its subtest, and the package's end.
-func fixtureComparison(t *testing.T) string {
-	t.Helper()
-	const test, subtest = "TestTheLockAgreesWithTheFixtureModel", "TestTheLockAgreesWithTheFixtureModel/trace_0.itf.json"
-	pkg := ciResultsComparison
-	return reportLines(t,
-		map[string]any{"Action": "start", "Package": pkg},
-		map[string]any{"Action": "run", "Package": pkg, "Test": test},
-		map[string]any{"Action": "output", "Package": pkg, "Test": test, "OutputType": "frame", "Output": "=== RUN   " + test + "\n"},
-		map[string]any{"Action": "output", "Package": pkg, "Test": test, "Output": "    lock_test.go:21: Quint replay seed=0x51a7, traces=4, samples=100, steps=12\n"},
-		map[string]any{"Action": "run", "Package": pkg, "Test": subtest},
-		map[string]any{"Action": "output", "Package": pkg, "Test": subtest, "OutputType": "frame", "Output": "=== RUN   " + subtest + "\n"},
-		map[string]any{"Action": "output", "Package": pkg, "Test": subtest, "OutputType": "frame", "Output": "    --- PASS: " + subtest + " (0.00s)\n"},
-		map[string]any{"Action": "pass", "Package": pkg, "Test": subtest, "Elapsed": 0},
-		map[string]any{"Action": "output", "Package": pkg, "Test": test, "OutputType": "frame", "Output": "--- PASS: " + test + " (2.10s)\n"},
-		map[string]any{"Action": "pass", "Package": pkg, "Test": test, "Elapsed": 2.1},
-		map[string]any{"Action": "output", "Package": pkg, "OutputType": "frame", "Output": "ok  \t" + pkg + "\t2.200s\n"},
-		map[string]any{"Action": "pass", "Package": pkg, "Elapsed": 2.2},
-	)
-}
-
-// fixtureLockAgrees is the property lockAgrees of the model fixture, whose Go comparison
-// fixtureComparison is, and the verdict line the models command writes for its pass.
-var fixtureLockAgrees = [2]string{"lockAgrees",
-	"PASS fixture lockAgrees go-tests: Go tests passed: TestTheLockAgreesWithTheFixtureModel [backend=Go 1.27.3; bounds=run=^TestTheLockAgreesWithTheFixtureModel$; seed=none; completed=yes; time=15.3s]"}
-
-// fixtureGoTestsReport is the report of the models command's go-tests stage of the model fixture:
-// the package models:fixture with the pass of its property lockAgrees, and then the go test of
-// that property's Go comparison (fixtureComparison). It holds no run of the property mutex, which
-// the stage does not check.
-func fixtureGoTestsReport(t *testing.T) string {
-	t.Helper()
-	return modelsPackage(t, "fixture", fixtureLockAgrees) + fixtureComparison(t)
-}
-
-// ciResultsGitHub is the GitHub a read of a CI-results run reads, on fakeGitHub's installation and
-// token of acme/widgets: the run, its attempt's jobs, the files at a commit (the tree and blobs of
-// .dispatch/spec, and the contents read of a workflow file) and the run's artifacts, each one's
-// download a redirect to a storage of its own (artifactStorage), which refuses the installation
-// token. A status set in runStatus answers the run's read with it. Every request made of it is
-// counted in asked. Each field is read under mu at each request, so a test changes the run between
-// two reads.
+// ciResultsGitHub is the GitHub a read of a CI run reads, on fakeGitHub's installation and token
+// of acme/widgets: the run, its attempt's jobs, the files at a commit (the tree and blobs of
+// .dispatch/spec), each commit's root tree (trees), and the run's artifacts, each one's download a
+// redirect to a storage of its own (artifactStorage), which refuses the installation token. A
+// status set in runStatus answers the run's read with it, and onRunRead, where set, changes the
+// run after each read of it is answered. Every request made of it is counted in asked, and each
+// read of the attempt's jobs in jobsAsked. Each field is read under mu at each request, so a test
+// changes the run between two reads.
 type ciResultsGitHub struct {
 	mu        sync.Mutex
 	run       map[string]any
 	runStatus int
+	onRunRead func(g *ciResultsGitHub)
 	jobs      []map[string]any
 	files     map[string]map[string]string
-	workflows map[string]map[string]string
+	trees     map[string]string
 	artifacts []map[string]any
 	downloads map[int64]string
 	asked     atomic.Int64
+	jobsAsked atomic.Int64
 	client    *githubapp.Client
 }
 
-// newCIResultsGitHub is the GitHub of a completed push run of ci-results-push.yaml at
-// ciResultsHead whose caller has rule 19 (p)'s shape and whose referenced workflows name
-// ci-results.yaml at refs/heads/main, at ciResultsMain: its one job ci-results / go-checks, whose
-// report passes TestWidget and fails TestGadget.
+// newCIResultsGitHub is the GitHub of a completed pull_request run of ci.yaml of acme/widgets at
+// ciResultsHead on the branch topic, whose head repository is acme/widgets: its two legs of
+// test-arm64, leg 1's report passing TestWidget and TestOther, a test no check names, and leg 2's
+// failing TestGadget, each uploaded while its leg ran.
 func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 	t.Helper()
 	g := &ciResultsGitHub{
 		run: map[string]any{
-			"id": ciResultsRunID, "run_attempt": 1, "path": contracts.CIResultsPushPath, "event": "push",
+			"id": ciResultsRunID, "run_attempt": 1, "path": contracts.CIResultsPath, "event": "pull_request",
 			"status": "completed", "conclusion": "failure", "head_branch": "topic", "head_sha": ciResultsHead,
 			"created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:20:00Z",
-			"repository": map[string]any{"full_name": deliveryRepo},
-			"referenced_workflows": []map[string]any{
-				{"path": deliveryRepo + "/" + contracts.CIResultsPath + "@main", "ref": "refs/heads/main", "sha": ciResultsMain},
-			},
+			"repository": map[string]any{"full_name": deliveryRepo}, "head_repository": map[string]any{"full_name": deliveryRepo},
+			"pull_requests": []any{map[string]any{"number": 42}},
 		},
-		files: map[string]map[string]string{ciResultsHead: ciResultsSpecFiles},
-		workflows: map[string]map[string]string{
-			ciResultsMain: {contracts.CIResultsPath: ciResultsWorkflow},
-			ciResultsHead: {contracts.CIResultsPath: ciResultsWorkflow, contracts.CIResultsPushPath: ciResultsCaller(ciResultsCall)},
-		},
+		files:     map[string]map[string]string{ciResultsHead: ciResultsSpecFiles},
+		trees:     map[string]string{ciResultsHead: ciResultsTree},
 		downloads: map[int64]string{},
 	}
-	g.addJob("ci-results / go-checks", ciResultsCheckRun, "success")
-	g.upload(t, ciResultsArtifact, "go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestGadget", "fail"}))
+	for _, leg := range ciResultsLegs {
+		g.addJob(ciResultsJob+" ("+leg.leg+")", leg.checkRun, "success", legStarted, legCompleted)
+	}
+	g.upload(t, ciResultsLegs[0].artifact, "1", legUploaded, goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestOther", "pass"}))
+	g.upload(t, ciResultsLegs[1].artifact, "2", legUploaded, goTestReport(t, [2]string{"TestGadget", "fail"}))
 
 	fake := newFakeGitHub(t)
 	repo := "GET /repos/" + deliveryRepo
@@ -317,8 +213,19 @@ func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 			return
 		}
 		mustEncode(t, w, g.run)
+		if g.onRunRead != nil {
+			g.onRunRead(g)
+		}
 	})
 	fake.handle(repo+"/actions/runs/{run_id}/attempts/{attempt}/jobs", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.jobsAsked.Add(1)
+		mustEncode(t, w, map[string]any{"total_count": len(g.jobs), "jobs": g.jobs})
+	})
+	// The latest attempt's jobs, which the delivery timeline reads of a run it stores
+	// (handleWorkflowEnvelope), and the reader of CI runs never reads.
+	fake.handle(repo+"/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		mustEncode(t, w, map[string]any{"total_count": len(g.jobs), "jobs": g.jobs})
@@ -374,81 +281,74 @@ func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 		}
 		mustEncode(t, w, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
 	})
-	fake.handle(repo+"/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle(repo+"/git/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		content, held := g.workflows[r.URL.Query().Get("ref")][r.PathValue("path")]
+		sha := r.PathValue("sha")
+		tree, held := g.trees[sha]
 		if !held {
 			w.WriteHeader(http.StatusNotFound)
 			mustEncode(t, w, map[string]any{"message": "Not Found"})
 			return
 		}
-		mustEncode(t, w, map[string]any{"type": "file", "path": r.PathValue("path"), "size": len(content), "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))})
+		mustEncode(t, w, map[string]any{"sha": sha, "tree": map[string]any{"sha": tree}})
 	})
 	g.client = newAppClient(t, githubtest.Spec{Record: func(*http.Request) { g.asked.Add(1) }, Handle: fake.mux.ServeHTTP})
 	return g
 }
 
 // addJob lists a job of the attempt named name, whose id and check run are checkRun, completed
-// with conclusion.
-func (g *ciResultsGitHub) addJob(name string, checkRun int64, conclusion string) {
+// with conclusion, which ran from started to completed.
+func (g *ciResultsGitHub) addJob(name string, checkRun int64, conclusion string, started, completed time.Time) {
 	g.jobs = append(g.jobs, map[string]any{
 		"id": checkRun, "name": name, "status": "completed", "conclusion": conclusion, "run_attempt": 1, "head_sha": ciResultsHead,
+		"started_at": started.Format(time.RFC3339), "completed_at": completed.Format(time.RFC3339),
 		"check_run_url": "https://api.github.com/repos/" + deliveryRepo + "/check-runs/" + strconv.FormatInt(checkRun, 10),
 	})
 }
 
-// upload lists artifact id, spec-report--<job>--<attempt>, of the run, a zip of the one file
-// report.jsonl holding report, with its size and digest, whose download GitHub redirects to a
-// storage that serves the zip.
-func (g *ciResultsGitHub) upload(t *testing.T, id int64, job, report string) {
+// upload lists artifact id, spec-report--test-arm64--<leg>, of the run, created at created, a zip of
+// the two files tree, naming ciResultsTree, and report.jsonl holding report.
+func (g *ciResultsGitHub) upload(t *testing.T, id int64, leg string, created time.Time, report string) {
 	t.Helper()
-	g.uploadForAttempt(t, id, job, 1, report)
+	g.uploadTested(t, id, leg, created, ciResultsTree+"\n", report)
 }
 
-// uploadForAttempt lists artifact id, spec-report--<job>--<attempt>, of the run.
-func (g *ciResultsGitHub) uploadForAttempt(t *testing.T, id int64, job string, attempt int64, report string) {
+// uploadTested is upload, its file tree holding tested.
+func (g *ciResultsGitHub) uploadTested(t *testing.T, id int64, leg string, created time.Time, tested, report string) {
 	t.Helper()
-	g.uploadNamed(t, id, fmt.Sprintf("spec-report--%s--%d", job, attempt), report)
+	g.uploadZip(t, id, specReportArtifact(ciResultsJob, leg), created, zipOf(t, [2]string{specTreeFile, tested}, [2]string{specReportFile, report}))
 }
 
-// uploadNamed lists artifact id under the exact name, of the run, a zip of the one file
-// report.jsonl holding report, with its size and digest, whose download GitHub redirects to a
-// storage that serves the zip.
-func (g *ciResultsGitHub) uploadNamed(t *testing.T, id int64, name, report string) {
+// uploadZip lists artifact id under the exact name, of the run, created at created, the zip
+// zipped, with its size and digest, whose download GitHub redirects to a storage that serves it.
+func (g *ciResultsGitHub) uploadZip(t *testing.T, id int64, name string, created time.Time, zipped []byte) {
 	t.Helper()
-	zipped := zipOf(t, [2]string{specReportFile, report})
 	sum := sha256.Sum256(zipped)
 	g.artifacts = append(g.artifacts, map[string]any{
 		"id": id, "name": name, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]),
-		"expired": false, "archive_download_url": fmt.Sprintf("https://api.github.com/repos/%s/actions/artifacts/%d/zip", deliveryRepo, id),
-		"workflow_run": map[string]any{"id": ciResultsRunID, "head_sha": ciResultsHead},
+		"expired": false, "created_at": created.Format(time.RFC3339),
+		"archive_download_url": fmt.Sprintf("https://api.github.com/repos/%s/actions/artifacts/%d/zip", deliveryRepo, id),
+		"workflow_run":         map[string]any{"id": ciResultsRunID, "head_sha": ciResultsHead},
 	})
 	g.downloads[id] = artifactStorage(t, storing(zipped))
 }
 
-// scheduled makes the run a scheduled run of ci-results.yaml at main, which calls no workflow, and
-// its job's check run go-checks, as GitHub names a job of the run's own file.
-func (g *ciResultsGitHub) scheduled() {
-	g.run["path"], g.run["event"], g.run["head_branch"], g.run["referenced_workflows"] = contracts.CIResultsPath, "schedule", "main", []any{}
-	g.jobs[0]["name"] = "go-checks"
+// artifactOf is the listed artifact id.
+func (g *ciResultsGitHub) artifactOf(t *testing.T, id int64) map[string]any {
+	t.Helper()
+	for _, artifact := range g.artifacts {
+		if artifact["id"] == id {
+			return artifact
+		}
+	}
+	t.Fatalf("no artifact %d is listed", id)
+	return nil
 }
 
-// modelsJob adds the job formal-models to the run: the checks the-lock-agrees and
-// the-lock-excludes of the spec files at ciResultsHead, whose test parts name the properties
-// lockAgrees and mutex of the model fixture and the job formal-models; the job formal-models of
-// ci-results.yaml at ciResultsMain; its job ci-results / formal-models of the attempt, whose check
-// run is ciResultsModelsCheckRun; and its report, artifact ciResultsModelsArtifact, which holds
-// report.
-func (g *ciResultsGitHub) modelsJob(t *testing.T, report string) {
-	t.Helper()
-	files := maps.Clone(g.files[ciResultsHead])
-	files["widgets.yaml"] += ciResultsModelsCheck("the-lock-agrees", "lockAgrees", "the lock agrees with its code") +
-		ciResultsModelsCheck("the-lock-excludes", "mutex", "one client at most holds the lock")
-	g.files[ciResultsHead] = files
-	g.workflows[ciResultsMain][contracts.CIResultsPath] += "  formal-models:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: models run --depth ci --enforce-limit --report report.jsonl -- fixture\n"
-	g.addJob("ci-results / formal-models", ciResultsModelsCheckRun, "success")
-	g.upload(t, ciResultsModelsArtifact, "formal-models", report)
+// dropArtifact lists no artifact id.
+func (g *ciResultsGitHub) dropArtifact(id int64) {
+	g.artifacts = slices.DeleteFunc(g.artifacts, func(artifact map[string]any) bool { return artifact["id"] == id })
 }
 
 // change runs edit, a change of g's answers, under g's lock, which each answer reads them under.
@@ -543,49 +443,89 @@ func resultsByCheck(results []model.SpecCheckResult) map[string]model.SpecCheckP
 	return byCheck
 }
 
-// TestACompletedPushRunRecordsEachResultOfItsReport: a completed push run of ci-results-push.yaml
-// whose caller has rule 19 (p)'s exact shape and whose referenced workflows name ci-results.yaml at
-// refs/heads/main gives one result for each check of its report that gets one: the pass of
-// widget-passes and the fail of gadget-holds, and none for gizmo-passes, whose test the report does
-// not hold, or for lint-passes, whose job the attempt has none of. Each is at the run's head_sha
-// and names the run, the attempt, the job go-checks of the check run ci-results / go-checks, the
-// commit of ci-results.yaml that ran, and Dispatch's read of the run as its recorder; the record
-// of the read counts them.
-func TestACompletedPushRunRecordsEachResultOfItsReport(t *testing.T) {
+// TestACompletedCIRunRecordsEachResultOfItsLegsReports: a completed pull_request run of ci.yaml
+// whose legs tested the head's own tree, as a merge of a head that holds its base has,
+// gives one result for each check of its job test-arm64 whose test a leg's report holds once: the
+// pass of widget-passes from leg 1 and the fail of gadget-holds from leg 2, and none for
+// gizmo-passes, whose test no report holds, for lint-passes, whose job test-x86_64 the attempt has
+// no leg of, or for TestOther, which leg 1 ran and no check names. Each is at the run's head_sha
+// and names the run, the attempt, the job test-arm64, the leg whose report holds its test and that
+// leg's check run, the event pull_request at the pull request's head branch, and Dispatch's read of
+// the run as its recorder; the record of the read counts them.
+func TestACompletedCIRunRecordsEachResultOfItsLegsReports(t *testing.T) {
 	t.Parallel()
 	rig := newCIResultsRig(t)
 	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
 		t.Fatalf("Read = %+v, want recorded with 2 results", read)
+	}
+	// The count TestFilesThatNameNoJobRecordTheRunAndListNoJob reads as none: files that name a
+	// job have the attempt's jobs listed once.
+	if asked := rig.github.jobsAsked.Load(); asked != 1 {
+		t.Fatalf("the read listed the attempt's jobs %d times, want once", asked)
 	}
 	results := rig.results(t)
 	byCheck := resultsByCheck(results)
 	if len(results) != 2 || byCheck["widget-passes"].Verdict != "pass" || byCheck["gadget-holds"].Verdict != "fail" {
 		t.Fatalf("results = %+v, want widget-passes pass and gadget-holds fail alone", byCheck)
 	}
-	for _, result := range results {
-		predicate := result.Attestation.Predicate
+	for check, leg := range map[string]int{"widget-passes": 0, "gadget-holds": 1} {
+		predicate := byCheck[check]
 		wantRun := model.SpecCheckRun{
-			Repository: deliveryRepo, WorkflowRef: deliveryRepo + "/" + contracts.CIResultsPath + "@refs/heads/main", Ref: "refs/heads/topic",
-			EventName: "push", RunID: strconv.Itoa(ciResultsRunID), Attempt: 1, CheckRunID: strconv.Itoa(ciResultsCheckRun),
+			Repository: deliveryRepo, WorkflowRef: deliveryRepo + "/" + contracts.CIResultsPath + "@refs/heads/topic", Ref: "refs/heads/topic",
+			EventName: "pull_request", RunID: strconv.Itoa(ciResultsRunID), Attempt: 1, CheckRunID: strconv.FormatInt(ciResultsLegs[leg].checkRun, 10),
 		}
 		wantRecorder := model.SpecCheckRecorder{
 			Session: specresults.ReadSession, Principal: "workflow-results:" + deliveryRepo + "/" + contracts.CIResultsPath,
 			Read: model.SpecCheckRead{Repository: deliveryRepo, RunID: strconv.Itoa(ciResultsRunID), Attempt: 1},
 		}
-		subject := result.Attestation.Subject
-		if len(subject) != 1 || subject[0].Digest["gitCommit"] != ciResultsHead || subject[0].Name != "git+https://github.com/"+deliveryRepo {
-			t.Errorf("%s: subject = %+v, want %s at %s", predicate.Check, subject, deliveryRepo, ciResultsHead)
+		if predicate.Project != ciResultsProject || predicate.Job != ciResultsJob || predicate.Leg != ciResultsLegs[leg].leg ||
+			predicate.Run != wantRun || predicate.Recorder != wantRecorder || predicate.Test.Job != ciResultsJob || !strings.Contains(predicate.Observed, "read the widget") {
+			t.Errorf("%s: predicate = %+v, want project %s, job %s, leg %s, run %+v, recorder %+v and the test's output",
+				check, predicate, ciResultsProject, ciResultsJob, ciResultsLegs[leg].leg, wantRun, wantRecorder)
 		}
-		if predicate.Project != ciResultsProject || predicate.Job != "go-checks" || predicate.Leg != "" || predicate.Run != wantRun || predicate.Recorder != wantRecorder ||
-			predicate.Test.Job != "go-checks" || !strings.Contains(predicate.Observed, "read the widget") {
-			t.Errorf("%s: predicate = %+v, want project %s, job go-checks, no leg, run %+v, recorder %+v and the test's output",
-				predicate.Check, predicate, ciResultsProject, wantRun, wantRecorder)
+	}
+	for _, result := range results {
+		if subject := result.Attestation.Subject; len(subject) != 1 || subject[0].Digest["gitCommit"] != ciResultsHead || subject[0].Name != "git+https://github.com/"+deliveryRepo {
+			t.Errorf("%s: subject = %+v, want %s at %s", result.Attestation.Predicate.Check, subject, deliveryRepo, ciResultsHead)
 		}
 	}
 	stored, found := rig.recorded(t)
 	if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 || stored.Project != ciResultsProject ||
-		stored.WorkflowPath != contracts.CIResultsPushPath || stored.Event != "push" || stored.HeadSHA != ciResultsHead {
-		t.Fatalf("the record of the read = %+v, %v; want recorded with 2 results, of %s on push at %s", stored, found, contracts.CIResultsPushPath, ciResultsHead)
+		stored.WorkflowPath != contracts.CIResultsPath || stored.Event != "pull_request" || stored.HeadSHA != ciResultsHead {
+		t.Fatalf("the record of the read = %+v, %v; want recorded with 2 results, of %s on pull_request at %s", stored, found, contracts.CIResultsPath, ciResultsHead)
+	}
+}
+
+// TestEachEventsRunNamesItsEventAndItsHeadBranch: a merge group's run, the daily schedule's on main
+// and a dispatch's run of ci.yaml give their results as a pull request's does, each naming its
+// event and the ref of its head branch, which GitHub names the run's head_branch.
+func TestEachEventsRunNamesItsEventAndItsHeadBranch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ event, branch string }{
+		{"merge_group", "gh-readonly-queue/main/pr-42-" + ciResultsOther},
+		{"schedule", "main"},
+		{"workflow_dispatch", "main"},
+	} {
+		t.Run(row.event, func(t *testing.T) {
+			t.Parallel()
+			rig := newCIResultsRig(t)
+			rig.github.change(func(g *ciResultsGitHub) {
+				g.run["event"], g.run["head_branch"], g.run["pull_requests"] = row.event, row.branch, []any{}
+			})
+			if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
+				t.Fatalf("Read = %+v, want recorded with 2 results", read)
+			}
+			ref := "refs/heads/" + row.branch
+			for _, result := range rig.results(t) {
+				run := result.Attestation.Predicate.Run
+				if run.EventName != row.event || run.Ref != ref || run.WorkflowRef != deliveryRepo+"/"+contracts.CIResultsPath+"@"+ref {
+					t.Errorf("%s: run = %+v, want the event %s at %s", result.Attestation.Predicate.Check, run, row.event, ref)
+				}
+			}
+			if stored, _ := rig.recorded(t); stored.Event != row.event {
+				t.Fatalf("the record of the read = %+v, want a read of a %s run", stored, row.event)
+			}
+		})
 	}
 }
 
@@ -609,115 +549,157 @@ func TestAReportsCarriageReturnsAreStoredAsLineFeeds(t *testing.T) {
 		map[string]any{"Action": "pass", "Package": ciResultsPackage, "Elapsed": 0.01},
 	)
 	rig.github.change(func(g *ciResultsGitHub) {
-		g.artifacts = nil
-		g.upload(t, ciResultsArtifact, "go-checks", report)
+		g.dropArtifact(ciResultsLegs[0].artifact)
+		g.upload(t, ciResultsLegs[0].artifact, "1", legUploaded, report)
 	})
-	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 1 {
-		t.Fatalf("Read = %+v, want recorded with 1 result", read)
+	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
+		t.Fatalf("Read = %+v, want recorded with 2 results", read)
 	}
-	results := rig.results(t)
-	if len(results) != 1 {
-		t.Fatalf("the read stored %d results, want the one of widget-passes", len(results))
-	}
-	observed := results[0].Attestation.Predicate.Observed
+	observed := resultsByCheck(rig.results(t))["widget-passes"].Observed
 	if strings.Contains(observed, "\r") || !strings.Contains(observed, "widgets_test.go:9: progress\nnext\nread the widget\n") {
 		t.Fatalf("stored observed = %q, want the test's output with a line feed for its lone CR and its CR LF and no carriage return", observed)
 	}
 }
 
-// TestAScheduledRunOnMainGivesDefaultBranchResults: a scheduled run of ci-results.yaml at main,
-// whose jobs are read at its own head_sha and whose job's check run is named go-checks, gives its
-// results, which the results read answers with the predicate a scheduled run's results token
-// names: the event schedule at refs/heads/main, the repository's default branch, and the file at
-// the run's own commit as the jobs that ran.
-func TestAScheduledRunOnMainGivesDefaultBranchResults(t *testing.T) {
-	t.Parallel()
-	rig := newCIResultsRig(t)
-	rig.github.change((*ciResultsGitHub).scheduled)
-	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
-		t.Fatalf("Read = %+v, want recorded with 2 results", read)
-	}
-	results := rig.results(t)
-	if len(results) != 2 {
-		t.Fatalf("the results read answers %d results, want 2", len(results))
-	}
-	for _, result := range results {
-		run := result.Attestation.Predicate.Run
-		if run.EventName != "schedule" || run.Ref != "refs/heads/main" || run.WorkflowRef != deliveryRepo+"/"+contracts.CIResultsPath+"@refs/heads/main" ||
-			result.Attestation.Predicate.Job != "go-checks" {
-			t.Errorf("%s: run = %+v, job %q; want the event schedule at refs/heads/main and the job go-checks",
-				result.Attestation.Predicate.Check, run, result.Attestation.Predicate.Job)
-		}
-	}
-	if stored, _ := rig.recorded(t); stored.WorkflowPath != contracts.CIResultsPath || stored.Event != "schedule" {
-		t.Fatalf("the record of the read = %+v, want a read of %s on schedule", stored, contracts.CIResultsPath)
-	}
-}
-
-// TestAJobItsIfKeptFromRunningReportsNothing: a scheduled run runs go-checks at no depth, so GitHub
-// names the job skipped; the run is recorded with no result, though it has no artifact, since a
-// job that did not run reports nothing.
-func TestAJobItsIfKeptFromRunningReportsNothing(t *testing.T) {
-	t.Parallel()
-	rig := newCIResultsRig(t)
-	rig.github.change(func(g *ciResultsGitHub) {
-		g.scheduled()
-		g.jobs[0]["conclusion"] = "skipped"
-		g.artifacts = nil
-	})
-	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 0 {
-		t.Fatalf("Read = %+v, want recorded with no result", read)
-	}
-	if results := rig.results(t); len(results) != 0 {
-		t.Fatalf("the skipped job gave %d results, want none", len(results))
-	}
-}
-
-// TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName: the job formal-models, whose
-// checks are all models checks, reports what the models command writes for the model fixture: the
-// package models:fixture with its properties, then the go test of the model's Go comparison under
-// its own package and test names. The read is recorded with the pass of the-lock-agrees beside the
-// two results of go-checks, and gives no result to the-lock-excludes, whose property mutex the
-// report does not hold, none to the Go comparison, which no check reads, and none to a property of
-// the model that no check names, bothEntered, which the read takes too.
-func TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName(t *testing.T) {
+// TestALegItsIfKeptFromRunningReportsNothing: a leg GitHub names skipped, and the one job a skipped
+// matrix job is listed as, its matrix unexpanded in its name, upload no report, so the read takes
+// neither as a leg: with leg 2 skipped and its artifact gone, the run is recorded with leg 1's
+// result alone, and with every leg so, with none.
+func TestALegItsIfKeptFromRunningReportsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		report func(*testing.T) string
+		name    string
+		change  func(*ciResultsGitHub)
+		results int
 	}{
-		{"the go-tests stage of the model", fixtureGoTestsReport},
-		{"a property no check names beside it", func(t *testing.T) string {
-			bothEntered := [2]string{"bothEntered", "PASS fixture bothEntered simulate: a witness was found [backend=rust; bounds=steps=12; seed=0x51a7; completed=yes; time=3.1s]"}
-			return modelsPackage(t, "fixture", bothEntered, fixtureLockAgrees) + fixtureComparison(t)
-		}},
+		{"leg 2 skipped", func(g *ciResultsGitHub) {
+			g.jobs[1]["conclusion"] = "skipped"
+			g.dropArtifact(ciResultsLegs[1].artifact)
+		}, 1},
+		{"the whole job skipped", func(g *ciResultsGitHub) {
+			g.jobs = nil
+			g.addJob(ciResultsJob+" (${{ matrix.leg }})", 503, "skipped", legStarted, legStarted)
+			g.artifacts = nil
+		}, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) { g.modelsJob(t, row.report(t)) })
-			if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 3 {
-				t.Fatalf("Read = %+v, want recorded with 3 results", read)
+			rig.github.change(row.change)
+			if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != row.results {
+				t.Fatalf("Read = %+v, want recorded with %d results", read, row.results)
 			}
-			results := rig.results(t)
-			byCheck := resultsByCheck(results)
-			agrees := byCheck["the-lock-agrees"]
-			_, excludes := byCheck["the-lock-excludes"]
-			if len(results) != 3 || agrees.Verdict != "pass" || excludes ||
-				byCheck["widget-passes"].Verdict != "pass" || byCheck["gadget-holds"].Verdict != "fail" {
-				t.Fatalf("results = %+v, want the-lock-agrees pass beside widget-passes pass and gadget-holds fail alone", byCheck)
-			}
-			wantTest := model.SpecCheckTest{Runner: "models", Selector: "fixture lockAgrees", Job: "formal-models"}
-			if agrees.Job != "formal-models" || agrees.Test != wantTest || agrees.Run.CheckRunID != strconv.Itoa(ciResultsModelsCheckRun) ||
-				!strings.Contains(agrees.Observed, "Go tests passed") {
-				t.Fatalf("the-lock-agrees: predicate = %+v, want the job formal-models, the test %+v, the check run %d and the property's output",
-					agrees, wantTest, ciResultsModelsCheckRun)
-			}
-			if stored, found := rig.recorded(t); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 3 {
-				t.Fatalf("the record of the read = %+v, %v; want recorded with 3 results", stored, found)
+			if results := rig.results(t); len(results) != row.results {
+				t.Fatalf("the read gave %d results, want %d", len(results), row.results)
 			}
 		})
 	}
+}
+
+// TestFilesThatNameNoJobRecordTheRunAndListNoJob: spec files at the run's commit that hold no
+// program check, or none at all, name no job whose legs' reports the read takes, so the read
+// records the run with no result and asks GitHub for none of its jobs or artifacts.
+func TestFilesThatNameNoJobRecordTheRunAndListNoJob(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"no spec files", nil},
+		{"a statement whose one check an agent runs", map[string]string{"widgets.yaml": "---\ntype: requirement\nid: the-widgets-hold\nkind: behavior\ntext:\n  - The widgets hold on each commit.\n" +
+			"---\ntype: check\nid: widgets-hold\nserves: the-widgets-hold\nsubject: production\nprocedure: agent\nclaim: The widgets hold on a commit.\n" +
+			"procedure_text:\n  - An agent reads the widgets of one commit.\nfailing_example:\n  - A widget that breaks on a commit.\n"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCIResultsRig(t)
+			rig.github.change(func(g *ciResultsGitHub) {
+				if row.files == nil {
+					delete(g.files, ciResultsHead)
+					return
+				}
+				g.files[ciResultsHead] = row.files
+			})
+			if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 0 {
+				t.Fatalf("Read = %+v, want recorded with no result", read)
+			}
+			if asked := rig.github.jobsAsked.Load(); asked != 0 {
+				t.Fatalf("the read listed the attempt's jobs %d times, want none", asked)
+			}
+		})
+	}
+}
+
+// TestATestTwoLegsHoldGetsNoResult: a test whose run both legs' reports hold is a test the reports
+// give two outcomes of, so its check gets no result, and the check of the test one leg holds still
+// gets its own.
+func TestATestTwoLegsHoldGetsNoResult(t *testing.T) {
+	t.Parallel()
+	rig := newCIResultsRig(t)
+	rig.github.change(func(g *ciResultsGitHub) {
+		g.dropArtifact(ciResultsLegs[1].artifact)
+		g.upload(t, ciResultsLegs[1].artifact, "2", legUploaded, goTestReport(t, [2]string{"TestGadget", "fail"}, [2]string{"TestWidget", "pass"}))
+	})
+	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 1 {
+		t.Fatalf("Read = %+v, want recorded with 1 result", read)
+	}
+	if byCheck := resultsByCheck(rig.results(t)); len(byCheck) != 1 || byCheck["gadget-holds"].Verdict != "fail" {
+		t.Fatalf("results = %+v, want gadget-holds fail alone", byCheck)
+	}
+}
+
+// TestAReRunsLegsEachReadTheirOwnUpload: a re-run of the run's failed jobs, attempt 2, ran leg 2
+// again and carried leg 1 over, which GitHub lists in attempt 2 under a new check run with its own
+// start and completion. Leg 1's report is its upload of attempt 1, created while it ran, and leg 2's
+// the new upload over it, created while the re-run ran it; the read records both under attempt 2,
+// with attempt 2's check runs. Where the re-run of leg 2 uploaded nothing, the artifact of its name
+// is attempt 1's, created before leg 2 started again, so the read refuses attempt 2
+// ARTIFACT_MISSING and records nothing under it.
+func TestAReRunsLegsEachReadTheirOwnUpload(t *testing.T) {
+	t.Parallel()
+	rerun := func(g *ciResultsGitHub) {
+		g.run["run_attempt"] = 2
+		g.jobs = nil
+		g.addJob(ciResultsJob+" (1)", 601, "success", legStarted, legCompleted)
+		g.addJob(ciResultsJob+" (2)", 602, "success", rerunStarted, rerunCompleted)
+		for _, job := range g.jobs {
+			job["run_attempt"] = 2
+		}
+	}
+	t.Run("leg 2 uploaded again", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIResultsRig(t)
+		rig.github.change(func(g *ciResultsGitHub) {
+			rerun(g)
+			g.dropArtifact(ciResultsLegs[1].artifact)
+			g.upload(t, 9102, "2", rerunUploaded, goTestReport(t, [2]string{"TestGadget", "pass"}))
+		})
+		if read := rig.readAttempt(t, 2); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
+			t.Fatalf("Read attempt 2 = %+v, want recorded with 2 results", read)
+		}
+		byCheck := resultsByCheck(rig.results(t))
+		widget, gadget := byCheck["widget-passes"], byCheck["gadget-holds"]
+		if len(byCheck) != 2 || widget.Verdict != "pass" || gadget.Verdict != "pass" ||
+			widget.Run.CheckRunID != "601" || gadget.Run.CheckRunID != "602" || widget.Run.Attempt != 2 || gadget.Run.Attempt != 2 {
+			t.Fatalf("results = %+v, want both passing, of attempt 2's check runs 601 and 602", byCheck)
+		}
+		if stored, found := rig.recordedAttempt(t, 2); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 {
+			t.Fatalf("the record of attempt 2's read = %+v, %v; want recorded with 2 results", stored, found)
+		}
+	})
+	t.Run("leg 2 uploaded nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIResultsRig(t)
+		rig.github.change(rerun)
+		read := rig.readAttempt(t, 2)
+		const wantWords = `GitHub lists artifact 9002, spec-report--test-arm64--2, of run 7001 as created at 2026-12-01T10:10:00Z, and job "test-arm64 (2)" (check run 602) of attempt 2 as run from 2026-12-01T11:01:00Z to 2026-12-01T11:15:00Z`
+		if read.Outcome != specresults.ReadRefused || read.Code != "ARTIFACT_MISSING" || !strings.Contains(read.Words, wantWords) || read.Results != 0 {
+			t.Fatalf("Read attempt 2 = %+v, want refused ARTIFACT_MISSING with words holding %q", read, wantWords)
+		}
+		if results := rig.results(t); len(results) != 0 {
+			t.Fatalf("the refused re-run gave %d results, want none", len(results))
+		}
+	})
 }
 
 // TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew: a second read of a recorded run
@@ -731,7 +713,7 @@ func TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew(t *testing.
 		results int
 	}{
 		{name: "a recorded run", change: func(*ciResultsGitHub) {}, outcome: specresults.ReadRecorded, results: 2},
-		{name: "a refused run", change: func(g *ciResultsGitHub) { g.run["path"] = ".github/workflows/ci.yaml" }, outcome: specresults.ReadRefused},
+		{name: "a refused run", change: func(g *ciResultsGitHub) { g.run["path"] = ".github/workflows/nightly.yaml" }, outcome: specresults.ReadRefused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -756,9 +738,15 @@ func TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew(t *testing.
 
 // TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason: each run that fails one condition
 // of the read gives no result, and the read records it refused, with the code of the condition and
-// words that name what GitHub's record of the run showed.
+// words that name what GitHub's record of the run showed. A run of another workflow than ci.yaml,
+// the workflow that ran the checks a second time among them, is refused RUN_NOT_CI; a pull
+// request's run whose legs tested GitHub's merge of its head into its base, another tree than the
+// head's, is refused TREE_NOT_THE_COMMITS. Where a run fails two conditions, the first in the
+// read's order is its refusal: leg 1's before leg 2's, and an artifact created outside its leg's run
+// before one of another run.
 func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T) {
 	t.Parallel()
+	leg2 := ciResultsLegs[1].artifact
 	for _, row := range []struct {
 		name   string
 		change func(*testing.T, *ciResultsGitHub)
@@ -768,82 +756,77 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 		{"a run of another repository than the project's default", func(_ *testing.T, g *ciResultsGitHub) {
 			g.run["repository"] = map[string]any{"full_name": "acme/gadgets"}
 		}, "REPOSITORY_NOT_THE_PROJECTS", `"acme/gadgets"`},
-		{"a run of another workflow path", func(_ *testing.T, g *ciResultsGitHub) {
-			g.run["path"] = ".github/workflows/ci.yaml"
-		}, "RUN_NOT_THE_PAIRS", `".github/workflows/ci.yaml" on the event "push"`},
-		{"a push run of ci-results.yaml itself", func(_ *testing.T, g *ciResultsGitHub) {
-			g.run["path"] = contracts.CIResultsPath
-		}, "RUN_NOT_THE_PAIRS", `".github/workflows/ci-results.yaml" on the event "push" at the branch "topic"`},
-		{"a scheduled run on another branch", func(_ *testing.T, g *ciResultsGitHub) {
-			g.scheduled()
-			g.run["head_branch"] = "topic"
-		}, "RUN_NOT_THE_PAIRS", `".github/workflows/ci-results.yaml" on the event "schedule" at the branch "topic"`},
-		{"a scheduled run of another workflow file", func(_ *testing.T, g *ciResultsGitHub) {
-			g.scheduled()
-			g.run["path"] = ".github/workflows/nightly.yaml"
-		}, "RUN_NOT_THE_PAIRS", `".github/workflows/nightly.yaml" on the event "schedule" at the branch "main"`},
-		{"referenced workflows at another ref", func(_ *testing.T, g *ciResultsGitHub) {
-			g.run["referenced_workflows"] = []map[string]any{
-				{"path": deliveryRepo + "/" + contracts.CIResultsPath + "@topic", "ref": "refs/heads/topic", "sha": ciResultsMain},
-			}
-		}, "CALL_NOT_MAINS", `"acme/widgets/.github/workflows/ci-results.yaml@topic" at the ref "refs/heads/topic"`},
-		{"a caller with a second job", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
-		}, "CALLER_SHAPE_REFUSED", `holds 2 jobs ("ci-results", "lint")`},
-		{"a caller with another uses:", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(strings.Replace(ciResultsCall, "@main", "@topic", 1))
-		}, "CALLER_SHAPE_REFUSED", `whose uses is "acme/widgets/.github/workflows/ci-results.yaml@topic"`},
-		{"a caller that grants another permission", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(strings.Replace(ciResultsCall, "contents: read", "contents: write", 1))
-		}, "CALLER_SHAPE_REFUSED", "whose permissions are not exactly {contents: read}"},
-		{"a caller with depth: fast", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "    with:\n      depth: fast\n")
-		}, "CALLER_SHAPE_REFUSED", `whose with.depth is "fast". Dispatch requires one job with permissions: {contents: read}, uses: acme/widgets/.github/workflows/ci-results.yaml@main and optionally with: {depth: ci | deep}`},
+		{"a run of another workflow", func(_ *testing.T, g *ciResultsGitHub) {
+			g.run["path"] = ".github/workflows/ci-results-push.yaml"
+		}, "RUN_NOT_CI", `GitHub names run 7001 a run of ".github/workflows/ci-results-push.yaml", and Dispatch records the results of a run of .github/workflows/ci.yaml alone`},
+		{"a pull request's run from a fork", func(_ *testing.T, g *ciResultsGitHub) {
+			g.run["head_repository"] = map[string]any{"full_name": "someone/widgets"}
+		}, "RUN_OF_A_FORK", `GitHub names the head repository "someone/widgets" for run 7001 of acme/widgets`},
+		{"a run GitHub names no head repository of", func(_ *testing.T, g *ciResultsGitHub) {
+			g.run["head_repository"] = nil
+		}, "RUN_OF_A_FORK", "GitHub names no head repository for run 7001 of acme/widgets"},
 		{"spec files the graph logic refuses", func(_ *testing.T, g *ciResultsGitHub) {
 			g.files[ciResultsHead] = map[string]string{"broken.yaml": "---\ntype: check\nid: broken\n"}
 		}, "SPEC_FILES_REFUSED", "the spec files of acme/widgets at " + ciResultsHead},
-		{"a reporting job whose head_sha differs from the run's", func(_ *testing.T, g *ciResultsGitHub) {
-			g.jobs[0]["head_sha"] = ciResultsMain
-		}, "CHECK_RUN_NOT_THE_RUNS", `GitHub names commit ` + ciResultsMain + ` for job "ci-results / go-checks" (check run 501), and run 7001 tested commit ` + ciResultsHead + `: the check run is no job of this run`},
-		{"no artifact of the job's report", func(_ *testing.T, g *ciResultsGitHub) {
-			g.artifacts = nil
-		}, "ARTIFACT_MISSING", "GitHub lists no artifact spec-report--go-checks--1 of attempt 1 of run 7001"},
-		{"an artifact without the attempt in its name", func(t *testing.T, g *ciResultsGitHub) {
-			g.artifacts = nil
-			g.uploadNamed(t, ciResultsArtifact, "spec-report--go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}))
-		}, "ARTIFACT_MISSING", "GitHub lists no artifact spec-report--go-checks--1 of attempt 1 of run 7001"},
-		{"an artifact of another run", func(_ *testing.T, g *ciResultsGitHub) {
-			g.artifacts[0]["workflow_run"] = map[string]any{"id": 6999}
+		{"two jobs of one leg's name", func(_ *testing.T, g *ciResultsGitHub) {
+			g.addJob(ciResultsJob+" (2)", 503, "success", legStarted, legCompleted)
+		}, "CHECK_NOT_THIS_JOBS", `attempt 1 of run 7001 has 2 jobs named "test-arm64 (2)", so the name does not say whose report spec-report--test-arm64--2 is`},
+		{"leg 1 of another commit and two jobs of leg 2's name", func(_ *testing.T, g *ciResultsGitHub) {
+			g.jobs[0]["head_sha"] = ciResultsOther
+			g.addJob(ciResultsJob+" (2)", 503, "success", legStarted, legCompleted)
+		}, "CHECK_RUN_NOT_THE_RUNS", `for job "test-arm64 (1)" (check run 501)`},
+		{"a leg whose head_sha differs from the run's", func(_ *testing.T, g *ciResultsGitHub) {
+			g.jobs[1]["head_sha"] = ciResultsOther
+		}, "CHECK_RUN_NOT_THE_RUNS", `GitHub names commit ` + ciResultsOther + ` for job "test-arm64 (2)" (check run 502), and run 7001 tested commit ` + ciResultsHead + `: the check run is no job of this run`},
+		{"no artifact of a leg's report", func(_ *testing.T, g *ciResultsGitHub) {
+			g.dropArtifact(leg2)
+		}, "ARTIFACT_MISSING", `GitHub lists no artifact spec-report--test-arm64--2 of run 7001, the report job "test-arm64 (2)" (check run 502) uploads`},
+		{"an artifact created before its leg started", func(t *testing.T, g *ciResultsGitHub) {
+			g.artifactOf(t, leg2)["created_at"] = legStarted.Add(-time.Minute).Format(time.RFC3339)
+		}, "ARTIFACT_MISSING", "as created at 2026-12-01T10:00:00Z, and job \"test-arm64 (2)\" (check run 502) of attempt 1 as run from 2026-12-01T10:01:00Z to 2026-12-01T10:15:00Z"},
+		{"an artifact created after its leg completed", func(t *testing.T, g *ciResultsGitHub) {
+			g.artifactOf(t, leg2)["created_at"] = legCompleted.Add(time.Second).Format(time.RFC3339)
+		}, "ARTIFACT_MISSING", "as created at 2026-12-01T10:15:01Z"},
+		{"an artifact GitHub names no creation time of", func(t *testing.T, g *ciResultsGitHub) {
+			delete(g.artifactOf(t, leg2), "created_at")
+		}, "ARTIFACT_MISSING", "as created at no time"},
+		{"an artifact of another run", func(t *testing.T, g *ciResultsGitHub) {
+			g.artifactOf(t, leg2)["workflow_run"] = map[string]any{"id": 6999}
 		}, "ARTIFACT_NOT_THE_RUNS", "names it an artifact of run 6999"},
-		{"an expired artifact", func(_ *testing.T, g *ciResultsGitHub) {
-			g.artifacts[0]["expired"] = true
+		{"an artifact of another run created before its leg started", func(t *testing.T, g *ciResultsGitHub) {
+			g.artifactOf(t, leg2)["workflow_run"] = map[string]any{"id": 6999}
+			g.artifactOf(t, leg2)["created_at"] = legStarted.Add(-time.Minute).Format(time.RFC3339)
+		}, "ARTIFACT_MISSING", "as created at 2026-12-01T10:00:00Z"},
+		{"an expired artifact", func(t *testing.T, g *ciResultsGitHub) {
+			g.artifactOf(t, leg2)["expired"] = true
 		}, "ARTIFACT_EXPIRED", "as expired"},
 		{"an artifact whose bytes do not match its digest", func(t *testing.T, g *ciResultsGitHub) {
-			g.downloads[ciResultsArtifact] = artifactStorage(t, storing(zipOf(t, [2]string{specReportFile, goTestReport(t, [2]string{"TestWidget", "fail"})})))
+			g.downloads[leg2] = artifactStorage(t, storing(zipOf(t, [2]string{specReportFile, goTestReport(t, [2]string{"TestGadget", "pass"})})))
 		}, "ARTIFACT_NOT_ITS_DIGEST", "are not its digest"},
 		{"an artifact that holds no go test report", func(t *testing.T, g *ciResultsGitHub) {
-			g.artifacts = nil
-			g.upload(t, ciResultsArtifact, "go-checks", "not a report\n")
+			g.dropArtifact(leg2)
+			g.upload(t, leg2, "2", legUploaded, "not a report\n")
 		}, "ARTIFACT_SHAPE_REFUSED", "is no go test -json report"},
-		{"a check whose job is another job", func(t *testing.T, g *ciResultsGitHub) {
-			g.addJob("ci-results / lint-checks", 502, "success")
-			g.upload(t, 9002, "lint-checks", goTestReport(t, [2]string{"TestLint", "pass"}))
-		}, "CHECK_NOT_THIS_JOBS", `check lint-passes names the job "lint-checks", and the run's check run 502 is named`},
-		{"a check the files at head_sha do not hold", func(t *testing.T, g *ciResultsGitHub) {
-			g.artifacts = nil
-			g.upload(t, ciResultsArtifact, "go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestStray", "pass"}))
-		}, "CHECK_NOT_IN_FILES", `holds a run of the test "TestStray" of "example.com/widgets"`},
-		{"a models job's report of a model no check of the job names", func(t *testing.T, g *ciResultsGitHub) {
-			other := [2]string{"mutex", "PASS other mutex simulate: no violation was found [backend=rust; bounds=steps=12; seed=0x51a7; completed=yes; time=3.1s]"}
-			g.modelsJob(t, modelsPackage(t, "fixture", fixtureLockAgrees)+modelsPackage(t, "other", other)+fixtureComparison(t))
-		}, "CHECK_NOT_IN_FILES", `holds a run of the test "mutex" of "models:other", and the spec files of acme/widgets at ` + ciResultsHead + ` hold no check of job "formal-models" of the model "other"`},
-		{"a job of a models check and a go check whose report holds a test no check names", func(t *testing.T, g *ciResultsGitHub) {
-			g.modelsJob(t, fixtureGoTestsReport(t))
-			// The go check of the job goes into modelsJob's copy of the spec files, not into
-			// ciResultsSpecFiles, which every test reads.
-			g.files[ciResultsHead]["widgets.yaml"] += ciResultsCheck("the-lock-builds", "TestTheLockBuilds", "formal-models", "lock build")
-		}, "CHECK_NOT_IN_FILES", `holds a run of the test "TestTheLockAgreesWithTheFixtureModel" of "` + ciResultsComparison + `", and the spec files of acme/widgets at ` + ciResultsHead +
-			` hold no check of job "formal-models" whose test it is: a job's report holds the tests of the checks that the files at the run's commit hold`},
+		{"an artifact of other files", func(t *testing.T, g *ciResultsGitHub) {
+			g.dropArtifact(leg2)
+			report := goTestReport(t, [2]string{"TestGadget", "fail"})
+			g.uploadZip(t, leg2, specReportArtifact(ciResultsJob, "2"), legUploaded, zipOf(t, [2]string{specTreeFile, ciResultsTree + "\n"}, [2]string{"other.jsonl", report}))
+		}, "ARTIFACT_SHAPE_REFUSED", `not only the files ["tree" "report.jsonl"], each once`},
+		{"an artifact with no tree", func(t *testing.T, g *ciResultsGitHub) {
+			g.dropArtifact(leg2)
+			g.uploadZip(t, leg2, specReportArtifact(ciResultsJob, "2"), legUploaded, zipOf(t, [2]string{specReportFile, goTestReport(t, [2]string{"TestGadget", "fail"})}))
+		}, "ARTIFACT_SHAPE_REFUSED", `its zip holds 1 entries, not the files ["tree" "report.jsonl"]`},
+		{"an artifact whose tree is no tree", func(t *testing.T, g *ciResultsGitHub) {
+			g.dropArtifact(leg2)
+			g.uploadTested(t, leg2, "2", legUploaded, "HEAD\n", goTestReport(t, [2]string{"TestGadget", "fail"}))
+		}, "ARTIFACT_SHAPE_REFUSED", `tree of artifact 9002, spec-report--test-arm64--2, of run 7001, the report of job "test-arm64 (2)", holds "HEAD", which is no tree's 40 hex digits`},
+		{"a pull request's run that tested its head's merge into its base", func(t *testing.T, g *ciResultsGitHub) {
+			g.dropArtifact(ciResultsLegs[0].artifact)
+			g.uploadTested(t, ciResultsLegs[0].artifact, "1", legUploaded, ciResultsMerged+"\n", goTestReport(t, [2]string{"TestWidget", "pass"}))
+		}, "TREE_NOT_THE_COMMITS", `job "test-arm64 (1)" (check run 501) tested tree ` + ciResultsMerged + `, and commit ` + ciResultsHead + `, whose results run 7001's are, has tree ` + ciResultsTree},
+		{"a leg GitHub names no check run of, whose report holds a check's test", func(_ *testing.T, g *ciResultsGitHub) {
+			g.jobs[1]["check_run_url"] = ""
+		}, "CHECK_NOT_THIS_JOBS", `GitHub names no check run of job "test-arm64 (2)" of attempt 1 of run 7001`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -864,204 +847,8 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 	}
 }
 
-// TestCIResultsReadChecksCallerDepth holds a push run fixed and varies only its caller's job: a
-// caller that asks for either depth Dispatch takes, ci or deep, gives the report's results, and the
-// record of the read matches the read. TestCallerShapeRefusesEveryOtherShapeOfTheJob holds the
-// shapes Dispatch refuses.
-func TestCIResultsReadChecksCallerDepth(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		job  string
-	}{
-		{"depth ci before required keys", "    with: {depth: ci}\n" + ciResultsCall},
-		{"depth deep", ciResultsCall + "    with:\n      depth: deep\n"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) {
-				g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(row.job)
-			})
-			read := rig.read(t)
-			results := rig.results(t)
-			if read.Outcome != specresults.ReadRecorded || read.Results != 2 {
-				t.Fatalf("Read = %+v, want recorded with 2 results", read)
-			}
-			byCheck := resultsByCheck(results)
-			if len(results) != 2 || byCheck["widget-passes"].Verdict != "pass" || byCheck["gadget-holds"].Verdict != "fail" {
-				t.Fatalf("results = %+v, want widget-passes pass and gadget-holds fail alone", byCheck)
-			}
-			stored, found := rig.recorded(t)
-			if !found || stored.Outcome != read.Outcome || stored.Code != read.Code || stored.Words != read.Words || stored.Results != read.Results {
-				t.Fatalf("the record of the read = %+v, %v; want a record that matches %+v", stored, found, read)
-			}
-		})
-	}
-}
-
-// TestCallerShapeRefusesEveryOtherShapeOfTheJob: a caller whose one job, ci-results, has any with:
-// but {depth: ci} or {depth: deep}, or any keys but permissions, uses and at most one with:, is
-// refused with words that name what the job holds, and callerShape still answers ci-results as the
-// job that calls main's copy where the job names uses once.
-func TestCallerShapeRefusesEveryOtherShapeOfTheJob(t *testing.T) {
-	t.Parallel()
-	const withDeep = "    with:\n      depth: deep\n"
-	for _, row := range []struct {
-		name   string
-		job    string // The body of the job ci-results.
-		called string // The job callerShape answers as calling main's copy, "" for none.
-		words  string
-	}{
-		{"depth fast", ciResultsCall + "    with:\n      depth: fast\n", "ci-results", `whose with.depth is "fast"`},
-		{"with is a scalar", ciResultsCall + "    with: deep\n", "ci-results", `whose with is "deep"`},
-		{"with is a list", ciResultsCall + "    with: [deep]\n", "ci-results", "whose with is a list"},
-		{"with is empty", ciResultsCall + "    with: {}\n", "ci-results", "whose with is an empty mapping"},
-		{"with has an extra key", ciResultsCall + "    with: {depth: deep, other: ci}\n", "ci-results", `whose with has keys "depth", "other"`},
-		{"with has only another key", ciResultsCall + "    with: {other: deep}\n", "ci-results", `whose with has keys "other"`},
-		{"with has a non-string key", ciResultsCall + "    with: {1: deep}\n", "ci-results", `whose with has keys "1" (YAML type "!!int")`},
-		{"depth is repeated", ciResultsCall + "    with: {depth: deep, depth: ci}\n", "ci-results", `whose with has keys "depth", "depth"`},
-		{"depth has no value", ciResultsCall + "    with:\n      depth:\n", "ci-results", "whose with.depth is empty (YAML null)"},
-		{"depth is an empty string", ciResultsCall + "    with: {depth: ''}\n", "ci-results", `whose with.depth is ""`},
-		{"depth is an integer", ciResultsCall + "    with: {depth: 1}\n", "ci-results", `whose with.depth is "1" (YAML type "!!int")`},
-		{"depth is a boolean", ciResultsCall + "    with: {depth: true}\n", "ci-results", `whose with.depth is "true" (YAML type "!!bool")`},
-		{"depth is a list", ciResultsCall + "    with: {depth: [deep]}\n", "ci-results", "whose with.depth is a list"},
-		{"depth is a mapping", ciResultsCall + "    with: {depth: {deep: true}}\n", "ci-results", "whose with.depth is a mapping"},
-		{"with is repeated", ciResultsCall + withDeep + withDeep, "ci-results", `whose keys are "permissions", "uses", "with", "with"`},
-		{"job has a fourth key", ciResultsCall + withDeep + "    secrets: inherit\n", "ci-results", `whose keys are "permissions", "uses", "with", "secrets"`},
-		{"permissions is repeated", ciResultsCall + "    permissions:\n      contents: read\n", "ci-results", `whose keys are "permissions", "uses", "permissions"`},
-		{"uses is repeated", ciResultsCall + "    uses: acme/widgets/.github/workflows/ci-results.yaml@main\n", "", `whose keys are "permissions", "uses", "uses"`},
-		{"job has a non-string key", ciResultsCall + "    1: deep\n", "ci-results", `whose keys are "permissions", "uses", "1" (YAML type "!!int")`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			job, why := callerShape([]byte(ciResultsCaller(row.job)), deliveryRepo)
-			if job != row.called || !strings.Contains(why, row.words) {
-				t.Fatalf("callerShape = (%q, %q), want the job %q and words that hold %q", job, why, row.called, row.words)
-			}
-		})
-	}
-}
-
-func TestCallerShapeResolvesWithAndDepthAliases(t *testing.T) {
-	t.Parallel()
-	content := `caller-depth: &depth deep
-caller-inputs: &inputs {depth: *depth}
-` + ciResultsCaller(ciResultsCall+"    with: *inputs\n")
-	if job, why := callerShape([]byte(content), deliveryRepo); job != "ci-results" || why != "" {
-		t.Fatalf("callerShape = (%q, %q), want the admitted job ci-results", job, why)
-	}
-}
-
-// TestReadOfARunAttemptReadsOnlyThatAttemptsReport: a rerun (attempt 2) reads only the artifact
-// named for attempt 2 (spec-report--<job id>--2): while attempt 1's report is still listed on the
-// run, an attempt 2 whose job uploaded no report of its own is refused ARTIFACT_MISSING with
-// nothing stored under attempt 2; when attempt 2 uploads its own report, that report's outcomes
-// are read and recorded under attempt 2, not attempt 1's.
-func TestReadOfARunAttemptReadsOnlyThatAttemptsReport(t *testing.T) {
-	t.Parallel()
-	t.Run("rerun without a report of its own while attempt 1's is listed", func(t *testing.T) {
-		t.Parallel()
-		rig := newCIResultsRig(t)
-		rig.github.change(func(g *ciResultsGitHub) {
-			g.run["run_attempt"] = 2
-			g.jobs[0]["run_attempt"] = 2
-		})
-		read := rig.readAttempt(t, 2)
-		const wantWords = "GitHub lists no artifact spec-report--go-checks--2 of attempt 2 of run 7001"
-		if read.Outcome != specresults.ReadRefused || read.Code != "ARTIFACT_MISSING" || !strings.Contains(read.Words, wantWords) || read.Results != 0 {
-			t.Fatalf("Read attempt 2 = %+v, want refused ARTIFACT_MISSING with words holding %q", read, wantWords)
-		}
-		if results := rig.results(t); len(results) != 0 {
-			t.Fatalf("the refused rerun gave %d results, want none", len(results))
-		}
-		stored, found := rig.recordedAttempt(t, 2)
-		if !found || stored.Outcome != specresults.ReadRefused || stored.Code != "ARTIFACT_MISSING" || stored.Words != read.Words || stored.Results != 0 {
-			t.Fatalf("the record of attempt 2's read = %+v, %v; want refused ARTIFACT_MISSING with the read's words", stored, found)
-		}
-	})
-	t.Run("rerun with its own report beside attempt 1's", func(t *testing.T) {
-		t.Parallel()
-		rig := newCIResultsRig(t)
-		rig.github.change(func(g *ciResultsGitHub) {
-			g.run["run_attempt"] = 2
-			g.jobs[0]["run_attempt"] = 2
-			g.uploadForAttempt(t, ciResultsArtifact+1, "go-checks", 2, goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestGadget", "pass"}))
-		})
-		if read := rig.readAttempt(t, 2); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
-			t.Fatalf("Read attempt 2 = %+v, want recorded with 2 results", read)
-		}
-		results := rig.results(t)
-		byCheck := resultsByCheck(results)
-		if len(results) != 2 || byCheck["widget-passes"].Verdict != "pass" || byCheck["gadget-holds"].Verdict != "pass" {
-			t.Fatalf("results = %+v, want both checks passing from attempt 2's report", byCheck)
-		}
-		for _, result := range results {
-			predicate := result.Attestation.Predicate
-			if predicate.Run.Attempt != 2 || predicate.Recorder.Read.Attempt != 2 {
-				t.Errorf("%s: attempt = %d (recorder %d), want 2", predicate.Check, predicate.Run.Attempt, predicate.Recorder.Read.Attempt)
-			}
-		}
-		stored, found := rig.recordedAttempt(t, 2)
-		if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 {
-			t.Fatalf("the record of attempt 2's read = %+v, %v; want recorded with 2 results", stored, found)
-		}
-	})
-}
-
-// TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult is the negative control of the
-// caller's shape: the run whose caller has a second job, which the read refuses
-// (TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason), gives its results once the
-// shape test is off, so that test sees the rule and nothing else refuses the run.
-func TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the shape test held %v", held), func(t *testing.T) {
-			t.Parallel()
-			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) {
-				g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
-			})
-			rig.reader.ignoreCallerShape = !held
-			read := rig.read(t)
-			switch {
-			case held && (read.Outcome != specresults.ReadRefused || read.Code != "CALLER_SHAPE_REFUSED"):
-				t.Fatalf("with the shape test: Read = %+v, want refused CALLER_SHAPE_REFUSED", read)
-			case !held && (read.Outcome != specresults.ReadRecorded || read.Results != 2 || len(rig.results(t)) != 2):
-				t.Fatalf("without the shape test: Read = %+v, want recorded with 2 results", read)
-			}
-		})
-	}
-}
-
-// TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused is the negative control of the rule for the
-// report of a job whose checks are all models checks: the go-tests stage of the model fixture,
-// which the read records (TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName), is
-// refused CHECK_NOT_IN_FILES at the go test of the model's Go comparison, with no result, once the
-// rule is off, so that test sees the rule and nothing else takes the report.
-func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the rule held %v", held), func(t *testing.T) {
-			t.Parallel()
-			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) { g.modelsJob(t, fixtureGoTestsReport(t)) })
-			rig.reader.ignoreModelsJobs = !held
-			read := rig.read(t)
-			const wantWords = `holds a run of the test "TestTheLockAgreesWithTheFixtureModel" of "` + ciResultsComparison + `"`
-			switch {
-			case held && (read.Outcome != specresults.ReadRecorded || read.Results != 3 || len(rig.results(t)) != 3):
-				t.Fatalf("with the rule: Read = %+v, want recorded with 3 results", read)
-			case !held && (read.Outcome != specresults.ReadRefused || read.Code != "CHECK_NOT_IN_FILES" || !strings.Contains(read.Words, wantWords) ||
-				len(rig.results(t)) != 0):
-				t.Fatalf("without the rule: Read = %+v, want refused CHECK_NOT_IN_FILES with words that hold %q, and no result", read, wantWords)
-			}
-		})
-	}
-}
-
 // TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead: GitHub's 502 to the read of the run,
-// and a storage that does not answer the download of the report, are errors that write no row; the
+// and a storage that does not answer the download of a report, are errors that write no row; the
 // next read, once GitHub answers, records the run. The read GitHub answers 502 asks it again after
 // githubPageRetryWait and then after twice that (githubPageBackoff), each wait on the rig's fake
 // clock, which the row moves past once the read has armed it (movePastPageRetries), and gives up
@@ -1069,6 +856,7 @@ func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
 // (retryGitHubPage), so that download is asked once and arms no wait.
 func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 	t.Parallel()
+	leg1 := ciResultsLegs[0].artifact
 	for _, row := range []struct {
 		name string
 		fail func(*testing.T, *ciResultsGitHub)
@@ -1080,7 +868,7 @@ func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 			[]time.Duration{githubPageRetryWait, 2 * githubPageRetryWait},
 			func(_ *testing.T, g *ciResultsGitHub) { g.runStatus = 0 }},
 		{"a storage that does not answer", func(t *testing.T, g *ciResultsGitHub) {
-			g.downloads[ciResultsArtifact] = artifactStorage(t, func(w http.ResponseWriter, _ *http.Request) {
+			g.downloads[leg1] = artifactStorage(t, func(w http.ResponseWriter, _ *http.Request) {
 				conn, _, err := http.NewResponseController(w).Hijack()
 				if err != nil {
 					t.Errorf("hijack the storage's connection: %v", err)
@@ -1089,8 +877,8 @@ func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 				conn.Close()
 			})
 		}, nil, func(t *testing.T, g *ciResultsGitHub) {
-			g.artifacts = nil
-			g.upload(t, ciResultsArtifact, "go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestGadget", "fail"}))
+			g.dropArtifact(leg1)
+			g.upload(t, leg1, "1", legUploaded, goTestReport(t, [2]string{"TestWidget", "pass"}))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1119,6 +907,35 @@ func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 			rig.github.change(func(g *ciResultsGitHub) { row.mend(t, g) })
 			if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
 				t.Fatalf("the next read = %+v, want recorded with 2 results", read)
+			}
+		})
+	}
+}
+
+// TestARefusalOfAnAttemptAReRunReplacedIsNotRecorded: a re-run that starts during a read replaces
+// the earlier attempt's artifacts of the legs it runs again, so the read of attempt 1, which saw
+// attempt 1 as the latest, finds leg 2's artifact gone. GitHub now names attempt 2 the latest, so
+// the read answers ErrAttemptNotLatest and records no refusal of attempt 1; the control, with no
+// re-run, records the refusal.
+func TestARefusalOfAnAttemptAReRunReplacedIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	for _, rerun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("re-run %v", rerun), func(t *testing.T) {
+			t.Parallel()
+			rig := newCIResultsRig(t)
+			rig.github.change(func(g *ciResultsGitHub) {
+				g.dropArtifact(ciResultsLegs[1].artifact)
+				if rerun {
+					g.onRunRead = func(g *ciResultsGitHub) { g.run["run_attempt"], g.run["status"] = 2, "in_progress" }
+				}
+			})
+			read, err := rig.reader.Read(t.Context(), ciResultsProject, ciResultsKey)
+			stored, found := rig.recorded(t)
+			switch {
+			case rerun && (!errors.Is(err, ErrAttemptNotLatest) || found):
+				t.Fatalf("Read = %+v, %v, with the record %+v, %v; want ErrAttemptNotLatest and no record", read, err, stored, found)
+			case !rerun && (err != nil || read.Code != "ARTIFACT_MISSING" || !found):
+				t.Fatalf("Read = %+v, %v, with the record %+v, %v; want refused ARTIFACT_MISSING and recorded", read, err, stored, found)
 			}
 		})
 	}

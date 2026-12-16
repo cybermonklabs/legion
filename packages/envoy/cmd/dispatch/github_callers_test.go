@@ -83,8 +83,9 @@ import (
 //     writes, all on the context of the pass.
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
 //     the GitHub intake and the job intake; and delivery/ci_results.go, from the GitHub intake's
-//     read of a completed CI-results run (readCIResultsRun), whose row reads a push run as far as
-//     its caller's file (CIResults.readCaller's RepositoryToken and File).
+//     read of a completed CI-results run (readCIResultsRun), whose row reads a pull_request run of
+//     ci.yaml as far as its leg's report's download (ReadArtifactStream's RepositoryToken and
+//     ArtifactZip).
 //   - architecture_import: architecture/importer.go and flight.go, from the leased pass and the
 //     import a push starts.
 //   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
@@ -95,10 +96,10 @@ import (
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
 //     the row makes it send with a second head that has no record; and delivery/ci_results.go,
-//     github_runs.go (ReadArtifactFile among them) and the spec files' reader (specresults),
+//     github_runs.go (ReadArtifactStream among them) and the spec files' reader (specresults),
 //     from the pass's reads of the CI-results runs an event missed (readCIResultsRuns), whose row
-//     reads a scheduled run as far as its report's download (ReadArtifactFile's RepositoryToken
-//     and ArtifactZip).
+//     reads a scheduled run as far as its leg's report's download (ReadArtifactStream's
+//     RepositoryToken and ArtifactZip).
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
 //   - webhook_redelivery: redeliver/listing.go and sweep.go.
@@ -116,8 +117,8 @@ import (
 //     Results. The merge_bot_results row drives that read.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
-// ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
-// caller's kind as the sites it reaches do.
+// ci_results.go or ReadArtifactStream that one of the two rows' reads stops before counts under
+// that caller's kind as the sites it reaches do.
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -373,16 +374,16 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {
 			owner, name, _ := strings.Cut(ciResultsRepo, "/")
-			file := strings.ReplaceAll(contracts.CIResultsPushPath[strings.LastIndex(contracts.CIResultsPushPath, "/")+1:], ".", "_")
+			file := strings.ReplaceAll(contracts.CIResultsPath[strings.LastIndex(contracts.CIResultsPath, "/")+1:], ".", "_")
 			publishGitHubEvent(t, natsClient, contracts.GithubWorkflowSubject(owner, name, file, "completed"), map[string]string{
-				"kind": "workflow", "action": "completed", "repo": ciResultsRepo, "path": contracts.CIResultsPushPath,
-				"event": "push", "branch": "topic", "head_branch": "topic", "status": "completed", "conclusion": "success",
-				"head_sha": ciResultsHead, "run_id": strconv.Itoa(ciResultsPushRun), "run_attempt": "1",
+				"kind": "workflow", "action": "completed", "repo": ciResultsRepo, "path": contracts.CIResultsPath,
+				"event": "pull_request", "branch": "topic", "head_branch": "topic", "status": "completed", "conclusion": "success",
+				"head_sha": ciResultsHead, "run_id": strconv.Itoa(ciResultsPullRun), "run_attempt": "1",
 			})
-			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
-			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
+			download := fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", ciResultsRepo, ciResultsPullArtifact)
+			testwait.Eventually(t, "the GitHub intake to read the pull_request run as far as its leg's report's download, and acknowledge it", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
-				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
+				return ciResults.saw(download) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
 			})
 		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
@@ -566,21 +567,23 @@ func (k *gitHubCallKinds) total() int64 {
 }
 
 // The CI-results runs of the rows that drive the reader of CI-results runs (delivery.CIResults):
-// ciResultsRepo is the default repository of the seeded project CIR, ciResultsPushRun the completed
-// push run of ci-results-push.yaml the GitHub intake reads, ciResultsScheduledRun the completed
-// scheduled run of ci-results.yaml, the one run the CI reconcile pass lists, both at ciResultsHead,
-// and ciResultsJob and ciResultsArtifact the scheduled run's go-checks job and its report.
+// ciResultsRepo is the default repository of the seeded project CIR, ciResultsPullRun the completed
+// pull_request run of ci.yaml the GitHub intake reads, ciResultsScheduledRun the completed
+// scheduled run of ci.yaml, the one run the CI reconcile pass lists, both at ciResultsHead, and
+// ciResultsJob the check run of each run's leg test-arm64 (1), whose report is artifact
+// ciResultsArtifact of the scheduled run and ciResultsPullArtifact of the pull_request run.
 const (
 	ciResultsRepo         = "acme/ciresults"
 	ciResultsHead         = "7100710071007100710071007100710071007100"
-	ciResultsPushRun      = 7101
+	ciResultsPullRun      = 7101
 	ciResultsScheduledRun = 7102
 	ciResultsJob          = 601
+	ciResultsPullArtifact = 7101001
 	ciResultsArtifact     = 7102001
 )
 
 // ciResultsSpecFiles is .dispatch/spec at ciResultsHead: one requirement and one program check of
-// the job go-checks, so a read of the scheduled run looks for go-checks' report.
+// the job test-arm64, so a read of either run looks for its leg's report.
 var ciResultsSpecFiles = map[string]string{"widgets.yaml": `---
 type: requirement
 id: the-widgets-hold
@@ -596,7 +599,7 @@ procedure: program
 test:
   runner: go
   selector: example.com/widgets TestWidget
-  job: go-checks
+  job: test-arm64
 claim: The widget test passes.
 procedure_text:
   - The program runs the widget test one time.
@@ -605,12 +608,10 @@ failing_example:
 `}
 
 // ciResultsGitHub answers, on the callers' fake GitHub, what an installation token reads of
-// ciResultsRepo: the two runs, the listing of ci-results.yaml (the scheduled run) and of
-// ci-results-push.yaml (none), the scheduled run's jobs and its report's listing, and the spec
-// files at ciResultsHead. Every other path of the repository is a 404, the push run's caller file
-// and the report's download among them, so the GitHub intake's read of the push run ends at the
-// caller's file (CIResults.readCaller) and the CI reconcile pass's read of the scheduled run at the
-// report's download (delivery.ReadArtifactFile). It records each path it is asked for.
+// ciResultsRepo: the two runs, the listing of ci.yaml (the scheduled run), each run's jobs and its
+// leg's report's listing, and the spec files at ciResultsHead. Every other path of the repository
+// is a 404, each report's download among them, so each read ends at its report's download
+// (delivery.ReadArtifactStream). It records each path it is asked for.
 type ciResultsGitHub struct {
 	mux   *http.ServeMux
 	reset func() int64
@@ -623,18 +624,18 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 	encode := func(w http.ResponseWriter, value any) { _ = json.NewEncoder(w).Encode(value) }
 	notFound := func(w http.ResponseWriter) { http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound) }
 	firstPage := func(r *http.Request) bool { page := r.URL.Query().Get("page"); return page == "" || page == "1" }
-	created := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	run := func(id int, path, event, branch string, referenced []any) map[string]any {
-		return map[string]any{"id": id, "run_attempt": 1, "path": path, "event": event, "status": "completed", "conclusion": "success",
+	createdAt := time.Now().UTC().Add(-time.Hour)
+	created := createdAt.Format(time.RFC3339)
+	run := func(id int, event, branch string) map[string]any {
+		return map[string]any{"id": id, "run_attempt": 1, "path": contracts.CIResultsPath, "event": event, "status": "completed", "conclusion": "success",
 			"head_branch": branch, "head_sha": ciResultsHead, "created_at": created, "updated_at": created,
-			"repository": map[string]any{"full_name": ciResultsRepo}, "referenced_workflows": referenced}
+			"repository": map[string]any{"full_name": ciResultsRepo}, "head_repository": map[string]any{"full_name": ciResultsRepo}}
 	}
 	runs := map[string]map[string]any{
-		strconv.Itoa(ciResultsPushRun): run(ciResultsPushRun, contracts.CIResultsPushPath, "push", "topic", []any{map[string]any{
-			"path": ciResultsRepo + "/" + contracts.CIResultsPath + "@refs/heads/main", "ref": "refs/heads/main", "sha": ciResultsHead,
-		}}),
-		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
+		strconv.Itoa(ciResultsPullRun):      run(ciResultsPullRun, "pull_request", "topic"),
+		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, "schedule", "main"),
 	}
+	reports := map[string]int{strconv.Itoa(ciResultsPullRun): ciResultsPullArtifact, strconv.Itoa(ciResultsScheduledRun): ciResultsArtifact}
 	repo := "/repos/" + ciResultsRepo
 	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed, total := []any{}, 0
@@ -657,17 +658,23 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}/attempts/{attempt}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		jobs := []any{}
 		if firstPage(r) {
-			jobs = append(jobs, map[string]any{"id": ciResultsJob, "name": "go-checks", "status": "completed", "conclusion": "success", "run_attempt": 1,
-				"head_sha": ciResultsHead, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", ciResultsRepo, ciResultsJob)})
+			jobs = append(jobs, map[string]any{"id": ciResultsJob, "name": "test-arm64 (1)", "status": "completed", "conclusion": "success", "run_attempt": 1,
+				"head_sha": ciResultsHead, "started_at": createdAt.Add(time.Minute).Format(time.RFC3339), "completed_at": createdAt.Add(10 * time.Minute).Format(time.RFC3339),
+				"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", ciResultsRepo, ciResultsJob)})
 		}
 		encode(w, map[string]any{"total_count": 1, "jobs": jobs})
 	})
 	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		report, ok := reports[r.PathValue("id")]
+		if !ok {
+			notFound(w)
+			return
+		}
 		artifacts := []any{}
 		if firstPage(r) {
-			artifacts = append(artifacts, map[string]any{"id": ciResultsArtifact, "name": "spec-report--go-checks--1", "size_in_bytes": 1024,
-				"digest": "sha256:" + strings.Repeat("0", 64), "expired": false,
-				"workflow_run": map[string]any{"id": ciResultsScheduledRun, "head_sha": ciResultsHead}})
+			artifacts = append(artifacts, map[string]any{"id": report, "name": "spec-report--test-arm64--1", "size_in_bytes": 1024,
+				"digest": "sha256:" + strings.Repeat("0", 64), "expired": false, "created_at": createdAt.Add(5 * time.Minute).Format(time.RFC3339),
+				"workflow_run": map[string]any{"id": runs[r.PathValue("id")]["id"], "head_sha": ciResultsHead}})
 		}
 		encode(w, map[string]any{"total_count": 1, "artifacts": artifacts})
 	})

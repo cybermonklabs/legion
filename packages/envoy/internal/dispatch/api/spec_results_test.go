@@ -602,10 +602,10 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	ctx := context.Background()
 	rig := newSpecResultsRig(t)
 	token := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
-	workflow := ".github/workflows/ci-results.yaml"
+	workflow := ".github/workflows/ci.yaml"
 	read := specresults.RunRead{
 		RunKey:  specresults.RunKey{Repository: specResultsRepository, RunID: 8, Attempt: 1},
-		Project: specResultsProject, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: specResultsCommit,
+		Project: specResultsProject, WorkflowPath: ".github/workflows/ci.yaml", Event: "push", HeadSHA: specResultsCommit,
 	}
 	row := specresults.Row{
 		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
@@ -1443,7 +1443,7 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	workflow := ".github/workflows/ci-results.yaml"
+	workflow := ".github/workflows/ci.yaml"
 	run := oauthwire.Run{
 		Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/topic",
 		Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push", RunnerEnvironment: "github-hosted",
@@ -1541,9 +1541,9 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newSpecResultsRig(t)
-	const pushWorkflow, code = ".github/workflows/ci-results-push.yaml", "CALLER_NOT_THE_SHAPE"
+	const pushWorkflow, code = ".github/workflows/nightly.yaml", "RUN_NOT_CI"
 	words := func(run, attempt int64) string {
-		return fmt.Sprintf("run %d attempt %d: ci-results-push.yaml holds 2 jobs, and the caller holds one job, ci-results", run, attempt)
+		return fmt.Sprintf("run %d attempt %d: GitHub names it a run of nightly.yaml, and Dispatch records the results of a run of ci.yaml alone", run, attempt)
 	}
 	readOf := func(project, repository, commit string, run, attempt int64) specresults.RunRead {
 		return specresults.RunRead{
@@ -1561,7 +1561,7 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 		}
 	}
 
-	workflow := ".github/workflows/ci-results.yaml"
+	workflow := ".github/workflows/ci.yaml"
 	recorded := readOf(specResultsProject, specResultsRepository, specResultsCommit, 9, 1)
 	row := specresults.Row{
 		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",

@@ -37,11 +37,11 @@ import (
 //     routes share and which is the only GitHub client a part of the server's API, the check
 //     states settler among them, can reach; and the CI reconcile pass's own, ciReconciler). Each
 //     mint answers a token of its own, and a token is the CI reconcile pass's once the stand-in
-//     has seen it list the runs of the CI-results workflows (contracts.CIResultsPath and
-//     CIResultsPushPath), which that pass alone lists, after its heads, in every pass
-//     (cireconcile's readCIResultsRuns). The rig waits for that listing before any case drives a
-//     head (awaitReconcileToken), so every read of a head the pass makes carries a token the
-//     stand-in already knows as the pass's. Every other minted token is the API client's.
+//     has seen it list the runs of ci.yaml (contracts.CIResultsPath), which that pass alone
+//     lists, after its heads, in every pass (cireconcile's readCIResultsRuns). The rig waits for
+//     that listing before any case drives a head (awaitReconcileToken), so every read of a head
+//     the pass makes carries a token the stand-in already knows as the pass's. Every other minted
+//     token is the API client's.
 //
 // A request of the API client's token that reads a commit's CI evidence -- its check runs, its
 // check suites or its commit statuses, or one check run -- is attributable to state settlement,
@@ -78,10 +78,9 @@ var statesInstallationGrant = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read",
 }
 
-// statesCIResultsListing is the listing of a CI-results workflow's runs, which only the CI reconcile
-// pass sends: `/repos/{owner}/{repo}/actions/workflows/<.github/workflows/ci-results.yaml or
-// ci-results-push.yaml, escaped>/runs`.
-var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
+// statesCIResultsListing is the listing of ci.yaml's runs, which only the CI reconcile pass sends:
+// `/repos/{owner}/{repo}/actions/workflows/<.github/workflows/ci.yaml, escaped>/runs`.
+var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci\.yaml/runs$`)
 
 // statesCIEvidence is every read of a commit's CI evidence: its check runs, its check suites, its
 // combined status or its statuses, and one check run or check suite by id.

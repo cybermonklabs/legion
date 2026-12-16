@@ -24,7 +24,7 @@ var readCommit = strings.Repeat("a", 40)
 func pushRead() RunRead {
 	return RunRead{
 		RunKey:  RunKey{Repository: "Example-Org/Example-Repo", RunID: 41, Attempt: 2},
-		Project: "ACME", WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: readCommit,
+		Project: "ACME", WorkflowPath: ".github/workflows/ci.yaml", Event: "push", HeadSHA: readCommit,
 	}
 }
 
@@ -34,9 +34,9 @@ func resultOf(read RunRead, check, verdict string) Row {
 	return Row{
 		Project: read.Project, Check: check, ProcedureDigest: "sha256:" + strings.Repeat("d", 64), Job: "go-checks",
 		Run: oauthwire.Run{
-			Repository: read.Repository, WorkflowRef: read.Repository + "/.github/workflows/ci-results.yaml@refs/heads/main",
+			Repository: read.Repository, WorkflowRef: read.Repository + "/.github/workflows/ci.yaml@refs/heads/main",
 			JobWorkflowSHA: strings.Repeat("b", 40), Ref: "refs/heads/topic", SHA: read.HeadSHA, EventName: read.Event,
-			RunnerEnvironment: "github-hosted", Workflow: ".github/workflows/ci-results.yaml",
+			RunnerEnvironment: "github-hosted", Workflow: ".github/workflows/ci.yaml",
 			ID: read.RunID, Attempt: read.Attempt, CheckRun: 970,
 		},
 		Verdict: verdict, Observed: "ok  \texample.com/m/p\t0.01s",
@@ -103,7 +103,7 @@ func TestAFirstReadOfARunIsRecordedAndASecondWritesNothing(t *testing.T) {
 	want := StoredRead{
 		RunRead: RunRead{
 			RunKey:  RunKey{Repository: "example-org/example-repo", RunID: 41, Attempt: 2},
-			Project: "ACME", WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: readCommit,
+			Project: "ACME", WorkflowPath: ".github/workflows/ci.yaml", Event: "push", HeadSHA: readCommit,
 		},
 		Outcome: ReadRecorded, Results: 2, ReadAt: stored.ReadAt,
 	}
@@ -231,7 +231,7 @@ func TestARefusedReadKeepsItsCodeAndWords(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	read := pushRead()
-	code, words := "CALLER_NOT_THE_SHAPE", "ci-results-push.yaml at "+readCommit+" holds 2 jobs, and the caller holds one job, ci-results"
+	code, words := "RUN_NOT_CI", "GitHub names run 41 a run of \".github/workflows/nightly.yaml\", and Dispatch records the results of a run of .github/workflows/ci.yaml alone"
 	committed(t, database, func(tx pgx.Tx) {
 		if alreadyRead, err := RefuseRead(ctx, tx, read, code, words); err != nil || alreadyRead {
 			t.Fatalf("the refusal = already read %v, %v: want it recorded", alreadyRead, err)
@@ -284,7 +284,7 @@ func TestAResultOfTheReadNamesTheReadAsItsRecorder(t *testing.T) {
 	})
 	want := model.SpecCheckRecorder{
 		Session:   "dispatch:ci-results-read",
-		Principal: "workflow-results:Example-Org/Example-Repo/.github/workflows/ci-results.yaml",
+		Principal: "workflow-results:Example-Org/Example-Repo/.github/workflows/ci.yaml",
 		Read:      model.SpecCheckRead{Repository: "example-org/example-repo", RunID: "41", Attempt: 2},
 	}
 	if len(written) != 1 || written[0].Attestation.Predicate.Recorder != want {

@@ -999,8 +999,9 @@ class Shape(unittest.TestCase):
 
 
 def leg_own(step):
-    """A step a leg whose part is empty still runs: its checkout, its selection's download, its
-    evidence's upload, and ci-leg.sh's subcommands, which decide an empty part themselves."""
+    """A step a leg whose part is empty still runs: its checkout, its selection's download, the
+    uploads of its evidence and its spec report, and ci-leg.sh's subcommands, which decide an empty
+    part themselves."""
     action = str(step.get("uses", "")).split("@")[0]
     return "ci-leg.sh" in str(step.get("run", "")) or action in (
         "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
@@ -1060,6 +1061,36 @@ class EmptyLegs(unittest.TestCase):
         install.pop("if")
         ran = self.ran(document, "test-x86_64", 2, "true")
         self.assertEqual([step.get("uses") for step in ran if not leg_own(step)], ["./.github/actions/install-pulumi"])
+
+
+class SpecReportUpload(unittest.TestCase):
+    """Dispatch reads each spec program check's result from the artifact every Bazel test leg
+    uploads, so each of those jobs uploads it under the name, from the directory, and with the
+    retention and the overwrite Dispatch's reader expects
+    (packages/envoy/internal/dispatch/delivery/ci_results.go)."""
+
+    WANT = {
+        "name": "spec-report--${{ github.job }}--${{ matrix.leg }}",
+        "path": "${{ runner.temp }}/spec-report/",
+        "if-no-files-found": "warn",
+        "retention-days": 7,
+        "overwrite": True,
+    }
+
+    def test_every_test_job_uploads_its_spec_report(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            with self.subTest(job=job):
+                steps = document["jobs"][job]["steps"]
+                uploads = [step for step in steps
+                           if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+                           and str(step.get("with", {}).get("name", "")).startswith("spec-report--")]
+                self.assertEqual(len(uploads), 1, "one spec report upload a leg")
+                step = uploads[0]
+                self.assertEqual({key: step["with"].get(key) for key in self.WANT}, self.WANT)
+                self.assertEqual(str(step.get("if")), "always()", "a failed leg uploads its report too")
+                verdict = next(index for index, each in enumerate(steps) if each.get("name") == "Judge this leg")
+                self.assertLess(steps.index(step), verdict, "the upload runs before the leg's verdict")
 
 
 class MergeBotDispatch(unittest.TestCase):

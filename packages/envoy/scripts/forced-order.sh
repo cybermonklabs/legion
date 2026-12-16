@@ -50,8 +50,10 @@
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
-# directory, removed on exit.
+# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact; in a Bazel test's run,
+# which sees no RUNNER_TEMP, in $TEST_UNDECLARED_OUTPUTS_DIR/forced-order-*.jsonl, which the leg's
+# spec report holds (.github/scripts/leg-evidence.sh); or in its temporary directory, removed on
+# exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -256,6 +258,9 @@ empty="$(awk '
 events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
+  mkdir -p "$events_dir"
+elif [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+  events_dir="$TEST_UNDECLARED_OUTPUTS_DIR"
   mkdir -p "$events_dir"
 fi
 # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.

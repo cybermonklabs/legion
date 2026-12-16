@@ -2,7 +2,7 @@
 
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
-("The `dispatch` command") describes. The jobs of `ci-results.yaml` make neither `dispatch
+("The `dispatch` command") describes. The legs of `ci.yaml`'s test jobs make neither `dispatch
 result --project` nor `dispatch results`: each uploads its report, and Dispatch reads the run
 ("A run Dispatch reads", below).
 
@@ -129,22 +129,32 @@ print by the rule in JSON's escapes (`printableJson`).
 
 ## A run Dispatch reads
 
-`ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
-of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
-file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
-itself, with its own GitHub App, once the run completes. It reads a push run of
-`ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
-`ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
-`workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
-created in the last 7 days at each pass, and at a process's first pass and once a day after one
-created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
-an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
-the run's commit, takes the checks whose `test.job` is a job of the run, and gives each check the
-outcome of its test in that job's report, as `cmd/ci-report` plans a job's `dispatch result`
+`ci.yaml` reports its legs' results with no results token and no `dispatch result`. Each leg of
+its Bazel test jobs (`test-arm64`, `test-x86_64`, `test-browser`) uploads its spec report as the
+artifact `spec-report--<job id>--<leg>`, a zip of two files kept 7 days: `tree`, the root tree of
+the commit the leg checked out, and `report.jsonl`, the go test -json events of every Go test
+result of the leg's run, executed or reused from Bazel's cache, and each go test report its tests
+leave in their outputs (a formal model's, a package `models:<id>` each, and the forced-order
+runs'). Dispatch reads the run itself, with its own GitHub App, once the run completes. It reads
+a completed run of `ci.yaml` of a project's default repository whose head is that repository's
+own, whatever its event, and refuses a fork's pull request's run. It records the results at the
+run's commit, and refuses a run whose leg names another tree than that commit's
+(`TREE_NOT_THE_COMMITS`): a pull request's run tests GitHub's merge of its head into its base,
+which holds the head's tree only where the head already holds its base, so a pull request's
+results are recorded only then, and a run of a head behind its base gets none until the head is
+up to date. It hears of a run from GitHub's `workflow_run` event, and its CI
+reconcile pass reads each such run that no event brought: one created in the last 7 days at each
+pass, and at a process's first pass and once a day after one created in the last 72 days, since
+GitHub lets a run be re-run up to 30 days after its creation, an attempt can last up to 35 days,
+and the re-run's report is kept 7. It reads the spec files at the run's commit, takes the checks
+whose `test.job` names a job of the run, and gives each check the outcome of its test in the
+reports of that job's legs taken together, as `cmd/ci-report` plans a job's `dispatch result`
 calls from its report (`PlanReports` in `packages/envoy/internal/dispatch/specreport`): a check
-whose test the report does not hold, holds as skipped, or holds twice gets no result. It writes
-every result of an attempt at once, or records why it refused the run and writes none, and a
-second read of that attempt writes nothing.
+whose test no report holds, holds as skipped, or holds twice gets no result, and a test Bazel
+reused from its cache counts as a run at the commit. A leg's report is the one uploaded while the
+leg ran, so a re-run of the run's failed jobs reads the earlier reports of the legs it carried
+over. It writes every result of an attempt at once, or records why it refused the run and writes
+none, and a second read of that attempt writes nothing.
 `dispatch results --project` reads these results as it reads a job's own, and each names
 Dispatch's read as its recorder (below). `packages/envoy/cmd/dispatch/README.md` ("CI reconcile")
 describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
@@ -185,7 +195,7 @@ jobs:
   results:
     permissions:
       id-token: write
-    uses: <owner>/<name>/.github/workflows/ci-results.yaml@main
+    uses: <owner>/<name>/.github/workflows/<results workflow>.yaml@main
 ```
 
 A job written in the branch's own copy of that workflow, or in the copy at any other ref, is refused `invalid_request`, since a push to that ref changes it. The caller's `inputs` and `secrets` are the branch's to choose, so the called workflow takes none that decides what it records.

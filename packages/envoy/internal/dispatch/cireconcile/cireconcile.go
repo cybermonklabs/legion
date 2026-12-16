@@ -78,9 +78,9 @@
 // App is missing from (checkApp).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
-// repository a project defaults to, it lists the runs of the two CI-results workflows
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
-// which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
+// repository a project defaults to, it lists the runs of ci.yaml (contracts.CIResultsPath)
+// created since the listing's watermark, which a process's first pass sets at the 7 days the legs'
+// reports are kept (CIResultsRetention) and
 // each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
 // fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
 // re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
@@ -294,7 +294,7 @@ type Reconciler struct {
 	githubNames  map[string]string
 	appCheckedAt time.Time
 	startRead    bool
-	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
+	// ciRuns is the state of each listing of ci.yaml's runs of a repository: its
 	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
 	// CIResultsRetention ago, an unfinished sweep's resume position, when a listing last finished a
 	// sweep of CIResultsSweepReach, and whether the process's listing of the runs created in its

@@ -58,37 +58,29 @@ var (
 // check constraint accepts it (mapRunConclusionPtr), so a conclusion GitHub adds is stored as none
 // rather than refused.
 //
-// Path, Status, Repository and ReferencedWorkflows are what a CI-results reader holds a run to:
+// Path, Status, Repository and HeadRepository are what the reader of CI runs holds a run to:
 // GitHub's path (the workflow file the run is of, .github/workflows/<file>), its status (queued,
-// in_progress, completed, ...), repository.full_name, and every reusable workflow the run called,
-// in GitHub's order.
+// in_progress, completed, ...), repository.full_name, and head_repository.full_name, the
+// repository whose code the run ran, another for a pull request from a fork (empty where GitHub
+// names none).
 type FetchedRun struct {
-	RunID               int64
-	RunAttempt          *int
-	HeadSHA             string
-	HeadCommitAt        time.Time
-	StartedAt           time.Time // GitHub's run_started_at (created_at when it sends none): a re-run's start
-	CreatedAt           time.Time // GitHub's created_at, which a re-run keeps
-	CompletedAt         *time.Time
-	Conclusion          *string
-	PRNumber            *int // non-nil only when GitHub associates the run with exactly one pull request
-	URL                 string
-	HeadBranch          *string // GitHub's head_branch; nil when it sends none or an empty one
-	Event               *string // GitHub's event (push, pull_request, workflow_dispatch, ...); nil likewise
-	Path                string
-	Status              string
-	Repository          string
-	ReferencedWorkflows []ReferencedWorkflow
-	DisplayTitle        string
-}
-
-// ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names
-// it: Path is `<owner>/<repo>/<file path>@<ref or sha>` as the call wrote it, Ref the ref GitHub
-// resolved the call at (refs/heads/main; empty where it names none) and SHA the commit it ran.
-type ReferencedWorkflow struct {
-	Path string `json:"path"`
-	Ref  string `json:"ref"`
-	SHA  string `json:"sha"`
+	RunID          int64
+	RunAttempt     *int
+	HeadSHA        string
+	HeadCommitAt   time.Time
+	StartedAt      time.Time // GitHub's run_started_at (created_at when it sends none): a re-run's start
+	CreatedAt      time.Time // GitHub's created_at, which a re-run keeps
+	CompletedAt    *time.Time
+	Conclusion     *string
+	PRNumber       *int // non-nil only when GitHub associates the run with exactly one pull request
+	URL            string
+	HeadBranch     *string // GitHub's head_branch; nil when it sends none or an empty one
+	Event          *string // GitHub's event (push, pull_request, workflow_dispatch, ...); nil likewise
+	Path           string
+	Status         string
+	Repository     string
+	HeadRepository string
+	DisplayTitle   string
 }
 
 // FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
@@ -147,22 +139,22 @@ type workflowRunsPayload struct {
 }
 
 type workflowRunItem struct {
-	ID                  int64                `json:"id"`
-	RunAttempt          *int                 `json:"run_attempt"`
-	HeadSHA             string               `json:"head_sha"`
-	HTMLURL             string               `json:"html_url"`
-	Status              string               `json:"status"`
-	DisplayTitle        string               `json:"display_title"`
-	Conclusion          *string              `json:"conclusion"`
-	RunStartedAt        *time.Time           `json:"run_started_at"`
-	CreatedAt           time.Time            `json:"created_at"`
-	UpdatedAt           time.Time            `json:"updated_at"`
-	HeadBranch          string               `json:"head_branch"`
-	Event               string               `json:"event"`
-	Path                string               `json:"path"`
-	Repository          *repositoryItem      `json:"repository"`
-	ReferencedWorkflows []ReferencedWorkflow `json:"referenced_workflows"`
-	PullRequests        []struct {
+	ID             int64           `json:"id"`
+	RunAttempt     *int            `json:"run_attempt"`
+	HeadSHA        string          `json:"head_sha"`
+	HTMLURL        string          `json:"html_url"`
+	Status         string          `json:"status"`
+	DisplayTitle   string          `json:"display_title"`
+	Conclusion     *string         `json:"conclusion"`
+	RunStartedAt   *time.Time      `json:"run_started_at"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+	HeadBranch     string          `json:"head_branch"`
+	Event          string          `json:"event"`
+	Path           string          `json:"path"`
+	Repository     *repositoryItem `json:"repository"`
+	HeadRepository *repositoryItem `json:"head_repository"`
+	PullRequests   []struct {
 		Number int `json:"number"`
 	} `json:"pull_requests"`
 	HeadCommit *struct {
@@ -185,20 +177,20 @@ func (r *repositoryItem) fullName() string {
 
 func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	run := FetchedRun{
-		RunID:               item.ID,
-		RunAttempt:          item.RunAttempt,
-		HeadSHA:             item.HeadSHA,
-		StartedAt:           item.CreatedAt,
-		CreatedAt:           item.CreatedAt,
-		Conclusion:          item.Conclusion,
-		URL:                 item.HTMLURL,
-		HeadBranch:          nonEmpty(item.HeadBranch),
-		Event:               nonEmpty(item.Event),
-		Path:                item.Path,
-		Status:              item.Status,
-		DisplayTitle:        item.DisplayTitle,
-		Repository:          item.Repository.fullName(),
-		ReferencedWorkflows: item.ReferencedWorkflows,
+		RunID:          item.ID,
+		RunAttempt:     item.RunAttempt,
+		HeadSHA:        item.HeadSHA,
+		StartedAt:      item.CreatedAt,
+		CreatedAt:      item.CreatedAt,
+		Conclusion:     item.Conclusion,
+		URL:            item.HTMLURL,
+		HeadBranch:     nonEmpty(item.HeadBranch),
+		Event:          nonEmpty(item.Event),
+		Path:           item.Path,
+		Status:         item.Status,
+		DisplayTitle:   item.DisplayTitle,
+		Repository:     item.Repository.fullName(),
+		HeadRepository: item.HeadRepository.fullName(),
 	}
 	if item.HeadCommit != nil {
 		run.HeadCommitAt = item.HeadCommit.Timestamp
@@ -520,6 +512,8 @@ func checkRunOf(checkRunURL string) int64 {
 // FetchedArtifact is one artifact of a run, as GitHub's artifacts listing names it. Digest is
 // GitHub's `sha256:<hex>` of the artifact's zip, empty where it names none (GitHub's schema lets it
 // be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none.
+// CreatedAt is GitHub's created_at, zero where it names none: an upload over an artifact of the
+// same name (upload-artifact's overwrite) makes a new artifact, created then.
 // ReadArtifactFile asks for the zip's download by the artifact's id under the client's own API
 // base.
 type FetchedArtifact struct {
@@ -529,18 +523,21 @@ type FetchedArtifact struct {
 	Digest      string
 	Expired     bool
 	RunID       int64
+	CreatedAt   time.Time
 }
 
 // artifactsPayload is GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts's answer, limited
-// to the fields decodeArtifactsPage reads. A null digest or workflow_run decodes as its zero value.
+// to the fields decodeArtifactsPage reads. A null digest, created_at or workflow_run decodes as
+// its zero value.
 type artifactsPayload struct {
 	TotalCount int `json:"total_count"`
 	Artifacts  []struct {
-		ID          int64  `json:"id"`
-		Name        string `json:"name"`
-		SizeInBytes int64  `json:"size_in_bytes"`
-		Digest      string `json:"digest"`
-		Expired     bool   `json:"expired"`
+		ID          int64      `json:"id"`
+		Name        string     `json:"name"`
+		SizeInBytes int64      `json:"size_in_bytes"`
+		Digest      string     `json:"digest"`
+		Expired     bool       `json:"expired"`
+		CreatedAt   *time.Time `json:"created_at"`
 		WorkflowRun struct {
 			ID int64 `json:"id"`
 		} `json:"workflow_run"`
@@ -575,21 +572,28 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 			ID: a.ID, Name: a.Name, SizeInBytes: a.SizeInBytes, Digest: a.Digest, Expired: a.Expired,
 			RunID: a.WorkflowRun.ID,
 		}
+		if a.CreatedAt != nil {
+			artifacts[i].CreatedAt = *a.CreatedAt
+		}
 	}
 	return artifacts, payload.TotalCount, nil
 }
 
-// SpecReportLimit is the bound a reader of a job's spec report gives ReadArtifactFile: the
-// artifact's zip and the report inside it are each held to 8 MiB. The client's own limits do not
-// fit a report. Its 1 MiB bounds one JSON page of an API answer and its 2 MiB the base64 of a
-// repository file at notes.MaxFileSize; a report is neither, but the whole `go test -json` stream
-// of the tests that a job's checks name, which specgraph.ReadGoTestJSON cuts to 64 KiB of output
-// per test once it has read it. 8 MiB is 128 times that cut, so it holds tens of tests whose
-// output reaches the cut, with the JSON of each line around it, and thousands of tests whose
-// output is a few lines. A report past it is refused (ErrArtifactTooLarge), never cut, since a cut
-// report would read as tests that did not run. A read holds at most twice the bound, the zip and
-// the file.
-const SpecReportLimit = 8 << 20
+// SpecReportZipLimit and SpecReportLimit are the bounds a reader of a leg's spec report gives
+// ReadArtifactEntries: the artifact's zip, which the read holds whole to check its digest, and the
+// report inside it, which the read unzips as specgraph.ReadGoTestJSON reads it, keeping 64 KiB of
+// each test's output, and never holds whole. The client's own limits do not fit a report: its
+// 1 MiB bounds one JSON page of an API answer. A report is the go test -json events of every Go
+// test result of one leg, executed or reused; the nine executed Go results of one arm64 leg of a
+// merge group's run measured 37.9 MB of events, 2.1 MB zipped. The bounds are about 30 times
+// those, and a report past one is refused (ErrArtifactTooLarge), never cut, since a cut report
+// would read as tests that did not run. SpecTreeLimit bounds the report's other file, the tree the
+// leg tested: a tree's 40 hex digits and a line feed.
+const (
+	SpecReportZipLimit = 64 << 20
+	SpecReportLimit    = 1 << 30
+	SpecTreeLimit      = 41
+)
 
 // ReadArtifactFile reads name, the one file of artifact's zip, of a run of owner/repo. The zip is
 // GitHub's download of the artifact (githubapp.Client.ArtifactZip, which carries the installation
@@ -610,20 +614,94 @@ const SpecReportLimit = 8 << 20
 // as a page is (askGitHubPage), waiting between its tries on waits; each try is a new redirect,
 // since GitHub's lasts a minute.
 func ReadArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, name string, limit int64) ([]byte, error) {
-	what := fmt.Sprintf("artifact %d of %s/%s", artifact.ID, owner, repo)
+	what, zipped, err := downloadArtifact(ctx, waits, client, owner, repo, artifact, limit)
+	if err != nil {
+		return nil, err
+	}
+	return zipFile(what, zipped, name, limit)
+}
+
+// ArtifactEntry is one file of an artifact's zip that ReadArtifactEntries reads: its name, the
+// most bytes its zip entry may name as its size, and what reads its bytes.
+type ArtifactEntry struct {
+	Name  string
+	Limit int64
+	Read  func(io.Reader) error
+}
+
+// ReadArtifactEntries reads the files of artifact's zip as ReadArtifactFile reads its one file,
+// with the same refusals, where the zip holds exactly the regular files entries names, each of at
+// most its Limit bytes as its zip entry names its size. It hands each, in the order of entries, to
+// its Read as it is unzipped rather than holding it whole: the zip is held within zipLimit and its
+// digest checked before any Read is called, and each file is read to its end after its Read
+// returns, so its length and checksum are checked whatever the Read read of it. A failure of a
+// file's bytes reaches its Read, and this answers it, as an error that wraps ErrArtifactShape. An
+// error a Read answers of its own is answered as it is, and no later file is read.
+func ReadArtifactEntries(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, zipLimit int64, entries ...ArtifactEntry) error {
+	what, zipped, err := downloadArtifact(ctx, waits, client, owner, repo, artifact, zipLimit)
+	if err != nil {
+		return err
+	}
+	files, err := zipEntries(what, zipped, entries)
+	if err != nil {
+		return err
+	}
+	for i, entry := range entries {
+		if err := readEntry(what, files[i], entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readEntry hands file, the zip entry of entry, to entry's Read, and reads it to its end after.
+func readEntry(what string, file *zip.File, entry ArtifactEntry) error {
+	opened, err := file.Open()
+	if err != nil {
+		return fmt.Errorf("%s: %w: open %q: %w", what, ErrArtifactShape, entry.Name, err)
+	}
+	defer opened.Close()
+	body := &shapeReader{entry: opened, what: what, name: entry.Name}
+	if err := entry.Read(body); err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, body)
+	return err
+}
+
+// shapeReader is a zip entry's bytes, each of its failures but its end wrapped in
+// ErrArtifactShape: the zip reader fails an entry whose bytes outrun its size, or do not match
+// its length or its checksum at its end.
+type shapeReader struct {
+	entry      io.Reader
+	what, name string
+}
+
+func (s *shapeReader) Read(p []byte) (int, error) {
+	n, err := s.entry.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = fmt.Errorf("%s: %w: read %q: %w", s.what, ErrArtifactShape, s.name, err)
+	}
+	return n, err
+}
+
+// downloadArtifact is artifact's zip, GitHub's download of it within limit whose sha256 is its
+// digest, and what names the artifact in a refusal, or the refusal ReadArtifactFile documents.
+func downloadArtifact(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, limit int64) (what string, zipped []byte, err error) {
+	what = fmt.Sprintf("artifact %d of %s/%s", artifact.ID, owner, repo)
 	if artifact.Expired {
-		return nil, fmt.Errorf("%s: %w: GitHub lists it expired", what, ErrArtifactNotFound)
+		return what, nil, fmt.Errorf("%s: %w: GitHub lists it expired", what, ErrArtifactNotFound)
 	}
 	if artifact.SizeInBytes > limit {
-		return nil, fmt.Errorf("%s: %w: GitHub lists %d bytes, over %d", what, ErrArtifactTooLarge, artifact.SizeInBytes, limit)
+		return what, nil, fmt.Errorf("%s: %w: GitHub lists %d bytes, over %d", what, ErrArtifactTooLarge, artifact.SizeInBytes, limit)
 	}
 	want, ok := sha256Digest(artifact.Digest)
 	if !ok {
-		return nil, fmt.Errorf("%s: %w: GitHub names the digest %q, not sha256:<hex>", what, ErrArtifactDigestMismatch, githubapp.ShownBody(artifact.Digest))
+		return what, nil, fmt.Errorf("%s: %w: GitHub names the digest %q, not sha256:<hex>", what, ErrArtifactDigestMismatch, githubapp.ShownBody(artifact.Digest))
 	}
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return nil, fmt.Errorf("mint installation token for %s: %w", what, err)
+		return what, nil, fmt.Errorf("mint installation token for %s: %w", what, err)
 	}
 	zipped, status, header, err := askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.ArtifactZip(asked, token, owner, repo, artifact.ID, limit)
@@ -631,19 +709,19 @@ func ReadArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Cl
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
-		return nil, fmt.Errorf("download %s: %w: %w", what, ErrArtifactTooLarge, err)
+		return what, nil, fmt.Errorf("download %s: %w: %w", what, ErrArtifactTooLarge, err)
 	case err != nil:
-		return nil, fmt.Errorf("download %s (%s): %w", what, pageAttemptsNote(), err)
+		return what, nil, fmt.Errorf("download %s (%s): %w", what, pageAttemptsNote(), err)
 	case status == http.StatusGone:
-		return nil, fmt.Errorf("download %s: %w (status %d)", what, ErrArtifactNotFound, status)
+		return what, nil, fmt.Errorf("download %s: %w (status %d)", what, ErrArtifactNotFound, status)
 	}
 	if err := checkActionsAnswer(status, header, zipped, ErrArtifactNotFound); err != nil {
-		return nil, fmt.Errorf("download %s: %w", what, err)
+		return what, nil, fmt.Errorf("download %s: %w", what, err)
 	}
 	if sum := sha256.Sum256(zipped); sum != want {
-		return nil, fmt.Errorf("%s: %w: its zip's sha256 is %x, GitHub names %s", what, ErrArtifactDigestMismatch, sum, artifact.Digest)
+		return what, nil, fmt.Errorf("%s: %w: its zip's sha256 is %x, GitHub names %s", what, ErrArtifactDigestMismatch, sum, artifact.Digest)
 	}
-	return zipFile(what, zipped, name, limit)
+	return what, zipped, nil
 }
 
 // sha256Digest is the sum a digest of GitHub's names, `sha256:<64 hex>`, and false for any other
@@ -658,21 +736,11 @@ func sha256Digest(digest string) (sum [sha256.Size]byte, ok bool) {
 }
 
 // zipFile is the file name inside zipped, what's zip, read whole within limit: the zip holds one
-// entry, that regular file, whose bytes match its length and its checksum.
+// entry, that regular file (zipEntry), whose bytes match its length and its checksum.
 func zipFile(what string, zipped []byte, name string, limit int64) ([]byte, error) {
-	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+	file, err := zipEntry(what, zipped, name, limit)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w: %w", what, ErrArtifactShape, err)
-	}
-	if len(archive.File) != 1 {
-		return nil, fmt.Errorf("%s: %w: its zip holds %d entries, not the one file %q", what, ErrArtifactShape, len(archive.File), name)
-	}
-	file := archive.File[0]
-	if file.Name != name || !file.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: %w: its zip holds %q (%s), not the file %q", what, ErrArtifactShape, githubapp.ShownBody(file.Name), file.Mode(), name)
-	}
-	if file.UncompressedSize64 > uint64(limit) {
-		return nil, fmt.Errorf("%s: %w: its file %q is %d bytes, over %d", what, ErrArtifactTooLarge, name, file.UncompressedSize64, limit)
+		return nil, err
 	}
 	opened, err := file.Open()
 	if err != nil {
@@ -690,6 +758,57 @@ func zipFile(what string, zipped []byte, name string, limit int64) ([]byte, erro
 		return nil, fmt.Errorf("%s: %w: %q does not end as its zip entry says: %v", what, ErrArtifactShape, name, err)
 	}
 	return content, nil
+}
+
+// zipEntry is the one entry of zipped, what's zip, where it is the regular file name of at most
+// limit bytes as the entry names its size: a zip of another shape is ErrArtifactShape, and a file
+// past limit ErrArtifactTooLarge.
+func zipEntry(what string, zipped []byte, name string, limit int64) (*zip.File, error) {
+	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", what, ErrArtifactShape, err)
+	}
+	if len(archive.File) != 1 {
+		return nil, fmt.Errorf("%s: %w: its zip holds %d entries, not the one file %q", what, ErrArtifactShape, len(archive.File), name)
+	}
+	file := archive.File[0]
+	if file.Name != name || !file.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w: its zip holds %q (%s), not the file %q", what, ErrArtifactShape, githubapp.ShownBody(file.Name), file.Mode(), name)
+	}
+	if file.UncompressedSize64 > uint64(limit) {
+		return nil, fmt.Errorf("%s: %w: its file %q is %d bytes, over %d", what, ErrArtifactTooLarge, name, file.UncompressedSize64, limit)
+	}
+	return file, nil
+}
+
+// zipEntries is the entries of zipped, what's zip, in the order of entries, where the zip holds
+// exactly the regular files entries names, each of at most its Limit bytes as its zip entry names
+// its size: a zip of another shape is ErrArtifactShape, and a file past its Limit
+// ErrArtifactTooLarge.
+func zipEntries(what string, zipped []byte, entries []ArtifactEntry) ([]*zip.File, error) {
+	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", what, ErrArtifactShape, err)
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name
+	}
+	if len(archive.File) != len(entries) {
+		return nil, fmt.Errorf("%s: %w: its zip holds %d entries, not the files %q", what, ErrArtifactShape, len(archive.File), names)
+	}
+	files := make([]*zip.File, len(entries))
+	for _, file := range archive.File {
+		i := slices.Index(names, file.Name)
+		if i < 0 || files[i] != nil || !file.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s: %w: its zip holds %q (%s), not only the files %q, each once", what, ErrArtifactShape, githubapp.ShownBody(file.Name), file.Mode(), names)
+		}
+		if file.UncompressedSize64 > uint64(entries[i].Limit) {
+			return nil, fmt.Errorf("%s: %w: its file %q is %d bytes, over %d", what, ErrArtifactTooLarge, file.Name, file.UncompressedSize64, entries[i].Limit)
+		}
+		files[i] = file
+	}
+	return files, nil
 }
 
 // StoredRun is a fetched run as intake, the reconcile and its backfills store it (UpsertRun), its

@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch records the results of the spec files' program checks from completed runs of
+  `.github/workflows/ci.yaml`, in place of `ci-results-push.yaml` and `ci-results.yaml`: each leg of
+  `ci.yaml`'s Bazel test jobs uploads its spec report, the artifact `spec-report--<job id>--<leg>`
+  (the go test -json events of every Go test result of the leg, executed or reused from Bazel's
+  cache, and each go test report its tests leave in their outputs: a formal model's, and those of
+  `forced-order.sh`, which now keeps them there in a Bazel test's run), beside the tree the leg
+  tested, and Dispatch's own GitHub App reads the run and the reports of each leg of each job a
+  check names, whatever the run's event. A run whose leg tested another tree than the run's
+  commit's is refused `TREE_NOT_THE_COMMITS`: a pull request's run tests GitHub's merge of its
+  head into its base, so its results are recorded only where its head already holds its base. The listener relays a completed run of `ci.yaml` whatever pull requests it names; the
+  GitHub intake reads it and still routes it to the delivery timeline; the CI reconcile pass lists
+  `ci.yaml`'s runs. A run of another workflow is refused `RUN_NOT_CI`, and a run whose head is
+  another repository's, a fork's pull request among them, `RUN_OF_A_FORK`; `RUN_NOT_THE_PAIRS`,
+  `CALL_NOT_MAINS` and `CALLER_SHAPE_REFUSED` are gone. A leg's report is the newest artifact of
+  its name created while the leg ran, so a re-run of failed jobs reads the earlier reports of the
+  legs it carried over, and a leg it ran again that uploaded none is `ARTIFACT_MISSING`. A report
+  is read as it is unzipped, within 64 MiB zipped and 1 GiB unzipped.
+time: 2026-12-16T10:03:08Z
+custom:
+    Issue: INFRA-3570

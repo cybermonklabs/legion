@@ -1045,8 +1045,10 @@ The v2.10.29 target keeps the 10-minute deadline; the Envoy job also caps each c
 `.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
-CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes
-the temporary events file on exit.
+A native CI job keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A Bazel
+test's run, which sees no `RUNNER_TEMP`, keeps them in its test outputs
+(`$TEST_UNDECLARED_OUTPUTS_DIR/forced-order-*.jsonl`), which the leg's spec report holds
+(`.github/scripts/leg-evidence.sh`). A local run deletes the temporary events file on exit.
 
 ## store-live-check.sh
 

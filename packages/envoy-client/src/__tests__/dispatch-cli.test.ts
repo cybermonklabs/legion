@@ -164,11 +164,12 @@ const storedRunReads = [
     repository: "example-org/example-repo",
     run_id: "4243",
     attempt: 1,
-    workflow_path: ".github/workflows/ci-results-push.yaml",
+    workflow_path: ".github/workflows/nightly.yaml",
     event: "push",
     outcome: "refused",
-    reason_code: "CALLER_NOT_THE_SHAPE",
-    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
+    reason_code: "RUN_NOT_CI",
+    reason:
+      "GitHub names it a run of nightly.yaml,\nand Dispatch records a run of ci.yaml alone: ##[error]",
     results: 0,
     read_at: "2026-11-16T10:05:00Z",
   },
@@ -176,7 +177,7 @@ const storedRunReads = [
     repository: "example-org/example-repo",
     run_id: "4242",
     attempt: 2,
-    workflow_path: ".github/workflows/ci-results.yaml",
+    workflow_path: ".github/workflows/ci.yaml",
     event: "push",
     outcome: "recorded",
     reason_code: "",
@@ -1627,8 +1628,8 @@ describe("the dispatch CLI", () => {
     expect(listed.stdout).toBe(
       [
         `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
-        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
-        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
+        "- run 4243 attempt 1, .github/workflows/nightly.yaml on push: refused, RUN_NOT_CI: GitHub names it a run of nightly.yaml,\\nand Dispatch records a run of ci.yaml alone: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
+        "- run 4242 attempt 2, .github/workflows/ci.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
         "",
       ].join("\n")
     );

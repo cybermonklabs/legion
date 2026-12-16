@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-// CIResultsRetention is how far back the listing of the runs of the two CI-results workflows from
-// its watermark reaches at most, the watermark's floor (readRunsOf): the 7 days each job of
-// ci-results.yaml keeps its report artifact after it uploads it, past which a read of a run no
-// attempt re-ran finds no report to record.
+// CIResultsRetention is how far back the listing of ci.yaml's runs from its watermark reaches at
+// most, the watermark's floor (readRunsOf): the 7 days each leg of a Bazel test job of ci.yaml
+// keeps its report artifact after it uploads it, past which a read of a run no attempt re-ran finds
+// no report to record.
 const CIResultsRetention = 7 * 24 * time.Hour
 
 // CIResultsRerunLimit is how long after a run's creation GitHub lets it be re-run: "You can re-run
@@ -56,9 +56,9 @@ const CIResultsSweepReach = CIResultsRerunLimit + CIResultsRunTimeLimit + CIResu
 // is a sweep of CIResultsSweepReach, oldest window first, whose newest windows the runs' share of
 // a pass's bound (CIResultsShare) can leave for much later passes while a backlog of heads stands.
 // An hour is longer than one Interval, the longest the process before goes between two of its own
-// listings, and than the half hour ci-results.yaml lets a push run's jobs run, so a push run that
-// completes around a restart is one created within it; and an hour of runs is a few pages of the
-// listing.
+// listings, and than a run of ci.yaml takes from its start to its end (at most 40 minutes, 31 at
+// the 90th percentile, over 51 completed pull request runs), so a run that completes around a
+// restart is one created within it; and an hour of runs is a few pages of the listing.
 const CIResultsRecentReach = time.Hour
 
 // CIResultsReadsPerPass is the most CI-results runs one pass reads from GitHub (readRun): a read is
@@ -90,7 +90,7 @@ const CIResultsSweepInterval = 24 * time.Hour
 // CIResultsQueueLimit is how long a listing lets an attempt of a CI-results run stay queued before
 // it asks GitHub whether the attempt has any job (abandonedRun): a margin this code chooses, since
 // GitHub documents no time within which it gives a queued run its jobs, and no queue limit for a
-// job on its own hosted runners, which the CI-results workflows run on. The one queue limit its
+// job on its own hosted runners, which ci.yaml's jobs run on. The one queue limit its
 // Actions limits give is a self-hosted runner's job's: "A job can be in the queue for 24 hours
 // before it is automatically cancelled". An attempt still queued with no job a day after it
 // started is one GitHub left so, possibly for good, and as a run not completed it would hold the
@@ -105,8 +105,8 @@ const CIResultsQueueLimit = 24 * time.Hour
 // before; the cost is a page for each window the first listing of a process halves.
 const ciResultsRunsPerWindow = 10
 
-// ciResultsPaths is the two workflow files a pass lists the runs of, in the order it lists them.
-var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}
+// ciResultsPaths is the workflow files a pass lists the runs of, in the order it lists them.
+var ciResultsPaths = [...]string{contracts.CIResultsPath}
 
 // errRunsEnded ends a listing's walk (delivery.ListWorkflowRuns) where the pass's bound or a rate
 // limit ended the pass: before a page, or at a run the visit reached. errRunsCapped ends it after
@@ -143,7 +143,7 @@ type ciResultsRepository struct {
 // readCIResultsRuns reads each CI-results run an event missed, once the pass has taken up its heads
 // or left the rest of its bound to the runs (CIResultsShare).
 // For each repository a project defaults to (projectDefaults), lowercased, each once, it lists
-// the runs of each of the two CI-results workflows created at or after that listing's watermark,
+// the runs of ci.yaml (contracts.CIResultsPath) created at or after that listing's watermark,
 // never before CIResultsRetention ago, or, once each CIResultsSweepInterval, from
 // CIResultsSweepReach ago, the longest a run can hold a fresh report after its creation, a sweep a
 // later pass goes on with from where it stopped (readRunsOf), and reads each completed run whose
@@ -464,8 +464,8 @@ func earlierOf(a, b time.Time) time.Time {
 
 // noRunsListed reports whether err, a listing's failure, says the repository has no run of the
 // workflow to list, which is no failure of the pass: GitHub's 404, its answer for a workflow file
-// the repository does not hold, as every repository a project defaults to but one whose CI runs the
-// two workflows does not, and the App installed on no repository of its owner
+// the repository does not hold, as every repository a project defaults to but one whose CI runs
+// ci.yaml does not, and the App installed on no repository of its owner
 // (githubapp.ErrNoInstallation), which checkApp names at WARN once an hour.
 func noRunsListed(err error) bool {
 	var status *githubapp.StatusError

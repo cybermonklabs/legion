@@ -613,7 +613,7 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // the pull request while GitHub answers leaves the former head's record as it was.
 //
 // A pass then reads each CI-results run an event missed (readCIResultsRuns): the completed runs of
-// the two CI-results workflows of each repository a project defaults to, created since the
+// ci.yaml (contracts.CIResultsPath) of each repository a project defaults to, created since the
 // listing's watermark, or once each CIResultsSweepInterval since CIResultsSweepReach ago, the
 // longest a run can hold a fresh report, resumed from the sweep's own position where a pass cut it
 // short (readRunsOf), whose latest attempt no read is recorded of, at most CIResultsReadsPerPass
