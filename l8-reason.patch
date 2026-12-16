@@ -1,0 +1,42 @@
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+index 2bcca312fa..664da1e5a2 100644
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -44,6 +44,9 @@ type supervision struct {
+ 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
+ 	// stream listens. The worker stream and the reach keeper will open their lines through it.
+ 	alerts *fleetalert.Writer
++	// Mutant l8-reason: the hold class each launch's last decision named, kept in memory to restart
++	// the hold's start at a change of class.
++	heldClasses sync.Map
+ 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
+ 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
+ 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index 3581f58322..917676d5e8 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -67,12 +67,23 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
+ 		return
+ 	}
+ 	limit := s.cfg.WorkerBackground
++	// Mutant l8-reason: a change of the hold's class starts the launch's hold again from now.
++	last, seen := s.heldClasses.Swap(fmt.Sprintf("%s:%d", c.Token, held.Generation), held.Hold)
++	restart := seen && last != held.Hold
+ 	var told store.StaleRefreshHold
+ 	queued, err := queue(ctx, c.Issue, func(ctx context.Context, tx pgx.Tx) (*onceNotice, error) {
+ 		hold, err := store.StartStaleRefreshHold(ctx, tx, c.Token, held.Generation, now)
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		// Mutant l8-reason: the restart of the hold's start the class change asked for.
++		if restart && !hold.HeldSince.Equal(now) {
++			if _, err := tx.Exec(ctx, `update stale_refresh_holds set held_since = $3 where claim_token = $1 and generation = $2`,
++				string(c.Token), int64(held.Generation), now); err != nil {
++				return nil, err
++			}
++			hold.HeldSince = now
++		}
+ 		eventID, covers, task := heldRefreshDue(c, hold, limit, now)
+ 		if eventID == "" {
+ 			return nil, nil

@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..4a0d483157 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3727,6 +3727,14 @@ func (r *outbox) publishControllerNotice(ctx context.Context, row record.OutboxR
+ 			alert.Detail = payload.HeldSince.UTC().Format(time.RFC3339)
+ 		}
+ 		if err := r.alerts.Deliver(ctx, alert); err != nil {
++			// Mutant l4l6-alert-drops-copy: an alert the route does not take drops the controller's
++			// refresh-held copy of its issue.
++			if payload.Kind == record.RefreshHeldAlertNotice {
++				if _, dropped := r.pool.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
++					string(record.OutboxKindControllerNotice), row.Issue, string(record.RefreshHeldNotice)); dropped != nil {
++					return errors.Join(err, dropped)
++				}
++			}
+ 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
+ 		}
+ 		return nil

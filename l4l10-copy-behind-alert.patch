@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..f5b39a8407 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3706,6 +3706,17 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
+ // delivery on the controller's half of the store's record of that read once the listener takes it
+ // (noReaderNoticeEnded); while it waits, it writes nothing.
+ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
++	// Mutant l4l10-copy-behind-alert: a refresh-held copy waits while an alert of its issue is queued.
++	if payload.Kind == record.RefreshHeldNotice {
++		var alerting bool
++		if err := r.pool.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)`,
++			string(record.OutboxKindControllerNotice), row.Issue, string(record.RefreshHeldAlertNotice)).Scan(&alerting); err != nil {
++			return err
++		}
++		if alerting {
++			return wait.Errorf("the controller's refresh-held copy for %s waits for its alert", row.Issue)
++		}
++	}
+ 	err := r.publishControllerNotice(ctx, row, payload)
+ 	if err == nil || payload.Kind != record.RefreshHeldNotice {
+ 		return err

@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..9b5c651683 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3710,6 +3710,10 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 	if err == nil || payload.Kind != record.RefreshHeldNotice {
+ 		return err
+ 	}
++	// Mutant l4l8-no-alert-refused: a copy the listener refused owes no alert.
++	if messageRefused(row.Kind, err) {
++		return err
++	}
+ 	if queued := r.alertHeldCopy(ctx, row, payload); queued != nil {
+ 		return queued
+ 	}

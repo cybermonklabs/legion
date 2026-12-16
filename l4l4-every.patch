@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..7c10a42528 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3707,7 +3707,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
+ // (noReaderNoticeEnded); while it waits, it writes nothing.
+ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+ 	err := r.publishControllerNotice(ctx, row, payload)
+-	if err == nil || payload.Kind != record.RefreshHeldNotice {
++	// Mutant l4l4-every: every run of a refresh-held copy queues its alert, also one that published it.
++	if payload.Kind != record.RefreshHeldNotice {
+ 		return err
+ 	}
+ 	if queued := r.alertHeldCopy(ctx, row, payload); queued != nil {

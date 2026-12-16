@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..c284cc7c57 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3710,6 +3710,11 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 	if err == nil || payload.Kind != record.RefreshHeldNotice {
+ 		return err
+ 	}
++	// Mutant l4l-wait-heldback: the wait on a publish answered with no holder, which is how the
++	// held-role gate holds the copy back under `controller: daemon` (heldBack), owes no alert.
++	if errors.Is(err, notify.ErrNoHolder) {
++		return err
++	}
+ 	if queued := r.alertHeldCopy(ctx, row, payload); queued != nil {
+ 		return queued
+ 	}

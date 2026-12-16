@@ -1,0 +1,47 @@
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+index 2bcca312fa..37205ca95b 100644
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -44,6 +44,8 @@ type supervision struct {
+ 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
+ 	// stream listens. The worker stream and the reach keeper will open their lines through it.
+ 	alerts *fleetalert.Writer
++	// Mutant l10-memory-told: when this process told each launch's hold, kept in memory only.
++	heldTold sync.Map
+ 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
+ 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
+ 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index 3581f58322..7f0467d9c5 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -73,6 +73,10 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		// Mutant l10-memory-told: whether the hold was told is this process's memory, not the
++		// store's told mark, so a restart tells it again.
++		toldAt, _ := s.heldTold.Load(fmt.Sprintf("%s:%d", c.Token, held.Generation))
++		hold.ToldAt, _ = toldAt.(time.Time)
+ 		eventID, covers, task := heldRefreshDue(c, hold, limit, now)
+ 		if eventID == "" {
+ 			return nil, nil
+@@ -83,6 +87,9 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
+ 				return nil, err
+ 			}
+ 		}
++		// Mutant l10-memory-told: the once-only mark is one of this telling alone, so it stops no
++		// later telling.
++		eventID += ":" + now.Format(time.RFC3339Nano)
+ 		kept, err := s.plan.leaveKeeps(ctx, tx, c.Token)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("read whether a move of %s to backlog keeps %s: %w", c.Issue, c.Token, err)
+@@ -112,6 +119,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
+ 		return
+ 	}
+ 	if queued {
++		// Mutant l10-memory-told: the told mark this process keeps.
++		s.heldTold.Store(fmt.Sprintf("%s:%d", c.Token, held.Generation), now)
+ 		s.log.Info("supervise: a held stale-plugin refresh has passed its limit; its owner is told",
+ 			"claim", c.Token, "generation", held.Generation, "hold", held.Hold, "heldSince", told.HeldSince, "limit", limit)
+ 	}

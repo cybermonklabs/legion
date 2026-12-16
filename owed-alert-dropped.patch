@@ -1,0 +1,23 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..15f224018b 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3726,6 +3726,18 @@ func (r *outbox) publishControllerNotice(ctx context.Context, row record.OutboxR
+ 		if payload.Kind == record.RefreshHeldAlertNotice {
+ 			alert.Detail = payload.HeldSince.UTC().Format(time.RFC3339)
+ 		}
++		// Mutant owed-alert-dropped: a refresh-held alert whose copy has ended or reached the
++		// controller finishes unsent.
++		if payload.Kind == record.RefreshHeldAlertNotice {
++			var copying bool
++			if err := r.pool.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)`,
++				string(record.OutboxKindControllerNotice), row.Issue, string(record.RefreshHeldNotice)).Scan(&copying); err != nil {
++				return err
++			}
++			if !copying {
++				return nil
++			}
++		}
+ 		if err := r.alerts.Deliver(ctx, alert); err != nil {
+ 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
+ 		}

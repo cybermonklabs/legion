@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..39e6eecdc4 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3706,14 +3706,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
+ // delivery on the controller's half of the store's record of that read once the listener takes it
+ // (noReaderNoticeEnded); while it waits, it writes nothing.
+ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+-	err := r.publishControllerNotice(ctx, row, payload)
+-	if err == nil || payload.Kind != record.RefreshHeldNotice {
+-		return err
+-	}
+-	if queued := r.alertHeldCopy(ctx, row, payload); queued != nil {
+-		return queued
+-	}
+-	return err
++	// Mutant l4l-no-alert: a copy of a refresh-held telling that is not published queues no alert.
++	return r.publishControllerNotice(ctx, row, payload)
+ }
+ 
+ // publishControllerNotice is controllerNotice's delivery of row's notice, payload, of every kind:

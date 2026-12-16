@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..ce8a4131a7 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3710,6 +3710,11 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 	if err == nil || payload.Kind != record.RefreshHeldNotice {
+ 		return err
+ 	}
++	// Mutant l4l12-no-alert-failed-publish: only a wait or a refusal of the copy owes an alert, not a
++	// publish that failed otherwise.
++	if !errors.Is(err, wait.ErrWaiting) && !messageRefused(row.Kind, err) {
++		return err
++	}
+ 	if queued := r.alertHeldCopy(ctx, row, payload); queued != nil {
+ 		return queued
+ 	}

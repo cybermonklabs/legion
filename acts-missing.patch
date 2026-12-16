@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index 3581f58322..9ee4c626b6 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -241,9 +241,8 @@ const (
+ // of c's issue to backlog or icebox leaves c running.
+ func heldRefreshActions(c supervise.Claim, kept bool) []string {
+ 	actions := []string{heldActEnd}
+-	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+-		actions = append(actions, heldActStop)
+-	}
++	// Mutant acts-missing: the stop is offered to no role, though it ends the hold of every role but
++	// a tree's root architect.
+ 	actions = append(actions, heldActSuspend, heldActFresh)
+ 	if !kept {
+ 		actions = append(actions, heldActLeave)

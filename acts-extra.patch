@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index 3581f58322..cd62289e91 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -245,9 +245,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
+ 		actions = append(actions, heldActStop)
+ 	}
+ 	actions = append(actions, heldActSuspend, heldActFresh)
+-	if !kept {
+-		actions = append(actions, heldActLeave)
+-	}
++	// Mutant acts-extra: the move to backlog or icebox is offered also to a role its issue's leave
++	// keeps, which that move does not stop.
++	actions = append(actions, heldActLeave)
+ 	return actions
+ }
+ 

@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..9c8408b5bc 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3710,6 +3710,10 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 	if err == nil || payload.Kind != record.RefreshHeldNotice {
+ 		return err
+ 	}
++	// Mutant l4l-wait-unregistered: the wait for a controller to register owes no alert.
++	if errors.As(err, new(routineWaiting)) {
++		return err
++	}
+ 	if queued := r.alertHeldCopy(ctx, row, payload); queued != nil {
+ 		return queued
+ 	}
