@@ -170,6 +170,27 @@ func (r *ciRecordRig) expiresAt(owner, repo string, number int, sha string) time
 	return entry.Created().Add(r.ttl)
 }
 
+// expire removes the record of pull request number of owner/repo at sha from the bucket as the
+// bucket's MaxAge does: every message of its key leaves the stream with no marker, so no watch and
+// no reader is told, and a read of the key finds nothing. A row that needs the record gone only
+// after writes of its own calls it there, in place of a bucket of seconds, whose MaxAge a slow
+// machine reaches before the row has made those writes.
+func (r *ciRecordRig) expire(owner, repo string, number int, sha string) {
+	r.t.Helper()
+	js, err := jetstream.New(r.conn)
+	if err != nil {
+		r.t.Fatalf("jetstream: %v", err)
+	}
+	stream, err := js.Stream(testnats.Context(r.t), "KV_"+bus.CIStateBucket)
+	if err != nil {
+		r.t.Fatalf("bind the CI bucket's stream: %v", err)
+	}
+	subject := "$KV." + bus.CIStateBucket + "." + cistore.Key(owner, repo, strconv.Itoa(number), sha)
+	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSubject(subject)); err != nil {
+		r.t.Fatalf("expire the record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+}
+
 // stateCheckBlock is a `before_merge` check of ACME-1 that CI proves where its `ci_check`, as given,
 // names a run, and that holds results.
 func stateCheckBlock(id, ciCheck string, results ...displaymodel.CheckResult) displaymodel.CheckBlock {
@@ -1819,8 +1840,13 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4f(iv) 500 refreshed keys before an expired one under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
+		// The bucket keeps its hour, so no record of the 500 leaves it while they are written,
+		// claimed and marked, however long the machine takes over them: a bucket of seconds expired
+		// the first of them before the loops reached their marks on a loaded runner. #70's record
+		// expires where the row says, once the 500 deadlines have moved (ciRecordRig.expire), and
+		// its deadline is moved to the past, as an hour's wait would leave it.
 		// No summary loop: the test holds each claim the listener would make.
-		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL, noSummaryLoop: true})
+		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 		standIn, client := newReconcileStandIn(t)
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
 		writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
@@ -1844,12 +1870,16 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			}
 			claims[n] = claimed
 		}
-		// The first deadlines, written once the claims are out, fall a second before #70's: a pass
-		// that read them unmoved would take them up first, and reach no further head.
+		// #70's deadline passes, and the first deadlines of the 500, written once the claims are out,
+		// fall a second before it: a pass that read them unmoved would take them up first, and reach
+		// no further head. The watch has applied #70's last write first, so no later write of the
+		// watch's moves its deadline back.
 		testwait.Until(t, "the record watch to write the 500 first deadlines", func() (int, bool) {
 			written := rig.countRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at is not null`)
 			return written, written == count
 		})
+		rig.awaitRecordProcessed(t, 70, settledH6)
+		rig.exec(t, `update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, ciJobRepository)
 		rig.exec(t, `update pull_request_heads set ci_record_expires_at = (select ci_record_expires_at - interval '1 second'
 			from pull_request_heads where repo = $1 and number = 70) where repo = 'example-org/refreshed'`, ciJobRepository)
 		for n := first; n < first+count; n++ {
@@ -1868,6 +1898,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				and h.ci_record_expires_at > (select ci_record_expires_at from pull_request_heads where repo = $1 and number = 70)`, ciJobRepository)
 			return moved, moved == count
 		})
+		rig.ci.expire(ciSettlementOwner, ciSettlementName, 70, settledH6)
 		rig.awaitExpired(t, 70, settledH6)
 		if due := rig.countRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at <= now()`); due != 0 {
 			t.Fatalf("%d of the refreshed heads are due once #70's record expired, want none", due)
