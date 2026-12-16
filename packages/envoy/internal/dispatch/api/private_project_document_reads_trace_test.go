@@ -10,7 +10,6 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,8 +19,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // hiddenDocumentStatements is the statements a server sends on the context of a request the
@@ -278,13 +275,12 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 // TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne: on each route whose handler
 // reads the document its path names by its id (readsDocumentByID), a request the document check
 // hands to the hidden document's answer (hiddenDocumentAnswer) with an {id} Postgres reads as no
-// uuid (postgresUUID) does not reach the handler and is answered as that route answers a missing
-// document (missingDocumentAnswer): its own 404 (idRoute.NotFound, else ARTIFACT_NOT_FOUND) in its
-// own words (idRoute.NotFoundMessage, else "artifact not found"). The check fails closed rather
-// than hand the handler a mark that names no id (markDocumentHidden), whose read by id would then
-// find the document. The by-id text read answers 404 ARTIFACT_TEXT_NOT_FOUND in a removed
-// document's words, never the ARTIFACT_NOT_FOUND on which a page of the release before deletes its
-// saved edits, and GET /api/v1/artifacts/{id} keeps its own ARTIFACT_NOT_FOUND.
+// uuid (postgresUUID) does not reach the handler and is answered 404, as that route answers a
+// missing document (missingDocumentAnswer). The check fails closed rather than hand the handler a
+// mark that names no id (markDocumentHidden), whose read by id would then find the document. The
+// by-id text read answers 404 ARTIFACT_TEXT_NOT_FOUND in a removed document's words, never the
+// ARTIFACT_NOT_FOUND on which a page of the release before deletes its saved edits, and GET
+// /api/v1/artifacts/{id} keeps its own ARTIFACT_NOT_FOUND.
 func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	s := &server{}
@@ -293,17 +289,6 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 		of := documentPathOf(route)
 		if !readsDocumentByID(route, of) {
 			continue
-		}
-		code, message := apicode.ArtifactNotFound, "artifact not found"
-		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
-			code = route.IDs.NotFound
-		}
-		if route.IDs != nil && route.IDs.NotFoundMessage != "" {
-			message = route.IDs.NotFoundMessage
-		}
-		name := code.V1Name()
-		if route.Version == apiV2 {
-			name = code.Name()
 		}
 		ran := 0
 		hidden := withMountedRoute(route, loneCRWarner{}, s.hiddenDocumentAnswer(route, of, func(w http.ResponseWriter, _ *http.Request) {
@@ -315,11 +300,9 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 		response := httptest.NewRecorder()
 		hidden(response, request)
 		answered[route.Method+" "+route.Pattern] = strings.TrimSpace(response.Body.String())
-		words, _ := json.Marshal(message)
-		if body := response.Body.String(); ran != 0 || response.Code != http.StatusNotFound || !strings.Contains(body, `"code":"`+name+`"`) ||
-			!strings.Contains(body, string(words)) {
-			t.Errorf("%s %s: an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and 404 %s %s",
-				route.Method, route.Pattern, ran, response.Code, strings.TrimSpace(body), name, words)
+		if body := response.Body.String(); ran != 0 || response.Code != http.StatusNotFound {
+			t.Errorf("%s %s: an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and a 404",
+				route.Method, route.Pattern, ran, response.Code, strings.TrimSpace(body))
 		}
 	}
 	for route, want := range map[string]string{

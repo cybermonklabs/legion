@@ -1,7 +1,7 @@
 // private_project_document_credentials_test.go holds an agent credential's reads of a private
 // project's documents to what its own credential reads (access.Resolve), a broker token's writes of
 // a private project's documents by id to what its person reads and its every other write to its
-// list alone (projectScopeCovers), and a request to one read of what its caller reads
+// list alone (withinProjectScope), and a request to one read of what its caller reads
 // (withRequestViewer). The rig, the callers and the route helpers are
 // private_project_documents_test.go's and private_project_writes_test.go's.
 package api
@@ -10,7 +10,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -229,12 +228,7 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 // caller reads of the projects before it (projectReads, installed on served's connections).
 func throughChain(t *testing.T, served *server, reads *projectReads, name string, request *http.Request) (answer *httptest.ResponseRecorder, ran int, read int64) {
 	t.Helper()
-	routes := (&server{}).routes()
-	at := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == name })
-	if at < 0 {
-		t.Fatalf("no route %s is mounted", name)
-	}
-	route := routes[at]
+	route := tableRoute(t, name)
 	route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 		ran++
 		w.WriteHeader(http.StatusNoContent)
@@ -249,31 +243,37 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 
 // TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed: the unlisted person's
 // broker token that names the private project is held to its list alone on every project-scoped
-// write whose path names no document by its id: an issue's PATCH, an ask's resolve, a comment's
-// resolve, the retraction of a result its own session recorded, the delivery-rank and
-// related-searches POST reads, and gated-steps, a write of the project's key. Each reaches its
-// handler through the route's own chain, which reads what the caller reads of the projects not
-// once (throughChain), and the whole server answers each as the route's handler answers it: each
-// write is taken, the delivery rank is read, and the related-item check's handler answers a
-// project its caller does not read 404 PROJECT_NOT_FOUND, as an unknown project. That such a
-// token writes the objects of a project its person does not read is R-33's open gap, which the
-// project check leaves to row security; only a write whose path names a document by its id
-// answers it as a missing id (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads).
+// write whose path names no document by its id: an issue's PATCH, a message posted on the issue
+// and the edit of a message its own session posted, an ask's resolve, a comment's resolve, the
+// retraction of a result its own session recorded, the delivery-rank and related-searches POST
+// reads, and gated-steps, a write of the project's key. Each reaches its handler through the
+// route's own chain, which reads what the caller reads of the projects not once (throughChain),
+// and the whole server answers each as the route's handler answers it: each write is taken, the
+// delivery rank is read, and the related-item check's handler answers a project its caller does
+// not read 404 PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a
+// project its person does not read is R-33's open gap, which the project check leaves to row
+// security; only a write whose path names a document by its id answers it as a missing id
+// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads).
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: reads})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
-	// The private project's issue, its ask, its comment and a result the token's session
-	// recorded, filed while the project is still public, as a person and the shared token write
-	// them.
+	// The private project's issue, its ask, its comment, a result the token's session recorded and
+	// a message it posted, filed while the project is still public, as a person, the shared token
+	// and the token write them.
 	hidden := projectFixture{key: privateTestProject, issue: rig.issue(t, privateTestProject, "Written by no token of the unlisted person",
 		map[string]any{"spec": "# Spec\n\nA passage."})}
 	hidden.ask = seededID(t, rig.brokerTokenRig, "ask", "/api/v1/issues/"+hidden.issue+"/asks", map[string]any{"question": "Which way?"})
 	hidden.comment = seededID(t, rig.brokerTokenRig, "comment", "/api/v1/issues/"+hidden.issue+"/comments", map[string]any{"body": "A remark."})
 	hidden = seedCheckResult(t, rig.brokerTokenRig, hidden)
-	rig.makePrivate(t)
 	unlisted := rig.namingTokenOf(unlistedPerson)
+	posted := rig.send(t, unlisted, http.MethodPost, "/api/v1/issues/"+hidden.issue+"/messages", map[string]any{"body": "Posted while the project is public."})
+	requireTaken(t, "the token's message on the issue while its project is public", posted, http.StatusCreated)
+	hidden.message = decodeBody[struct {
+		ID string `json:"id"`
+	}](t, posted).ID
+	rig.makePrivate(t)
 	project := "/projects/" + privateTestProject
 	for _, write := range []struct {
 		route, path string
@@ -281,6 +281,9 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 		status      int
 	}{
 		{"PATCH /api/v1/issues/{key}", "/api/v1/issues/" + hidden.issue, map[string]any{"title": "Retitled by a token whose person does not read it"}, http.StatusOK},
+		{"POST /api/v1/issues/{key}/messages", "/api/v1/issues/" + hidden.issue + "/messages", map[string]any{"body": "Posted by a token whose person does not read it."},
+			http.StatusCreated},
+		{"PATCH /api/v1/messages/{id}", "/api/v1/messages/" + hidden.message, map[string]any{"body": "Edited by a token whose person does not read it."}, http.StatusOK},
 		{"POST /api/v1/asks/{id}/resolve", "/api/v1/asks/" + hidden.ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Answered elsewhere."}, http.StatusOK},
 		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.comment + "/resolve", map[string]any{}, http.StatusOK},
 		{"POST /api/v1/results/{id}/retract", "/api/v1/results/" + hidden.result + "/retract", map[string]any{"reason": "The run was against the wrong commit."},
@@ -331,45 +334,30 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
 }
 
-// TestARecordAndARetractionAgainstAPrivateProjectsCheckGetOneVerdict: a result recorded on an
-// issue of one project against a check of its parent, an issue of the private project, and the
-// retraction of that result are judged by one rule, a token's list (access.CredentialCovers): the
-// record route asks it about the check's issue in its handler (refuseUncoveredCheck), and the
-// retraction in the project check (secondProjectResolverFor), neither a write whose path names a
-// document by its id. The unlisted person's token that names the private project records the
-// result and retracts it. The control: a token that names only its own project is refused both,
-// the record as a check that does not exist and the retraction of the result the shared token
-// recorded as that token's session as a result that does not exist.
-func TestARecordAndARetractionAgainstAPrivateProjectsCheckGetOneVerdict(t *testing.T) {
+// TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue: a job's token whose entry
+// names the private project writes that project's document by its id and its issue. The token
+// names no person, and a credential of no person has no person's limit (access.Resolve, R3): the
+// project check's read of what its caller reads, on the write that names the document by its id,
+// finds the project its list names, and the issue's PATCH, which names no document, is decided by
+// its list alone. Both are taken.
+func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
-	parent := rig.issue(t, privateTestProject, "The check's issue", map[string]any{"spec": "# Spec\n\nA passage."})
-	uploadDocument(t, rig.handler, "/api/v1/issues/"+parent, "verification.md", twoChecks)
-	child := rig.issue(t, brokerTestProject, "The result's issue", map[string]any{"parent": parent})
-	rig.makePrivate(t)
-	for _, c := range []struct {
-		name, token string
-		taken       bool
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	const jobToken = "a-job-token-naming-the-private-project"
+	answer := liveJobNamedToken(rig.caller.jkt)
+	answer.Projects = []string{privateTestProject}
+	rig.broker.Says(jobToken, answer)
+	for _, write := range []struct {
+		method, path string
+		body         any
+		status       int
 	}{
-		{"the unlisted person's token naming the private project", rig.namingTokenOf(unlistedPerson), true},
-		{"a token naming only its own project", scopedToken, false},
+		{http.MethodPost, "/api/v1/artifacts/" + rig.private.document + "/comments", map[string]any{"body": "A note by a job."}, http.StatusCreated},
+		{http.MethodPatch, "/api/v1/issues/" + rig.private.issue, map[string]any{"title": "Retitled by a job"}, http.StatusOK},
 	} {
-		recorded := rig.send(t, c.token, http.MethodPost, "/api/v1/issues/"+child+"/results", resultBody("k1", "pass", headCommit, nil))
-		result := ""
-		if recorded.Code == http.StatusCreated {
-			answer := decodeBody[recordedResult](t, recorded).Result
-			if answer.IssueKey != child || answer.CheckIssueKey != parent {
-				t.Fatalf("%s recorded its result on %s against %s, want on %s against %s", c.name, answer.IssueKey, answer.CheckIssueKey, child, parent)
-			}
-			result = answer.ID
-		} else {
-			result = recordResultAsSession(t, rig.handler, child, brokerTestSession, resultBody("k1", "pass", headCommit, nil)).ID
-		}
-		retracted := rig.send(t, c.token, http.MethodPost, "/api/v1/results/"+result+"/retract", map[string]any{"reason": "The run was against the wrong commit."})
-		if (recorded.Code == http.StatusCreated) != c.taken || (retracted.Code == http.StatusCreated) != c.taken {
-			t.Errorf("%s: the record answered %d %s and the retraction %d %s, want both taken: %t",
-				c.name, recorded.Code, strings.TrimSpace(recorded.Body.String()), retracted.Code, strings.TrimSpace(retracted.Body.String()), c.taken)
+		if taken := rig.send(t, jobToken, write.method, write.path, write.body); taken.Code != write.status {
+			t.Errorf("%s %s by a job's token naming the private project: %d %s, want %d",
+				write.method, write.path, taken.Code, strings.TrimSpace(taken.Body.String()), write.status)
 		}
 	}
 }
