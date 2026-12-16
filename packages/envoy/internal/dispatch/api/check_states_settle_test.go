@@ -420,8 +420,12 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 // time, not a period on. (b) A mark due 5 minutes on is inserted as another process's settle
 // leaves one, the release before this one's included: its insert notifies
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
-// Each fails at main, whose idle loop arms its timer a second on, a period; without the
-// migration's trigger, and with no periodic pass, (b)'s loop never wakes.
+// (c) With its timer armed for a mark due 10 minutes on, the loop is woken by a mark due 5
+// minutes on and moves its timer earlier, to the new mark's due time: the earliest of the marks
+// held, read while a later timer stands. Each fails at main, whose idle loop arms its timer a
+// second on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
+// (c)'s loops never wake; with the latest due time read in place of the earliest, (c)'s loop
+// keeps its timer for the later mark.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
 	t.Parallel()
 	// deadline waits for the loop's first armed report that waits longer than the least gap, which
@@ -482,6 +486,30 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 			t.Fatalf("leave a mark of %s due 5 minutes on: %v", rig.issue, err)
 		}
 		deadline(t, rig, loop, "the loop's timer after another process left a mark for later", due, processBefore, dbBefore)
+	})
+	t.Run("an earlier mark while a later one's timer stands", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRig(t, checkStatesTwoChecks)
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		settleOwed(t, rig)
+		_, loop := startIdleHubbedLoop(t, rig)
+		leave := func(what string, in time.Duration) time.Time {
+			t.Helper()
+			var due time.Time
+			processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
+			if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+				insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), 1)
+				returning due_at`, rig.issue, in.Seconds()).Scan(&due); err != nil {
+				t.Fatalf("leave a mark of %s due %s on: %v", rig.issue, in, err)
+			}
+			deadline(t, rig, loop, what, due, processBefore, dbBefore)
+			return due
+		}
+		later := leave("the loop's timer for the mark due 10 minutes on", 10*time.Minute)
+		earlier := leave("the loop's timer once a mark due 5 minutes on is left beside it", 5*time.Minute)
+		if !earlier.Before(later) {
+			t.Fatalf("the second mark is due at %s and the first at %s, want the second first", earlier, later)
+		}
 	})
 }
 

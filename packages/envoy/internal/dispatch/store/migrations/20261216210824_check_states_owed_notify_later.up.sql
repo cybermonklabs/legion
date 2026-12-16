@@ -16,8 +16,10 @@
 --
 -- The release before this one runs its pass each second beside this one, and one more pass on
 -- each notification costs it a read. Its own migration, so the transaction holds
--- check_states_owed's SHARE ROW EXCLUSIVE alone, for its catalog write: a mark's insert waits
--- behind it for milliseconds.
+-- check_states_owed's SHARE ROW EXCLUSIVE alone, for its catalog write. While the create waits
+-- for that lock behind a writer, a mark's insert queues behind the create, for at most the
+-- runner's lock timeout of each attempt (pgmigrate.LockTimeout, 5 s), after which the attempt
+-- gives the lock up and the inserts go on.
 create function check_states_owed_notify_later() returns trigger language plpgsql as $$
 begin
   perform pg_notify('dispatch_check_states_owed', '');
