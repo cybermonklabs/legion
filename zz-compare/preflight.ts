@@ -510,9 +510,9 @@ const intentRows = [
   ["F3-lift-dashes", "- Alpha\n  - - ‸\n      - Bravo", "- Alpha\n\n  - - \n    - ‸\n      - Bravo", "O3", 2],
   ["F3-lift-stars", "* Alpha\n  * * ‸\n      * Bravo", "* Alpha\n\n  * * \n    * ‸\n      * Bravo", "O3", 2],
   ["F3-lift-numbers", "1. Alpha\n   1. 1. ‸\n         1. Bravo", "1. Alpha\n\n   1. 1. \n      2. ‸\n         1. Bravo", "O3", 2],
-  ["F4-quoted", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸", "O5", 3],
-  ["F4-tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    - ‸", "O5", 3],
-  ["F4-numbered", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   2. ‸", "O5", 3],
+  ["F4-quoted", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   1. ‸", "O5", 3],
+  ["F4-tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    1. ‸", "O5", 3],
+  ["F4-numbered", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   * ‸", "O5", 3],
   ["F6-code", "- A\n  - -\n\n        code\n    - ‸C", "- A\n\n  - -\n\n        code\n    - \n    - ‸C", "O3", 3],
   ["O1-later-paragraph", "- One\n\n  Two‸", "- One\n\n  Two\n- ‸", "O1", 1],
   ["O2-later-paragraph", "- One\n\n  ‸Two", "- One\n\n- ‸Two", "O2", 1],
@@ -945,7 +945,7 @@ row("D2-original-spec-model", ([
   ["numbered/dimensions/newline-intent/f1-inside-holder", 0, [["cont-1-start", 8], ["cont-1-end", 11]],
     "1. A\n\n   1. \n   2. ‸\n      1. C\n      2. D\n         1. ", "O3", 2],
   ["numbered/dimensions/newline-intent/f1-inside-holder", 2, [["cont-1-start", 43], ["cont-1-end", 46]],
-    "1. A\n\n   1. \n      1. C\n      2. D\n      1. ‸", "O5", 3],
+    "1. A\n\n   1. \n      1. C\n      2. D\n      3. ‸", "O5", 3],
 ] as const).flatMap(([id, item, places, marked, operation, form]) => {
   const plan = planned.find(({ spec }) => spec.id === id);
   if (plan === undefined) return [`missing ${id}`];

@@ -3179,7 +3179,7 @@ want(
   ],
   [
     "- a\n  - b\n\n    | c | d |\n    | - | - |\nx | y",
-    "- Alpha\n1. Bravo\n\n   para",
+    "- Alpha\n- Bravo\n\n  para",
     // The emptied quoted line keeps the quote's space, as table v35's O7 row `"> - One\n> - ‸"`
     // → `"> - One\n>\n> ‸"` writes it.
     "- Alpha\n>\n> ",
@@ -3236,15 +3236,15 @@ want(
   [
     "- Alpha\n- \n    Para",
     "- Alpha\n- \n      code",
-    "1. Alpha\n1. \n      Para",
+    "1. Alpha\n2. \n      Para",
     "- Alpha\n- \n  - Charlie",
-    "1. Step\n- sub\n\n  ```py\n  def f():\n      x = 1\n      \n      return x\n  ```",
+    "1. Step\n2. sub\n\n   ```py\n   def f():\n       x = 1\n       \n       return x\n   ```",
     "- Zero\n\n  10. Alpha\n\n      1.  Bravo\n\n          ```\n          x\n              \n          ```",
     "- Zero\n\n10. Alpha\n\n    1.  Bravo\n\n        ```\n        x\n            \n        ```",
     "- a\n  - b\n\n    ```\n    x\n        \n    ```",
     "1. Zero\n   1. a\n      - b\n    \n      para",
-    "1. Zero\n2. a\n- b\n    \n  para",
-    "1. Alpha\n1. \n   1. Charlie",
+    "1. Zero\n2. a\n3. b\n    \n   para",
+    "1. Alpha\n2. \n   1. Charlie",
   ]
 );
 want(
@@ -3285,9 +3285,9 @@ const v82Moves: readonly (readonly [text: string, spec: KeySpec, plain: string])
   htmlSink("<!X", ">"),
   htmlSink("<![CDATA[", "]]>"),
   ["- Alpha\n- Bravo\n\n  <div>\n  x\n      \n  y", caretAt(1, "Tab"), `- Alpha\n  - Bravo\n\n    <div>\n    x\n${" ".repeat(6)}\n    y`],
-  ["1. Alpha\n   - Bravo\n\n   <pre>\n   x\n       \n   </pre>", caretAt(1, "Shift-Tab"), `1. Alpha\n- Bravo\n\n  <pre>\n  x\n${" ".repeat(6)}\n  </pre>`],
-  ["1. Alpha\n   - Bravo\n\n   ```\n   x\n\t\n   ```", caretAt(1, "Shift-Tab"), "1. Alpha\n- Bravo\n\n  ```\n  x\n   \n  ```"],
-  ["1. Alpha\n   - Bravo\n\n   ```\n   x\n   \t\n   ```", caretAt(1, "Shift-Tab"), "1. Alpha\n- Bravo\n\n  ```\n  x\n  \t\n  ```"],
+  ["1. Alpha\n   - Bravo\n\n   <pre>\n   x\n       \n   </pre>", caretAt(1, "Shift-Tab"), "1. Alpha\n2. Bravo\n\n   <pre>\n   x\n       \n   </pre>"],
+  ["1. Alpha\n   - Bravo\n\n   ```\n   x\n\t\n   ```", caretAt(1, "Shift-Tab"), "1. Alpha\n2. Bravo\n\n   ```\n   x\n\t\n   ```"],
+  ["1. Alpha\n   - Bravo\n\n   ```\n   x\n   \t\n   ```", caretAt(1, "Shift-Tab"), "1. Alpha\n2. Bravo\n\n   ```\n   x\n   \t\n   ```"],
   [
     "> 1. Alpha\n> 2. Bravo\n>\n>    ```\n>    x\n> \t\t\n>    ```",
     caretAt(1, "Tab"),
@@ -3295,12 +3295,12 @@ const v82Moves: readonly (readonly [text: string, spec: KeySpec, plain: string])
   ],
   ["1. Alpha\n2. Bravo\n\n   ```\n   x\n\t\n   ```", caretAt(1, "Tab"), `1. Alpha\n   1. Bravo\n\n      \`\`\`\n      x\n${" ".repeat(7)}\n      \`\`\``],
   ["1. Alpha\n2. Bravo\n\n   ```\n   x\n   \t\n   ```", caretAt(1, "Tab"), "1. Alpha\n   1. Bravo\n\n      ```\n      x\n      \t\n      ```"],
-  ["1. Alpha\n   - Bravo\n\n     ```\n     x\n\t\t\n     ```", caretAt(1, "Shift-Tab"), `1. Alpha\n- Bravo\n\n  \`\`\`\n  x\n${" ".repeat(5)}\n  \`\`\``],
+  ["1. Alpha\n   - Bravo\n\n     ```\n     x\n\t\t\n     ```", caretAt(1, "Shift-Tab"), `1. Alpha\n2. Bravo\n\n   \`\`\`\n   x\n${" ".repeat(6)}\n   \`\`\``],
   ["1. Alpha\n   - Bravo\n\n     ```\n     x\n     \t\n     ```", caretAt(1, "Shift-Tab"), "1. Alpha\n- Bravo\n\n  ```\n  x\n  \t\n  ```"],
   [
     "1. Alpha\n   - Bravo\n   - Charlie\n\n     ```\n     x\n\t\t\n     ```",
     caretAt(1, "Shift-Tab"),
-    `1. Alpha\n- Bravo\n  - Charlie\n\n    \`\`\`\n    x\n${" ".repeat(7)}\n    \`\`\``,
+    "1. Alpha\n2. Bravo\n   - Charlie\n\n     ```\n     x\n\t\t\n     ```",
   ],
 ];
 want(
@@ -3443,14 +3443,14 @@ want(
   [readBackRefusalAt(htmlOpenTab, parse, adHoc(htmlOpenTab).items, caretAt(1, "Tab")), htmlValues(htmlOpenTab), htmlValues(htmlOpenTabMoved)],
   [undefined, ["  <pre>\nx\n</pre>"], ["  <pre>\nx\n</pre>"]]
 );
-// An adopted HTML block is preservation-checked: Shift+Tab on b writes a's block's opening tab, one
-// column wide at column 3, as one space at b's content column, so the raw value changes from a tab
-// to a space while its width stays one column.
+// An adopted HTML block is preservation-checked: Shift+Tab on b lifts it with the parent list's
+// next marker, `2. b`, whose content column, 3, is the one b had, so a's block keeps its opening
+// tab and every byte where it stands, and the read-back passes.
 const htmlAdopted = "1. a\n   - b\n\n   \t<pre>\n   x\n   </pre>";
 want(
   "11 plan v86: an adopted HTML block's opening tab moves as its columns and the read-back passes",
   [plainMoveAt(htmlAdopted, parse, adHoc(htmlAdopted).items, caretAt(1, "Shift-Tab")), readBackRefusalAt(htmlAdopted, parse, adHoc(htmlAdopted).items, caretAt(1, "Shift-Tab"))],
-  ["1. a\n- b\n\n   <pre>\n  x\n  </pre>", undefined]
+  ["1. a\n2. b\n\n   \t<pre>\n   x\n   </pre>", undefined]
 );
 want(
   "11 plan v86: the comparison reads an opening tab and spaces of one width alike, a different width or a later line's tab byte otherwise",
@@ -4143,7 +4143,7 @@ for (const [name, text, key, caret, expected] of [
   ["v84 Tab HTML", "- z\n-\t\n  <pre>\n  code\n  </pre>", "Tab", 4, "- z\n  - \n    <pre>\n    code\n    </pre>"],
   ["v84 equal-column tab", "- a\n  -\t", "Shift-Tab", 4, "- a\n- "],
   ["v84 bullet child", "- a\n  -\t\n    - kid", "Shift-Tab", 4, "- a\n- \n  - kid"],
-  ["v84 numbered child", "- a\n  1.\t\n     - kid", "Shift-Tab", 4, "- a\n1. \n   - kid"],
+  ["v84 numbered child", "- a\n  1.\t\n     - kid", "Shift-Tab", 4, "- a\n- \n  - kid"],
   ["v84 empty quote line", "- old\n- move\n  > p\n  >\t\n  > q", "Tab", 6, "- old\n  - move\n    > p\n    > \n    > q"],
   ["v84 empty sibling at its own columns", "- z\n  - a\n  -\t", "Shift-Tab", 9, "- z\n- a\n  -\t"],
 ] as const) {
