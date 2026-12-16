@@ -382,6 +382,9 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	scopedWhole.PassStands.Subjects[0].Basis.Repo = "acme/infra"
 	deferred := dispatch.CheckBlock{BlockID: "whole-deferred", When: dispatch.CheckBeforeMerge,
 		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNotYetDue}}
+	// A close read also reads the issue's merged pull requests from the store for their carriers;
+	// this issue has none, so the read asks GitHub nothing more.
+	pool, records := isolatedOutboxPool(t), record.NewStore()
 	for _, tc := range []struct {
 		name   string
 		checks []dispatch.CheckBlock
@@ -409,7 +412,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 				atHead:         dispatch.IssueResults{Issue: results.Issue},
 				blocks:         map[int][]dispatch.DocumentBlock{1: nil},
 			}
-			runner := &outbox{dispatch: board}
+			runner := &outbox{dispatch: board, pool: pool, records: records}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
 				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
 			if err != nil {
