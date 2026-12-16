@@ -132,22 +132,23 @@ type delivery struct {
 	// Legion does not own runs on it a second time: the settings source that names one. Its
 	// handover record keeps it as Reason.
 	rerun string
-	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
-	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
-	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
-	// (readCardWithdrawal), dispatchBody is its Send's body in that record, and dispatchUnreached
-	// that record's showing the card's attempt never reached Claude Code (WithdrawalRead).
+	// card is the wire id of the card of claude-envoy 7.3.0 to 10.0.6 this line of its Send's
+	// attempt answers (answeredAsCard), and "" for any other line: the card's own id, which a
+	// relay's notice of the card names (wireID). dispatchRead marks a card Dispatch's record shows
+	// not withdrawn (readCardWithdrawal), dispatchBody is its Send's body in that record, and
+	// dispatchUnreached that record's showing the card's attempt never reached Claude Code
+	// (WithdrawalRead).
 	card              string
 	dispatchRead      bool
 	dispatchBody      string
 	dispatchUnreached bool
 	// owned marks a line whose client the bridge has answered already and which sends no other line
-	// of it: claude-envoy 7.3.0's line of a person's Send refused while it was undecided
-	// (holdUndecided) or while it was saved behind undecided input (saveBehind), a marked line
-	// answered undecided while it was saved so, or a frame of either a restart hands over once more
-	// (recoverAttempt, restoreHeld). Where evidence decides Claude Code did not take an unmarked
-	// one, the bridge hands it over once more (offerAgain). saving marks a line whose held record is
-	// being made durable (saveBehind).
+	// of it: the line of claude-envoy 7.3.0 to 10.0.6 of a person's Send refused while it was
+	// undecided (holdUndecided) or while it was saved behind undecided input (saveBehind), a marked
+	// line answered undecided while it was saved so, or a frame of either a restart hands over once
+	// more (recoverAttempt, restoreHeld). Where evidence decides Claude Code did not take an
+	// unmarked one, the bridge hands it over once more (offerAgain). saving marks a line whose held
+	// record is being made durable (saveBehind).
 	owned  bool
 	saving bool
 	// mark is the line's rehand_uuid mark (InboxDelivery.RehandUUID). Claude Code skips a line
@@ -277,27 +278,29 @@ type bridge struct {
 	takeRows map[JournalAttempt]string
 	// withdrawnSends is the withdrawal of each person's Send a stop withdrew, by Dispatch message:
 	// from the withdrawal on, and after a restart from the journal's withdrawn records
-	// (indexJournal). A line or a claude-envoy 7.3.0 card of such a Send is answered withdrawn again
-	// and never handed over (answeredWithdrawn, answeredAsCard).
+	// (indexJournal). A line of such a Send, or a card of it of claude-envoy 7.3.0 to 10.0.6, is
+	// answered withdrawn again and never handed over (answeredWithdrawn, answeredAsCard).
 	withdrawnSends map[string]sendWithdrawal
 	// standing is each provisional withdrawal the journal held at its open that no record
 	// confirmed or released (standingWithdrawals): a crash cut its stop's wait, so it stands, and
 	// the restart confirms it (confirmStanding).
 	standing []JournalRecord
-	// refused is each person's Send whose line or claude-envoy 7.3.0 card the bridge refused or
-	// answered withdrawn, by that line's wire id, which a relay's notice of the frame names
-	// (answeredNotice); after a restart, each the journal's withdrawn records name (indexJournal).
+	// refused is each person's Send whose line, or card of claude-envoy 7.3.0 to 10.0.6, the bridge
+	// refused or answered withdrawn, by that line's wire id, which a relay's notice of the frame
+	// names (answeredNotice); after a restart, each the journal's withdrawn records name
+	// (indexJournal).
 	refused map[string]refusedSend
-	// cardReads is each claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, by its
-	// wire id, held while Dispatch's record of the Send's withdrawal is read (readCardWithdrawal),
-	// and withdrawals the end of each read and of each wait before one. cardMessages is the Send
-	// of each such card the first-start rule decided or holds on a failed read (keptCard), by the
-	// same id, the one a relay's notice of the card names it by (answeredNotice).
+	// cardReads is each card of claude-envoy 7.3.0 to 10.0.6 of a Send the bridge holds no attempt
+	// of, by its wire id, held while Dispatch's record of the Send's withdrawal is read
+	// (readCardWithdrawal), and withdrawals the end of each read and of each wait before one.
+	// cardMessages is the Send of each such card the first-start rule decided or holds on a failed
+	// read (keptCard), by the same id, the one a relay's notice of the card names it by
+	// (answeredNotice).
 	cardReads    map[string]*cardRead
 	cardMessages map[string]string
 	withdrawals  chan cardReadEnd
 	// replies is each Send the opened journal holds withdrawn whose withdrawal Dispatch is being
-	// told of (replyWithdrawals), and givingUp each Send of claude-envoy 7.3.0 or 9.0.x given up
+	// told of (replyWithdrawals), and givingUp each Send of claude-envoy 7.3.0 to 10.0.6 given up
 	// whose error reply it is being told of (replyGivenUp), by Dispatch message, with how many
 	// tries in a row failed; replied is the end of each try and of each wait before one.
 	replies  map[string]int
@@ -1416,14 +1419,14 @@ func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 // saveBehind saves d, a queued line held behind input Claude Code has not decided (framesHold),
 // whose client writes none of its later deliveries while d's line waits for its answer, so a Send
 // behind d would never reach the bridge, and would show the person a delivery that never happened:
-// a line marked take_receipts, and claude-envoy 7.3.0's line of a person's Send, with no mark and
-// no UUID of its own. Once the journal holds d's exact frame durable (JournalHeld), and a marked
-// line's undecided mark beside it, d's line is answered: a marked one codeUndecided, which its
-// client holds with no refusal until the settled or refused line of d's take or refusal
-// (Journal.Receipts), and a 7.3.0 one refused plainly, which counts toward no give-up
-// (refuseHeld). d keeps its place, owned: the bridge hands that frame over once nothing holds it
-// back, or the next bridge does from the record (restoreHeld). While the journal does not record,
-// d stays pending, and is saved once it records again.
+// a line marked take_receipts, and the line of claude-envoy 7.3.0 to 10.0.6 of a person's Send,
+// with no mark and no UUID of its own. Once the journal holds d's exact frame durable
+// (JournalHeld), and a marked line's undecided mark beside it, d's line is answered: a marked one
+// codeUndecided, which its client holds with no refusal until the settled or refused line of d's
+// take or refusal (Journal.Receipts), and an unmarked one refused plainly, which counts toward no
+// give-up (refuseHeld). d keeps its place, owned: the bridge hands that frame over once nothing
+// holds it back, or the next bridge does from the record (restoreHeld). While the journal does
+// not record, d stays pending, and is saved once it records again.
 func (b *bridge) saveBehind(d *delivery) {
 	if d.answer == nil || d.saving || !b.journalWritable() || !d.receipts && (!d.derived || d.message == "") {
 		return
@@ -1926,18 +1929,18 @@ func answerAll(deliveries []delivery, err error) {
 // and others can become its steps. A self-started turn ends at its result, with no step of the
 // bridge's open in it.
 //
-// A delivery the step sent that Claude Code ended it
-// without echoing was taken only where Claude Code wrote it to its transcript: Claude Code 2.1.310
-// writes a user message that holds `<local-command-stdout>` or `<bash-stdout>`, and answers it,
-// but echoes none. So one with a native UUID waits for a read of the transcript that starts after
-// this result, which answers it, and one with none is answered not taken (awaitUnechoed). The
-// step ends here whatever the read finds. The result a command's `started` owes is that command's
-// (commandLifecycle), and ends neither the step nor the turn: the command answered no user
-// message of the bridge's, and the turn it was run in, if any, runs on. A result naming the
-// step's input belongs to that step even while that command still owes a result; any other
-// result first spends what the command owes. The seed's own result is read before that: the seed
-// goes out before Claude Code can run a command of anyone's, and nothing but it releases the
-// prompts the seeding holds.
+// A delivery the step sent that Claude Code ended it without echoing was taken only where Claude
+// Code wrote it to its transcript: Claude Code 2.1.310 and 2.1.311 write a user message that
+// holds `<local-command-stdout>`, `<local-command-stderr>`, `<bash-stdout>` or `<bash-stderr>`
+// to the transcript but echo none of it. So one with a native UUID waits for a read of the
+// transcript that starts after this result, which answers it, and one with none is answered not
+// taken (awaitUnechoed). The step ends here whatever the read finds. The result a command's
+// `started` owes is that command's (commandLifecycle), and ends neither the step nor the turn:
+// the command answered no user message of the bridge's, and the turn it was run in, if any, runs
+// on. A result naming the step's input belongs to that step even while that command still owes a
+// result; any other result first spends what the command owes. The seed's own result is read
+// before that: the seed goes out before Claude Code can run a command of anyone's, and nothing but
+// it releases the prompts the seeding holds.
 //
 // A result of another turn does not end the input's step: anotherTurnsResult reports it and holds
 // it for the step (nativeStep), which then ends at its own result or its input's final row. Every

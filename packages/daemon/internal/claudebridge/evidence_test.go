@@ -861,12 +861,12 @@ func TestAHookDroppedFoldIsNotTakenOnlyForItsCommandUUID(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 Send's own line the bridge refused while it was undecided, or a frame of it
-// a restart handed over once more, is the bridge's own to deliver: that client sends no other
-// line of it. Where evidence decides Claude Code did not take it, the bridge queues it to hand over
-// once more, each such non-take counting toward its give-up, and gives it up at the third. A line
-// its client still waits on, which Claude Code showed no lasting drop of, is answered not taken,
-// and nothing else is queued.
+// A Send's own line of claude-envoy 7.3.0 to 10.0.6 the bridge refused while it was undecided, or
+// a frame of it a restart handed over once more, is the bridge's own to deliver: that client sends
+// no other line of it. Where evidence decides Claude Code did not take it, the bridge queues it to
+// hand over once more, each such non-take counting toward its give-up, and gives it up at the
+// third. A line its client still waits on, which Claude Code showed no lasting drop of, is
+// answered not taken, and nothing else is queued.
 func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
 	withTestJournal(t, b)
@@ -895,12 +895,12 @@ func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	}
 }
 
-// claude-envoy 7.3.0's or 9.0.x's line of a person's Send that Claude Code dropped for good while
-// the line waits for its answer is queued to go to Claude Code once more with that answer still
-// owed, and a copy of the line its client sent meanwhile waits for the same offer: the drop answers
-// neither, and the take of the new offer answers both taken. A bridge that answers the line not
-// taken at the drop has its client send the Send again as a card, which runs as an Envoy card
-// rather than as the person's own turn.
+// The line of claude-envoy 7.3.0 to 10.0.6 of a person's Send that Claude Code dropped for good
+// while the line waits for its answer is queued to go to Claude Code once more with that answer
+// still owed, and a copy of the line its client sent meanwhile waits for the same offer: the drop
+// answers neither, and the take of the new offer answers both taken. A bridge that answers the
+// line not taken at the drop has its client send the Send again as a card, which runs as an Envoy
+// card rather than as the person's own turn.
 func TestAnOlderSendsLineDroppedWhileItWaitsIsAnsweredByItsNextOffer(t *testing.T) {
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
 	withTestJournal(t, b)
@@ -1554,13 +1554,13 @@ func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 line of a person's Send whose line the bridge refused while its frame was
-// undecided is the bridge's own to deliver (owned), and where evidence decides Claude Code did not
-// take it the bridge queues it to hand over once more (offerAgain). Claude Code skips the uuid of a
-// line it read, nothing shows that line left its queue unrun, and that client knows no row id of
-// the bridge's own: the Send is held undecided, nothing more of it is written, and a 7.3.0 Send G
-// behind it is not written either while the Send's pass bound runs (passUndecided; its end is
-// TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt's). A bridge that hands it over
+// A line of claude-envoy 7.3.0 to 10.0.6 of a person's Send whose line the bridge refused while its
+// frame was undecided is the bridge's own to deliver (owned), and where evidence decides Claude
+// Code did not take it the bridge queues it to hand over once more (offerAgain). Claude Code skips
+// the uuid of a line it read, nothing shows that line left its queue unrun, and that client knows
+// no row id of the bridge's own: the Send is held undecided, nothing more of it is written, and a
+// Send G behind it is not written either while the Send's pass bound runs (passUndecided; its end
+// is TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt's). A bridge that hands it over
 // once more writes a line Claude Code skips; one that holds it as a line that left the queue makes
 // no frame for its evidence to decide.
 func TestAnOwnedLineClaudeCodeDidNotTakeIsHeldNotWrittenAgain(t *testing.T) {

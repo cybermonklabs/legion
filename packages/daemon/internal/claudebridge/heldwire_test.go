@@ -1021,13 +1021,13 @@ func counted(calls []heldCall) bool {
 	return slices.ContainsFunc(calls, func(c heldCall) bool { return c.method == "Session" && c.count > 0 })
 }
 
-// A person's Send whose client takes no receipts, as claude-envoy 7.3.0, 9.x and 10.0.0 write it,
-// is held awaiting_take from its handover on: such a client accepts the Send at Dispatch before it
-// writes the line and posts no written receipt, so only the hold keeps the Send from reading
-// delivered. The hold reaches the reporter before the line reaches Claude Code, outside the
-// session's count, stays while the take's record waits for its sync, and ends once that record is
-// durable and a sync covers the Send's row. A marked Send's client holds it itself: it gets no
-// report before its take.
+// A person's Send whose client takes no receipts, as every claude-envoy from 7.3.0 to 10.0.6
+// writes it, is held awaiting_take from its handover on: such a client accepts the Send at
+// Dispatch before it writes the line and posts no written receipt, so only the hold keeps the Send
+// from reading delivered. The hold reaches the reporter before the line reaches Claude Code,
+// outside the session's count, stays while the take's record waits for its sync, and ends once
+// that record is durable and a sync covers the Send's row. A marked Send's client holds it itself:
+// it gets no report before its take.
 func TestAnUnmarkedSendIsHeldFromItsHandoverUntilItsDurableTake(t *testing.T) {
 	for _, row := range []struct {
 		name   string

@@ -274,7 +274,7 @@ func (b *bridge) asLines(rows map[string]struct{}) {
 // (answerTaken). Where this read succeeded without its row, a delivery whose line a hook dropped
 // from Claude Code's queue for good, or a prompt_check result named (lastingDrop), is decided not
 // taken as the evidence rule decides one (decideNotTaken): the drop counts toward the give-up of a
-// Send of claude-envoy 7.3.0 or 9.0.x, whose line goes to Claude Code again where it goes again
+// Send of claude-envoy 7.3.0 to 10.0.6, whose line goes to Claude Code again where it goes again
 // (goesAgain). This is how a Claude Code that reports no lifecycle states shows a hook's drop. One
 // that left the queue for good at a stop's cancel alone, which follows a person's Stop and counts
 // toward no give-up, is errNotTaken, which has Envoy deliver it again once. Any other is undecided
@@ -1205,8 +1205,8 @@ func (b *bridge) holdKeptCard(card delivery, message string) {
 	}
 }
 
-// keptCard keeps message as the Send of id, claude-envoy 7.3.0's card that the first-start rule
-// decided or holds on a read (bridge.cardMessages).
+// keptCard keeps message as the Send of id, a card of claude-envoy 7.3.0 to 10.0.6 that the
+// first-start rule decided or holds on a read (bridge.cardMessages).
 func (b *bridge) keptCard(id, message string) {
 	if b.cardMessages == nil {
 		b.cardMessages = make(map[string]string)

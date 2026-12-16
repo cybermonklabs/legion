@@ -60,15 +60,15 @@ import (
 // its take, stopTarget the record of a stop that targeted it (JournalStopTarget), marked
 // whether an owed or undecided record marks it, so that its client holds it until a settled or
 // refused receipts line (receiptsOwed), and withdrawn whether a withdrawn record names the attempt
-// itself: claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names no
-// message a withdrawal of that Send could match (recoverAttempt). intentOf is the stop of this
-// bridge whose intent stopTarget is (holdIntents), which decides nothing until that stop answers
-// stopped (intentWaits). unsynced is whether a transcript_unread line is owed to its client, for
-// a take whose row no sync covered or for a Send undecided past its pass bound, or that record is
-// queued (recordUnsynced, recordUntold). owedMark is whether an owed record marks it, and
-// refusedUnread whether a refused record of it follows one: the refused line of a Send answered
-// transcript_unread (decideLate), whose client takes it as final (recoverAttempt). repaired is
-// whether a start wrote its stopped turn into the transcript (JournalRecoveryRepaired).
+// itself: a card of claude-envoy 7.3.0 to 10.0.6 names its Send only in its envelope, so its
+// handover names no message a withdrawal of that Send could match (recoverAttempt). intentOf is
+// the stop of this bridge whose intent stopTarget is (holdIntents), which decides nothing until
+// that stop answers stopped (intentWaits). unsynced is whether a transcript_unread line is owed
+// to its client, for a take whose row no sync covered or for a Send undecided past its pass bound,
+// or that record is queued (recordUnsynced, recordUntold). owedMark is whether an owed record
+// marks it, and refusedUnread whether a refused record of it follows one: the refused line of a
+// Send answered transcript_unread (decideLate), whose client takes it as final (recoverAttempt).
+// repaired is whether a start wrote its stopped turn into the transcript (JournalRecoveryRepaired).
 type attemptState struct {
 	handover      *JournalRecord
 	held          *JournalRecord
@@ -692,7 +692,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found && b.rows.durable(a.UUID)})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
-	// The stop's intent names the Send, also of claude-envoy 7.3.0's card, whose handover names none.
+	// The stop's intent names the Send, also of a card of claude-envoy 7.3.0 to 10.0.6, whose
+	// handover names none.
 	case s.stopIntent() && s.intentWaits():
 		b.log.Printf("the restart keeps attempt %s owed: the stop that targeted it has not answered", a.UUID)
 		s.outcome = recoveredOwed
@@ -726,8 +727,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	}
 }
 
-// recoveredDelivery is attempt a's delivery as h, its handover, names it. claude-envoy 7.3.0's
-// and 9.0.x's card of a person's Send names the Send in its envelope alone, so its handover names
+// recoveredDelivery is attempt a's delivery as h, its handover, names it. A card of a person's
+// Send of claude-envoy 7.3.0 to 10.0.6 names the Send in its envelope alone, so its handover names
 // no message: the message is read off the card's saved line (legacyCardMessage), and such a
 // client's frame keeps the uuid the bridge derived from its id (delivery.derived), so its hold, the
 // take that clears that hold and its drops (countDrop) reach the Send after a restart as they do
@@ -801,12 +802,13 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 // marked Send's client, which an earlier bridge answered undecided or owed and which holds the
 // Send until a receipts line, gets the refusal a stop's withdrawal records, its attempt's next one.
 // The current plugin posts the stop's own reply to Dispatch once its line is answered so; for a
-// claude-envoy 7.3.0 line, which carries no receipt mark, the bridge posts that client's reply
-// once the record is durable (replyWithdrawals), since the stop's answer never named it.
+// line of claude-envoy 7.3.0 to 10.0.6, which carries no receipt mark, the bridge posts that
+// client's reply once the record is durable (replyWithdrawals), since the stop's answer never
+// named it.
 func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 	w := sendWithdrawal{stop: s.stopTarget.Stop, reason: s.stopTarget.Reason}
-	// claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names none;
-	// the stop's intent names the Send whichever frame it targeted.
+	// A card of claude-envoy 7.3.0 to 10.0.6 names its Send only in its envelope, so its handover
+	// names none; the stop's intent names the Send whichever frame it targeted.
 	d.message = s.stopTarget.DispatchMessageID
 	b.log.Printf("the restart withdraws attempt %s, which a stop targeted: the journal holds no take of it and the capture's witness that its turn reached no model, and the restored transcript no row of it", d.uuid)
 	s.outcome = recoveredWithdrawn
@@ -940,8 +942,8 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover
 	s.outcome = recoveredReplayed
 	d.line, d.row = h.Line, h.RowUUID
-	// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
-	// what comes again is the card, which names no attempt to hand over.
+	// claude-envoy 7.3.0 to 10.0.6 send their own line of a Send once, under the message's id and
+	// tag; what comes again is the card, which names no attempt to hand over.
 	d.owned = !h.ReceiptRequired && h.DispatchMessageID != "" && h.ID == h.DispatchMessageID && h.UUID == heldTag(h.DispatchMessageID)
 	// A replay is a new submission, so each UserPromptSubmit hook runs on it again. One Legion
 	// does not own may repeat an effect, so the replay's handover record names the settings source
@@ -1131,11 +1133,11 @@ func (b *bridge) refusedUntold(d delivery) {
 	b.refused[d.wireID()] = r
 }
 
-// errHeldLine refuses a line of a person's Send whose client reads no receipts codes,
-// claude-envoy 7.3.0's above all, while the bridge holds that Send undecided, owed or handed over
-// once more, and a card of it: a refusal with no code, which that client reads as a failed
-// delivery and goes on from to its next (src/legion-inbox.ts). Such a client knows no undecided
-// answer, and while a line of it waits for one it writes none of its later deliveries.
+// errHeldLine refuses a line of a person's Send whose client reads no receipts codes, every line
+// of claude-envoy 7.3.0 to 10.0.6 among them, while the bridge holds that Send undecided, owed or
+// handed over once more, and a card of it: a refusal with no code, which that client reads as a
+// failed delivery and goes on from to its next (src/legion-inbox.ts). Such a client knows no
+// undecided answer, and while a line of it waits for one it writes none of its later deliveries.
 var errHeldLine = errors.New("the Legion bridge holds this Send and has not decided whether Claude Code took it; this line is not handed to Claude Code, and this refusal claims no take and no write")
 
 // refuseHeld refuses d, a line or card of a person's Send the bridge holds undecided, owed or
@@ -1168,9 +1170,9 @@ func (b *bridge) answeredWithdrawn(d delivery) bool {
 }
 
 // noticeOf is the event id a relay's notice d names (noticeEvent) and the Dispatch message of the
-// person's Send whose line under that id the bridge refused (refused), or whose claude-envoy 7.3.0
-// card under that id the first-start rule decided or holds (cardMessages), and whether d is such a
-// notice.
+// person's Send whose line under that id the bridge refused (refused), or whose card of
+// claude-envoy 7.3.0 to 10.0.6 under that id the first-start rule decided or holds
+// (cardMessages), and whether d is such a notice.
 func (b *bridge) noticeOf(d delivery) (event, message string, ok bool) {
 	if event, ok = noticeEvent(d); !ok {
 		return "", "", false
@@ -1229,8 +1231,8 @@ func (b *bridge) owes(message string) bool {
 
 // heldAttempt is the attempt of message that holds the most of a card of it, and what it holds
 // (cardHoldOf). The attempts it looks at are each handover the journal holds of the message, each
-// queued line of it, and claude-envoy 7.3.0's own line of it, whose id is the message's and whose
-// UUID is the message's tag (heldTag), wherever the bridge holds that UUID.
+// queued line of it, and the own line of it of claude-envoy 7.3.0 to 10.0.6, whose id is the
+// message's and whose UUID is the message's tag (heldTag), wherever the bridge holds that UUID.
 func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 	var line delivery
 	hold := cardFree
@@ -1254,26 +1256,27 @@ func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 	return line, hold
 }
 
-// answeredAsCard answers d where it is claude-envoy 7.3.0's card of a person's Send, and answers
-// whether it did. That client records a Send's attempt as handled before the bridge takes it, so
-// Envoy's redelivery of the Send's event after the bridge or the plugin restarts, or after the
-// bridge refused the Send's own line, reaches the inbox as the card it renders, which names the
-// Send only in its envelope (legacyCardMessage). Handed to Claude Code, it would be the Send a
-// second time. Where the bridge holds an attempt of the Send (heldAttempt) the card is answered as
-// a line of that attempt is instead, by its own id (serveInbox): taken once the attempt's take is
-// durable; refused as that attempt's line is where no read decided it (unread) or its client gave
-// it up; refused plainly where the attempt is undecided, owed, handed over once more or saved
-// behind undecided input, which leaves the attempt as it is (refuseHeld), since an unanswered card
-// would hold back every later delivery of that client; and otherwise no answer until the attempt
-// is decided, at most its bound, which answers the card with it (settleWaiting). A card of a Send a
-// stop withdrew is answered withdrawn again, and one a stop meant to withdraw before any read of
-// the transcript had succeeded is decided by such a read (answeredTargetedCard). A card of a Send of which the loaded snapshot of the
-// transcript holds a row of any attempt (ranAsAttempt) is answered taken: the Send reached Claude
-// Code, whatever attempt of it the journal still holds after its rewrites. A card is sent only once
-// a snapshot is loaded (sendable), and the send asks again (sendNext). Any other card is answered
-// from Dispatch's record of its Send's withdrawal (readCardWithdrawal), where the pane names a
-// Dispatch; where nothing withdrew it, the first-start rule decides it where that rule may match it
-// (decidedByRestoredBody), and it is handed over as any card is otherwise.
+// answeredAsCard answers d where it is a card of claude-envoy 7.3.0 to 10.0.6 of a person's Send,
+// and answers whether it did. That client records a Send's attempt as handled before the bridge
+// takes it, so Envoy's redelivery of the Send's event after the bridge or the plugin restarts, or
+// after the bridge refused the Send's own line, reaches the inbox as the card it renders, which
+// names the Send only in its envelope (legacyCardMessage). Handed to Claude Code, it would be the
+// Send a second time. Where the bridge holds an attempt of the Send (heldAttempt) the card is
+// answered as a line of that attempt is instead, by its own id (serveInbox): taken once the
+// attempt's take is durable; refused as that attempt's line is where no read decided it (unread)
+// or its client gave it up; refused plainly where the attempt is undecided, owed, handed over once
+// more or saved behind undecided input, which leaves the attempt as it is (refuseHeld), since an
+// unanswered card would hold back every later delivery of that client; and otherwise no answer
+// until the attempt is decided, at most its bound, which answers the card with it
+// (settleWaiting). A card of a Send a stop withdrew is answered withdrawn again, and one a stop
+// meant to withdraw before any read of the transcript had succeeded is decided by such a read
+// (answeredTargetedCard). A card of a Send of which the loaded snapshot of the transcript holds a
+// row of any attempt (ranAsAttempt) is answered taken: the Send reached Claude Code, whatever
+// attempt of it the journal still holds after its rewrites. A card is sent only once a snapshot is
+// loaded (sendable), and the send asks again (sendNext). Any other card is answered from
+// Dispatch's record of its Send's withdrawal (readCardWithdrawal), where the pane names a
+// Dispatch; where nothing withdrew it, the first-start rule decides it where that rule may match
+// it (decidedByRestoredBody), and it is handed over as any card is otherwise.
 func (b *bridge) answeredAsCard(d delivery) bool {
 	if !d.derived || d.message != "" {
 		return false
@@ -1333,13 +1336,13 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 	return true
 }
 
-// answeredTargetedCard answers d, claude-envoy 7.3.0's card of message, which a stop meant to
-// withdraw (s.stopTarget) while no read of the transcript had succeeded: Claude Code may have run
-// that Send before a restart. Until a read succeeds d is not answered, and waits in the queue as any
-// frame does for that read (sendable). A read that finds a row of the Send (ranAsAttempt) or of the
-// card answers it taken: withdrawn, it would tell the person to send again what already ran. One
-// that finds none withdraws it with the stop's words, once that withdrawal is durable, and posts
-// the withdrawal to Dispatch, which no stop's answer told.
+// answeredTargetedCard answers d, a card of claude-envoy 7.3.0 to 10.0.6 of message, which a stop
+// meant to withdraw (s.stopTarget) while no read of the transcript had succeeded: Claude Code may
+// have run that Send before a restart. Until a read succeeds d is not answered, and waits in the
+// queue as any frame does for that read (sendable). A read that finds a row of the Send
+// (ranAsAttempt) or of the card answers it taken: withdrawn, it would tell the person to send
+// again what already ran. One that finds none withdraws it with the stop's words, once that
+// withdrawal is durable, and posts the withdrawal to Dispatch, which no stop's answer told.
 func (b *bridge) answeredTargetedCard(d delivery, message string, s *attemptState) bool {
 	if b.native == nil {
 		return false
@@ -1427,9 +1430,9 @@ func (b *bridge) cardHoldOf(uuid string, s *attemptState) cardHold {
 	return cardFree
 }
 
-// cardRead is the claude-envoy 7.3.0 card of message, a Send the bridge holds no attempt of, held
-// while Dispatch's record of that Send's withdrawal is read (readCardWithdrawal): each line of
-// the card that came meanwhile, and how many reads have failed.
+// cardRead is the card of claude-envoy 7.3.0 to 10.0.6 of message, a Send the bridge holds no
+// attempt of, held while Dispatch's record of that Send's withdrawal is read
+// (readCardWithdrawal): each line of the card that came meanwhile, and how many reads have failed.
 type cardRead struct {
 	message string
 	cards   []delivery
@@ -1447,8 +1450,8 @@ type cardReadEnd struct {
 	retry bool
 }
 
-// readCardWithdrawal holds d, claude-envoy 7.3.0's card of message, a Send the bridge holds no
-// attempt of, unanswered and unwritten, while it reads Dispatch's own record of that Send
+// readCardWithdrawal holds d, a card of claude-envoy 7.3.0 to 10.0.6 of message, a Send the bridge
+// holds no attempt of, unanswered and unwritten, while it reads Dispatch's own record of that Send
 // (HeldReporter.Withdrawal): the withdrawal a stop's answer, or that client's refusal of a Send
 // the bridge withdrew, leaves there, whatever the journal lost. Once the record is read the card
 // is answered withdrawn where it shows the attempt the card's envelope names withdrawn, and
@@ -1457,8 +1460,8 @@ type cardReadEnd struct {
 // bridge's clock (readBackoff): refused, the card would be lost, since that client's relay gives a
 // frame up at its third refusal and then writes its notice of a Send that may have been withdrawn.
 // That client writes none of its later deliveries while a line of it waits for an answer, so
-// while Dispatch cannot be read every later delivery of 7.3.0 waits behind the card. A stop never
-// waits on the read: a stop of the turn running withdraws the card as a saved line
+// while Dispatch cannot be read every later delivery of that client waits behind the card. A stop
+// never waits on the read: a stop of the turn running withdraws the card as a saved line
 // (withdrawCards), on the read or, once read, in the queue, so its Send never runs.
 func (b *bridge) readCardWithdrawal(d delivery, message string) {
 	b.retireHeld(d)
@@ -1570,11 +1573,11 @@ type replyEnd struct {
 
 // replyWithdrawals has Dispatch, for each Send that records, the opened journal, hold withdrawn,
 // hear of the withdrawal where it has not (HeldReporter.WithdrawalReply). A bridge that died once
-// the withdrawal was durable, before the stop's answer or claude-envoy 7.3.0's reply reached
-// Dispatch, left the Send there accepted with no word, though no line or card of it is handed over
-// again (answeredWithdrawn). A Send whose withdrawal a later released record gave back
-// (withdrawnSends) is withdrawn no more, and gets none. A read or post that fails is made again
-// on the clock (readBackoff); nothing waits for it.
+// the withdrawal was durable, before the stop's answer or the reply of claude-envoy 7.3.0 to
+// 10.0.6 reached Dispatch, left the Send there accepted with no word, though no line or card of it
+// is handed over again (answeredWithdrawn). A Send whose withdrawal a later released record gave
+// back (withdrawnSends) is withdrawn no more, and gets none. A read or post that fails is made
+// again on the clock (readBackoff); nothing waits for it.
 func (b *bridge) replyWithdrawals(records []JournalRecord) {
 	if b.cfg.Held == nil {
 		return

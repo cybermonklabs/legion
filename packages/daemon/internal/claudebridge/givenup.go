@@ -1,6 +1,6 @@
 package claudebridge
 
-// A person's Send of claude-envoy 7.3.0 or 9.0.x has no receipts and posts nothing to Dispatch
+// A person's Send of claude-envoy 7.3.0 to 10.0.6 has no receipts and posts nothing to Dispatch
 // when its relay gives a frame up, so the bridge counts the Send's lasting drops and gives it up
 // itself. The Send's own line and that client's cards of it are one frame (heldAttempt). After
 // each lasting drop before the give-up, the bridge hands the line over once more itself, and a
@@ -11,7 +11,7 @@ package claudebridge
 // frame back in the queue (giveBack), never through decideNotTaken.
 
 // countDrop counts drop, a lasting drop of the frame of found that evidence decided Claude Code
-// did not take, once toward the give-up of the Send of claude-envoy 7.3.0 or 9.0.x that frame
+// did not take, once toward the give-up of the Send of claude-envoy 7.3.0 to 10.0.6 that frame
 // stands for (legacySend). The count lives on the Send's own attempt, its message's line, and a
 // card's own attempt keeps it too, so a restart that holds either reads the Send given up
 // (answeredFromJournal, cardGivenUp, recoverAttempt). Each count is journaled with its drop and
@@ -47,7 +47,7 @@ func (b *bridge) countDrop(found []delivery, drop string) {
 	}
 }
 
-// givenUp is whether the Send of claude-envoy 7.3.0 or 9.0.x that d is a frame of is given up
+// givenUp is whether the Send of claude-envoy 7.3.0 to 10.0.6 that d is a frame of is given up
 // (countDrop).
 func (b *bridge) givenUp(d delivery) bool {
 	message, ok := legacySend(d)
@@ -111,7 +111,7 @@ func (b *bridge) givenUpReplyEnded(end replyEnd) {
 	}
 }
 
-// replyGivenUps has Dispatch, for each Send of claude-envoy 7.3.0 or 9.0.x the opened journal
+// replyGivenUps has Dispatch, for each Send of claude-envoy 7.3.0 to 10.0.6 the opened journal
 // holds given up, hear of the give-up where it has not: a bridge that died once the third count
 // was durable, before its reply reached Dispatch, left the Send there accepted with no word. The
 // reply goes only where Dispatch shows the attempt accepted and unsettled, so a reply that reached

@@ -152,7 +152,7 @@ const (
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID,
 	// Count, and Drop, the lasting drop Claude Code showed of the frame's line (InboxAnswer.Drop),
 	// where it showed one (answerNotTaken). A lasting drop of a frame of a person's Send of
-	// claude-envoy 7.3.0 or 9.0.x carries the Send's DispatchMessageID too, counted toward that
+	// claude-envoy 7.3.0 to 10.0.6 carries the Send's DispatchMessageID too, counted toward that
 	// Send's give-up (countDrop). It is also a stop's withdrawal of a marked line the bridge
 	// answered undecided while it held it behind undecided input (saveBehind), whose client holds it
 	// until such a line, with Reason, the withdrawal's words, which that refused line carries.
@@ -207,11 +207,12 @@ const (
 	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID,
 	// DispatchMessageID, Line, its exact frame, and ReceiptRequired, its take_receipts mark. A
 	// marked line, an agent's with no DispatchMessageID among them, is saved with its undecided
-	// mark before it is answered undecided; claude-envoy 7.3.0's line of a person's Send, which has
-	// no undecided handling of its own, is saved before it is refused. The next bridge hands Line
-	// over once, in record order, where no handover of its attempt and no withdrawn record of its
-	// message follows. A rewrite drops it with its settled attempt, and once a withdrawn record
-	// names its message, unless its attempt still waits on a receipt line (receiptsOwed).
+	// mark before it is answered undecided; the line of claude-envoy 7.3.0 to 10.0.6 of a person's
+	// Send, which has no undecided handling of its own, is saved before it is refused. The next
+	// bridge hands Line over once, in record order, where no handover of its attempt and no
+	// withdrawn record of its message follows. A rewrite drops it with its settled attempt, and
+	// once a withdrawn record names its message, unless its attempt still waits on a receipt line
+	// (receiptsOwed).
 	JournalHeld JournalKind = "held"
 	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of a directory
 	// above it (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync

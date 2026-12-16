@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// olderSendLines are the inbox lines claude-envoy 7.3.0 and 9.0.x write for a person's Send of
-// Dispatch message message: {id, content, message}, with no uuid, no take_receipts and no
-// rehand_uuid, 9.0.x's here with a picture.
+// olderSendLines are the inbox line every claude-envoy from 7.3.0 to 10.0.6 writes for a person's
+// Send of Dispatch message message: {id, content, message}, with no uuid, no take_receipts and no
+// rehand_uuid; the row named 9.0.x carries a picture's blocks as well.
 var olderSendLines = []struct {
 	name string
 	line func(message, content string) map[string]any
@@ -80,7 +80,7 @@ func sameMessageUnder(t *testing.T, r *rig, uuid, row string) {
 	}
 }
 
-// A person's Send of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, whose line
+// A person's Send of a claude-envoy that marks no line rehand_uuid, 7.3.0 to 10.0.6, whose line
 // Claude Code drops for good at its first offer, by a prompt_check result or a hook's block at its
 // turn's start, while that line waits for its answer, goes to Claude Code again as that same line,
 // under a row id of the bridge's own with no announcement, and runs once there as the person's own
@@ -117,7 +117,7 @@ func TestAnOlderPluginsLineDroppedAtItsFirstOfferRunsOnceAsThePersonsTurn(t *tes
 	}
 }
 
-// A person's Send of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, whose line
+// A person's Send of a claude-envoy that marks no line rehand_uuid, 7.3.0 to 10.0.6, whose line
 // Claude Code drops for good at every offer, by a prompt_check result or a hook's block at its
 // turn's start, goes to Claude Code again under a new row id of the bridge's own after each drop,
 // while the line waits for its answer. The third drop gives the Send up: only then is the line
@@ -155,7 +155,7 @@ func TestAnOlderPluginsSendDroppedAtEveryOfferIsGivenUpAtItsThirdDrop(t *testing
 	}
 }
 
-// A person's Send of claude-envoy 7.3.0 or 9.0.x whose frame a hook removes from Claude Code's
+// A person's Send of claude-envoy 7.3.0 to 10.0.6 whose frame a hook removes from Claude Code's
 // queue at every offer is undecided before the transcript shows the removal: its line is refused
 // plainly, its hold reported under its message (undecided_input, which Dispatch shows as "Held:
 // … may run it twice"), and the bridge hands it over once more itself at each removal. At the
@@ -189,7 +189,7 @@ func TestAnOlderPluginsSendTheBridgeHandsOverItselfIsGivenUpWithItsReply(t *test
 	}
 }
 
-// A person's Send of claude-envoy 7.3.0 or 9.0.x, whose line takes no receipts, is reported held
+// A person's Send of claude-envoy 7.3.0 to 10.0.6, whose line takes no receipts, is reported held
 // under its message from its handover on (awaiting_take), and undecided_input once its line is
 // undecided before the transcript shows a hook's removal of it, which Dispatch shows as "Held: …
 // may run it twice"; the bridge then hands the line over again itself under a row id of its own,
@@ -237,13 +237,14 @@ func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t
 
 // A Claude Code that reports no lifecycle states shows a hook's removal of a line from its queue
 // only in its transcript, which the read after the line's step finds. A person's Send of
-// claude-envoy 7.3.0 or 9.0.x whose line a hook so removes at its first offer, while the line waits
-// for its answer, goes to Claude Code again under a row id of the bridge's own with no announcement,
-// runs once there and is answered taken; the removal counts once toward the Send's give-up. Where a
-// hook removes the line at every offer, the third removal gives the Send up: only then is the line
-// answered, not taken, naming the hook's drop, and the bridge posts the hook's error reply once. A
-// bridge that answers the line not taken at the read, naming no drop and counting nothing, has that
-// client bring the Send back as a card, which runs as an Envoy card, and never gives it up.
+// claude-envoy 7.3.0 to 10.0.6 whose line a hook so removes at its first offer, while the line
+// waits for its answer, goes to Claude Code again under a row id of the bridge's own with no
+// announcement, runs once there and is answered taken; the removal counts once toward the Send's
+// give-up. Where a hook removes the line at every offer, the third removal gives the Send up: only
+// then is the line answered, not taken, naming the hook's drop, and the bridge posts the hook's
+// error reply once. A bridge that answers the line not taken at the read, naming no drop and
+// counting nothing, has that client bring the Send back as a card, which runs as an Envoy card,
+// and never gives it up.
 func TestAnOlderPluginsLineAHookRemovesOnAClaudeCodeWithNoLifecycleStatesGoesAgainWithItsAnswerOwed(t *testing.T) {
 	const removal = "init,removed:dropped_by_hook,assistant,result:none:1"
 	for _, plugin := range olderSendLines {
@@ -429,12 +430,12 @@ func TestARestartHandsAGivenUpOlderSendOverNoMore(t *testing.T) {
 	}
 }
 
-// claude-envoy 7.3.0's line of a person's Send that a restart hands over once more on complete
-// context loss (replayBar), its Send dropped twice before the restart, is that client's line
-// still: a hook's removal of it is the Send's third drop, so the bridge gives the Send up there,
-// posts the hook's error reply once and hands the line over no more. A bridge that counts no drop
-// of a frame a restart handed over hands the line over again at every removal and never posts the
-// reply.
+// The line of claude-envoy 7.3.0 to 10.0.6 of a person's Send that a restart hands over once more
+// on complete context loss (replayBar), its Send dropped twice before the restart, is that client's
+// line still: a hook's removal of it is the Send's third drop, so the bridge gives the Send up
+// there, posts the hook's error reply once and hands the line over no more. A bridge that counts no
+// drop of a frame a restart handed over hands the line over again at every removal and never posts
+// the reply.
 func TestAnOlderSendARestartHandsOverAgainCountsTowardItsGiveUp(t *testing.T) {
 	const script = "cancelscript queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
 	line, err := userLine(script, nil, dispatchUUID)
