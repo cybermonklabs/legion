@@ -4,7 +4,7 @@ of the first list is in the second (the check that no test is lost when the jobs
 through Bazel).
 
     coverage-list.py --from-run <dir> [--root <checkout>]
-    coverage-list.py --from-bep <dir> [--root <checkout>] [--units <file>]
+    coverage-list.py --from-bep <dir> --run <id> [--root <checkout>] [--units <file>]
     coverage-list.py --from-graph [--root <checkout>] [--units <file>]
     coverage-list.py --compare <run list> <head list> [--root <checkout>]
 
@@ -94,15 +94,17 @@ output shapes of the CI before Bazel chose the jobs' work):
       A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
 
---from-bep <dir>: the head's list from a run under Bazel, from what `gh run download <run> -p
-'bazel-bep-*' -p ci-targets` put in <dir>: each bazel-bep-<job>-<leg> artifact a test leg of
-ci.yaml uploads (.github/scripts/ci-leg.sh), its ordinary/bep.json and, where the leg ran the
-daily fresh pair, its fresh/bep.json, its job read against the units (a job id holds dashes) and
-its unit the job's one unit; and ci-targets/selection.json, the targets job's manifest, which
-names every leg of the run. A leg it names whose artifact <dir> lacks makes the list partial, and
-it is refused as UNKNOWN, never listed: a failed upload fails no test-arm64 or test-x86_64 leg.
-So is a <dir> with no readable, complete manifest. Its testResult events are the targets the leg
-ran; its canonical command line, which holds the build settings each --config expands to
+--from-bep <dir> --run <id>: the head's list from a run under Bazel, from what `gh run download
+<id> -p 'bazel-bep-*' -p ci-targets` put in <dir>: ci-targets/selection.json, the targets job's
+manifest, which says which legs that run's route started (.github/scripts/leg_selection.py), and
+each started leg's bazel-bep-<job>-<leg> artifact, its ordinary/bep.json and, where the leg ran
+the daily fresh pair, its fresh/bep.json, its job read against the units (a job id holds dashes)
+and its unit the job's one unit. The manifest must name the run `--run` names. Every started leg
+owes its artifact and, in it, its ordinary invocation or the empty-part record of a leg that ran
+no test; a leg short of either, and an artifact of a leg the run did not start, are refused as
+UNKNOWN rather than left out, since a failed upload fails no test-arm64 or test-x86_64 leg and
+the list would be partial. Its testResult events are the targets the leg ran; its canonical
+command line, which holds the build settings each --config expands to
 (`--@@rules_go+//go/config:race=true`), says the tags and race those Go targets ran under, with
 each target's own gotags and race. The tests each target holds are read from the head's graph, as
 --from-graph reads them (`bazel query` of those labels and of the inner tests in their data).
@@ -184,6 +186,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / ".github" / "scripts")]
 import bazel_patterns  # noqa: E402  (beside this script)
+import leg_selection  # noqa: E402  (in .github/scripts, on the path above)
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent
@@ -1400,45 +1403,42 @@ def from_graph(checkout, units_file):
     return listing
 
 
-def bep_legs(directory, units):
-    """((job, unit, leg), bep.json) of each run each bazel-bep-<job>-<leg> artifact holds, which a
-    test leg of ci.yaml uploads (.github/scripts/ci-leg.sh): ordinary/bep.json, and fresh/bep.json
-    where the leg ran the daily fresh pair; a leg whose part was empty holds neither. The job is
-    read against the units, since a job's id holds dashes, and the unit is the job's one unit."""
+def bep_legs(directory, units, started):
+    """((job, unit, leg), bep.json) of each run of each leg the run started, which `started` gives
+    as leg_selection.Leg: ordinary/bep.json, and fresh/bep.json where the leg ran the daily fresh
+    pair. The job is read against the units, since a job's id holds dashes, and the unit is the
+    job's one unit.
+
+    A started leg is owed its artifact and, in it, what leg_selection says it owes: the invocation
+    of its ordinary run, or, for a leg that ran no test, that leg's own empty-part record. Either
+    missing makes the list partial, so it is refused as UNKNOWN rather than left out. An artifact
+    of a leg the run did not start is refused too: the directory is not that run's."""
     prefixes = {f"bazel-bep-{job}-": job for job in units}
-    for path in sorted(Path(directory).glob("bazel-bep-*")):
-        if not path.is_dir():
-            continue
-        found = [(prefix, job) for prefix, job in prefixes.items()
-                 if path.name.startswith(prefix) and path.name[len(prefix):].isdigit()]
+    held = {path.name for path in Path(directory).glob("bazel-bep-*") if path.is_dir()}
+    for name in sorted(held - {leg.artifact for leg in started}):
+        raise Failed(f"UNKNOWN: {name} is no leg the run's selection says its route started, so {directory} "
+                     f"holds another run's artifacts")
+    for leg in started:
+        path = Path(directory) / leg.artifact
+        if leg.artifact not in held:
+            raise Failed(f"UNKNOWN: the run's selection says its route started {leg.artifact}, and {directory} "
+                         f"holds no such artifact: the list would be partial, never complete")
+        found = [job for prefix, job in prefixes.items()
+                 if leg.artifact.startswith(prefix) and leg.artifact[len(prefix):].isdigit()]
         if len(found) != 1:
-            raise Failed(f"{path.name}: {'no' if not found else 'more than one'} job of the head is bazel-bep-<job>-<leg> of it")
-        prefix, job = found[0]
+            raise Failed(f"{leg.artifact}: {'no' if not found else 'more than one'} job of the head is "
+                         f"bazel-bep-<job>-<leg> of it")
+        job = found[0]
         if len(units[job]) != 1:
-            raise Failed(f"{path.name}: the job {job} has {len(units[job])} units, and a leg's artifact names none of them")
+            raise Failed(f"{leg.artifact}: the job {job} has {len(units[job])} units, and a leg's artifact names none of them")
         unit = next(iter(units[job]))
+        owed, why = leg.owes()
+        if not (path / owed).is_file():
+            raise Failed(f"UNKNOWN: {why}: the list would be partial, never complete")
         for run in ("ordinary", "fresh"):
             bep = path / run / "bep.json"
             if bep.is_file():
-                yield (job, unit, int(path.name[len(prefix):])), bep
-
-
-def selected_legs(directory):
-    """The bazel-bep-<job>-<leg> of every leg the run's selection names: legs.<job>.<leg> of the
-    ci-targets artifact's selection.json, which `gh run download <run> -p ci-targets` puts in
-    <directory>/ci-targets/. Every leg a graph run starts uploads one, an empty part included."""
-    path = Path(directory) / "ci-targets" / "selection.json"
-    try:
-        selection = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise Failed(f"UNKNOWN: {path} cannot be read ({error}), so whether {directory} holds every leg of its run "
-                     f"is unknown: download it beside them, gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <dir>")
-    if not isinstance(selection, dict) or selection.get("complete") is not True:
-        raise Failed(f"UNKNOWN: {path} does not say its selection is complete")
-    legs = selection.get("legs")
-    if not isinstance(legs, dict) or not all(isinstance(by_leg, dict) for by_leg in legs.values()):
-        raise Failed(f"UNKNOWN: {path} holds no legs.<job>.<leg>")
-    return {f"bazel-bep-{job}-{leg}" for job, by_leg in legs.items() for leg in by_leg}
+                yield (job, unit, int(leg.number)), bep
 
 
 def read_bep(path):
@@ -1461,13 +1461,16 @@ def read_bep(path):
     return options, labels
 
 
-def from_bep(directory, checkout, units_file):
+def from_bep(directory, run_id, checkout, units_file):
     units = load_units(units_file, {})
-    missing = sorted(name for name in selected_legs(directory) if not (Path(directory) / name).is_dir())
-    if missing:
-        raise Failed(f"UNKNOWN: the run's selection names {', '.join(missing)}, and {directory} holds no such "
-                     f"artifact: the list would be partial, never complete")
-    legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units)]
+    held = {path.name for path in Path(directory).glob("bazel-bep-*") if path.is_dir()}
+    try:
+        started, older = leg_selection.legs(directory, run_id, held)
+    except leg_selection.Unreadable as error:
+        raise Failed(f"UNKNOWN: {error}") from error
+    if older:
+        print(f"coverage-list: {older}", file=sys.stderr)
+    legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units, started)]
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})
@@ -1599,6 +1602,7 @@ def main(argv):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--from-run", metavar="DIR")
     mode.add_argument("--from-bep", metavar="DIR")
+    parser.add_argument("--run", help="--from-bep: the run whose artifacts DIR holds, which its selection must name")
     mode.add_argument("--from-graph", action="store_true")
     mode.add_argument("--compare", nargs=2, metavar=("RUN_LIST", "HEAD_LIST"))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="the checkout at the head (default: this script's)")
@@ -1611,7 +1615,9 @@ def main(argv):
         if args.from_run:
             listing = from_run(args.from_run, checkout)
         elif args.from_bep:
-            listing = from_bep(args.from_bep, checkout, args.units)
+            if not args.run:
+                parser.error("--from-bep takes --run <id>, the run whose artifacts it reads")
+            listing = from_bep(args.from_bep, args.run, checkout, args.units)
         else:
             listing = from_graph(checkout, args.units)
     except Failed as error:

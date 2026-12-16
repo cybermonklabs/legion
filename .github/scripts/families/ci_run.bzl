@@ -52,8 +52,18 @@ def ci_run_targets():
             "go-cpu-runner.py",
             "go_build_tags.py",
             "go_cpu_record.py",
+            "leg_selection.py",
             "test-lib.sh",
         ],
+    )
+
+    # The one reader of a run's leg inventory that coverage and coverage-list --from-bep share:
+    # the started jobs' legs on each route, what each leg owes, a manifest from before `started`,
+    # and each refusal, over manifests written as the targets job writes them.
+    harness_test(
+        name = "leg_selection_test",
+        src = "leg_selection.test.sh",
+        data = ["leg_selection.py"],
     )
 
     # Job test-arm64: the Postgres service settings and their read-back.

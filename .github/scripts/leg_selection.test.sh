@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Tests for .github/scripts/leg_selection.py, the one reader of a run's leg inventory that
+# go_cpu_record.py coverage and coverage-list.py --from-bep share (test-times holds the same
+# contract in Go, tools/bazelci/cmd/test-times): the legs of the jobs `started` names and no other,
+# on a named dispatch (one job started, the other two each with an empty leg) and on the release
+# route (test-x86_64 alone); what each leg owes (its ordinary invocation where its part holds
+# targets, its empty-part record where it holds none); a manifest written before `started`, read
+# through the jobs that kept an artifact and said so; and each refusal, by its reason: a missing
+# manifest (with the download that writes it), one that is not JSON or not one object, one of
+# another run, one that does not say it is complete, one with no legs, a started job with no leg,
+# and a leg with no labels. The manifests are written here as targets.py writes them.
+set -euo pipefail
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import leg_selection  # noqa: E402
+
+EMPTY = {"labels": []}
+ALL = {"test-arm64": {"1": {"labels": ["//a:t"]}, "2": EMPTY},
+       "test-x86_64": {"1": {"labels": ["//x:t"]}},
+       "test-browser": {"1": EMPTY}}
+MADE = []
+
+
+class Manifest:
+    """A directory holding ci-targets/selection.json, as `gh run download <run> -p ci-targets`
+    puts it, with the fields given; a field given as ... is left out."""
+
+    def __init__(self, **fields):
+        self.tmp = tempfile.TemporaryDirectory()
+        MADE.append(self.tmp)
+        self.dir = Path(self.tmp.name)
+        selection = {"run_id": 7, "run_attempt": 1, "complete": True, **fields}
+        selection = {key: value for key, value in selection.items() if value is not ...}
+        (self.dir / "ci-targets").mkdir()
+        (self.dir / "ci-targets" / "selection.json").write_text(json.dumps(selection))
+
+    def legs(self, run_id=7, artifacts=()):
+        return leg_selection.legs(self.dir, run_id, set(artifacts))
+
+
+def names(legs):
+    return [leg.artifact for leg in legs]
+
+
+class Started(unittest.TestCase):
+    def test_every_route_that_starts_all_three_owes_every_leg(self):
+        legs, older = Manifest(started=sorted(ALL), legs=ALL).legs()
+        self.assertIsNone(older)
+        self.assertEqual(names(legs), ["bazel-bep-test-arm64-1", "bazel-bep-test-arm64-2",
+                                       "bazel-bep-test-browser-1", "bazel-bep-test-x86_64-1"])
+
+    def test_a_named_dispatch_owes_its_one_job_and_none_of_the_other_jobs_empty_legs(self):
+        legs, _ = Manifest(started=["test-arm64"], legs=ALL).legs()
+        self.assertEqual(names(legs), ["bazel-bep-test-arm64-1", "bazel-bep-test-arm64-2"])
+
+    def test_the_release_route_owes_test_x86_64_alone(self):
+        legs, _ = Manifest(started=["test-x86_64"], legs=ALL).legs()
+        self.assertEqual(names(legs), ["bazel-bep-test-x86_64-1"])
+
+    def test_a_named_dispatch_of_no_test_job_owes_nothing(self):
+        self.assertEqual(Manifest(started=[], legs=ALL).legs(), ([], None))
+
+    def test_a_leg_owes_its_invocation_or_its_empty_part_record(self):
+        legs = {leg.artifact: leg for leg in Manifest(started=["test-arm64"], legs=ALL).legs()[0]}
+        self.assertEqual(legs["bazel-bep-test-arm64-1"].owes()[0], "ordinary/bep.json")
+        self.assertIn("ran 1 target(s) and holds no ordinary/bep.json", legs["bazel-bep-test-arm64-1"].owes()[1])
+        self.assertEqual(legs["bazel-bep-test-arm64-2"].owes()[0], "empty-part")
+        self.assertIn("ran no test and holds no empty-part record", legs["bazel-bep-test-arm64-2"].owes()[1])
+
+    def test_a_manifest_before_started_reads_the_jobs_that_kept_an_artifact_and_says_so(self):
+        legs, older = Manifest(legs=ALL).legs(artifacts={"bazel-bep-test-arm64-1"})
+        self.assertEqual(names(legs), ["bazel-bep-test-arm64-1", "bazel-bep-test-arm64-2"])
+        self.assertIn("run 7's selection predates the `started` key", older)
+        self.assertIn("test-arm64 started", older)
+
+
+class Refusals(unittest.TestCase):
+    def refuses(self, manifest, want, run_id=7):
+        with self.assertRaises(leg_selection.Unreadable) as raised:
+            manifest.legs(run_id)
+        self.assertIn(want, str(raised.exception))
+
+    def test_a_missing_manifest_names_the_download_that_writes_it(self):
+        manifest = Manifest(started=["test-arm64"], legs=ALL)
+        (manifest.dir / "ci-targets" / "selection.json").unlink()
+        self.refuses(manifest, f"gh run download 7 -p 'bazel-bep-*' -p ci-targets -D {manifest.dir}")
+
+    def test_each_manifest_that_does_not_say_which_legs_the_run_started(self):
+        for name, fields, want in (
+            ("another run", {"run_id": 8, "started": ["test-arm64"], "legs": ALL}, "names run 8, not run 7"),
+            ("incomplete", {"complete": False, "started": ["test-arm64"], "legs": ALL},
+             "does not say its selection is complete"),
+            ("no legs", {"started": ["test-arm64"], "legs": ...}, "holds no legs.<job>.<leg>"),
+            ("a job with no leg", {"started": ["test-arm64"], "legs": {"test-arm64": {}}},
+             "holds no legs.<job>.<leg>"),
+            ("a started job it holds no leg of",
+             {"started": ["test-x86_64"], "legs": {"test-arm64": ALL["test-arm64"]}},
+             "says its route started test-x86_64, for which it holds no leg"),
+            ("started is no list", {"started": "test-arm64", "legs": ALL}, "started is no list of jobs"),
+            ("a leg with no labels", {"started": ["test-arm64"], "legs": {"test-arm64": {"1": {}}}},
+             "leg 1 of test-arm64 holds no labels"),
+        ):
+            with self.subTest(name):
+                self.refuses(Manifest(**fields), want)
+
+    def test_a_manifest_that_is_not_json_or_not_one_object(self):
+        for text, want in (("{", "is not JSON"), ("[]", "is not one JSON object")):
+            with self.subTest(text):
+                manifest = Manifest(legs=ALL)
+                (manifest.dir / "ci-targets" / "selection.json").write_text(text)
+                self.refuses(manifest, want)
+
+
+def tearDownModule():
+    for made in MADE:
+        made.cleanup()
+
+
+unittest.main(argv=[sys.argv[0]], verbosity=2)
+PY

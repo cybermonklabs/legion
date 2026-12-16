@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -75,40 +74,48 @@ func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads every build-event stream under a run and rejects incomplete streams, and a run
-// short of a leg its selection names (selectedLegs): its samples would be partial.
-func readRun(artifacts, id, event string) (*runRead, error) {
+// readRun reads the build-event stream of each leg the run started (startedLegs) and rejects
+// incomplete streams. A started leg is owed its artifact and, in it, its ordinary invocation, or,
+// where it ran no test, its empty-part record; either missing makes the samples partial, so the
+// run is refused rather than measured. Where the run's manifest predates `started`, the reason
+// it read it as it did goes to warn.
+func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(artifacts, id)
-	legs, err := selectedLegs(dir, id)
+	legs, older, err := startedLegs(dir, id)
 	if err != nil {
 		return nil, err
 	}
-	for _, leg := range legs {
-		if stat, err := os.Stat(filepath.Join(dir, leg)); err != nil || !stat.IsDir() {
-			return nil, fmt.Errorf("run %s: UNKNOWN: its selection names %s, and the run holds no such artifact, so its samples would be partial", id, leg)
-		}
+	if older != "" {
+		fmt.Fprintf(warn, "test-times: %s\n", older)
 	}
 	var streams []string
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, leg := range legs {
+		if stat, err := os.Stat(filepath.Join(dir, leg.artifact)); err != nil || !stat.IsDir() {
+			return nil, fmt.Errorf("run %s: UNKNOWN: its selection says its route started %s, and the run holds no such artifact, so its samples would be partial", id, leg.artifact)
 		}
-		if !entry.IsDir() && entry.Name() == "bep.json" {
-			streams = append(streams, path)
+		if leg.empty {
+			if _, err := os.Stat(filepath.Join(dir, leg.artifact, "empty-part")); err != nil {
+				return nil, fmt.Errorf("run %s: UNKNOWN: %s ran no test and holds no empty-part record, so its samples would be partial", id, leg.artifact)
+			}
+			continue
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("run %s: %w", id, err)
+		ordinary := filepath.Join(dir, leg.artifact, "ordinary", "bep.json")
+		if _, err := os.Stat(ordinary); err != nil {
+			return nil, fmt.Errorf("run %s: UNKNOWN: %s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown and its samples would be partial", id, leg.artifact, leg.labels)
+		}
+		streams = append(streams, ordinary)
+		fresh := filepath.Join(dir, leg.artifact, "fresh", "bep.json")
+		if _, err := os.Stat(fresh); err == nil {
+			streams = append(streams, fresh)
+		}
 	}
 	if len(streams) == 0 {
 		return nil, fmt.Errorf("run %s: no bep.json under %s", id, dir)
 	}
-	slices.Sort(streams)
 	r := &runRead{info: info, samples: map[string]*sample{}, reached: map[string]bool{}}
 	for _, path := range streams {
 		rel, err := filepath.Rel(dir, path)
@@ -151,40 +158,76 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 	return r, nil
 }
 
-// selectedLegs is the bazel-bep-<job>-<leg> artifact name of every leg <dir>/ci-targets/selection.json
-// names: legs.<job>.<leg> of the targets job's manifest, which every leg validates before it runs
-// and which `gh run download <run> -n ci-targets` puts there. Every leg a run starts uploads one,
-// an empty part included, and a failed upload fails no test-arm64 or test-x86_64 leg, so only the
-// manifest says which legs a complete sample holds. A manifest that is missing, names another
-// run, or does not say its selection is complete is an error.
-func selectedLegs(dir, id string) ([]string, error) {
+// leg is one leg the run started: the artifact it owes and how many targets its part holds.
+type leg struct {
+	artifact string
+	labels   int
+	empty    bool
+}
+
+// startedLegs is every leg the run started, and the one line to print where it had to read an
+// older manifest. The legs are legs.<job>.<leg> of the jobs <dir>/ci-targets/selection.json names
+// in `started`: the targets job's manifest, which every leg validates before it runs and which
+// `gh run download <run> -p ci-targets -D <artifacts>/<run>` puts there. A route starts one test
+// job on a named dispatch and test-x86_64 alone on the release route, while every job keeps its
+// partition entry, so `started` is what says which legs owe evidence
+// (.github/scripts/ci-targets/targets.py, and .github/scripts/leg_selection.py, which holds this
+// contract for the two Python readers). A manifest from before `started` existed cannot say, so
+// the jobs that kept an artifact are read as the jobs that started and the reason is returned to
+// be printed. A manifest that is missing, is not that run's, does not say its selection is
+// complete, or holds no legs.<job>.<leg> is an error.
+func startedLegs(dir, id string) ([]leg, string, error) {
+	type legEntry struct {
+		Labels []string `json:"labels"`
+	}
 	var selection struct {
-		RunID    json.Number                           `json:"run_id"`
-		Complete *bool                                 `json:"complete"`
-		Legs     map[string]map[string]json.RawMessage `json:"legs"`
+		RunID    json.Number                    `json:"run_id"`
+		Complete *bool                          `json:"complete"`
+		Started  []string                       `json:"started"`
+		Legs     map[string]map[string]legEntry `json:"legs"`
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "ci-targets", "selection.json"))
 	if err != nil {
-		return nil, fmt.Errorf("run %s: UNKNOWN: %w, so which legs the run has is unknown; download it beside them: gh run download %s -n ci-targets", id, err, id)
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: %w, so which legs the run has is unknown; download it beside them: gh run download %s -p ci-targets -D %s", id, err, id, dir)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	switch err := decoder.Decode(&selection); {
 	case err != nil:
-		return nil, fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: %w", id, err)
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: %w", id, err)
 	case selection.RunID.String() != id:
-		return nil, fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json names run %s", id, selection.RunID)
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json names run %s", id, selection.RunID)
 	case selection.Complete == nil || !*selection.Complete:
-		return nil, fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json does not say its selection is complete", id)
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json does not say its selection is complete", id)
+	case len(selection.Legs) == 0:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json holds no legs.<job>.<leg>", id)
 	}
-	var legs []string
-	for job, byLeg := range selection.Legs {
-		for leg := range byLeg {
-			legs = append(legs, "bazel-bep-"+job+"-"+leg)
+	started, older := selection.Started, ""
+	if started == nil {
+		for job, byLeg := range selection.Legs {
+			for number := range byLeg {
+				if stat, err := os.Stat(filepath.Join(dir, "bazel-bep-"+job+"-"+number)); err == nil && stat.IsDir() {
+					started = append(started, job)
+					break
+				}
+			}
+		}
+		slices.Sort(started)
+		older = fmt.Sprintf("run %s's selection predates the `started` key, so the jobs that kept no artifact are read as jobs its route did not start: %s started",
+			id, strings.Join(started, ", "))
+	}
+	var legs []leg
+	for _, job := range started {
+		byLeg, named := selection.Legs[job]
+		if !named || len(byLeg) == 0 {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json says its route started %s, for which it holds no leg", id, job)
+		}
+		for number, entry := range byLeg {
+			legs = append(legs, leg{artifact: "bazel-bep-" + job + "-" + number, labels: len(entry.Labels), empty: len(entry.Labels) == 0})
 		}
 	}
-	slices.Sort(legs)
-	return legs, nil
+	slices.SortFunc(legs, func(a, b leg) int { return strings.Compare(a.artifact, b.artifact) })
+	return legs, older, nil
 }
 
 // job is the part of the jobs API used to calculate leg limits.

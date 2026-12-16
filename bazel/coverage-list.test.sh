@@ -384,22 +384,41 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
-# selected <dir>: the ci-targets/selection.json of a run whose legs are exactly the bazel-bep-*
-# directories <dir> holds, as the targets job writes it (run_id, complete, legs.<job>.<leg>).
+# selected <dir> [<unstarted job>:<leg>]...: the ci-targets/selection.json of run 1, as the
+# targets job writes it: each bazel-bep-* directory <dir> holds is a leg of a started job, with a
+# target where it holds ordinary/bep.json and none where it does not; each argument adds an empty
+# leg of a job that did not start. Unless STARTED is set, which names the started jobs instead.
 selected() {
-  local dir=$1 legs='{}' name leg
+  local dir=$1 legs='{}' name job labels started=${STARTED-}
+  shift
   for name in "$dir"/bazel-bep-*; do
-    name=${name##*/bazel-bep-} leg=${name##*-}
-    legs=$(jq -c --arg job "${name%-*}" --arg leg "$leg" '.[$job][$leg] = {labels: []}' <<<"$legs")
+    job=${name##*/bazel-bep-} labels='[]'
+    [[ -f $name/ordinary/bep.json ]] && labels='["//held:by-the-leg"]'
+    legs=$(jq -c --arg job "${job%-*}" --arg leg "${job##*-}" --argjson labels "$labels" \
+      '.[$job][$leg] = {labels: $labels}' <<<"$legs")
+    [[ -n ${STARTED+set} ]] || started+=" ${job%-*}"
+  done
+  for name in "$@"; do
+    legs=$(jq -c --arg job "${name%:*}" --arg leg "${name#*:}" '.[$job][$leg] = {labels: []}' <<<"$legs")
   done
   mkdir -p "$dir/ci-targets"
-  jq -n --argjson legs "$legs" '{run_id: 1, run_attempt: 1, complete: true, legs: $legs}' > "$dir/ci-targets/selection.json"
+  jq -n --argjson legs "$legs" --arg started "$started" \
+    '{run_id: 1, run_attempt: 1, complete: true, legs: $legs,
+      started: ($started | split(" ") | map(select(. != "")) | unique)}' > "$dir/ci-targets/selection.json"
+}
+
+# from_bep <dir> <run> <name>: the listing's exit status, stdout and stderr, in $status, $work/out
+# and $work/err.
+from_bep() {
+  status=0
+  BAZEL="$work/bazel" STUB_LOG="$work/stub-$3.log" STUB_QUERY="$data/bep/query.jsonl" \
+    python3 "$tool" --from-bep "$1" ${2:+--run "$2"} --root "$root" > "$work/out" 2> "$work/err" || status=$?
 }
 
 echo "case: a run's BEP files list the tests of the targets its legs ran, each leg's job's class its unit"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$data/bep" --root "$root" 2> "$work/err") || status=$?
+  python3 "$tool" --from-bep "$data/bep" --run 47158748266 --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "a leg run under --config=race lists its package with race on (the canonical command line)" \
@@ -430,7 +449,7 @@ cp "$data/bep/bazel-bep-test-x86_64-1/ordinary/bep.json" "$work/bep-fresh/bazel-
 selected "$work/bep-fresh"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-fresh.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-fresh" --root "$root" 2> "$work/err") || status=$?
+  python3 "$tool" --from-bep "$work/bep-fresh" --run 1 --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "the fresh run's target is the leg's, under the race flag its command line gave" \
   "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}test-arm64/arm64${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
@@ -502,7 +521,7 @@ JSON
 selected "$work/service-bep"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-service-bep.log" STUB_QUERY="$work/service-query.jsonl" \
-  python3 "$tool" --from-bep "$work/service-bep" --root "$root" 2> "$work/err") || status=$?
+  python3 "$tool" --from-bep "$work/service-bep" --run 1 --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "keeps a plain Go test's mode" \
@@ -527,7 +546,7 @@ JSON
 selected "$work/timed-bep"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-timed-bep.log" STUB_QUERY="$work/service-query.jsonl" \
-  python3 "$tool" --from-bep "$work/timed-bep" --root "$root" 2> "$work/err") || status=$?
+  python3 "$tool" --from-bep "$work/timed-bep" --run 1 --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "lists a timed Go owner's package by the owner's label" \
@@ -539,7 +558,7 @@ check "the control: the fixture lost exactly the inner" \
   "$(is "$(($(wc -l < "$work/service-query.jsonl") - $(wc -l < "$work/service-missing.jsonl")))" 1)"
 status=0
 BAZEL="$work/bazel" STUB_LOG="$work/stub-service-missing.log" STUB_QUERY="$work/service-missing.jsonl" \
-  python3 "$tool" --from-bep "$work/service-bep" --root "$root" > /dev/null 2> "$work/err" || status=$?
+  python3 "$tool" --from-bep "$work/service-bep" --run 1 --root "$root" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "names the owner" \
   "$(contains "$(cat "$work/err")" "//db:store_test: its service_test holds 0 inner tests the graph has and 0 harness runners in its data")"
@@ -550,36 +569,62 @@ cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-odd/bazel-bep-text-checks-1"
 selected "$work/bep-odd"
 status=0
 BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-odd" --root "$root" > /dev/null 2> "$work/err" || status=$?
+  python3 "$tool" --from-bep "$work/bep-odd" --run 1 --root "$root" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-1: no job of the head is bazel-bep-<job>-<leg> of it")"
 
-echo "case: a BEP directory short of a leg its run's selection names is partial, and refused as UNKNOWN"
+# The manifest's contract (each route's started jobs, what a leg owes, a manifest from before
+# `started`, each refusal) is tested once, in .github/scripts/leg_selection.test.sh; these cases
+# hold that --from-bep reads its directory through it and refuses what it refuses.
+echo "case: a BEP directory short of a leg its run started is partial, and refused as UNKNOWN"
 mkdir -p "$work/bep-partial"
 cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/ci-targets" "$work/bep-partial/"
-status=0
-BAZEL="$work/bazel" STUB_LOG="$work/stub-partial.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-partial" --root "$root" > "$work/out" 2> "$work/err" || status=$?
+from_bep "$work/bep-partial" 47158748266 partial
 check "exits 2 and lists nothing" "$(is "$status:$(wc -c < "$work/out")" 2:0)"
-check "names the missing leg as partial" \
-  "$(contains "$(cat "$work/err")" "UNKNOWN: the run's selection names bazel-bep-test-x86_64-1, and $work/bep-partial holds no such artifact: the list would be partial")"
-for refusal in absent incomplete; do
-  mkdir -p "$work/bep-selection-$refusal"
-  cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-selection-$refusal/"
-  case $refusal in
-    absent) want="ci-targets/selection.json cannot be read" ;;
-    incomplete)
-      mkdir -p "$work/bep-selection-$refusal/ci-targets"
-      jq '.complete = false' "$data/bep/ci-targets/selection.json" > "$work/bep-selection-$refusal/ci-targets/selection.json"
-      want="ci-targets/selection.json does not say its selection is complete" ;;
-  esac
-  status=0
-  BAZEL="$work/bazel" STUB_LOG="$work/stub-$refusal.log" STUB_QUERY="$data/bep/query.jsonl" \
-    python3 "$tool" --from-bep "$work/bep-selection-$refusal" --root "$root" > /dev/null 2> "$work/err" || status=$?
-  check "with the selection $refusal, every leg present is still refused as UNKNOWN" \
-    "$(is "$status:$(contains "$(cat "$work/err")" "UNKNOWN: .*$want")" 2:true)"
-done
+check "names the started leg it lacks as partial" \
+  "$(contains "$(cat "$work/err")" "UNKNOWN: the run's selection says its route started bazel-bep-test-x86_64-1, and $work/bep-partial holds no such artifact: the list would be partial")"
+check "and owes nothing of test-browser, which the run did not start" "$(is "$(contains "$(cat "$work/err")" 'test-browser')" false)"
+
+echo "case: a named or release run starts one job, and the other jobs' empty legs owe nothing"
+mkdir -p "$work/bep-named"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-named/"
+selected "$work/bep-named" test-x86_64:1 test-browser:1
+from_bep "$work/bep-named" 1 named
+check "lists the started job's tests, exits 0 and says nothing on stderr" \
+  "$(is "$status:$(contains "$(cat "$work/out")" 'test-arm64/arm64'):$(cat "$work/err")" 0:true:)"
+
+echo "case: a started leg is owed its invocation, or, where it ran no test, its empty-part record"
+mkdir -p "$work/bep-owed"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-owed/"
+selected "$work/bep-owed"
+rm "$work/bep-owed/bazel-bep-test-x86_64-1/ordinary/bep.json"
+printf '%064d\n' 0 > "$work/bep-owed/bazel-bep-test-x86_64-1/empty-part"
+from_bep "$work/bep-owed" 1 owed
+check "a leg with targets that kept only an empty-part record exits 2, named" \
+  "$(is "$status:$(contains "$(cat "$work/err")" 'UNKNOWN: bazel-bep-test-x86_64-1 ran 1 target(s) and holds no ordinary/bep.json')" 2:true)"
+mkdir -p "$work/bep-empty"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-empty/"
+mkdir -p "$work/bep-empty/bazel-bep-test-x86_64-1"
+selected "$work/bep-empty"
+from_bep "$work/bep-empty" 1 empty-unrecorded
+check "a leg of no test with no empty-part record exits 2, named" \
+  "$(is "$status:$(contains "$(cat "$work/err")" 'UNKNOWN: bazel-bep-test-x86_64-1 ran no test and holds no empty-part record')" 2:true)"
+printf '%064d\n' 0 > "$work/bep-empty/bazel-bep-test-x86_64-1/empty-part"
+from_bep "$work/bep-empty" 1 empty-recorded
+check "with that leg's empty-part record, the list is complete and exits 0" "$(is "$status" 0)"
+
+echo "case: an artifact of a leg the run did not start, another run's manifest, and no --run are refused"
+mkdir -p "$work/bep-foreign"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-foreign/"
+STARTED=test-arm64 selected "$work/bep-foreign" test-x86_64:1
+from_bep "$work/bep-foreign" 1 foreign
+check "an artifact of a job the run did not start exits 2, named" \
+  "$(is "$status:$(contains "$(cat "$work/err")" 'UNKNOWN: bazel-bep-test-x86_64-1 is no leg the run.s selection says its route started')" 2:true)"
+from_bep "$data/bep" 2 other-run
+check "a manifest of another run exits 2, named" "$(is "$status:$(contains "$(cat "$work/err")" 'names run 47158748266, not run 2')" 2:true)"
+from_bep "$data/bep" "" no-run
+check "--from-bep without --run exits 2" "$(is "$status:$(contains "$(cat "$work/err")" '--from-bep takes --run')" 2:true)"
 
 # --------------------------------------------------------------------- --from-graph, the wrappers
 
@@ -695,7 +740,7 @@ done > "$work/bep-wrap/bazel-bep-test-x86_64-1/ordinary/bep.json"
 selected "$work/bep-wrap"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-wrap-bep.log" STUB_QUERY="$work/wrap.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-wrap" --root "$root" 2> "$work/err") || status=$?
+  python3 "$tool" --from-bep "$work/bep-wrap" --run 1 --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "one query, of the public tests the leg ran and the inner tests in their data" \

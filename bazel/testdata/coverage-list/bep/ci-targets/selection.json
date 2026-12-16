@@ -3,15 +3,29 @@
   "legs": {
     "test-arm64": {
       "1": {
+        "labels": [
+          "//held:by-the-leg"
+        ]
+      }
+    },
+    "test-browser": {
+      "1": {
         "labels": []
       }
     },
     "test-x86_64": {
       "1": {
-        "labels": []
+        "labels": [
+          "//held:by-the-leg"
+        ]
       }
     }
   },
+  "route": "pull_request",
   "run_attempt": 1,
-  "run_id": 47158748266
+  "run_id": 47158748266,
+  "started": [
+    "test-arm64",
+    "test-x86_64"
+  ]
 }

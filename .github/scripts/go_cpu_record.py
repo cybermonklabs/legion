@@ -200,12 +200,14 @@ main the daily pair's fresh run), reads the ledger .github/scripts/ci-leg.sh kee
 <run>/go-test-events/ as above, with its bazel/ and go-targets.txt required, so a service-wrapped
 Go test's results are checked as a go_test's are, and a leg that ran Bazel and kept no ledger is
 UNKNOWN, never clean. A leg that ran no test is a validated empty part where its empty-part record
-is there, and UNKNOWN where it is not. Which legs the run has is the selection.json of its
-ci-targets artifact, the manifest every leg validates before it runs: a leg it names whose
-bazel-bep-<job>-<leg> the run does not hold is UNKNOWN, the sample partial and never complete,
-since a failed upload fails no test-arm64 or test-x86_64 leg; and a run whose manifest cannot be
-read, names another run or does not say it is complete is UNKNOWN as a whole. It prints a row for
-each such run of each leg (its Go targets, executed and reused results, events files and lines
+is there, and UNKNOWN where it is not. Which legs the run started is the selection.json of its
+ci-targets artifact, read through .github/scripts/leg_selection.py: the legs of the jobs its
+`started` names, each owed its artifact and, in it, its ordinary invocation where its part holds
+targets or its empty-part record where it holds none, so a started leg short of either is UNKNOWN,
+the sample partial and never complete, since a failed upload fails no test-arm64 or test-x86_64
+leg; a manifest that cannot be read, names another run or is not complete is UNKNOWN as a whole,
+and one from before `started` is read through the jobs that kept an artifact, with a warning. It
+prints a row for each such run of each leg (its Go targets, executed and reused results, events files and lines
 that are no event) after the jobs' table, and exits 1 naming each UNKNOWN. Such a run need not
 hold a Go job.
 
@@ -334,6 +336,7 @@ from pathlib import Path
 # No __pycache__ beside the scripts this one loads below: it writes no file but the artifacts it
 # downloads, as its header says.
 sys.dont_write_bytecode = True
+import leg_selection  # noqa: E402  (beside this script)
 from go_build_tags import go_skips_dir  # noqa: E402
 
 # go-cpu-runner.py, loaded by its path, since its hyphens keep it from an import. Its row reader,
@@ -1528,25 +1531,45 @@ def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str
     """Each test leg's Go evidence in a graph run, read from its bazel-bep-<job>-<leg> artifact,
     never from an artifact named for a job's id: a row for each of LEG_RUNS the leg ran, whose
     ledger under <run>/go-test-events/ bazel_cache_evidence reads with the ledger required, so a run
-    that kept none is UNKNOWN, not clean; and for a leg that ran neither, a validated empty part
-    where its record is there, and UNKNOWN where it is not. Each leg the run's selection names
-    (selected_leg_artifacts) and the run does not hold is UNKNOWN, and so is the whole set where
-    the selection cannot be read. Returns the rows and the failures."""
+    that kept none is UNKNOWN, not clean; and for a leg that ran no test, a validated empty part
+    where its record is there, and UNKNOWN where it is not. The legs read are the ones the run's
+    manifest says its route started (leg_selection.legs), and an artifact beside them is read too;
+    a started leg the run does not hold, one short of what it owes, and a manifest that cannot be
+    read, are UNKNOWN. Returns the rows and the failures."""
     into = scratch / f"graph-go-{run}"
-    code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS, "-D", str(into)])
+    code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS,
+                       "-p", leg_selection.SELECTION_ARTIFACT, "-D", str(into)])
     try:
         if code != 0:
             why = (f"no artifact {LEG_ARTIFACTS}" if NO_ARTIFACT in err
                    else f"gh run download {run} -R {REPO} -p {LEG_ARTIFACTS} exited {code}: {last_line(err)}")
             return [["-", "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"]], [f"run {run}'s test legs: UNKNOWN: {why}"]
+        held = {path.name for path in into.iterdir() if path.is_dir() and path.name.startswith("bazel-bep-")}
+        try:
+            started, older = leg_selection.legs(into, run, held)
+        except leg_selection.Unreadable as error:
+            return ([[leg_selection.SELECTION_ARTIFACT, "-"] + ["-"] * 5 + [f"UNKNOWN: {error}"]],
+                    [f"run {run}'s selection: UNKNOWN: {error}"])
         rows, failed = [], []
-        for artifact in sorted(path for path in into.iterdir() if path.is_dir()):
+        if older:
+            print(f"::warning::{older}", file=sys.stderr)
+        owed = {leg.artifact: leg for leg in started}
+        for name in sorted(set(owed) | held):
+            artifact = into / name
+            leg = owed.get(name)
+            if leg is not None and name not in held:
+                why = (f"the run's selection says its route started this leg, and the run holds no artifact "
+                       f"{name}: the sample is partial")
+                rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+                failed.append(f"{name}: UNKNOWN: {why}")
+                continue
             ran = [leg_run for leg_run in LEG_RUNS if (artifact / leg_run).is_dir()]
             if not ran:
-                if (artifact / EMPTY_PART).is_file():
+                if (artifact / EMPTY_PART).is_file() and (leg is None or leg.empty):
                     rows.append([artifact.name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
                 else:
-                    why = f"no {' or '.join(LEG_RUNS)} run and no {EMPTY_PART} record"
+                    why = (leg.owes()[1] if leg is not None and not leg.empty
+                           else f"no {' or '.join(LEG_RUNS)} run and no {EMPTY_PART} record")
                     rows.append([artifact.name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
                     failed.append(f"{artifact.name}: UNKNOWN: {why}")
                 continue
@@ -1562,16 +1585,6 @@ def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str
                            if evidence["go_targets"] else "read: no Go result")
                 rows.append([artifact.name, leg_run, str(evidence["go_targets"]), str(evidence["executed"]),
                              str(evidence["reused"]), str(len(files)), str(bad), verdict])
-        selected, why = selected_leg_artifacts(run, scratch)
-        if why is not None:
-            why = f"{why}, so whether every leg kept its artifact is unknown"
-            rows.append([SELECTION_ARTIFACT, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
-            failed.append(f"run {run}'s selection: UNKNOWN: {why}")
-        held = {path.name for path in into.iterdir() if path.is_dir()}
-        for name in sorted(selected - held):
-            why = f"the run's selection names this leg, and the run holds no artifact {name}: the sample is partial"
-            rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
-            failed.append(f"{name}: UNKNOWN: {why}")
         return rows, failed
     finally:
         shutil.rmtree(into, ignore_errors=True)
@@ -2394,10 +2407,6 @@ BACKEND_COUNT_PROOF = "scripts/backend-count.sh"
 # (.github/scripts/leg-evidence.sh): a run with such a step ran its tests on the build graph.
 LEG_EVIDENCE_STEP = "Keep this leg's evidence"
 LEG_ARTIFACTS = "bazel-bep-*"
-# The targets job's artifact and its manifest, which names every leg of every test job of the run
-# (.github/scripts/ci-targets/targets.py): run_id, complete and legs.<job>.<leg>.
-SELECTION_ARTIFACT = "ci-targets"
-SELECTION_FILE = "selection.json"
 # The directory of a leg's artifact that holds its ordinary run: its BEP file and test logs.
 LEG_RUN = "ordinary"
 # The BEP file's overallStatus of a test that passed.
@@ -2671,35 +2680,6 @@ def ran_legs(jobs: dict[str, dict]) -> bool:
     """Whether the run's jobs ran a test leg of the build graph that kept its evidence."""
     return any(step.get("name") == LEG_EVIDENCE_STEP and step.get("conclusion") not in (None, "skipped")
                for job in jobs.values() for step in job.get("steps") or ())
-
-
-def selected_leg_artifacts(run: int, scratch: Path) -> tuple[set[str], str | None]:
-    """The bazel-bep-<job>-<leg> artifact of every leg the run's selection names: legs.<job>.<leg>
-    of selection.json in its ci-targets artifact. Every leg a graph run starts uploads one, an
-    empty part included, whatever its job is called. An empty set and why where that manifest
-    cannot be read, names another run, or does not say its selection is complete."""
-    into = scratch / f"{SELECTION_ARTIFACT}-{run}"
-    code, _, err = gh(["run", "download", str(run), "-R", REPO, "-n", SELECTION_ARTIFACT, "-D", str(into)])
-    try:
-        if code != 0:
-            return set(), (f"no artifact {SELECTION_ARTIFACT}" if NO_ARTIFACT in err else
-                           f"gh run download {run} -R {REPO} -n {SELECTION_ARTIFACT} exited {code}: {last_line(err)}")
-        try:
-            selection = json.loads((into / SELECTION_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            return set(), f"{SELECTION_ARTIFACT}'s {SELECTION_FILE} cannot be read ({error})"
-        if not isinstance(selection, dict):
-            return set(), f"{SELECTION_ARTIFACT}'s {SELECTION_FILE} is not one JSON object"
-        if str(selection.get("run_id")) != str(run):
-            return set(), f"{SELECTION_ARTIFACT}'s {SELECTION_FILE} names run {selection.get('run_id')}, not run {run}"
-        if selection.get("complete") is not True:
-            return set(), f"{SELECTION_ARTIFACT}'s {SELECTION_FILE} does not say its selection is complete"
-        legs = selection.get("legs")
-        if not isinstance(legs, dict) or not all(isinstance(by_leg, dict) for by_leg in legs.values()):
-            return set(), f"{SELECTION_ARTIFACT}'s {SELECTION_FILE} holds no legs.<job>.<leg>"
-        return {f"bazel-bep-{job}-{leg}" for job, by_leg in legs.items() for leg in by_leg}, None
-    finally:
-        shutil.rmtree(into, ignore_errors=True)
 
 
 def graph_reports(run: int, harnesses: set[str], scratch: Path) -> tuple[list[KeptLog], str | None]:

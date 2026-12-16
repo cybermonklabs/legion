@@ -224,8 +224,9 @@ mkdir -p "$work/bin"
 cat > "$work/bin/gh" << 'EOF'
 #!/usr/bin/env bash
 # A stand-in for gh: answers the reader's five reads, a run, a page of its jobs, a job log, an
-# artifact download by name and the test legs' artifacts by pattern, from the files under
-# $GH_FIXTURE, logs each call to $GH_CALLS, and refuses every other call with exit 1.
+# artifact download by name and the test legs' artifacts (with the targets job's ci-targets) by
+# pattern, from the files under $GH_FIXTURE, logs each call to $GH_CALLS, and refuses every other
+# call with exit 1.
 set -euo pipefail
 printf '%s\n' "$*" >> "$GH_CALLS"
 refuse() {
@@ -234,28 +235,32 @@ refuse() {
 }
 if [[ ${1:-} == run && ${2:-} == download ]]; then
   # gh run download <run> -R cybermonklabs/legion -n <name> -D <dir> puts the artifact's files
-  # into <dir> itself; with -p 'bazel-bep-*' each matching artifact's go into <dir>/<its name>.
-  [[ $# -eq 9 && $3 =~ ^[0-9]+$ && $4 == -R && $5 == cybermonklabs/legion && $8 == -D ]] || refuse "$@"
-  [[ $6 == -n || ( $6 == -p && $7 == 'bazel-bep-*' ) ]] || refuse "$@"
-  if [[ $6 == -p ]]; then
-    found=false
-    for artifact in "$GH_FIXTURE"/artifacts/bazel-bep-*; do
-      [[ -d $artifact ]] || continue
-      mkdir -p "$9/${artifact##*/}"
-      cp -R "$artifact/." "$9/${artifact##*/}/"
-      found=true
-    done
-    $found && exit 0
-    echo "no artifact matches any of the names or patterns provided" >&2
-    exit 1
+  # into <dir> itself; with -p patterns (coverage gives -p 'bazel-bep-*' -p ci-targets, kept the
+  # first alone) each matching artifact's go into <dir>/<its name>.
+  [[ $3 =~ ^[0-9]+$ && $4 == -R && $5 == cybermonklabs/legion && ${*: -2:1} == -D ]] || refuse "$@"
+  into=${*: -1}
+  if [[ $# -eq 9 && $6 == -n ]]; then
+    if [[ ! -d $GH_FIXTURE/artifacts/$7 ]]; then
+      echo "no artifact matches any of the names or patterns provided" >&2
+      exit 1
+    fi
+    mkdir -p "$into"
+    cp -R "$GH_FIXTURE/artifacts/$7/." "$into/"
+    exit 0
   fi
-  if [[ ! -d $GH_FIXTURE/artifacts/$7 ]]; then
-    echo "no artifact matches any of the names or patterns provided" >&2
-    exit 1
-  fi
-  mkdir -p "$9"
-  cp -R "$GH_FIXTURE/artifacts/$7/." "$9/"
-  exit 0
+  [[ ( $# -eq 9 && $6 == -p && $7 == 'bazel-bep-*' ) ||
+     ( $# -eq 11 && $6 == -p && $7 == 'bazel-bep-*' && $8 == -p && $9 == ci-targets ) ]] || refuse "$@"
+  found=false
+  for artifact in "$GH_FIXTURE"/artifacts/bazel-bep-* "$GH_FIXTURE"/artifacts/ci-targets; do
+    [[ -d $artifact ]] || continue
+    [[ ${artifact##*/} != ci-targets || $# -eq 11 ]] || continue
+    mkdir -p "$into/${artifact##*/}"
+    cp -R "$artifact/." "$into/${artifact##*/}/"
+    found=true
+  done
+  $found && exit 0
+  echo "no artifact matches any of the names or patterns provided" >&2
+  exit 1
 fi
 [[ ${1:-} == api ]] || refuse "$@"
 escapes=false
@@ -2662,9 +2667,9 @@ jq -cn '{total_count: 2, jobs: [range(1; 3) as $leg | {id: (94100 + $leg), name:
   started_at: "2026-12-15T05:00:00Z", completed_at: "2026-12-15T05:10:00Z",
   steps: [{name: "Keep this leg\u0027s evidence", conclusion: "success"}]}]}' > "$graph_go/jobs-94001-all-p1.json"
 # The targets job's manifest, as .github/scripts/ci-targets/targets.py writes it into ci-targets:
-# the run, complete, and every leg of every test job.
+# the run, complete, the test jobs its route started, and every leg of every test job with its part.
 mkdir -p "$graph_go/artifacts/ci-targets"
-jq -n '{run_id: 94001, run_attempt: 1, complete: true,
+jq -n '{run_id: 94001, run_attempt: 1, complete: true, started: ["test-arm64"],
   legs: {"test-arm64": {"1": {labels: ["//pkg:plain_test"]}, "2": {labels: []}}}}' \
   > "$graph_go/artifacts/ci-targets/selection.json"
 # go_ledger <go-test-events dir> <label>=<kind>=<executed|reused>[=go]...: one invocation's ledger,
@@ -2718,8 +2723,8 @@ check "the fresh run's ledger is read too" \
     $'bazel-bep-test-arm64-1\t1\t1\t0\tread: 1 executed, 0 reused')"
 check "the empty leg is a validated empty part, not a clean Go run" \
   "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-2 run verdict)" $'-\tno test: a validated empty part')"
-check "it downloaded the legs' artifacts once by their pattern, and no artifact named for a job's id" \
-  "$(is "$(count_calls '^run download 94001 -R cybermonklabs/legion -p bazel-bep-\* -D '):$(count_calls ' -n go-test-events-')" '1:0')"
+check "it downloaded the legs' artifacts and the run's manifest once by their patterns, and no artifact named for a job's id" \
+  "$(is "$(count_calls '^run download 94001 -R cybermonklabs/legion -p bazel-bep-\* -p ci-targets -D '):$(count_calls ' -n go-test-events-')" '1:0')"
 check "and it leaves no download behind" "$(is "$left" "")"
 
 echo "case G2: a service-wrapped Go test's executed result is held to its events, as a go_test's is"
@@ -2766,43 +2771,46 @@ done
 echo "case G4: the run's selection is the inventory of its legs, and a sample short of it is partial"
 # A failed upload fails no test-arm64 or test-x86_64 leg (continue-on-error), so the run holds every
 # other leg's artifact: only the manifest every leg validates, ci-targets' selection.json, names the
-# missing one, whatever its job is called.
+# missing one. Its contract is tested once, in leg_selection.test.sh; these hold coverage's wiring.
 graph_variant="$work/graph-go-leg-missing"
 cp -R "$graph_go" "$graph_variant"
 rm -r -- "$graph_variant/artifacts/bazel-bep-test-arm64-2"
 read_with "$graph_variant" coverage --run 94001 --root "$module"
-leg_missing="the run's selection names this leg, and the run holds no artifact bazel-bep-test-arm64-2: the sample is partial"
+leg_missing="the run's selection says its route started this leg, and the run holds no artifact bazel-bep-test-arm64-2: the sample is partial"
 check "with leg 2's artifact gone, coverage exits 1 naming that leg's artifact as partial, and nothing else" \
   "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-2: UNKNOWN: $leg_missing")"
 check "and prints that leg's row as UNKNOWN" \
   "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-2 run verdict)" $'-\t'"UNKNOWN: $leg_missing")"
 check "leg 1 is still read" \
   "$(is "$(pick 'coverage: test legs of run 94001' run=ordinary artifact verdict)" $'bazel-bep-test-arm64-1\tread: 2 executed, 1 reused')"
-graph_variant="$work/graph-go-leg-other-job"
+# A named dispatch starts one test job, and the release route test-x86_64 alone; the producer still
+# writes an empty leg for each of the others, and those owe no artifact.
+graph_variant="$work/graph-go-unstarted-jobs"
 cp -R "$graph_go" "$graph_variant"
-jq '.legs["test-x86_64"] = {"3": {labels: ["//pkg:x_test"]}}' "$graph_go/artifacts/ci-targets/selection.json" \
-  > "$graph_variant/artifacts/ci-targets/selection.json"
+jq '.legs["test-x86_64"] = {"1": {labels: []}} | .legs["test-browser"] = {"1": {labels: []}}' \
+  "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
 read_with "$graph_variant" coverage --run 94001 --root "$module"
-check "a selected leg of a job no other leg ran, with no artifact and no job of its own, is UNKNOWN" \
-  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-x86_64-3: UNKNOWN: the run's selection names this leg, and the run holds no artifact bazel-bep-test-x86_64-3: the sample is partial")"
-for refusal in absent other-run incomplete; do
-  graph_variant="$work/graph-go-selection-$refusal"
-  cp -R "$graph_go" "$graph_variant"
-  case $refusal in
-    absent)
-      rm -r -- "$graph_variant/artifacts/ci-targets"
-      why="no artifact ci-targets" ;;
-    other-run)
-      jq '.run_id = 94002' "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
-      why="ci-targets's selection.json names run 94002, not run 94001" ;;
-    incomplete)
-      jq '.complete = false' "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
-      why="ci-targets's selection.json does not say its selection is complete" ;;
-  esac
-  read_with "$graph_variant" coverage --run 94001 --root "$module"
-  check "with the selection $refusal, every leg read is still not a complete sample: UNKNOWN" \
-    "$(is "$status|$err" "1|go_cpu_record.py coverage: run 94001's selection: UNKNOWN: $why, so whether every leg kept its artifact is unknown")"
-done
+check "the empty legs of jobs the route did not start owe no artifact, and coverage exits 0" "$(is "$status|$err" "0|")"
+# A leg whose part holds targets owes their invocation; an empty-part record does not stand for it.
+graph_variant="$work/graph-go-leg-owes"
+cp -R "$graph_go" "$graph_variant"
+rm -r -- "$graph_variant/artifacts/bazel-bep-test-arm64-1/ordinary" "$graph_variant/artifacts/bazel-bep-test-arm64-1/fresh"
+printf '%064d\n' 0 > "$graph_variant/artifacts/bazel-bep-test-arm64-1/empty-part"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a leg with targets that kept only an empty-part record is UNKNOWN, named" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-1: UNKNOWN: bazel-bep-test-arm64-1 ran 1 target(s) and holds no ordinary/bep.json, so what it ran is unknown")"
+graph_variant="$work/graph-go-selection-other-run"
+cp -R "$graph_go" "$graph_variant"
+jq '.run_id = 94002' "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a manifest the shared reader refuses leaves the whole sample UNKNOWN, with its reason" \
+  "$(is "$status:$(contains "$err" "run 94001's selection: UNKNOWN: .*names run 94002, not run 94001")" 1:true)"
+graph_variant="$work/graph-go-selection-older"
+cp -R "$graph_go" "$graph_variant"
+jq 'del(.started)' "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a manifest from before started is read through the jobs that kept an artifact, and says so" \
+  "$(is "$status:$(contains "$err" "run 94001's selection predates the .started. key")" 0:true)"
 
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"

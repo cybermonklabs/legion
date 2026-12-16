@@ -32,6 +32,7 @@ harness_test(
         "coverage-list.py",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:leg_selection.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",
     ] + glob([
