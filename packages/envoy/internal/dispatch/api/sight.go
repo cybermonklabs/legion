@@ -597,7 +597,7 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
-	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
+	return r, viewer, true, nil
 }
 
 // signInFailure is browserViewer's failure to read a request's sign-in.
