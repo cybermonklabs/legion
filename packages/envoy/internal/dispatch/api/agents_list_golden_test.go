@@ -116,9 +116,9 @@ type agentsListGolden struct {
 	Bodies     map[string]string `json:"bodies"`
 }
 
-// agentsListHeldSinceBase is how each row of the list ends after the base for a session with no
-// hold reported: the held state the list gained after the golden was recorded. The golden stays
-// the base's bytes, so the test cuts this from each row before comparing the rest with it.
+// agentsListHeldSinceBase is how each row of the list ends for a session with no hold reported:
+// its held state, which the golden, the base commit's bytes, does not hold. So the test cuts this
+// from each row before comparing the rest with the golden.
 const agentsListHeldSinceBase = `,"held_count":0,"held_reason":null}`
 
 // agentsListSeen is the moment the stand-in listener's sessions were last seen: a whole second of
@@ -222,7 +222,7 @@ func servedKeyPaths(value any, prefix string, paths map[string]bool) {
 // TestTheAgentsListAnswersTheSameBytes holds the agents list's bytes, which the collaborators
 // view's move off the listener's Legion agent registry does not change: GET /api/v1/agents and GET
 // /api/v2/agents, read whole, answer exactly the bodies the base commit answered
-// (agentsListGoldenPath) once each row's held state, which the list gained after the base
+// (agentsListGoldenPath) once each row's held state, which the golden does not hold
 // (agentsListHeldSinceBase), is cut, over a stand-in listener whose session list is
 // agentsListSessions, an open ask of ses-full's on an open issue (open_asks) and an event of
 // ses-stalled's at a fixed time (last_activity).

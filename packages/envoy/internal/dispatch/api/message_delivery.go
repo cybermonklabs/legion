@@ -1400,17 +1400,17 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 // is one a Stop withdrew or another session's that this session may not answer
 // (roleHolderReply.allows), is answered on one of this session's later attempts of the message,
 // where it has one, chosen as the CLI chooses: the attempt it accepted that no Stop withdrew, else
-// its latest that no Stop withdrew, else its latest. That is the request a `dispatch message
-// --in-reply-to` built before the CLI chose the session's own attempt sends whatever attempt the
-// session received, and the one the CLI sends where its read of the message finds no attempt
-// of this session's; a person's retry after a Stop opens the later attempt, to the same session or
-// to the one the message's route reaches since. A plugin's second answer to attempt 1 carries
-// follow_up=true too, and nothing in the request tells it from the CLI's, so it is answered the
-// same way. Every other reply is judged on the attempt it names alone: one naming a later attempt,
-// which the CLI chooses and a plugin names for the attempt it handled, one without follow_up,
-// an error report and a command outcome. A session roleHolderReply allows to answer attempt 1 -
-// the role's live holder, or a session that replaced attempt 1's - answers it there, though it
-// holds a later attempt of its own, unless a Stop withdrew attempt 1.
+// its latest that no Stop withdrew, else its latest. That is the request an older `dispatch message
+// --in-reply-to` sends whatever attempt the session received, and the one the CLI sends where its
+// read of the message finds no attempt of this session's; a person's retry after a Stop opens the
+// later attempt, to the same session or to the one the message's route reaches since. A plugin's
+// second answer to attempt 1 carries follow_up=true too, and nothing in the request tells it from
+// the CLI's, so it is answered the same way. Every other reply is judged on the attempt it names
+// alone: one naming a later attempt, which the CLI chooses and a plugin names for the attempt it
+// handled, one without follow_up, an error report and a command outcome. A session
+// roleHolderReply allows to answer attempt 1 - the role's live holder, or a session that replaced
+// attempt 1's - answers it there, though it holds a later attempt of its own, unless a Stop
+// withdrew attempt 1.
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

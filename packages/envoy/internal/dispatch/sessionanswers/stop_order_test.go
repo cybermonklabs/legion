@@ -92,10 +92,9 @@ func TestAStopFirstCommandReadsNotSentFromItsWithdrawal(t *testing.T) {
 	}
 }
 
-// A row that holds a reply or a command outcome beside a withdrawal - one an older writer or a row
-// from before the first-writer rule can leave - reads the reply or the command outcome: either one
-// means the Send reached the session, so it wins over the withdrawal. This holds before and after
-// the reader learned to read a withdrawal, and for an attempt with no accept, whose reply proves
+// A row that holds a reply or a command outcome beside a withdrawal - one an older writer can
+// leave - reads the reply or the command outcome: either one means the Send reached the session,
+// so it wins over the withdrawal. This holds for an attempt with no accept too, whose reply proves
 // no outcome and so reads not known rather than not sent.
 func TestACombinedRowReadsItsReplyOrCommandOutcomeOverItsWithdrawal(t *testing.T) {
 	t.Parallel()

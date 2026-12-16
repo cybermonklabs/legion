@@ -2848,7 +2848,7 @@ The optional response fields are `write_receipt` (`pending`, `written`, or `unco
 An acceptance or recovery also returns optional `answered=true` for a stored reply, host failure or explicit withdrawal.
 Hosts must not inject that attempt as another turn.
 Old server responses without these fields remain valid.
-An old server ignores the added required-accept parameter and retains its previous acceptance behavior; it answers the recovery and confirmation routes `404 NO_ROUTE`, which the client throws as a refusal with no rolling-release retry, and neither call falls back to accept.
+An old server ignores the required-accept parameter and accepts without receipt metadata; it answers the recovery and confirmation routes `404 NO_ROUTE`, which the client throws as a refusal with no rolling-release retry, and neither call falls back to accept.
 The client validates receipt values when a server supplies them.
 A stored reply, host failure or withdrawal stays authoritative over receipt recovery and expiry without erasing independent receipt evidence.
 

@@ -23,7 +23,7 @@ export const SessionHeldUpdatedEventPayloadSchema = z
   .strictObject({
     session_id: z.string(),
     held_count: z.number().int().nonnegative(),
-    /** A reason this release does not know reads as `UNKNOWN_REASON` (`readReason`). */
+    /** A reason the reader does not know reads as `UNKNOWN_REASON` (`readReason`). */
     held_reason: readReason(SessionHeldReasonSchema).nullable(),
   })
   .readonly();

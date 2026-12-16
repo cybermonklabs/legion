@@ -93,7 +93,7 @@ func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.
 	r.takenOnceSynced(inbox, "send")
 }
 
-// B: the output record names every frame of the turn that was not answered not taken: here a frame
+// The output record names every frame of the turn that was not answered not taken: here a frame
 // whose step ended with a result that named no input, taken by its transcript row, and the next
 // frame Claude Code ran after it.
 func TestAnOutputRecordNamesEveryFrameOfItsTurn(t *testing.T) {
@@ -114,7 +114,7 @@ func TestAnOutputRecordNamesEveryFrameOfItsTurn(t *testing.T) {
 	})
 }
 
-// B: while the journal cannot be written during a turn that holds a hand-over, whether that frame
+// While the journal cannot be written during a turn that holds a hand-over, whether that frame
 // is decided or not, the bridge reads on, forwards none of the turn's output and says why; once
 // it records again, the held output's records and a failed_write marker are written, then the
 // output is forwarded in order, once.
@@ -175,9 +175,10 @@ func TestOutputHeldWhileTheJournalCannotRecordIsForwardedOnceItCan(t *testing.T)
 	}
 }
 
-// C3 with C1's coverage: output observed while the journal could not be written, then the journal
-// writable again before the bridge ends: the held output's records are in the journal, so the
-// restart does not hand the frame over again; with no take it is undecided and owned.
+// Output after the handover, where the capture's witness alone would replay the frame: output
+// observed while the journal could not be written, then the journal writable again before the
+// bridge ends: the held output's records are in the journal, so the restart does not hand the
+// frame over again; with no take it is undecided and owned.
 func TestARestartAfterHeldOutputWasRecordedDoesNotHandTheFrameOverAgain(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -243,7 +244,7 @@ func TestOutputAfterTheTurnIsSealedDoesNotWaitForTheJournal(t *testing.T) {
 	}
 }
 
-// B, past the cap: while the journal cannot record, the bridge holds at most recordingBacklogLimit
+// Past the cap: while the journal cannot record, the bridge holds at most recordingBacklogLimit
 // of an unsealed turn's output and then stops reading Claude Code's stdout, so Claude Code's writes
 // wait on the pipe; once the journal records again the output is forwarded in order and reading
 // goes on.
@@ -277,11 +278,11 @@ func TestHeldOutputStopsReadingAtItsCap(t *testing.T) {
 	r.waitFor("Claude Code to write every line", func() bool { return strings.Contains(r.recorded(), "flooded") })
 }
 
-// B and C, a held sync and a kill: with the journal healthy, Claude Code's model answer reaches it
+// A held sync and a kill: with the journal healthy, Claude Code's model answer reaches it
 // through the capture, recorded first, and the bridge reads a tool_use whose output record's sync
 // is held. Nothing of it is forwarded; the bridge is killed and the restore drops every byte not
 // synced, so the journal holds the hand-over and the answer recorded after it, and no output
-// record. The restart does not hand the frame over again: undecided and owned (B3).
+// record. The restart does not hand the frame over again: undecided and owned.
 func TestAKillBeforeAToolUsesRecordIsSyncedLeavesTheFrameUndecided(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

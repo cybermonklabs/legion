@@ -11,7 +11,7 @@ umask 077
 usage() { printf 'usage: bash scripts/e2e/guest-power-loss.sh [--cases <case>[,<case>...]]\n'; }
 refuse() { printf 'guest-power-loss: %s\n' "$1" >&2; exit 2; }
 
-all_cases=b1-boundary,answer-observed,create-or-replace,launcher-restore
+all_cases=take-boundary,answer-observed,create-or-replace,launcher-restore
 cases=$all_cases
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
 if [[ $# == 2 && $1 == --cases && -n $2 ]]; then

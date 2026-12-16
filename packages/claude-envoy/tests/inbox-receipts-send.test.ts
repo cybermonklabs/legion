@@ -1582,7 +1582,7 @@ for (const order of [
 // A bridge whose journal cannot record refuses a marked person's Send `frame_unrecorded`: it
 // handed nothing over and keeps nothing, so the relay offers the frame again until the bridge can
 // record it. Such a refusal counts toward no give-up, so no failure notice names the Send while it
-// waits; any other refusal counts as before.
+// waits; any other refusal counts toward it.
 test("a person's Send the bridge refuses frame_unrecorded past the third time gets no failure notice, stays owned, and is written once when the bridge takes it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "frame_unrecorded")
@@ -1863,9 +1863,9 @@ test("a person's Send the bridge answers not taken with a hook's drop at two off
 })
 
 /** Writes the session's turn file as one that handled the Send's attempt and holds no reservation
- *  of it: each frame of the attempt is then its card. `release` is who wrote it: this release,
- *  as a frame whose accept Dispatch refused for good leaves it, or a release before write
- *  receipts, which saves no `handled_before_receipts`. */
+ *  of it: each frame of the attempt is then its card. `release` is who wrote it: the plugin
+ *  (`this`), as a frame whose accept Dispatch refused for good leaves it, or a release before
+ *  write receipts, which saves no `handled_before_receipts`. */
 async function handledWithNoReservation(
   directory: string,
   release: "this" | "before receipts" = "this",
@@ -2109,7 +2109,7 @@ test("a card's cannot-tell reply Dispatch does not answer is owed in the turn fi
 })
 
 // A card answered transcript_unread whose attempt Dispatch's thread shows accepted with a write
-// receipt is of a Send a process of this release took as its turn: it gets no cannot-tell reply
+// receipt is of a Send a process with write receipts took as its turn: it gets no cannot-tell reply
 // here, and owes none.
 test("a card of a person's Send the bridge answers transcript_unread whose attempt Dispatch's thread shows accepted with a write receipt gets no reply, and owes none", async () => {
   const directory = scratch()

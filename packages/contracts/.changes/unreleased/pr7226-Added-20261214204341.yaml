@@ -5,7 +5,7 @@ body: |-
   Its one reason is transcript_unread: whether the session has the message cannot be told.
   Dispatch keeps such an attempt's state, receipt deadline and held report, and stores the reason
   as the attempt's reply_reason. A reader of an attempt or a message.delivery receipt takes a reply
-  reason this release does not know as "unknown" (readReason), as it does a held reason.
+  reason it does not know as "unknown" (readReason), as it does a held reason.
 time: 2026-12-14T20:43:41Z
 custom:
   Issue: pr7226

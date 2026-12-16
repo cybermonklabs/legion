@@ -101,7 +101,7 @@ The attempt check still refuses `output_unsaved` and `output_and_messages`.
 An image rollback needs no schema change: the earlier build writes neither new reason and serves a stored one as it is.
 Migration `20261214202512_delivery_reply_reason` adds nullable `reply_reason` to `message_deliveries`, with a not-valid check that admits `transcript_unread` alone.
 It rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
-The earlier build neither reads nor writes the column, and settles every error reply failed as it always has; a rollback needs no schema change.
+The earlier build neither reads nor writes the column, and settles every error reply failed; a rollback needs no schema change.
 Migration `20261214211525_held_awaiting_take` widens the attempt check to accept `awaiting_take`, an attempt that waits behind no undecided input and no unsaved record, only for its own take or the save of its row, such as one queued behind its session's running turn.
 The check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
 The session check is unchanged: no session is held for `awaiting_take`; an image rollback needs no schema change.

@@ -5,7 +5,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
@@ -4287,75 +4287,6 @@ for (const where of ["in the same process", "after a restart"] as const) {
     expect(rig.accepted()).toBe(false)
   })
 }
-
-/** Rewrites the session's turn file as a release before this one writes it: the withdrawal
- *  pairs, with no times. */
-async function asEarlierRelease(stateFile: string): Promise<void> {
-  const saved = await readUserTurnState(stateFile)
-  await writeFile(stateFile, `${JSON.stringify({ ...saved, withdrawn_recorded_at: undefined })}\n`)
-}
-
-// A release before this one saved a withdrawal as its pair alone, with no time, and its named
-// Stop answer may still have been on its way when it stopped. The restart that reads that file
-// gives the withdrawal its own time and saves it, so no error reply posts inside a Stop answer's
-// window from that restart, from a recovery pass or a frame of the Send. Once the window has
-// passed, the pass reads the message: where Dispatch recorded the answer meanwhile it posts
-// nothing, and where it never did, it posts the Stop's error reply, once.
-for (const dispatchWill of [
-  "never records the Stop's answer",
-  "records the Stop's answer inside the window",
-] as const) {
-  const posts = dispatchWill === "never records the Stop's answer" ? 1 : 0
-  test(`a Send whose withdrawal an earlier release saved with no time gets no error reply inside a window from the restart that reads it, and ${posts === 1 ? "one" : "none"} after it where Dispatch ${dispatchWill}`, async () => {
-    const key = `${MESSAGE}#1`
-    let committed = false
-    const rig = await unreservedWithdrawal({ recorded: () => committed })
-    await asEarlierRelease(rig.stateFile)
-    rig.advance(1_000)
-    const resumed = await rig.restart()
-    await resumed.recover()
-    expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
-    expect(rig.threadReads()).toBe(0)
-    expect((await readUserTurnState(rig.stateFile)).withdrawn_recorded_at).toContainEqual([
-      key,
-      1_001_000,
-    ])
-    expect(await sendOf(paneChannel(resumed, rig.cards, []))).toBe("withdrawn")
-    if (posts === 0) committed = true
-    rig.advance(STOP_ANSWER_WINDOW_MS - 1)
-    await resumed.recover()
-    expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
-    rig.advance(1)
-    await resumed.recover()
-    expect(rig.threadReads()).toBe(1)
-    expect(rig.stopRepliesOn(MESSAGE)).toBe(posts)
-    expect(resumed.state.receiptConfirmed(key)).toBe(true)
-    await resumed.recover()
-    expect(rig.stopRepliesOn(MESSAGE)).toBe(posts)
-    expect(rig.accepted()).toBe(false)
-    expect(rig.lines).toEqual([])
-  })
-}
-
-// The time a restore gave an earlier release's withdrawal is in the turn file, so a second restart
-// inside its window keeps it: the window runs from the first restart, not from the second.
-test("a second restart inside the window a restore gave an earlier release's withdrawal keeps that saved time", async () => {
-  const key = `${MESSAGE}#1`
-  const rig = await unreservedWithdrawal()
-  await asEarlierRelease(rig.stateFile)
-  rig.advance(1_000)
-  const first = await rig.restart()
-  await first.recover()
-  rig.advance(30_000)
-  const second = await rig.restart()
-  expect(second.state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt: 1_001_000 })
-  await second.recover()
-  expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
-  rig.advance(STOP_ANSWER_WINDOW_MS - 30_000)
-  await second.recover()
-  expect(rig.threadReads()).toBe(1)
-  expect(rig.stopRepliesOn(MESSAGE)).toBe(1)
-})
 
 // Dispatch's read shows the attempt settled though not withdrawn: a reply, or a host failure,
 // already answered it, so an error reply would be a request after a settled attempt. The pass

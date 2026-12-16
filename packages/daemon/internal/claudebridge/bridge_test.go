@@ -186,7 +186,7 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 // re-emitted as --replay-user-messages does (the same message, marked isReplay), then its script's
 // lines, then a result. A user line whose uuid the fake already read in this process runs nothing:
 // it gets its re-emission alone, as Claude Code 2.1.310 and 2.1.311 skip a stdin line whose uuid
-// they already read ("Skipping duplicate user message"; run 20261215T102821Z-c953b4228f0f-02df).
+// they already read ("Skipping duplicate user message").
 // A user message's text picks its script:
 //   - "/rename <title>": no init and no re-emission, an assistant line naming the title, a success
 //     result;

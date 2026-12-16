@@ -1670,8 +1670,8 @@ func (b *bridge) refusedBefore(p *turnStop) []string {
 
 // sendWithdrawal is a withdrawal of a person's Send (withdrawnSends): reason, the words every later
 // line or card of the Send is refused with, and stop, the id of the stop that made it
-// (JournalRecord.Stop), "" where no stop of a bridge that names its stops did. Only a released
-// record of the same stop undoes it (indexJournal).
+// (JournalRecord.Stop), "" where its record names none. Only a released record of the same stop
+// undoes it (indexJournal).
 type sendWithdrawal struct{ stop, reason string }
 
 // recordWithdrawal keeps w, a withdrawal of d, a person's Send: at once for the bridge's life, and

@@ -89,9 +89,9 @@ func (w stopOrderWorld) answerAs(session string, message model.Message, attempt 
 	return w.answerAt("", session, message, attempt, fields)
 }
 
-// followUpAs is answerAs with ?follow_up=true: the request `dispatch message --in-reply-to` sends,
-// naming attempt 1 from a CLI built before it chose the session's own attempt, and the request of
-// a plugin's second answer to an attempt.
+// followUpAs is answerAs with ?follow_up=true: the request an older `dispatch message
+// --in-reply-to` sends, naming attempt 1, and the request of a plugin's second answer to an
+// attempt.
 func (w stopOrderWorld) followUpAs(session string, message model.Message, attempt int, fields map[string]any) *http.Request {
 	w.t.Helper()
 	return w.answerAt("?follow_up=true", session, message, attempt, fields)
@@ -357,16 +357,15 @@ func TestAReplyThatCommitsWhileAStopWaitsForTheAttemptWins(t *testing.T) {
 	}
 }
 
-// A `dispatch message --in-reply-to` built before the CLI chose its session's own attempt names
-// attempt 1, with follow_up=true, whatever attempt its session received, and a person's retry of a
-// Send a Stop withdrew opens a later attempt. The tests below hold the reply route to moving that
-// request alone: a follow-up body naming attempt 1, where attempt 1 is withdrawn or another
-// session's that the replying session may not answer, is answered on that session's later attempt
-// (the one it accepted that no Stop withdrew, else its latest no Stop withdrew, else its latest),
-// and is judged on attempt 1 where it has none. Every other reply is judged on the attempt it
-// names: one naming a later attempt, one without follow_up, an error report, a command outcome,
-// and a follow-up from a session that may answer attempt 1 (roleHolderReply) where no Stop
-// withdrew attempt 1.
+// An older `dispatch message --in-reply-to` names attempt 1, with follow_up=true, whatever attempt
+// its session received, and a person's retry of a Send a Stop withdrew opens a later attempt. The
+// tests below hold the reply route to moving that request alone: a follow-up body naming attempt
+// 1, where attempt 1 is withdrawn or another session's that the replying session may not answer, is
+// answered on that session's later attempt (the one it accepted that no Stop withdrew, else its
+// latest no Stop withdrew, else its latest), and is judged on attempt 1 where it has none. Every
+// other reply is judged on the attempt it names: one naming a later attempt, one without
+// follow_up, an error report, a command outcome, and a follow-up from a session that may answer
+// attempt 1 (roleHolderReply) where no Stop withdrew attempt 1.
 
 // withdrawnSend is alice's direct Send to the Stop's session, which a Stop then withdrew before
 // any accept, as attempt 1 stands after that Stop.
@@ -435,10 +434,9 @@ func (w stopOrderWorld) seedAttempt(message model.Message, attempt int, session 
 }
 
 // After a Stop withdrew attempt 1 and the person retried the Send to the same session, that
-// session's follow-up naming attempt 1, the request a CLI built before it chose the session's own
-// attempt sends, is stored on attempt 2, the attempt it received: 201, attempt 2's reply, and
-// attempt 1 as the Stop left it. The reply's retry, naming attempt 1 again, is answered attempt
-// 2's stored reply.
+// session's follow-up naming attempt 1, the request an older CLI sends, is stored on attempt 2,
+// the attempt it received: 201, attempt 2's reply, and attempt 1 as the Stop left it. The reply's
+// retry, naming attempt 1 again, is answered attempt 2's stored reply.
 func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {

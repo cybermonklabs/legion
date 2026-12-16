@@ -2718,9 +2718,9 @@ async function terminalSession(
 // commit, the commit withdrew no row of the message though the snapshot held one: the Stop names
 // attempt 1 alone, and attempt 2, which the model read and no note told it to drop, is not marked
 // Not run. Where the mod stored the row after the snapshot and the commit's note withdrew it, the
-// Stop names attempt 2 beside attempt 1. A mod that names no rows leaves the snapshot to decide,
-// as before. Each holds whether the commit is answered as the turn's end or as the answer to the
-// Stop's cancel.
+// Stop names attempt 2 beside attempt 1. A mod that names no rows leaves the snapshot to decide.
+// Each holds whether the commit is answered as the turn's end or as the answer to the Stop's
+// cancel.
 for (const [window, sequence, title] of [
   [
     "left",

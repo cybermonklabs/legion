@@ -219,7 +219,7 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 	}
 }
 
-// B, the held state: a person's Send waiting behind a frame Claude Code may still hold queued is
+// The held state: a person's Send waiting behind a frame Claude Code may still hold queued is
 // reported held, behind_undecided, until its own take is durable: one that arrives behind it, and
 // one queued for the next step before that frame was left undecided. Another turn's result leaves
 // the frame's step open, and the frame stays queued with no turn running until its bound leaves it
@@ -539,10 +539,8 @@ func TestASendBehindAnUndecidedFrameIsReReportedAwaitingTakeAtThatFramesTake(t *
 // unechoed and Claude Code dropped its line unrun (gone): Dispatch clears the attempt once it
 // stores the outcome. Where that line left no such sign, Claude Code may still run it, so the Send
 // stays undecided and owned, held as the undecided input, its attempt not cleared, and its answer
-// owed to later evidence (spec v22, "An input offered again to the same process": "A frame with no
-// such sign, on any plugin, may still run in that process, so nothing new is written for it: it
-// stays undecided and owned, with its truthful hold"). The line carries no take_receipts mark, so
-// its withdrawal waits for its durable record, and its undecided mark answers nothing.
+// owed to later evidence. The line carries no take_receipts mark, so its withdrawal waits for its
+// durable record, and its undecided mark answers nothing.
 func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 	a := HeldAttempt{MessageID: "dispatch-send", Attempt: 6}
 	retired := []heldCall{
@@ -613,14 +611,13 @@ func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 	}
 }
 
-// A journal holding a refused or not-taken decision for a receipt-less line never clears that
-// attempt on restart: only durable positive take evidence can clear it.
-func TestARestartRefusedOrNotTakenRecordNeverClearsAttempt(t *testing.T) {
+// A journal holding refused records of a receipt-less line never clears that attempt on restart:
+// only durable positive take evidence can clear it.
+func TestARestartRefusedRecordNeverClearsAttempt(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		after []JournalRecord
 	}{
-		{name: "not taken decision", after: []JournalRecord{{Kind: JournalDecided, ID: "send", UUID: dispatchUUID, Outcome: JournalOutcomeNotTaken}}},
 		{name: "refused thrice", after: []JournalRecord{
 			{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1},
 			{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 2},

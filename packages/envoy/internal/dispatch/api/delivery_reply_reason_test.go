@@ -90,9 +90,9 @@ func TestATranscriptUnreadReplyKeepsTheAttemptAndItsHold(t *testing.T) {
 	}
 }
 
-// Without the reason, an error reply settles the attempt failed and clears its hold, as it did
-// before reasons: the plugin's cannot-tell text alone, and a real host refusal (a `/` command the
-// host refused), whether or not a transcript_unread reply came first.
+// Without the reason, an error reply settles the attempt failed and clears its hold: the plugin's
+// cannot-tell text alone, and a real host refusal (a `/` command the host refused), whether or not
+// a transcript_unread reply came first.
 func TestAnErrorReplyWithoutAReasonStillSettlesFailedAndClearsTheHold(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -127,7 +127,7 @@ func TestAnErrorReplyWithoutAReasonStillSettlesFailedAndClearsTheHold(t *testing
 
 // After a transcript_unread reply, the accept route's answers - a repeated accept and a recovery -
 // read the attempt answered, as they read a failed one, so a plugin hands nothing over again. The
-// held-report and written routes answer as they did before reasons: the attempt is not settled.
+// held-report and written routes read the attempt unsettled.
 func TestOnlyTheAcceptRouteAnswersACodedAttemptAnswered(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)

@@ -688,8 +688,7 @@ func TestDispatchSendReconciledBeforeItsStopsTurnEndsLeavesALaterDeliveryToRun(t
 // A Stop never waits on the transcript's read: its turn ended interrupted, so its bound passing
 // while that read decides what it withdraws answers it stopped, naming nothing
 // (answerWhileReading). The Send it captured stays its own: once the read shows it unwritten, it is
-// withdrawn, late and unnamed, and never reaches Claude Code. The head answered such a Stop
-// not_taken and ran the Send after the stopped turn.
+// withdrawn, late and unnamed, and never reaches Claude Code.
 func TestDispatchSendReconciledPastItsStopsBoundIsStillTheStops(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -893,7 +892,7 @@ func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *test
 	}
 }
 
-// A Claude Code that reports no lifecycle state of its inputs (A3b(ii-b)) leaves a delivery it
+// A Claude Code that reports no lifecycle state of its inputs leaves a delivery it
 // ended its step without writing or echoing to the read of the transcript after that step. A read
 // that finds no row may have passed a write still to come, and absence decides an undecided frame
 // only in a restart's recovery, so the delivery is undecided: owned, answered undecided where its
@@ -1574,7 +1573,7 @@ func TestAReadThatSucceedsAfterAFailedFirstReadDecidesTheQueuedDelivery(t *testi
 // decides neither. A Stop never waits on a read: its turn ended interrupted, so its bound passing
 // first answers it stopped, naming nothing (answerWhileReading), and the Send stays held, the
 // Stop's, until the read that then succeeds without its row withdraws it, late and unnamed; it
-// never reaches Claude Code. The head answered such a Stop not_taken and wrote the Send.
+// never reaches Claude Code.
 //
 // The Stop's result starts the second read at once. In the last row the clock runs the third
 // read's timer, which the first read's failure set, at rereadDelay, the Stop's bound at
@@ -1652,7 +1651,7 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 // The clock runs the agent's message's bound for the first read first, then, for each step in
 // turn, the bound its frame's hand-over started, which the step's end ended, and the bound that
 // end started, so the later delivery's bound passes at 5*unreadBound. The fake reports no
-// lifecycle state (A3b(ii-b)): where it does, the evidence rule decides the frames instead.
+// lifecycle state: where it does, the evidence rule decides the frames instead.
 func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing.T) {
 	const coveredUUID = "55555555-5555-4555-8555-555555555555"
 	for _, row := range []struct {
@@ -1727,7 +1726,7 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 // The resumed session's transcript exists before the first read, as Claude Code's does. A read
 // lists the project directories once, as it starts (nativeWrites), so a transcript whose
 // directory only the second delivery's row made would be no file of the read under way. The fake
-// reports no lifecycle state (A3b(ii-b)), so the reads decide the first delivery. Its line is
+// reports no lifecycle state, so the reads decide the first delivery. Its line is
 // marked take_receipts, so its undecided answer comes before the second's on the one connection.
 func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *testing.T) {
 	for _, row := range []struct {
@@ -1847,9 +1846,7 @@ func (r *rig) stoppedStep(w *inboxClient) (string, *inboxClient) {
 // withdraws it nor names it. Envoy's redelivery of it is then answered taken and never written to
 // Claude Code again. Of a delivery the read does not find, a person's is withdrawn and named; an
 // agent's, which nothing shows Claude Code dropped, stays undecided and owned, unanswered while
-// Claude Code runs and never written again (spec v22, "An input offered again to the same
-// process": "A frame with no such sign, on any plugin, may still run in that process, so nothing
-// new is written for it: it stays undecided and owned").
+// Claude Code runs and never written again.
 func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) {
 	const pasted = " <bash-stdout>the person pasted this output</bash-stdout>"
 	for _, row := range []struct {
@@ -1934,7 +1931,7 @@ func TestARedeliveryDuringAStopsReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *te
 // Stop never waits on a read (answerWhileReading). The delivery that step ended without its echo
 // stays the Stop's until a read decides it: Claude Code wrote it, so it is answered taken once a
 // read finds its row, never withdrawn nor not taken, and it is never written to Claude Code
-// again. The head answered such a Stop not_taken.
+// again.
 func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -2115,8 +2112,7 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 // which sends its settled line, and otherwise withdrawn, late, with its refused line. Claude Code
 // is written the delivery once. The clock runs the initialize bound, the delivery's bound for the
 // first read and the bound its hand-over started, which its step's end ended, first, so that
-// step's bound passes at stopBound + initializeTimeout + 3*unreadBound. The head handed the
-// delivery on to unechoed at the Stop's bound, answered not_taken.
+// step's bound passes at stopBound + initializeTimeout + 3*unreadBound.
 func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
 	for _, row := range []struct {
 		name, words string

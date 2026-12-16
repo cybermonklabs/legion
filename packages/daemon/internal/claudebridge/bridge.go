@@ -125,8 +125,8 @@ type delivery struct {
 	// record can be written (holdUnrecorded).
 	held bool
 	// line is the exact frame the bridge hands over: from a handover record a restart hands over
-	// again (C1), or from the held record of a line saved behind undecided input (saveBehind,
-	// restoreHeld); nil for every other delivery an inbox line brought.
+	// again on complete context loss (replayBar), or from the held record of a line saved behind
+	// undecided input (saveBehind, restoreHeld); nil for every other delivery an inbox line brought.
 	line []byte
 	// rerun is, for a frame a restart hands over again (replay), why a UserPromptSubmit hook
 	// Legion does not own runs on it a second time: the settings source that names one. Its

@@ -7,8 +7,8 @@ const fn = scriptFunctions(script);
 const tree = "listener-commit (git archive into the run's tree)";
 
 // Run the same source descriptions that table.txt's header and --expect-lost's verdict print.
-// No build is needed to distinguish a historical listener with current Dispatch from a run whose
-// --dispatch-from-build also builds Dispatch at that listener revision.
+// No build is needed to distinguish a listener built from another revision beside this checkout's
+// Dispatch from a run whose --dispatch-from-build also builds Dispatch at that listener revision.
 function sources(dispatch: string, prebuilt: boolean): { table: string; control: string } {
   const run = Bun.spawnSync([
     "bash",

@@ -277,9 +277,9 @@ export type HandledSendWords =
 export interface HandledSendRecovery {
   /** Whether a release before write receipts recorded the attempt `key` names handled. Such a
    *  release saves no reservation, so the attempt may be a Send it accepted and never handed
-   *  over. An attempt this release handled never is: it saved a reservation of it, then retired
-   *  or settled it, or refused the attempt before any accept, and a frame of it asks Dispatch
-   *  nothing. */
+   *  over. An attempt a release with write receipts handled never is: it saved a reservation of
+   *  it, then retired or settled it, or refused the attempt before any accept, and a frame of it
+   *  asks Dispatch nothing. */
   readonly handledBeforeReceipts: (key: string) => boolean;
   /** What the host's own record holds of the person's words `body` of the message `messageId`,
    *  which Dispatch stored at `createdAt` (milliseconds since the epoch), as a turn or as a card
@@ -1080,14 +1080,14 @@ async function freshUserTurn(
  * receipt, which only such a release makes. It is the person's turn where Dispatch and the host's
  * record of the words show the Send never reached the host, and "cannot-tell" where they show
  * that whether it did cannot be told (`handledSendOutcome`); else undefined, and the frame keeps
- * its card as before. The Send becomes the turn however long ago Dispatch opened
+ * its card. The Send becomes the turn however long ago Dispatch opened
  * its attempt: the listener's stream brings a frame back only within its duplicate window
  * (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), and the host holds it to no bound of
  * its own. Such a release, whose bridge kept no journal, records each attempt handled before it
  * asks Dispatch, so the frame a restart brings back may be of a Send it accepted and then never
  * handed over. Dispatch is asked to recover the acceptance and never to accept: that release kept
  * an attempt whose accept failed as a card, and an accept inside the minute would deliver it a
- * second time. A failure to read Dispatch keeps the card, as every such frame kept it before.
+ * second time. A failure to read Dispatch keeps the card.
  */
 async function handledTurn(
   options: UserTurnAcceptOptions,

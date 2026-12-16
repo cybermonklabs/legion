@@ -15,34 +15,36 @@ import (
 )
 
 // A restarted bridge decides each frame an earlier bridge of the session handed over and left
-// undecided (agreed C), from the journal and a read of the restored transcript. A withdrawn record
-// of its Send leaves it withdrawn, never handed over again (answeredWithdrawn):
+// undecided, from the journal and a read of the restored transcript. A withdrawn record of its
+// Send leaves it withdrawn, never handed over again (answeredWithdrawn):
 //
-//   - C4: the read fails. The delivery stays owed (B3) and is not handed over, also where the
-//     journal holds its take; a redelivery gets the answer a live bridge gives a frame no read
-//     decided (refuseUnread). Nothing is recorded that a later read could not overturn. The
-//     transcript is read again on the clock, backing off, until a read succeeds, which decides
-//     the delivery as the restart would have (rereadOwed, decideOwed).
-//   - C2: the transcript holds the delivery's own row, a fold attachment naming it, or a row whose
+//   - The read fails. The delivery stays owed, undecided and owned, and is not handed over, also
+//     where the journal holds its take; a redelivery gets the answer a live bridge gives a frame
+//     no read decided (refuseUnread). Nothing is recorded that a later read could not overturn.
+//     The transcript is read again on the clock, backing off, until a read succeeds, which
+//     decides the delivery as the restart would have (rereadOwed, decideOwed).
+//   - The transcript holds the delivery's own row, a fold attachment naming it, or a row whose
 //     parent chain reaches its attempt UUID, in the session's transcript or its sidechain files.
 //     It is taken (a decided record), not handed over again.
-//   - C3: the journal holds output, a failed write, or a response of the capture the handover
-//     names after the handover. It is not handed over again: undecided and owned.
-//   - C1: complete context loss (replayBar). Only then is the exact frame the record holds handed
-//     over once more (replay). Otherwise the delivery is undecided and owned (B3): the absence of
-//     a record proves nothing.
+//   - The journal holds output, a failed write, or a response of the capture the handover names
+//     after the handover. It is not handed over again: undecided and owned.
+//   - Complete context loss (replayBar). Only then is the exact frame the record holds handed
+//     over once more (replay). Otherwise the delivery is undecided and owned: the absence of a
+//     record proves nothing.
 //
 // A take the journal holds keeps its attempt taken once a read succeeds, never undecided
-// (recoverTake). It does not bar C1: where C1 holds, the dead Claude Code's turn is lost from its
-// context with every row of it, and handing the frame over once more keeps the take rather than
-// undoing it. Each restart judges the newest handover of an attempt, a replay's own among them.
+// (recoverTake). It does not bar a replay on complete context loss: where that holds, the dead
+// Claude Code's turn is lost from its context with every row of it, and handing the frame over
+// once more keeps the take rather than undoing it. Each restart judges the newest handover of an
+// attempt, a replay's own among them.
 //
 // A person's Send a stop targeted with its intent to withdraw it (a JournalStopTarget that names
 // its message) is never handed over again, so no instruction a stop interrupted runs twice. Once
 // a read succeeds, one the journal holds a take of is taken with its turn incomplete. One with no
 // take and no row gets the withdrawal the stop meant for it, late and unnamed by the stop's answer
-// (withdrawStopped), only where its absence proves what it proves for C1: the journal holds the
-// capture's witness that its turn reached no model (absenceUnproved). Any other is undecided.
+// (withdrawStopped), only where its absence proves what it proves for complete context loss: the
+// journal holds the capture's witness that its turn reached no model (absenceUnproved). Any other
+// is undecided.
 // Every other frame of the stop's turn, an agent's message among them, is never withdrawn and is
 // decided by its own evidence, but one the journal holds a take of is never handed over again
 // either. Where a crash lost the rows of such a taken frame of either kind before its turn reached
@@ -184,12 +186,7 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).repaired = true
 		case JournalReleased:
 			// A stop that did not take gave the line back (giveBack): the withdrawal and the intent
-			// it recorded no longer stand. Its id names it, so another stop's stand. One that names
-			// no stop, as an older bridge wrote each, may be of any stop of its turn, so what it
-			// names stands too.
-			if r.Stop == "" {
-				continue
-			}
+			// it recorded stand no more. Its id names it, so another stop's stand.
 			s := b.attempts[JournalAttempt{ID: r.ID, UUID: r.UUID}]
 			if w, withdrawn := b.withdrawnSends[r.DispatchMessageID]; withdrawn && w.stop == r.Stop {
 				delete(b.withdrawnSends, r.DispatchMessageID)
@@ -522,8 +519,8 @@ func (b *bridge) decideOwed() {
 
 // owedReadEnded decides, on end, a read decideOwed started that succeeded, each attempt a failed
 // read at the restart left owed and that still is, as the restart would have (recoverAttempt):
-// taken on its row or a turn it began, handed over once more where C1 holds, or withdrawn late
-// where a stop meant to withdraw it.
+// taken on its row or a turn it began, handed over once more on complete context loss
+// (replayBar), or withdrawn late where a stop meant to withdraw it.
 func (b *bridge) owedReadEnded(end recoveryReadEnd) {
 	if end.err != nil {
 		b.log.Printf("the read of the restored transcript failed again: %v", end.err)
@@ -666,8 +663,8 @@ func (b *bridge) restoreHeld() []delivery {
 	return restored
 }
 
-// recoverAttempt decides one attempt (C1 to C4) on its newest handover, by the rows of the row id
-// its frame went to Claude Code under (handoverRow).
+// recoverAttempt decides one attempt on its newest handover, by the rows of the row id its frame
+// went to Claude Code under (handoverRow).
 func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr error) {
 	s := b.attempts[a]
 	h := s.handover
@@ -707,8 +704,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		b.withdrawStopped(s, d)
 	// Its person was told it never ran: the give-up's error reply its client or the bridge posted,
 	// or the error reply its client posts at the refused line of a Send answered transcript_unread,
-	// which settles the attempt (decideLate). So C1 hands it over no more; where C1 does not hold,
-	// it is left undecided as any frame is.
+	// which settles the attempt (decideLate). So it is not handed over again even on complete
+	// context loss; without that, it is left undecided as any frame is.
 	case s.refused >= 3 || s.refusedUnread || b.givenUp(d):
 		if why := b.replayBar(s, read); why != "" {
 			b.leaveUndecided(s, d, why)
@@ -733,7 +730,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 // and 9.0.x's card of a person's Send names the Send in its envelope alone, so its handover names
 // no message: the message is read off the card's saved line (legacyCardMessage), and such a
 // client's frame keeps the uuid the bridge derived from its id (delivery.derived), so its hold, the
-// take that clears that hold and its drops (countDrop) reach the Send after a restart as before it.
+// take that clears that hold and its drops (countDrop) reach the Send after a restart as they do
+// before one.
 func recoveredDelivery(a JournalAttempt, h *JournalRecord) delivery {
 	d := delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: h.DispatchMessageID, receipts: h.ReceiptRequired}
 	if d.receipts || d.uuid != heldTag(d.id) {
@@ -762,10 +760,10 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 }
 
 // recoverTake decides attempt s, d's, whose take the journal holds, on read, a read that
-// succeeded: handed over once more where C1 holds (replayBar) and no stop targeted it, and taken
-// otherwise, its turn incomplete unless the restored transcript holds it or a turn it began and no
-// stop meant to withdraw it, or holds the stopped turn a start wrote of it (repair.go). The log
-// says why it is not handed over again.
+// succeeded: handed over once more on complete context loss (replayBar) and no stop targeted it,
+// and taken otherwise, its turn incomplete unless the restored transcript holds it or a turn it
+// began and no stop meant to withdraw it, or holds the stopped turn a start wrote of it
+// (repair.go). The log says why it is not handed over again.
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	why := b.replayBar(s, read)
 	if why == "" && s.stopTarget != nil {
@@ -832,8 +830,8 @@ func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 }
 
 // replayBar is why the restart may not hand attempt s's exact frame over once more, judged on
-// read, a read of the restored transcript that succeeded, or "" where C1, complete context loss,
-// holds. C1 needs every one of these, of the attempt's newest handover:
+// read, a read of the restored transcript that succeeded, or "" where complete context loss
+// holds. Complete context loss needs every one of these, of the attempt's newest handover:
 //
 //   - No stop withdrew its Send, and none targeted it meaning to withdraw it (stopIntent), so no
 //     instruction a stop interrupted runs twice. This reason comes first, since a take of such a
@@ -848,10 +846,10 @@ func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 // as on the person's own resend, and the replay's handover record states that (replay).
 //
 // Each restart judges the newest handover, a replay's own among them, so the frame goes to Claude
-// Code once more after each crash that leaves C1 holding, and the session still keeps one row of
-// it at most: a replay whose row the restored transcript holds is taken, and a replay whose turn
-// reached a model left a response of its capture after its handover, recorded before Claude Code
-// had a byte of it.
+// Code once more after each crash that leaves complete context loss holding, and the session
+// still keeps one row of it at most: a replay whose row the restored transcript holds is taken,
+// and a replay whose turn reached a model left a response of its capture after its handover,
+// recorded before Claude Code had a byte of it.
 func (b *bridge) replayBar(s *attemptState, read recoveryRead) string {
 	h := s.handover
 	_, withdrawn := b.withdrawnSends[h.DispatchMessageID]
@@ -875,8 +873,8 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) string {
 
 // absenceUnproved is why the lack of attempt s's row in read, a read of the restored transcript
 // that succeeded, does not prove that its turn reached no model, or "" where the journal holds the
-// capture's witness that it did not. Both a replay (C1) and a late withdrawal of a Send a stop
-// targeted need every one of these, of the attempt's newest handover:
+// capture's witness that it did not. Both a replay (complete context loss) and a late withdrawal
+// of a Send a stop targeted need every one of these, of the attempt's newest handover:
 //
 //   - No sidechain file of the session holds a row written at or after the handover and before
 //     the first capture start after it (sidechainBetween, Journal.captureStartAfter). Claude Code
@@ -934,9 +932,10 @@ func (j *Journal) captureStartAfter(seq uint64) time.Time {
 // Code under (handoverRow), which no Claude Code since the restart has read. The frame's own
 // handover record, durable before Claude Code reads it, names this bridge's capture, so the next
 // restart judges the replay by its own evidence (replayBar). A bridge that kept no journal, as
-// main's during a rollback, may have run the frame since its handover under a row id of its own,
-// which neither the frame's row nor the capture witnesses: the replay then runs it a second time,
-// the re-run of a roll forward after a rollback, since no record tells such a row from another.
+// one of a release without it does during a rollback, may have run the frame since its handover
+// under a row id of its own, which neither the frame's row nor the capture witnesses: the replay
+// then runs it a second time, the re-run of a roll forward after a rollback, since no record tells
+// such a row from another.
 func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover
 	s.outcome = recoveredReplayed

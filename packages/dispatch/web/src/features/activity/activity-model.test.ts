@@ -323,7 +323,7 @@ test("a failed message receipt says it was not delivered, or that the post's del
 // sent after an older plugin's acceptance with no write receipt, held as the undecided input or
 // not, or failed by Dispatch's own expiry. Its receipt reads that whether the message arrived
 // cannot be told, never that it was delivered or could not be; a written receipt still outranks
-// it. Control: the same receipts without the reply read as they did.
+// it. Control: the same receipts without the reply read by their state.
 test("a message receipt carrying a cannot-tell reply says whether it arrived cannot be told", () => {
   const unknown = ["could not tell whether a message reached the session"];
   const rows: readonly [SettledDeliveryState, Partial<MessageDeliveryEventPayload>, string][] = [

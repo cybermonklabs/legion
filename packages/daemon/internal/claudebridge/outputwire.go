@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Output after a hand-over (agreed B, the journal's output records): from a frame's hand-over until
+// Output after a hand-over (the journal's output records): from a frame's hand-over until
 // the turn that holds it is sealed, the bridge records Claude Code's output before it acts on it.
 // The first assistant line after a frame is handed over, and each assistant line with a tool_use
 // id not recorded yet, gets an output record naming every frame of the turn not answered not
@@ -463,7 +463,8 @@ func (b *bridge) afterSeal() {
 }
 
 // markFailedWrite queues, after a failed append during a turn that holds a hand-over, the marker
-// naming the turn's frames, which the journal writes once it records again: C1 never replays them.
+// naming the turn's frames, which the journal writes once it records again: no restart replays
+// them on complete context loss (replayBar).
 func (b *bridge) markFailedWrite() {
 	if len(b.unsealed) == 0 || b.failedWriteQueued {
 		return

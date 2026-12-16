@@ -1836,10 +1836,10 @@ test("a queued recovery reads the required running-command predicate only under 
 const CREATED_AT = "2026-12-15T12:11:10.405741Z";
 
 /** Dispatch as a frame of an attempt this session already handled finds it after a release that
- *  asked for no write receipts accepted the attempt (`legacy`), after this release accepted it
- *  (`receipt`), or with no acceptance at all (`none`). Its thread of the message, stored and its
- *  attempt opened at `createdAt`, shows `attempt` and `replies`. `order` hears each request: the
- *  host's own list. */
+ *  asked for no write receipts accepted the attempt (`legacy`), after a release with write
+ *  receipts accepted it (`receipt`), or with no acceptance at all (`none`). Its thread of the
+ *  message, stored and its attempt opened at `createdAt`, shows `attempt` and `replies`. `order`
+ *  hears each request: the host's own list. */
 function handledDispatch(
   order: string[],
   input: {
@@ -2079,9 +2079,9 @@ test("a handled attempt answered by anything but this session's moved-Send reply
   }
 });
 
-// The earlier release kept an attempt whose accept failed as a card, and an accept inside the
-// minute would deliver it a second time: no acceptance, or one this release made (with a write
-// receipt), keeps the card, and no accept is ever made.
+// A release before write receipts kept an attempt whose accept failed as a card, and an accept
+// inside the minute would deliver it a second time: no acceptance, or one a release with write
+// receipts made, keeps the card, and no accept is ever made.
 test("a handled attempt Dispatch holds no legacy acceptance of keeps its card and is never accepted", async () => {
   for (const acceptance of ["none", "receipt"] as const) {
     const session = host({ handledAlready: [`${MESSAGE}#1`] });

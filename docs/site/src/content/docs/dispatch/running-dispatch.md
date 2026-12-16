@@ -975,9 +975,9 @@ earlier version again.
 ## Accepted Sends that no session confirms
 
 A session that accepts a person's Send or Aside reserves it as that session's user turn, but the acceptance does not prove that the host wrote the message to its transcript.
-A plugin that accepts with `?write_receipt=required` leaves the attempt `write_receipt=pending`, with a deadline stored on the attempt's row, and later confirms the write through the `written` route.
+A plugin that accepts with `?write_receipt=required` leaves the attempt `write_receipt=pending`, with a deadline stored on the attempt's row, and later confirms the write through the `write-receipts` route.
 An acceptance without it, as an older plugin makes, records no receipt and no deadline, and Dispatch never expires it.
-The [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) describes the three routes, `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, `…/recover` and `…/written`, and each refusal they answer.
+The [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) describes `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, and the [HTTP API reference](/legion/dispatch/reference/api/) describes `POST /api/v2/messages/{id}/deliveries/{attempt}/recover` and `…/write-receipts`, with each refusal they answer.
 
 ### When Dispatch checks
 

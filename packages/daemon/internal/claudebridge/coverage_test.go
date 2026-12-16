@@ -226,7 +226,7 @@ exec `+shellprefix.Literal(cfg.Argv[0])+` "$@"
 
 // The capture's start and each hand-over name the version Claude Code printed for --version; the
 // start also names a listed setting. A probe that fails records no version and the launch goes on:
-// the Send is taken as before.
+// the Send is taken all the same.
 func TestTheCapturesStartAndEachHandoverNameTheClaudeCodeVersion(t *testing.T) {
 	for _, row := range []struct {
 		name, answers, version, setting, logs string

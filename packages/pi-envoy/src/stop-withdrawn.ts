@@ -7,8 +7,9 @@ export const STOP_WITHDRAWN_ENTRY = "envoy-stop-withdrawn";
 export interface StopWithdrawn {
   readonly turnId: string;
   readonly messageIds: readonly string[];
-  /** The attempt of each of `messageIds` the Stop withdrew, in the same order. An entry a plugin
-   *  before this one wrote has none, and a reader of that release reads `messageIds` alone. */
+  /** The attempt of each of `messageIds` the Stop withdrew, in the same order. An entry a release
+   *  before write receipts wrote has none, and a reader of that release reads `messageIds`
+   *  alone. */
   readonly attempts: readonly number[];
   readonly at: number;
 }
@@ -21,7 +22,7 @@ export interface StopWithdrawn {
 export type OtherAttemptHeld = (messageId: string, withdrawn: ReadonlySet<number>) => boolean;
 
 /** The attempts `data` names beside `messageIds`, one positive integer per id, or undefined for an
- *  entry that names none, as a plugin before this one wrote it, or names them malformed. */
+ *  entry that names none, as a release before write receipts wrote it, or names them malformed. */
 function withdrawnAttempts(data: object, messageIds: readonly string[]): number[] | undefined {
   if (!("attempts" in data) || !Array.isArray(data.attempts)) return undefined;
   const attempts: unknown[] = data.attempts;

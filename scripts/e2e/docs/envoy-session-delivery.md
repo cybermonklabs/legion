@@ -177,7 +177,7 @@ For each wrong count, `wrong-counts.txt` lists every transcript line that carrie
 claude-envoy is that tree's `scripts/build.ts --out` build when its `build.ts` takes `--out`;
 a revision whose `build.ts` does not (`c3d09eec` and `926040d9` among them) is from before pull requests stopped committing `dist/`, and its committed `dist/` and `legion/` are used.
 natsd and fixturebuckets stay this checkout's, and Dispatch does too unless `--dispatch-from-build` is given.
-For a fully pre-fix control, `--dispatch-from-build` also builds Dispatch and its web app from that immutable tree.
+For a control of Dispatch's recovery too, `--dispatch-from-build` also builds Dispatch and its web app from that immutable tree.
 It takes neither `SESSION_DELIVERY_DISPATCH_BIN` nor `SESSION_DELIVERY_WEB_DIST`, which name builds of this checkout, and refuses (exit 2) a run that gives either.
 Without that flag, `--build-from` deliberately leaves Dispatch current and is not a control for Dispatch recovery.
 The bridge's argv carries `--replay-user-messages` only when that revision's `claudelaunch.go` (or, before it existed, `runtime/tmux/claude.go`) does.

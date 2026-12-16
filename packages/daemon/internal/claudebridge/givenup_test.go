@@ -86,8 +86,8 @@ func sameMessageUnder(t *testing.T, r *rig, uuid, row string) {
 // under a row id of the bridge's own with no announcement, and runs once there as the person's own
 // turn. The line is answered taken only once that offer is taken, so its client never brings the
 // Send back as a card, and Claude Code's row of it carries the person's own message, which that
-// client links to the Send by its words. One drop gives nothing up. A head that answers the line not
-// taken at the drop has that client bring the Send back as a card, which runs as an Envoy card
+// client links to the Send by its words. One drop gives nothing up. A bridge that answers the line
+// not taken at the drop has that client bring the Send back as a card, which runs as an Envoy card
 // naming its sender rather than as the person's turn.
 func TestAnOlderPluginsLineDroppedAtItsFirstOfferRunsOnceAsThePersonsTurn(t *testing.T) {
 	for _, plugin := range olderSendLines {
@@ -123,7 +123,7 @@ func TestAnOlderPluginsLineDroppedAtItsFirstOfferRunsOnceAsThePersonsTurn(t *tes
 // while the line waits for its answer. The third drop gives the Send up: only then is the line
 // answered, not taken, naming that drop, and the bridge posts that drop's error reply to Dispatch
 // once (GivenUpReply), which replaces "Delivered" with the failure. The card the client then brings,
-// which its relay keeps sending after its own give-up, is refused unwritten (errGivenUp). A head
+// which its relay keeps sending after its own give-up, is refused unwritten (errGivenUp). A bridge
 // that answers the line not taken at its first drop leaves the Send to come back as a card; one
 // that counts nothing posts nothing and writes every copy to Claude Code again.
 func TestAnOlderPluginsSendDroppedAtEveryOfferIsGivenUpAtItsThirdDrop(t *testing.T) {
@@ -160,8 +160,8 @@ func TestAnOlderPluginsSendDroppedAtEveryOfferIsGivenUpAtItsThirdDrop(t *testing
 // plainly, its hold reported under its message (undecided_input, which Dispatch shows as "Held:
 // … may run it twice"), and the bridge hands it over once more itself at each removal. At the
 // third it gives the Send up and posts the hook's error reply once, after every hold it reported,
-// so Dispatch settles the attempt failed and clears that held line. A head that posts nothing leaves
-// the held line standing.
+// so Dispatch settles the attempt failed and clears that held line. A bridge that posts nothing
+// leaves the held line standing.
 func TestAnOlderPluginsSendTheBridgeHandsOverItselfIsGivenUpWithItsReply(t *testing.T) {
 	const script = "cancelscript queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
 	for _, plugin := range olderSendLines {
@@ -195,7 +195,7 @@ func TestAnOlderPluginsSendTheBridgeHandsOverItselfIsGivenUpWithItsReply(t *test
 // may run it twice"; the bridge then hands the line over again itself under a row id of its own,
 // where it runs. The take of that offer clears the hold in Dispatch once the take is durable, so
 // the person's card reads "Delivered to …'s conversation" for a Send that ran, and the session's
-// held count returns to 0. A head that retires the hold at the removal clears nothing at the take,
+// held count returns to 0. A bridge that retires the hold at the removal clears nothing at the take,
 // and the card keeps its held line until a reply, a Stop or the next bridge start.
 func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t *testing.T) {
 	const script = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
@@ -242,7 +242,7 @@ func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t
 // runs once there and is answered taken; the removal counts once toward the Send's give-up. Where a
 // hook removes the line at every offer, the third removal gives the Send up: only then is the line
 // answered, not taken, naming the hook's drop, and the bridge posts the hook's error reply once. A
-// head that answers the line not taken at the read, naming no drop and counting nothing, has that
+// bridge that answers the line not taken at the read, naming no drop and counting nothing, has that
 // client bring the Send back as a card, which runs as an Envoy card, and never gives it up.
 func TestAnOlderPluginsLineAHookRemovesOnAClaudeCodeWithNoLifecycleStatesGoesAgainWithItsAnswerOwed(t *testing.T) {
 	const removal = "init,removed:dropped_by_hook,assistant,result:none:1"
@@ -297,7 +297,7 @@ func TestAnOlderPluginsLineAHookRemovesOnAClaudeCodeWithNoLifecycleStatesGoesAga
 // while G runs, waits on G's line, answered as G's attempt is (answeredAsCard). A prompt_check
 // result drops G's line, and the bridge hands the line over again itself under a row id of its
 // own, where it runs: the card waits for that offer as the line does, is answered taken once the
-// offer is taken, and is never written, and that take clears G's hold in Dispatch. A head that
+// offer is taken, and is never written, and that take clears G's hold in Dispatch. A bridge that
 // answers the waiting card not taken at the drop has that client bring the card again, and the
 // card's answer removes G's hold, so the take clears nothing and the person's card of G keeps its
 // waiting line for a Send that ran.
@@ -324,7 +324,7 @@ func TestACardWaitingOnAnOlderSendsLineWaitsForTheLinesNextOfferAndLeavesItsHold
 	})
 	r.release("card")
 	row := unannouncedRow(t, r, releasedLaterMessage)
-	// The card's answer and G's hold are checked apart, so a head that fails both shows each.
+	// The card's answer and G's hold are checked apart, so a bridge that fails both shows each.
 	if got := cards.lineFor("the card's answer"); got.ID != releasedCardEvent || !got.OK {
 		t.Errorf("G's card got %+v, want taken once G's line ran under row %s; the bridge logged:\n%s", got, row, r.log)
 	}
@@ -347,7 +347,7 @@ func TestACardWaitingOnAnOlderSendsLineWaitsForTheLinesNextOfferAndLeavesItsHold
 // the bridge's own; a prompt_check result drops it there and at each later offer, which the bridge
 // makes itself under a new row id while F's line waits for its answer. The third prompt_check drop
 // is the third that counts, so F's line is answered then, at its fourth offer, not taken at its
-// prompt check, and the bridge posts the prompt_check's error reply once. A head that counts the
+// prompt check, and the bridge posts the prompt_check's error reply once. A bridge that counts the
 // stop's cancel gives the Send up a drop early; one that counts nothing never posts the reply.
 func TestAStopsCancelOfAnOlderPluginsSendCountsTowardNoGiveUp(t *testing.T) {
 	const lineScript = "cancelscript again:queued;started;init;result:self:0:pc;cancelled,queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted"
@@ -366,13 +366,13 @@ func TestAStopsCancelOfAnOlderPluginsSendCountsTowardNoGiveUp(t *testing.T) {
 }
 
 // A restart hands no frame over again whose Send the journal holds given up, though the capture's
-// witness that no model response reached Claude Code after its handover would replay it (C1):
-// claude-envoy 7.3.0's line of the Send, and its card, whose own attempt the journal counts with the
-// Send's, also where a later frame of the Send took the count to three after the card's own
-// count. The restart posts the give-up's error reply once, as a bridge that crashed before it
-// reached Dispatch left it, and answers the line the client offers again refused, given up. A head
-// that reads no count at the restart hands the frame over once more, though the person was told
-// the Send never ran.
+// witness that no model response reached Claude Code after its handover would replay it on complete
+// context loss (replayBar): claude-envoy 7.3.0's line of the Send, and its card, whose own attempt
+// the journal counts with the Send's, also where a later frame of the Send took the count to three
+// after the card's own count. The restart posts the give-up's error reply once, as a bridge that
+// crashed before it reached Dispatch left it, and answers the line the client offers again
+// refused, given up. A bridge that reads no count at the restart hands the frame over once more,
+// though the person was told the Send never ran.
 func TestARestartHandsAGivenUpOlderSendOverNoMore(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	given := func(a JournalAttempt) []JournalRecord {
@@ -429,11 +429,12 @@ func TestARestartHandsAGivenUpOlderSendOverNoMore(t *testing.T) {
 	}
 }
 
-// claude-envoy 7.3.0's line of a person's Send that a restart hands over once more (C1), its Send
-// dropped twice before the restart, is that client's line still: a hook's removal of it is the
-// Send's third drop, so the bridge gives the Send up there, posts the hook's error reply once and
-// hands the line over no more. A head that counts no drop of a frame a restart handed over hands
-// the line over again at every removal and never posts the reply.
+// claude-envoy 7.3.0's line of a person's Send that a restart hands over once more on complete
+// context loss (replayBar), its Send dropped twice before the restart, is that client's line
+// still: a hook's removal of it is the Send's third drop, so the bridge gives the Send up there,
+// posts the hook's error reply once and hands the line over no more. A bridge that counts no drop
+// of a frame a restart handed over hands the line over again at every removal and never posts the
+// reply.
 func TestAnOlderSendARestartHandsOverAgainCountsTowardItsGiveUp(t *testing.T) {
 	const script = "cancelscript queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
 	line, err := userLine(script, nil, dispatchUUID)
@@ -458,7 +459,7 @@ func TestAnOlderSendARestartHandsOverAgainCountsTowardItsGiveUp(t *testing.T) {
 // under the message its envelope names, by that message again, though the card's handover names
 // none: the restart reads the message off the card's saved line. So the take the restart decides
 // from the card's row, at its own read or at a later one after that read failed, clears that hold
-// in Dispatch once the take is durable. A head that reads no message off the line reports nothing
+// in Dispatch once the take is durable. A bridge that reads no message off the line reports nothing
 // under it, so the person's card keeps "Held: … may run it twice" after its take.
 func TestARestartClearsAnOlderCardsHoldUnderItsMessage(t *testing.T) {
 	cardUUID := heldTag(releasedCardEvent)

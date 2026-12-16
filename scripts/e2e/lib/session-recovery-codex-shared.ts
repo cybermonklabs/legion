@@ -107,15 +107,17 @@ interface Decision {
 }
 
 /**
- * Step (8)(a): a person's plain Send from the live view of a thread of the shared app server, whose
- * plugin hooks are trusted, arrives once as the thread's user turn, Dispatch records it written and
- * sent, and the live view shows it with no Waiting, Not delivered or Failed notice. Then the Send's
- * marked prompt is queued a second time (`codex queue`), and the thread's rollout must still hold
- * one user row of it: the admission hook admitted the first prompt and blocked the second.
+ * `shared-trusted`: a person's plain Send from the live view of a thread of the shared app server,
+ * whose plugin hooks are trusted, arrives once as the thread's user turn, Dispatch records it
+ * written and sent, and the live view shows it with no Waiting, Not delivered or Failed notice.
+ * Then the Send's marked prompt is queued a second time (`codex queue`), and the thread's rollout
+ * must still hold one user row of it: the admission hook admitted the first prompt and blocked the
+ * second.
  *
  * On a `control` fixture, whose `UserPromptSubmit` hook is taken out and whose admission readiness
- * answers ready, it runs as negative control (a): it must fail on the one-row assertion, and when
- * it finds one row it fails anyway, saying the control did not take the hook's deduplication away.
+ * answers ready, it runs as the negative control `codex-shared-control-a`: it must fail on the
+ * one-row assertion, and when it finds one row it fails anyway, saying the control did not take
+ * the hook's deduplication away.
  */
 export async function codexSharedDelivered(
   surface: RecoverySurface,
@@ -233,10 +235,11 @@ export async function codexSharedDelivered(
 }
 
 /**
- * Step (8)(b): with the plugin's `UserPromptSubmit` hook not trusted, a person's plain Send to a
- * thread of the shared app server is refused at once while the app server lives (`refusedSend`).
- * Negative control (b) runs it on a fixture whose admission readiness answers ready, where the
- * plugin queues the Send and the case fails on its first assertion.
+ * `shared-untrusted`: with the plugin's `UserPromptSubmit` hook not trusted, a person's plain Send
+ * to a thread of the shared app server is refused at once while the app server lives
+ * (`refusedSend`). The negative control `codex-shared-control-b` runs it on a fixture whose
+ * admission readiness answers ready, where the plugin queues the Send and the case fails on its
+ * first assertion.
  */
 export async function codexSharedRefused(
   surface: RecoverySurface,
@@ -255,22 +258,22 @@ export async function codexSharedRefused(
 }
 
 /**
- * Steps (8)(c) to (8)(g): the shared app server that runs the thread ends while a person's Send is
- * in flight, with the driver's proxy holding the Send's accept or its refusal reply
- * (`endInFlight`), and the plugin's recovery must leave the person told what became of it. Each
- * case copies the assertions of the case its name names:
+ * The five cases that end the app server: the shared app server that runs the thread ends while a
+ * person's Send is in flight, with the driver's proxy holding the Send's accept or its refusal
+ * reply (`endInFlight`), and the plugin's recovery must leave the person told what became of it.
+ * Each case copies the assertions of the case its name names:
  *
- * - `accept-never` (c): nothing resumes the app server. Within the bound Dispatch stores the Send
+ * - `accept-never`: nothing resumes the app server. Within the bound Dispatch stores the Send
  *   unconfirmed, and the live view says it did not reach the agent and may still arrive.
- * - `before-bound` (d): the app server is resumed at once. The Send arrives once as the thread's
+ * - `before-bound`: the app server is resumed at once. The Send arrives once as the thread's
  *   user turn, written, and the live view never shows it not delivered.
- * - `slash-never` (e): a `/` Send, whose accept's answer the proxy holds until the plugin
- *   server's recovery pass meets it (step (9), `openAcceptRecovery`) and whose refusal reply is
- *   held and dropped, and nothing resumes the app server. The person is told within the bound, as
- *   in (c).
- * - `recovery-slash` (f): (e), then the app server is resumed. The resumed plugin posts the refusal
- *   once, and Dispatch stores it as the thread's answer.
- * - `recovery-untrusted` (g): (c), but the app server is resumed with the plugin's
+ * - `slash-never`: a `/` Send, whose accept's answer the proxy holds until the plugin server's
+ *   recovery pass meets it (the open-accept-recovery step, `openAcceptRecovery`) and whose
+ *   refusal reply is held and dropped, and nothing resumes the app server. The person is told
+ *   within the bound, as in `accept-never`.
+ * - `recovery-slash`: `slash-never`, then the app server is resumed. The resumed plugin posts the
+ *   refusal once, and Dispatch stores it as the thread's answer.
+ * - `recovery-untrusted`: `accept-never`, but the app server is resumed with the plugin's
  *   `UserPromptSubmit` hook no longer trusted. Dispatch stores the plugin's admission refusal,
  *   posted once, and the live view shows it with the `/hooks` step.
  *
@@ -533,13 +536,13 @@ interface InFlight {
 }
 
 // Sends from the thread's live view while the proxy holds the Send's `held` request: its accept,
-// or the refusal reply of a `/` Send, which the thread refuses. A `/` Send runs step (9) first
-// (`openAcceptRecovery`): the plugin server's heartbeat pass meets the held answer of its accept.
-// With the request held, the shared app server ends; then the request goes on. An accept is
-// forwarded, so Dispatch commits it after the end; a reply is answered 503 unforwarded, so
-// Dispatch never stores it. Before the end (a held reply's accept has committed) and after it,
-// Dispatch must hold the Send accepted as a user turn, with no native write or reply, and the
-// thread's rollout no user row of it.
+// or the refusal reply of a `/` Send, which the thread refuses. A `/` Send runs the
+// open-accept-recovery step first (`openAcceptRecovery`): the plugin server's heartbeat pass meets
+// the held answer of its accept. With the request held, the shared app server ends; then the
+// request goes on. An accept is forwarded, so Dispatch commits it after the end; a reply is
+// answered 503 unforwarded, so Dispatch never stores it. Before the end (a held reply's accept has
+// committed) and after it, Dispatch must hold the Send accepted as a user turn, with no native
+// write or reply, and the thread's rollout no user row of it.
 async function endInFlight(
   setup: SharedCodexRecoverySetup,
   fixture: ServedSharedCodex,
@@ -572,7 +575,7 @@ async function endInFlight(
       sound: () =>
         requireCondition(
           setup.alive(fixture),
-          `the shared app server ${fixture.pid} exited during step (9)`
+          `the shared app server ${fixture.pid} exited during the open-accept-recovery step`
         ),
       meets: true,
     });

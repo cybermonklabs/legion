@@ -216,7 +216,7 @@ func TestAJournalOpenedLateLoadsTheRestoredRowsBeforeAnyHandover(t *testing.T) {
 	}
 }
 
-// B: a take the journal cannot record yet answers a marked line take_unrecorded, which claims no
+// A take the journal cannot record yet answers a marked line take_unrecorded, which claims no
 // write, and owes it a settled line after its owed mark; an unmarked line stays pending until the
 // take is durable.
 func TestAnUnrecordedTakeStaysPendingOrOwesASettledReceipt(t *testing.T) {

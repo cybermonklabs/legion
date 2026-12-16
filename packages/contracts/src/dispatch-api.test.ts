@@ -2112,10 +2112,10 @@ test("delivery event readers retain held reasons and their clear", () => {
   }
 });
 
-// A reason a later Dispatch adds reads as unknown, so its receipt stays readable to this release;
-// the session-only reasons are no attempt's, and read so too. A value that is no text is still
-// refused, and what Dispatch writes still holds only the reasons this release knows. Control:
-// today's closed enum refuses each such receipt.
+// A reason a later Dispatch adds reads as unknown, so its receipt stays readable; the
+// session-only reasons are no attempt's, and read so too. A value that is no text is still
+// refused, and what Dispatch writes still holds only the known reasons. Control: the closed enum
+// of the known reasons refuses each such receipt.
 test("delivery event readers read a held reason they do not know as unknown", () => {
   const written = {
     message_id: "message-1",
@@ -2157,9 +2157,9 @@ test("delivery readers retain a reply's reason, read one they do not know as unk
   expect(MessageDeliveryEventPayloadSchema.safeParse({ reply_reason: false }).success).toBe(false);
 });
 
-// An attempt a later Dispatch answers, in a message read, with reasons this release does not know
-// stays readable, its known fields as they came. Control: today's closed enums refuse it.
-test("an attempt with a held and a reply reason this release does not know reads them as unknown", () => {
+// An attempt a later Dispatch answers, in a message read, with reasons the reader does not know
+// stays readable, its known fields as they came. Control: the closed enums refuse it.
+test("an attempt with a held and a reply reason the reader does not know reads them as unknown", () => {
   const attempt = {
     message_id: "message-1",
     attempt: 1,
@@ -2186,7 +2186,7 @@ test("an attempt with a held and a reply reason this release does not know reads
 
 // A session's held reason a later Dispatch adds reads as unknown, as an attempt's does, so the
 // event stays readable to a reader that parses it. Control: the closed enum refuses the event.
-test("a session's held event with a reason this release does not know reads it as unknown", () => {
+test("a session's held event with a reason the reader does not know reads it as unknown", () => {
   const event = { session_id: "session-1", held_count: 2 } as const;
   expect(
     SessionHeldUpdatedEventPayloadSchema.parse({

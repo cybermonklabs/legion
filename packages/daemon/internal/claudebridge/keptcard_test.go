@@ -15,13 +15,13 @@ import (
 	"time"
 )
 
-// keptCardID, keptCardMessage and keptCardWords are Send S1 of run 20261216T005344Z-e7723dfa1136-64f9
-// (Row Upgrade case F): a claude-envoy 9.0.2 pane kept across the daemon's upgrade, its Claude Code
+// keptCardID, keptCardMessage and keptCardWords are a person's Send, S1 as its words name it, of a
+// recorded upgrade: a claude-envoy 9.0.2 pane kept across the daemon's upgrade, its Claude Code
 // killed with S1's request in flight. After the resume that plugin, which had written S1's attempt
 // handled before it accepted it, sent S1 again as the card of Envoy event keptCardID, which names
-// Dispatch message keptCardMessage only in its envelope, and which the head bridge handed to Claude
-// Code (row 96695f5b of that run's transcript). keptRowUUID is S1's own row, which the bridge before
-// the upgrade, keeping no journal, had Claude Code write under a UUID of its own (row a8310757).
+// Dispatch message keptCardMessage only in its envelope. keptRowUUID is S1's own row, which the
+// bridge before the upgrade, keeping no journal, had Claude Code write under a UUID of its own (row
+// a8310757).
 const (
 	keptCardID      = "e17f23a3c03f93b31835fd081bfb3e8f"
 	keptCardMessage = "db82e037-7258-4a90-91d6-3749bd80ca98"
@@ -29,10 +29,10 @@ const (
 	keptRowUUID     = "a8310757-f9f2-42a3-9108-ab1b6aa11bfe"
 )
 
-// keptCardContent is that card's content, byte for byte as the run's transcript holds it.
+// keptCardContent is that card's content, byte for byte as the recorded transcript holds it.
 const keptCardContent = "envoy:\n  to: you (cd448465-bd31-4b07-8361-352578c6520d)\n  from: dispatch\n  at: \"2026-12-16T01:09:11Z\"\n  id: e17f23a3c03f93b31835fd081bfb3e8f\n  expects_reply: optional\n  reply_with:\n    command: dispatch message --body ... --in-reply-to db82e037-7258-4a90-91d6-3749bd80ca98\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: upgrade-row\n      proven: true\n    payload:\n      id: db82e037-7258-4a90-91d6-3749bd80ca98\n      body: \"Upgrade row case F, Send S1, taken and in flight when the pane's Claude Code is killed: reply with URFS1-b58e48d43f.\""
 
-// keptRow is S1's row, line 43 of that run's transcript, byte for byte.
+// keptRow is S1's row, line 43 of the recorded transcript, byte for byte.
 const keptRow = `{"parentUuid":"056fa16c-94b4-42a9-89b4-09ad2a90f6d3","isSidechain":false,"promptId":"33cdb2b5-2e5e-483b-82b2-3672df329526","type":"user","message":{"role":"user","content":[{"text":"Upgrade row case F, Send S1, taken and in flight when the pane's Claude Code is killed: reply with URFS1-b58e48d43f.","type":"text"}]},"uuid":"a8310757-f9f2-42a3-9108-ab1b6aa11bfe","timestamp":"2026-12-16T01:09:12.040Z","permissionMode":"bypassPermissions","promptSource":"sdk","turnOrigin":"sdk","turnPosition":{"promptIndex":0,"turnIndex":2},"userType":"external","entrypoint":"sdk-cli","cwd":"/work/tmp/ur.gLqDs7/case-F/state/workspaces/UPG-2","sessionId":"cd448465-bd31-4b07-8361-352578c6520d","version":"2.1.310","gitBranch":"HEAD"}` + "\n"
 
 // keptCardOf is the card the same plugin writes of message, sent as Envoy event event, its
@@ -92,7 +92,7 @@ func heldCallsOf(held *fakeHeld, method, message string) int {
 	return n
 }
 
-// The upgrade of Row Upgrade case F, as the run recorded it: a claude-envoy 9.0.2 pane is kept, and
+// That upgrade, as it was recorded: a claude-envoy 9.0.2 pane is kept, and
 // after the resume its plugin sends S1, which the bridge before the upgrade had already handed to
 // Claude Code, as a card. The relaunched bridge, at the first start after that journal-less bridge,
 // decides the card by the first-start rule: Dispatch's record, which it reads for the card anyway,
@@ -298,11 +298,11 @@ func (d *keptDispatch) heldPosts() []heldWire {
 	return slices.Clone(d.held)
 }
 
-// Decision 8's case: a tmux pane's bridge on a project that records proven sessions holds a kept
+// A tmux pane's bridge on a project that records proven sessions holds a kept
 // card it cannot decide at a first start, here one whose message Dispatch's record gives no body
 // of, and reports its attempt held undecided_input. Dispatch refuses the pane's unproven bearer
 // 403 HELD_NOT_PROVEN and stores no hold, so the person's card still reads Delivered with no word;
-// the bridge logs the refusal and goes on as before, and Claude Code is written nothing.
+// the bridge logs the refusal and goes on, and Claude Code is written nothing.
 func TestAKeptCardsHoldOnAProvenSessionsProjectIsRefusedAndTheCardStillReadsDelivered(t *testing.T) {
 	dispatch := newKeptDispatch(t)
 	files := &journalFiles{}
@@ -324,10 +324,10 @@ func TestAKeptCardsHoldOnAProvenSessionsProjectIsRefusedAndTheCardStillReadsDeli
 	keptNothingWritten(r)
 }
 
-// unrowedCardID, unrowedMessage and unrowedWords are Send S2 of Row Upgrade case F's sequence: the
-// kept 9.0.2 plugin accepted it while the old pane stopped, after S1, never handed it to Claude
-// Code, and its closing relay answered it with the moved Send's reply, movedReplyID. After the
-// resume that plugin sends S2 back as the card of Envoy event unrowedCardID.
+// unrowedCardID, unrowedMessage and unrowedWords are a second Send of that upgrade, S2 as its words
+// name it: the kept 9.0.2 plugin accepted it while the old pane stopped, after S1, never handed it
+// to Claude Code, and its closing relay answered it with the moved Send's reply, movedReplyID.
+// After the resume that plugin sends S2 back as the card of Envoy event unrowedCardID.
 const (
 	unrowedCardID  = "a4c2e6f8091b2d3e4f5a6b7c8d9e0f1a"
 	unrowedMessage = "3f6a1b2c-4d5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -372,7 +372,7 @@ func unrowedDispatch(t *testing.T, record []byte) *httptest.Server {
 	return server
 }
 
-// unrowedRig is the bridge the upgrade relaunched case F's kept pane onto, whose restored
+// unrowedRig is the bridge the upgrade relaunched the kept pane onto, whose restored
 // transcript holds rows, reading Dispatch's record of S2 from record: at the first start after the
 // bridge that kept no journal, or, where journal is set, a later one whose journal file it is.
 func unrowedRig(t *testing.T, rows string, record, journal []byte) *rig {
@@ -393,13 +393,13 @@ func unrowedRig(t *testing.T, rows string, record, journal []byte) *rig {
 	return r
 }
 
-// The upgrade of Row Upgrade case F with S2 sent in the old pane's stop grace: the kept plugin
+// That upgrade with S2 sent in the old pane's stop grace: the kept plugin
 // accepted S2 and never handed it over, so no row of the restored transcript holds it, and it sends
 // S2 back as a card. At the first start after the bridge that kept no journal, where Dispatch's
 // record shows S2's attempt never reached Claude Code, the card goes as the person's own line: S2's
 // words under its attempt's row id, written once, and the plugin is answered on the card's id. A
 // picture of S2 reaches Claude Code as its link, once, as the card would have carried it. Where any
-// check fails, the card goes as a card, as before: a message no person wrote, an attempt with a
+// check fails, the card goes as a card: a message no person wrote, an attempt with a
 // write receipt or no acceptance, one answered by another reply, one opened before Envoy's window,
 // a row of the restored transcript that holds S2's words, or a start after the first.
 func TestAtAFirstStartAKeptCardOfAnUnrowedSendGoesAsThePersonsOwnLine(t *testing.T) {

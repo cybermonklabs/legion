@@ -176,7 +176,7 @@ next turn once that turn ends.
 
 The Codex plugin must verify that Codex will run its enabled, synchronous `UserPromptSubmit` admission hook before it accepts a new Send.
 Enable and trust the plugin's `UserPromptSubmit` hook in Codex's `/hooks`, including after updating the plugin.
-Trusting its older hooks does not trust the new hook.
+Trusting the plugin's other hooks does not trust this one.
 If Codex cannot run the hook or the plugin cannot verify it, the live view shows an error before a new Send is accepted or queued.
 A Send Codex already holds or wrote is preserved if hook readiness later fails.
 

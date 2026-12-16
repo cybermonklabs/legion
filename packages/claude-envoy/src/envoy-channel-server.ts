@@ -246,7 +246,6 @@ import {
   nativeWritesUnread,
   type PreparedUserTurn,
   replyWarning,
-  restoredTimesUnsaved,
   STOP_WITHDREW_SEND,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -2637,17 +2636,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const rowSync = options.nativeRowSync?.(sessionId)
     if (rowSync !== undefined) rowSyncs.add(rowSync)
     const state = userTurnState(file, restored, undefined, nativeRows, rowSync)
-    // A file an earlier release wrote holds no time of its withdrawals: this restore gives each
-    // its own time, which is saved before the router can owe any of their answers, so a restart
-    // after this one keeps that time. A save that fails leaves them owed nothing, and every
-    // recovery pass saves them again first (`UserTurnState.saveRestoredTimes`).
-    const saving = state.saveRestoredTimes()
-    if (saving !== undefined) {
-      await saving.catch((error: unknown) => {
-        sessionStderr(`envoy-channel: ${restoredTimesUnsaved(error)}\n`)
-      })
-      if (identity.id !== sessionId) return
-    }
     routing = { router: options.router(state, reply, taken), state }
     void routing.router.recover()
   }

@@ -87,7 +87,7 @@ type InboxDelivery struct {
 // lasting drop Claude Code showed of it (droppedByHook, droppedAtPromptCheck), after which it never
 // runs the line: claude-envoy posts the Send's error reply that names it where Envoy gives the
 // frame up. It is left out where Claude Code showed none, and a client that predates it reads the
-// answer as the refusal it always was.
+// answer as a plain refusal.
 type InboxAnswer struct {
 	ID        string    `json:"id"`
 	OK        bool      `json:"ok"`

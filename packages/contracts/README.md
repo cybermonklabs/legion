@@ -67,7 +67,7 @@ Accepted user-turn deliveries can carry optional `write_receipt` and `written_at
 It permits resend but does not cancel an original message that a resumed session may still receive.
 `write_receipt_expired_at` records when Dispatch itself failed the attempt that way.
 A later host failure, stored reply or positive receipt clears it, so a failed attempt without it is the host's own outcome.
-Legacy deliveries omit these fields and are not newly expired.
+Legacy deliveries omit these fields and never expire for lack of a receipt.
 Message-delivery events carry the same optional receipt fields.
 Receipt evidence is independent of outcome: a later reply, host failure or withdrawal changes `reply_id`, `state`, `error` or `withdrawn_at` without resetting that evidence to pending.
 
@@ -93,8 +93,8 @@ A completed transport send or a queued copy is neither a positive take nor a ter
 Dispatch never derives the session's held count from these outcomes; only the bridge reports that count.
 Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
 Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
-A reader takes a held reason, an attempt's or a session's, or a reply reason that this release does not know, one a later Dispatch adds, as unknown (`readReason`, `UNKNOWN_REASON`), never as an unreadable answer or event: the attempt reads, the accept, recover, written and held-report answers, the session's held-report answer and the `message.delivery` receipt stay readable to an older release, which draws nothing of that reason.
-A reason that is no text is still refused, and what Dispatch writes (`WrittenMessageDeliveryEventPayloadSchema`) still holds only the reasons this release knows.
+A reader takes a held reason, an attempt's or a session's, or a reply reason that it does not know, one a later Dispatch adds, as unknown (`readReason`, `UNKNOWN_REASON`), never as an unreadable answer or event: the attempt reads, the accept, recover, written and held-report answers, the session's held-report answer and the `message.delivery` receipt stay readable, and the reader draws nothing of that reason.
+A reason that is no text is still refused, and what Dispatch writes (`WrittenMessageDeliveryEventPayloadSchema`) holds only the known reasons.
 A session report that changes its count or reason appends `session_held.updated` (`session_id`, `held_count`, `held_reason`), owned by the session and never notifying; the live view refreshes the agents reads on it rather than waiting for their poll, and a report that changes neither appends nothing.
 The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation, followed by `N messages held.` under `output_and_messages`.
 A live attempt held `undecided_input` reads its held line alone, in place of the waiting line.
@@ -106,7 +106,7 @@ Deploy Dispatch before the reporting bridge; an older server's refusal is a fail
 
 A session's error reply to an attempt may carry `reason: "transcript_unread"`: whether the session has the message cannot be told.
 Such a reply ends only the session's wait, so Dispatch keeps the attempt's state, its pending receipt and expiry deadline, and its held report, and stores the reason as the attempt's `reply_reason`, which its answer carries.
-Its accept and recover answers then read `answered: true`, as a failed attempt's do, so the plugin hands nothing over again; its written and held-report answers, and the gone deadline's selection, read it unsettled as before.
+Its accept and recover answers then read `answered: true`, as a failed attempt's do, so the plugin hands nothing over again; its written and held-report answers, and the gone deadline's selection, still read it unsettled.
 A later written receipt, reply, host refusal or withdrawal still decides the attempt; a host refusal or a reply clears the reason, and a written receipt keeps it beside the receipt, which outranks it on every surface.
 The reason is only on an error reply with no `command_outcome`; any other use is `400 INVALID_MESSAGE`.
 A Dispatch older than the field ignores it and settles the reply failed, and its answer carries no `reply_reason`, which is how the plugin tells the two apart: deploy Dispatch before the plugin.

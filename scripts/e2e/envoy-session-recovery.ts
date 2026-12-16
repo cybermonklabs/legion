@@ -79,7 +79,8 @@ if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
   throw new Error(`usage: bun scripts/e2e/envoy-session-recovery.ts [${selections.join("|")}]`);
 // Claude Code's and Oh My Pi's own scenarios (`claudeRecovery`, `piRecovery`).
 const runsHostScenarios = ["all", "silent-command", "command-completion"].includes(selection);
-// The death and resume windows of both hosts: all of them, or step (9)'s `slash-never` alone.
+// The death and resume windows of both hosts: all of them, or the open-accept-recovery step's
+// `slash-never` alone.
 const hostWindows =
   (
     { all: RECOVERY_WINDOWS, "open-accept-recovery": ["slash-never"] } as Record<
@@ -87,7 +88,7 @@ const hostWindows =
       readonly RecoveryWindow[]
     >
   )[selection] ?? [];
-// Step (11) on both hosts.
+// The stop-open-accept step on both hosts.
 const runsStop = selection === "all" || selection === "stop-open-accept";
 const runsHosts = runsHostScenarios || hostWindows.length > 0 || runsStop;
 const runsCodexAdmission = selection === "all" || selection === "codex-admission";
@@ -317,7 +318,8 @@ try {
   );
   // Claude Code keeps none of an MCP server's stderr once it has connected, so each Claude Code
   // process this driver starts runs its channel through this wrapper, which appends the channel's
-  // stderr to a file of its pid: the channel's lines of step (9) and (11) are read there.
+  // stderr to a file of its pid: the channel's lines of the open-accept-recovery and
+  // stop-open-accept steps are read there.
   const channelStderr = join(evidence, "channel-stderr");
   mkdirSync(channelStderr);
   const channelWrapper = join(evidence, "channel-stderr.sh");
@@ -427,7 +429,7 @@ try {
             }
           : null;
       // A gate or a hold takes a reply, or the Send's own request of an attempt: one that asks
-      // for a write receipt, or one from before write receipts.
+      // for a write receipt, or one that asks for none, as an older plugin's does.
       const holdable =
         route !== null &&
         request.method === "POST" &&

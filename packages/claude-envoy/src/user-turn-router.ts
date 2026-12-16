@@ -281,13 +281,6 @@ export function nativeWritesUnread(error: unknown): string {
   return `could not read native writes from this session's transcript (${messageFor(error)}); its restored messages wait for a later read`
 }
 
-/** What stderr says of a failed save of the times a restore gave the withdrawals of a file an
- *  earlier release wrote (`UserTurnState.saveRestoredTimes`): their answers wait for a later save.
- *  The channel's restore (`./envoy-channel-server`) and each recovery pass say it in these words. */
-export function restoredTimesUnsaved(error: unknown): string {
-  return `could not save the time this restore gave the Stop withdrawals an earlier release recorded (${messageFor(error)}); their answers wait for a later save`
-}
-
 /** The error reply of a Send a Stop withdrew that no `stopped` answer Dispatch recorded names:
  *  one whose withdrawal the Stop could not record (`markWaitingPersonMessages`,
  *  `./envoy-channel-server`), and one whose Stop answer is owed, where Dispatch answers the
@@ -2544,14 +2537,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           takeWrittenEvidence()
           takeLateRows()
           handRestoredTakes()
-          // A restore of a file an earlier release wrote gave its withdrawals the restore's time;
-          // until that time is saved they are owed nothing, so the pass saves it first.
-          const saving = state.saveRestoredTimes()
-          if (saving !== undefined) {
-            await saving.catch((error: unknown) => {
-              warn(restoredTimesUnsaved(error))
-            })
-          }
           if (options.sessionId() !== actorId) return
           const began = state.now()
           const owed = new Set(

@@ -76,11 +76,11 @@ Keep the evidence out of the checkout.
 
 ## Negative control
 
-Run the same command with a `legion` built at a commit before the bridge answered an unechoed delivery from the transcript.
+Run the same command with a `legion` built at a commit whose bridge does not read the transcript for a delivery its step did not echo.
 There cases 1 and 3 fail: that bridge answers each delivery the step did not echo not taken, and the driver, as Envoy, delivers it again within the 30 s.
 
 Case 2's control is a `legion` built from a head whose bridge answers errNotTaken a delivery that the read after its step does not find, though the row may still come (for example, one whose `answerUnechoed`, in `packages/daemon/internal/claudebridge/native_writes.go`, answers each such delivery not taken whether or not Claude Code dropped it for good).
 There case 2 fails: on both paths the read after the dropped line's step answers it not taken before any `prompt_check` result, and the marked Send after it is written before that result.
 
-The bound path's control is a `legion` built from a head whose queue waits behind an undecided line until the next start, as the head before the bridge let later lines go past such a line 30 s after it left it undecided.
+The bound path's control is a `legion` built from a head whose queue waits behind an undecided line until the next start, rather than letting later lines go past it 30 s after the bridge left it undecided.
 There case 2 fails: on the bound path the first line gets no `transcript_unread` line and the second is never written.

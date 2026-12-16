@@ -107,7 +107,7 @@ func newReceiptsWatch(id string) *receiptsWatch {
 }
 
 // refusedReason is the error a refused line carries: Claude Code ended the frame's turn before it
-// checked its prompt (A2), a positive non-take.
+// checked its prompt, a positive non-take.
 const refusedReason = "Claude Code refused this delivery before it checked its prompt"
 
 // readAcks reads a receipts connection's acknowledgements and hands each to the loop, until the
@@ -586,12 +586,12 @@ var errSeenRefused = errors.New("the bridge refused this attempt on evidence tha
 // row, or what the bridge decides of the attempt by it, answers the line; a handover record alone
 // proves no take. A take the journal holds answers it taken, and a refusal there answers it
 // refused (errSeenRefused). An attempt an earlier bridge handed over is answered as the restart
-// decides it (answeredFromJournal): taken on its row, or as the frame the restart replays once,
-// where a read that succeeded finds no row, is decided (C1); until the restart has decided it, and
-// while its read fails, the line is owed (oweSeen), and that decision answers it. A frame of its
-// UUID this bridge holds answers it as that frame is decided, as it answers a client's
-// resubmission of a frame it holds (answeredNatively, joinHeld), and a row of its UUID in the
-// loaded snapshot of the transcript answers it taken once that take is durable (answerTaken).
+// decides it (answeredFromJournal): taken on its row, or as the frame the restart replays once on
+// complete context loss (replayBar), where a read that succeeded finds no row; until the restart
+// has decided it, and while its read fails, the line is owed (oweSeen), and that decision answers
+// it. A frame of its UUID this bridge holds answers it as that frame is decided, as it answers a
+// client's resubmission of a frame it holds (answeredNatively, joinHeld), and a row of its UUID in
+// the loaded snapshot of the transcript answers it taken once that take is durable (answerTaken).
 // With none of these, it is owed until a read finds its row (oweSeen). A take is answered at once
 // only where a sync has covered its row, and a line whose row no sync can cover any more is
 // answered transcript_unread (refuseUnsynced); otherwise the line is owed, and its settled line
@@ -866,11 +866,10 @@ const (
 // lastingDrops is the signs after which Claude Code never runs the line in this process, so a
 // row id of the bridge's own cannot make its delivery run twice (gone). A cancel answered
 // cancelled and a cancelled state before any start are Claude Code's dequeue drop and cancel,
-// which leave the line nowhere to run from (Claude Code 2.1.310's and 2.1.311's code, and their
-// runs 20261215T102821Z-c953b4228f0f-02df). Claude Code never ran a frame again after a
-// prompt_check result naming it (0 of 24 repeats), a hook's drop of it (0 of 12) or a hook's
-// block of it at its turn's start (0 of 18), on both pins, without the bridge and through it
-// (dispatch://LINUX-2471/artifact/real-claude-code-never-runs-a-frame-after-a-prompt-check-result-or-a-hook-drop).
+// which leave the line nowhere to run from (Claude Code 2.1.310's and 2.1.311's code, and runs of
+// both). Claude Code never ran a frame again after a prompt_check result naming it (0 of 24
+// repeats), a hook's drop of it (0 of 12) or a hook's block of it at its turn's start (0 of 18), on
+// both pins, without the bridge and through it.
 const lastingDrops = dropCancelAnswered | dropCancelledState | dropPromptCheck | dropByHook | dropBlockedByHook
 
 // leftQueue keeps sign, that the line of uuid, a uuid the bridge wrote this Claude Code as the line
