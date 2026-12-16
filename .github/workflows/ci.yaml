@@ -845,8 +845,6 @@ jobs:
         uses: ./.github/actions/install-tmux
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-omp
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-uv
       - *install-claude-code
       - *install-changie
       - if: steps.restores.outputs.empty != 'true'

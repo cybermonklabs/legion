@@ -96,7 +96,6 @@ test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
 test:ci --test_env=LEGION_TEST_CLAUDE
-test:ci --test_env=LEGION_TEST_UV
 # CI may pass the hash of image and tool pins and this file's option lines as a test input.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
 # Actual runner executable/shared-library bytes and service image/settings identities.
