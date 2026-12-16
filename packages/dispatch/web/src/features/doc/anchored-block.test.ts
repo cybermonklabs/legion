@@ -5,6 +5,7 @@ import {
   type NodeViewConstructor,
   SchemaBlockView,
 } from "@legion/proof-editor";
+import { mathCreatable } from "@legion/proof-editor/display";
 import {
   type EditorView,
   type NodeView,
@@ -13,6 +14,7 @@ import {
   Y,
 } from "@legion/proof-editor/testing";
 import { until } from "@legion/test-fixtures/wait";
+import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -51,11 +53,51 @@ function paragraph(blockId: string, text: string): ProseMirrorNode {
   return schema.node("paragraph", { blockId }, [schema.text(text)]);
 }
 
+/** `schema` with a code block and a display formula, the two types whose plugin views the pane
+ *  may keep. */
+const pluginSchema = new Schema({
+  nodes: schema.spec.nodes.append({
+    code_block: {
+      attrs: { blockId: { default: null }, language: { default: "" } },
+      code: true,
+      content: "text*",
+      group: "block",
+      toDOM: (node) => ["pre", { "data-block-id": node.attrs.blockId }, ["code", 0]],
+    },
+    math_block: {
+      attrs: { blockId: { default: null } },
+      code: true,
+      content: "text*",
+      group: "block",
+      toDOM: (node) => ["div", { "data-block-id": node.attrs.blockId, "data-math": "block" }, 0],
+    },
+  }),
+});
+
+function formula(blockId: string, source: string): ProseMirrorNode {
+  return pluginSchema.node("math_block", { blockId }, [pluginSchema.text(source)]);
+}
+
+/** The manifest of a build that creates math, as a staged build makes it (`compiledBlockSchema`). */
+const creatingSchema: BlockSchema = {
+  ...compiledBlockSchema,
+  nodes: compiledBlockSchema.nodes?.map((node) =>
+    node.name === "math_inline" || node.name === "math_block"
+      ? { ...node, creatable_since: compiledBlockSchema.version }
+      : node
+  ),
+};
+
 /** Installs the typed blocks on a stand-in for the editor's view - the one seam `installTypedBlocks`
- *  needs - and answers the node views it registered and the host slots it published. */
+ *  needs - and answers the node views it registered and the host slots it published. The view's
+ *  schema is `viewSchema`, and the editor's own views are `pluginNodeViews`. */
 function install(
   anchoredBlockId: string | undefined,
-  pluginNodeViews: Record<string, NodeViewConstructor> = {}
+  pluginNodeViews: Record<string, NodeViewConstructor> = {},
+  {
+    blockSchema = { types: [], version: 1 },
+    viewSchema = schema,
+  }: { blockSchema?: BlockSchema; viewSchema?: Schema } = {}
 ) {
   const dom = document.createElement("div");
   const props: { nodeViews?: Record<string, NodeViewConstructor> } = {};
@@ -77,11 +119,11 @@ function install(
       return undefined;
     },
     setProps: (next: Record<string, unknown>) => Object.assign(props, next),
-    state: { schema },
+    state: { schema: viewSchema },
   } as unknown as EditorView;
   installTypedBlocks(
     view,
-    { types: [], version: 1 },
+    blockSchema,
     () => {},
     () => () => {},
     anchoredBlockId === undefined
@@ -173,9 +215,13 @@ test("an anchored plugin node view keeps its DOM, hooks and published thread slo
     stopEvent,
     update,
   };
-  const { hosts, nodeViews } = install("b-2", { paragraph: () => inner });
-  const anchored = nodeViews.paragraph?.(paragraph("b-2", "The anchored words"));
-  if (anchored === undefined) throw new Error("no paragraph node view was installed");
+  const { hosts, nodeViews } = install(
+    "b-2",
+    { math_block: () => inner },
+    { viewSchema: pluginSchema }
+  );
+  const anchored = nodeViews.math_block?.(formula("b-2", "x^2"));
+  if (anchored === undefined) throw new Error("no math_block node view was installed");
   const frame = anchored.dom as HTMLElement;
   expect(frame.dataset.dispatchThreadAnchor).toBe("b-2");
   expect(frame.firstElementChild).toBe(dom);
@@ -185,14 +231,14 @@ test("an anchored plugin node view keeps its DOM, hooks and published thread slo
   expect(slot.getAttribute("contenteditable")).toBe("false");
   expect(hosts).toEqual([{ blockId: "b-2", key: expect.any(Number), slot }]);
 
-  const next = paragraph("b-2", "Reworded");
+  const next = formula("b-2", "x^3");
   const decorations: Parameters<NonNullable<NodeView["update"]>>[1] = [];
   const innerDecorations = null as never;
   expect(anchored.update?.(next, decorations, innerDecorations)).toBe(true);
   expect(update).toHaveBeenLastCalledWith(next, decorations, innerDecorations);
   update.mockReturnValueOnce(false);
   expect(anchored.update?.(next, decorations, innerDecorations)).toBe(false);
-  expect(anchored.update?.(paragraph("b-3", "Elsewhere"), [], innerDecorations)).toBe(false);
+  expect(anchored.update?.(formula("b-3", "y"), [], innerDecorations)).toBe(false);
   expect(update).toHaveBeenCalledTimes(2);
 
   anchored.selectNode?.();
@@ -233,15 +279,55 @@ test("an anchored plugin node view without hooks keeps ProseMirror's defaults", 
   for (const contentDOM of [undefined, null]) {
     const dom = document.createElement("section");
     const inner: NodeView = contentDOM === undefined ? { dom } : { contentDOM, dom };
-    const { nodeViews } = install("b-2", { paragraph: () => inner });
-    const anchored = nodeViews.paragraph?.(paragraph("b-2", "Words"));
+    const { nodeViews } = install("b-2", { math_block: () => inner }, { viewSchema: pluginSchema });
+    const anchored = nodeViews.math_block?.(formula("b-2", "x^2"));
     expect(anchored?.selectNode).toBeUndefined();
     expect(anchored?.deselectNode).toBeUndefined();
     expect(anchored?.setSelection).toBeUndefined();
     expect(anchored?.stopEvent?.({ target: dom } as never)).toBe(false);
     expect(anchored?.ignoreMutation?.({ target: dom, type: "attributes" } as never)).toBe(true);
     expect(anchored?.ignoreMutation?.({ target: dom, type: "selection" } as never)).toBe(false);
-    expect(anchored?.update?.(paragraph("b-2", "Reworded"), [], null as never)).toBe(false);
+    expect(anchored?.update?.(formula("b-2", "x^3"), [], null as never)).toBe(false);
+    anchored?.destroy?.();
+  }
+});
+
+test("the pane keeps the editor's view of a display formula on every schema, and of a code block only on one that creates math, and draws every other block by its spec", () => {
+  expect(mathCreatable(compiledBlockSchema)).toBe(false);
+  expect(mathCreatable(creatingSchema)).toBe(true);
+  const pluginView = (name: string) => () => {
+    const dom = document.createElement("figure");
+    dom.dataset.plugin = name;
+    return { dom };
+  };
+  const plugins = {
+    code_block: pluginView("code_block"),
+    math_block: pluginView("math_block"),
+    paragraph: pluginView("paragraph"),
+  };
+  for (const [blockSchema, codeDrawing] of [
+    [compiledBlockSchema, "PRE"],
+    [creatingSchema, "FIGURE"],
+  ] as const) {
+    const { nodeViews } = install("b-anchor", plugins, { blockSchema, viewSchema: pluginSchema });
+    const code = nodeViews.code_block?.(
+      pluginSchema.node("code_block", { blockId: "b-1", language: "mermaid" }, [
+        pluginSchema.text("graph TD"),
+      ])
+    );
+    expect(code?.dom.nodeName).toBe(codeDrawing);
+    expect(nodeViews.math_block?.(formula("b-2", "x^2")).dom.nodeName).toBe("FIGURE");
+    const words = nodeViews.paragraph?.(paragraph("b-3", "Words"));
+    expect(words?.dom.nodeName).toBe("P");
+    expect((words?.dom as HTMLElement | undefined)?.getAttribute("data-block-id")).toBe("b-3");
+
+    // The anchored code block takes the same view inside the thread's frame.
+    const anchored = nodeViews.code_block?.(
+      pluginSchema.node("code_block", { blockId: "b-anchor" }, [pluginSchema.text("let x = 1;")])
+    );
+    const frame = anchored?.dom as HTMLElement;
+    expect(frame.dataset.dispatchThreadAnchor).toBe("b-anchor");
+    expect(frame.firstElementChild?.nodeName).toBe(codeDrawing);
     anchored?.destroy?.();
   }
 });
@@ -285,15 +371,15 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
 // The rows below run Dispatch's own editor (`createEditor`), the editor's plugins and node views
 // with ProseMirror's, and the views `installTypedBlocks` installs over them.
 
-/** Dispatch's editor anchored at `blockId`, over an empty document, and each host slot it
- *  published, in order. */
-async function anchoredEditor(blockId: string) {
+/** Dispatch's editor of `blockSchema` anchored at `blockId`, over an empty document, and each host
+ *  slot it published, in order. */
+async function anchoredEditor(blockId: string, blockSchema: BlockSchema = compiledBlockSchema) {
   const hosts: (AnchoredBlockHost | undefined)[] = [];
   const root = document.body.appendChild(document.createElement("div"));
   const handle = await createEditor(root, {
     anchoredBlock: { blockId, onHostChange: (host) => hosts.push(host) },
     awareness: null,
-    blockSchema: compiledBlockSchema,
+    blockSchema,
     // These rows read no decision block and draw no picture.
     onAskBlockHosts: () => {},
     user: { color: "#f59e0b", name: "alice" },
@@ -313,8 +399,8 @@ function topLevelAt(view: EditorView, type: string): number {
   return at;
 }
 
-test("a block the editor's code-block view draws moves into a thread frame, drawn by that view, once an update gives it the anchored id", async () => {
-  const { handle, hosts, root } = await anchoredEditor("b-anchor");
+test("on a schema that creates math, a block the editor's code-block view draws moves into a thread frame, drawn by that view, once an update gives it the anchored id", async () => {
+  const { handle, hosts, root } = await anchoredEditor("b-anchor", creatingSchema);
   try {
     const { view } = handle;
     handle.setMarkdown("Intro\n\n```\nlet x = 1;\n```\n");
@@ -362,6 +448,42 @@ test("a block the editor's code-block view draws moves into a thread frame, draw
     const later = view.dom.querySelector("div.proof-code-block");
     expect(later?.getAttribute("data-block-id")).toBe("b-later");
     expect(hosts.at(-1)).toBeUndefined();
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+test("on a schema that creates no math, a code block, a Mermaid one too, draws by its schema spec in the pane, inside a thread frame and out of one", async () => {
+  expect(mathCreatable(compiledBlockSchema)).toBe(false);
+  const { handle, hosts, root } = await anchoredEditor("b-anchor");
+  try {
+    const { view } = handle;
+    handle.setMarkdown("Intro\n\n```\nlet x = 1;\n```\n\n```mermaid\ngraph TD\n```\n");
+    expect(view.dom.querySelector(".proof-code-block")).toBeNull();
+    expect(
+      [...view.dom.querySelectorAll("pre")].map((pre) => [
+        pre.getAttribute("data-language"),
+        pre.textContent,
+      ])
+    ).toEqual([
+      [null, "let x = 1;"],
+      ["mermaid", "graph TD"],
+    ]);
+
+    // The anchored id: the Mermaid block's spec draws it again inside the thread's frame.
+    let mermaidAt = -1;
+    view.state.doc.forEach((node, offset) => {
+      if (node.attrs.language === "mermaid") mermaidAt = offset;
+    });
+    view.dispatch(view.state.tr.setNodeAttribute(mermaidAt, "blockId", "b-anchor"));
+    const frame = view.dom.querySelector<HTMLElement>('[data-dispatch-thread-anchor="b-anchor"]');
+    const drawn = frame?.firstElementChild;
+    expect(drawn?.matches('pre[data-language="mermaid"]')).toBe(true);
+    expect(drawn?.getAttribute("data-block-id")).toBe("b-anchor");
+    expect(drawn?.textContent).toBe("graph TD");
+    expect(view.dom.querySelector(".proof-code-block")).toBeNull();
+    expect(hosts.at(-1)?.slot.parentElement).toBe(frame);
   } finally {
     await handle.destroy();
     root.remove();

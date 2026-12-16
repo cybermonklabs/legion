@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mathCreatable } from "@legion/proof-editor/display";
 
+import type { BlockSchema } from "../../api/types";
+import { compiledBlockSchema } from "../doc/schema";
 import { type CitedBlock, citationLabel } from "./citation-label";
 
 /** A document of a heading, a paragraph, a requirement with its label and a check without one. */
@@ -35,23 +38,34 @@ function blocksOf(): CitedBlock[] {
   ];
 }
 
+/** The manifest of a build that creates math, as a staged build makes it (`compiledBlockSchema`). */
+const creatingSchema: BlockSchema = {
+  ...compiledBlockSchema,
+  nodes: compiledBlockSchema.nodes?.map((node) =>
+    node.name === "math_inline" || node.name === "math_block"
+      ? { ...node, creatable_since: compiledBlockSchema.version }
+      : node
+  ),
+};
+
 describe("citationLabel", () => {
   test("names a typed block by its own label, up to the label's full stop", () => {
-    expect(citationLabel(markdown, blocksOf(), "r3")).toBe("R3");
+    expect(citationLabel(markdown, blocksOf(), "r3", compiledBlockSchema)).toBe("R3");
   });
 
   test("names a block with no label of its own by the heading it stands under", () => {
-    expect(citationLabel(markdown, blocksOf(), "p")).toBe("Requirements");
-    expect(citationLabel(markdown, blocksOf(), "c1")).toBe("Requirements");
+    expect(citationLabel(markdown, blocksOf(), "p", compiledBlockSchema)).toBe("Requirements");
+    expect(citationLabel(markdown, blocksOf(), "c1", compiledBlockSchema)).toBe("Requirements");
   });
 
   test("says block where the block has neither, or the document holds no such block", () => {
     const withoutHeading = blocksOf().filter((block) => block.type !== "heading");
-    expect(citationLabel(markdown, withoutHeading, "p")).toBe("block");
-    expect(citationLabel(markdown, blocksOf(), "gone")).toBe("block");
+    expect(citationLabel(markdown, withoutHeading, "p", compiledBlockSchema)).toBe("block");
+    expect(citationLabel(markdown, blocksOf(), "gone", compiledBlockSchema)).toBe("block");
   });
 
-  test("reads each block's range as UTF-8 bytes, so a prefix outside ASCII moves no label", () => {
+  test("where the build creates math, reads each block's range as UTF-8 bytes, so a prefix outside ASCII moves no label", () => {
+    expect(mathCreatable(creatingSchema)).toBe(true);
     const prefix = "Größe 😀 ".repeat(8);
     const shift = new TextEncoder().encode(`${prefix}\n\n`).length;
     const shifted = blocksOf().map((block) => ({
@@ -60,7 +74,24 @@ describe("citationLabel", () => {
       to: block.to + shift,
     }));
     const prefixed = `${prefix}\n\n${markdown}`;
-    expect(citationLabel(prefixed, shifted, "r3")).toBe("R3");
-    expect(citationLabel(prefixed, shifted, "c1")).toBe("Requirements");
+    expect(citationLabel(prefixed, shifted, "r3", creatingSchema)).toBe("R3");
+    expect(citationLabel(prefixed, shifted, "c1", creatingSchema)).toBe("Requirements");
+  });
+
+  test("where the build creates no math, cuts each block's range as string indexes, so a prefix outside ASCII moves the label", () => {
+    expect(mathCreatable(compiledBlockSchema)).toBe(false);
+    // Each "ö" is two bytes and one string index, so every range is cut 21 characters late: the
+    // requirement's from the second asterisk of its bold label on, and the heading's out of the
+    // paragraph after it.
+    const prefix = "ö".repeat(21);
+    const shift = new TextEncoder().encode(`${prefix}\n\n`).length;
+    const shifted = blocksOf().map((block) => ({
+      ...block,
+      from: block.from + shift,
+      to: block.to + shift,
+    }));
+    const prefixed = `${prefix}\n\n${markdown}`;
+    expect(citationLabel(prefixed, shifted, "r3", compiledBlockSchema)).toBe("lease is held");
+    expect(citationLabel(prefixed, shifted, "c1", compiledBlockSchema)).toBe("lease is held");
   });
 });

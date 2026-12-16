@@ -16,6 +16,7 @@ import {
   SlottedBlockView,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
+import { mathCreatable } from "@legion/proof-editor/display";
 
 import type { BlockSchema, BlockTypeSchema } from "../../api/types";
 import { pictureNodeView, type WatchPicture } from "./picture-view";
@@ -233,13 +234,14 @@ function refusingTheAnchor(inner: NodeView, anchoredBlockId: string): NodeView {
  * right after it is created.
  *
  * With `anchoredBlock`, each block type that this function and the view's own props do not draw
- * takes one inner node view for all its blocks: a plugin's, where one draws the type (the editor's
- * math views, its code-block view), else `SchemaBlockView`, which draws the block by its schema
- * spec. The anchored block's view alone is wrapped in `AnchoredNodeView`, which gives it a thread
- * slot and keeps its drawing and editing rules; every other block's view refuses the update that
- * would make its block the anchored one (`refusingTheAnchor`), so ProseMirror wraps the block's
- * next view. A type this function or the view's own props draw keeps its view and takes no slot.
- * Without it nothing changes: the document's own page installs no anchored views at all.
+ * takes one inner node view for all its blocks: the editor's own view for a display formula
+ * (`math_block`), and for a code block where `blockSchema` creates math, else `SchemaBlockView`,
+ * which draws the block by its schema spec. The anchored block's view alone is wrapped in
+ * `AnchoredNodeView`, which gives it a thread slot and keeps its drawing and editing rules; every
+ * other block's view refuses the update that would make its block the anchored one
+ * (`refusingTheAnchor`), so ProseMirror wraps the block's next view. A type this function or the
+ * view's own props draw keeps its view and takes no slot. Without it nothing changes: the
+ * document's own page installs no anchored views at all.
  *
  * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
  * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
@@ -309,12 +311,19 @@ export function installTypedBlocks(
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
     // The types this function and the view's own props already draw keep their views as before.
     const drawnHere = new Set(Object.keys(nodeViews));
-    // A plugin's node view (the editor's math views, its code-block view) loses to a direct prop
-    // in ProseMirror, so it is read here, before setProps installs the direct props, and kept.
+    // A formula draws only through the editor's math view, and where the schema creates math a
+    // stored `math` code fence is a formula too, which only the editor's code-block view draws
+    // (`mermaidCodeBlockPlugin`). Every other block draws by its schema spec, so that what a build
+    // that creates no math draws in the pane does not depend on math.
+    const keptPluginTypes = new Set(
+      mathCreatable(blockSchema) ? ["math_block", "code_block"] : ["math_block"]
+    );
+    // A plugin's node view loses to a direct prop in ProseMirror, so it is read here, before
+    // setProps installs the direct props, and kept.
     const pluginViews: Record<string, NodeViewConstructor> = {};
     view.someProp("nodeViews", (views) => {
       for (const [name, construct] of Object.entries(views)) {
-        if (!drawnHere.has(name)) pluginViews[name] ??= construct;
+        if (!drawnHere.has(name) && keptPluginTypes.has(name)) pluginViews[name] ??= construct;
       }
       return false;
     });

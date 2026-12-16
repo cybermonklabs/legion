@@ -1,3 +1,7 @@
+import { mathCreatable } from "@legion/proof-editor/display";
+
+import type { BlockSchema } from "../../api/types";
+
 /** How Define's citation names the block it cites: by
  *  what the block carries - its own label where it is a typed block with one, the bold lead of a
  *  requirement's or a check's first paragraph up to its first full stop ("R3" of
@@ -20,6 +24,15 @@ export function blockMarkdown(bytes: Uint8Array, block: CitedBlock): string {
   return new TextDecoder().decode(bytes.subarray(block.from, block.to));
 }
 
+/** The markdown of each block of `markdown`, cut at its range: as UTF-8 bytes (`blockMarkdown`)
+ *  where `schema` creates math (`mathCreatable`). A build that creates no math takes the same
+ *  numbers as string indexes, so that what it draws does not depend on math. */
+export function blockCutter(markdown: string, schema: BlockSchema): (block: CitedBlock) => string {
+  if (!mathCreatable(schema)) return (block) => markdown.slice(block.from, block.to);
+  const bytes = new TextEncoder().encode(markdown);
+  return (block) => blockMarkdown(bytes, block);
+}
+
 /** The typed blocks whose first paragraph opens with their own label. */
 const LABELLED_TYPES: Readonly<Record<string, true>> = {
   check: true,
@@ -36,25 +49,27 @@ function ownLabel(markdown: string): string | undefined {
   return label === "" ? undefined : label;
 }
 
-/** The label of the block `blockId` of `markdown`, whose blocks are `blocks`. */
+/** The label of the block `blockId` of `markdown`, whose blocks are `blocks`, cut as a build of
+ *  `schema` cuts them (`blockCutter`). */
 export function citationLabel(
   markdown: string,
   blocks: readonly CitedBlock[],
-  blockId: string
+  blockId: string,
+  schema: BlockSchema
 ): string {
   const ordered = [...blocks].sort((first, second) => first.from - second.from);
   const index = ordered.findIndex((block) => block.id === blockId);
   const cited = ordered[index];
   if (cited === undefined) return "block";
-  const bytes = new TextEncoder().encode(markdown);
+  const cut = blockCutter(markdown, schema);
   if (LABELLED_TYPES[cited.type] === true) {
-    const own = ownLabel(blockMarkdown(bytes, cited));
+    const own = ownLabel(cut(cited));
     if (own !== undefined) return own;
   }
   for (let at = index; at >= 0; at -= 1) {
     const block = ordered[at];
     if (block?.type !== "heading") continue;
-    const text = blockMarkdown(bytes, block)
+    const text = cut(block)
       .replace(/^#+\s*/, "")
       .trim();
     if (text !== "") return text;
