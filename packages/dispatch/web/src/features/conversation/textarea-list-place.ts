@@ -6,6 +6,7 @@ import {
   marker,
   markerAt,
   markerLine,
+  TASK_BOX_WIDTH,
   taskBoxAt,
 } from "./textarea-list-marker";
 import {
@@ -14,6 +15,7 @@ import {
   type Item,
   lineEndAt,
   lineStart,
+  linesBetween,
 } from "./textarea-list-reading";
 import {
   blockEnd,
@@ -95,12 +97,7 @@ export function blockLines(
     }
   };
   const addLines = (from: number, to: number) => {
-    for (let at = lineStart(text, from); at <= to; ) {
-      lines.add(at);
-      const newline = text.indexOf("\n", at);
-      if (newline === -1) break;
-      at = newline + 1;
-    }
+    for (const line of linesBetween(text, from, to)) lines.add(line);
   };
   visit(blocks, undefined);
   return lines;
@@ -130,7 +127,7 @@ function locateLine(
 export function afterTaskBox(text: string, words: number, end: number): number {
   if (!taskBoxAt(text, words, "gfm")) return words;
   const blanks = /[ \t]*(\r?\n)|[ \t](?=[ \t]*[^ \t\r\n])/y;
-  blanks.lastIndex = words + 3;
+  blanks.lastIndex = words + TASK_BOX_WIDTH;
   const match = blanks.exec(text);
   if (match === null) return words;
   const after =
@@ -184,7 +181,7 @@ export function holdsBoxOrNothing(text: string, head: ListMarker): boolean {
   const { wordsStart: words } = head;
   return (
     head.empty ||
-    (taskBoxAt(text, words, "gfm") && /^[ \t]*$/.test(text.slice(words + 3, head.end)))
+    (taskBoxAt(text, words, "gfm") && /^[ \t]*$/.test(text.slice(words + TASK_BOX_WIDTH, head.end)))
   );
 }
 
@@ -201,10 +198,10 @@ export function markerLineBox(
 ): string | undefined {
   const { wordsStart: words } = head;
   if (!taskBoxAt(text, words, "gfm")) return undefined;
-  const blanks = /^[ \t]*/.exec(text.slice(words + 3, head.end))?.[0] ?? "";
-  const wordsAfter = blanks !== "" && words + 3 + blanks.length < head.end;
+  const blanks = /^[ \t]*/.exec(text.slice(words + TASK_BOX_WIDTH, head.end))?.[0] ?? "";
+  const wordsAfter = blanks !== "" && words + TASK_BOX_WIDTH + blanks.length < head.end;
   if (!head.empty && !wordsBelow && !wordsAfter) return undefined;
-  return text.slice(words, words + 3 + blanks.length);
+  return text.slice(words, words + TASK_BOX_WIDTH + blanks.length);
 }
 
 /** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,
@@ -246,7 +243,7 @@ export function wordsPlace(
 ): number {
   const words = item === undefined ? undefined : openingWords(text, item, head);
   if (words !== undefined) return words;
-  if (blankStart(head) && head.padding !== "") return head.at + head.token.length + 1;
+  if (blankStart(head) && head.padding !== "") return head.tokenEnd + 1;
   return itemPlace(text, head, offset);
 }
 

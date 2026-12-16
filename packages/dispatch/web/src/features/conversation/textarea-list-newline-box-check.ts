@@ -1,14 +1,20 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
-import { lineColumn } from "./textarea-list-marker";
-import type { Failure, Named } from "./textarea-list-newline-contract";
-import { linesBetween } from "./textarea-list-newline-forms";
-import { boxAlone, previousSibling, taskState } from "./textarea-list-newline-reader-check";
-import { blockImages, placements, type ReadBlock } from "./textarea-list-readback";
-import { lineEndAt, lineStart } from "./textarea-list-reading";
+import { lineColumn, markerToken, TASK_BOX_WIDTH, taskBoxState } from "./textarea-list-marker";
+import type { Failure, Named, SplitIntent } from "./textarea-list-newline-contract";
+import {
+  type BlockImages,
+  blockImages,
+  boxAlone,
+  placements,
+  previousSibling,
+  type ReadBlock,
+  taskState,
+} from "./textarea-list-readback";
+import { lineEndAt, lineStart, linesBetween } from "./textarea-list-reading";
 
-/** Check 1 of the newline key's contract: the box reads the intent, and no line outside the items
- *  it names changes but as the intent names (`textarea-list-newline-intent.ts`). */
+/** Check 1 of the newline key's contract (`checkedNewline`): the box reads the intent, and no line
+ *  outside the items it names changes but as the intent names. */
 
 /** The words of a task's empty box, `[ ]`, as a reading holds words (`ReadBlock`): with no blank. */
 const EMPTY_BOX = "[]";
@@ -235,13 +241,6 @@ function keptAfterTag(whole: readonly Run[], html: ReadBlock, rest: readonly Run
   }
   return false;
 }
-/** The list marker that starts at `at` in `text`, an item's place in a reading: read from the
- *  bytes, as a reading may no longer be kept for a text read early in the key (`sourceLine`). */
-function tokenAt(text: string, at: number): string | undefined {
-  const marker = /[-+*]|\d{1,9}[.)]/y;
-  marker.lastIndex = at;
-  return marker.exec(text)?.[0];
-}
 
 /** The marker a list's first item reads as, by what CommonMark reads of it: a bullet, or a number
  *  read as one and its delimiter. */
@@ -251,32 +250,504 @@ function listMarks(token: string | undefined): string | undefined {
     : token;
 }
 
+/** What every step of check 1 reads (`boxReadsIntent`): the text before the key and the form of
+ *  its result (`written`), the box's reading of each (`before`, `after`), where each offset of
+ *  `text` stands in `written` (`place`), the caret the form leaves, the blocks the intent names
+ *  (`names`), the marker a lift writes for each item it moves, by where its marker starts
+ *  (`markers`), and the blocks of `after` by identity (`form`, `blockImages`). */
+interface CheckOne {
+  readonly text: string;
+  readonly written: string;
+  readonly before: readonly ReadBlock[];
+  readonly after: readonly ReadBlock[];
+  readonly place: (offset: number) => number;
+  readonly caret: number;
+  readonly names: Named;
+  readonly markers: ReadonlyMap<number, string | undefined>;
+  readonly form: BlockImages;
+}
+
+/** What check 1 has matched so far, block by block of `before` (`boxReadsIntent`): the image in
+ *  the form of each block (`images`), the blocks of the form already matched (`taken`), the blocks
+ *  the intent takes away (`gone`), the images of the affected items (`affected`), each affected
+ *  item's image with the task state the intent gives it (`tasks`), and the item a split adds: the
+ *  new item, or the new empty item before the split item (`added`). */
+interface Matched {
+  readonly images: Map<ReadBlock, ReadBlock>;
+  readonly taken: Set<ReadBlock>;
+  readonly gone: Set<ReadBlock>;
+  readonly affected: ReadBlock[];
+  readonly tasks: (readonly [ReadBlock, string | undefined])[];
+  added: ReadBlock | undefined;
+}
+
+/** What check 1 gives check 2 where the box reads the intent (`boxReadsIntent`). */
+interface BoxRead {
+  readonly kind: "read";
+  readonly compared: readonly ReadBlock[];
+  readonly gone: ReadonlySet<ReadBlock>;
+  readonly home: ReadBlock | undefined;
+  readonly priors: ReadonlySet<ReadBlock>;
+}
+
+/** Check 1's failure for `reason`, at `block` where one is named: a change of a block that stood
+ *  after `item`, the item the intent names, outside it, where that block did (`later`). */
+function failure(item: ReadBlock, reason: string, block?: ReadBlock): Failure {
+  return {
+    check: 1,
+    later: block !== undefined && block.at >= item.end,
+    reason: block === undefined ? reason : `${reason}: the ${block.kind} at ${block.at}`,
+  };
+}
+
+/** Whether `block`, a block of the form, was matched to no block of `before` yet; from then on it
+ *  is. */
+function take(matched: Matched, block: ReadBlock): boolean {
+  if (matched.taken.has(block)) return false;
+  matched.taken.add(block);
+  return true;
+}
+
+/** The first block that `holder` holds among `blocks`, a reading's. */
+function firstIn(blocks: readonly ReadBlock[], holder: ReadBlock): ReadBlock | undefined {
+  return blocks.find((each) => each.holder === holder);
+}
+
+/** Check 1 on `block`, the item a split names, whose holder's image `expected` holds: the split
+ *  item and the item the split adds are two items that read as it did, right in `expected`. In a
+ *  split at the start, the old marker is the new empty item, before the split item, and the marker
+ *  the key writes, `lead` characters past the start of the line of the caret, leads the split
+ *  item; in any other split the new item stands after the split item. The split item keeps its
+ *  task state, and the item the split adds takes an unchecked box where the intent asks for one
+ *  and none otherwise. */
+function matchSplitItem(
+  check: CheckOne,
+  matched: Matched,
+  split: SplitIntent,
+  block: ReadBlock,
+  expected: ReadBlock | undefined
+): Failure | undefined {
+  const { before, caret, form, names, place, text, written } = check;
+  const marker = lineStart(written, caret) + split.lead;
+  const kept = split.start ? form.holders.get(marker) : form.image(block, expected);
+  const fresh = form.holders.get(split.start ? place(block.at) : marker);
+  if (kept === undefined || fresh === undefined || kept === fresh) {
+    return failure(
+      names.item,
+      "the split item and the item the split adds are not two items",
+      block
+    );
+  }
+  for (const each of [kept, fresh]) {
+    if (each.reading !== block.reading || each.holder !== expected || !take(matched, each)) {
+      return failure(
+        names.item,
+        "the split item or the item the split adds stands elsewhere",
+        block
+      );
+    }
+  }
+  if (split.start ? fresh.at > kept.at : kept.at > fresh.at) {
+    return failure(names.item, "the item the split adds stands on the wrong side", block);
+  }
+  matched.images.set(block, kept);
+  matched.added = fresh;
+  matched.affected.push(kept, fresh);
+  matched.tasks.push(
+    [kept, taskState(text, firstIn(before, block))],
+    [fresh, split.box ? " " : undefined]
+  );
+  return undefined;
+}
+
+/** The runs of the words the item a task's split adds holds after its box, out of `rest`, the runs
+ *  of that item's first paragraph, where `whole` are the runs of the paragraph the split cuts;
+ *  undefined where `rest` opens with no unchecked box. The new box takes the blanks that follow
+ *  the split task's own box, which are no words, or one space or tab of its own. */
+function wordsAfterNewBox(whole: readonly Run[], rest: readonly Run[]): readonly Run[] | undefined {
+  const box = rest
+    .slice(0, TASK_BOX_WIDTH)
+    .map(([text, marks]) => `${text}${marks}`)
+    .join("");
+  if (box !== "[ ]") return undefined;
+  const own = /^\[[ \txX]\]$/.test(
+    whole
+      .slice(0, TASK_BOX_WIDTH)
+      .map(([text]) => text)
+      .join("")
+  );
+  let blanks = 0;
+  while (
+    own &&
+    /^[ \t]$/.test(whole[TASK_BOX_WIDTH + blanks]?.[0] ?? "") &&
+    whole[TASK_BOX_WIDTH + blanks][1] === ""
+  ) {
+    blanks++;
+  }
+  const separator = whole.slice(TASK_BOX_WIDTH, TASK_BOX_WIDTH + blanks);
+  const copied =
+    blanks > 0 && sameRuns(rest.slice(TASK_BOX_WIDTH, TASK_BOX_WIDTH + blanks), separator);
+  const one = /^[ \t]$/.test(rest[TASK_BOX_WIDTH]?.[0] ?? "") && rest[TASK_BOX_WIDTH][1] === "";
+  return rest.slice(TASK_BOX_WIDTH + (copied ? blanks : one ? 1 : 0));
+}
+
+/** Check 1 on `block`, the paragraph a split cuts (`SplitIntent`). In a split at the start the
+ *  split item keeps it whole, as its first block. In any other, its words with their marks, links
+ *  and atoms stand across the split item and the item the split adds (`keptAcross`), a new item's
+ *  unchecked box aside (`wordsAfterNewBox`), or the split leaves an inline HTML tag alone on the
+ *  split item's line, or on a later line of the words right under those it keeps, as an HTML
+ *  block (`keptAfterTag`). The new item's own words stand on lines before the first block that
+ *  stood after the paragraph: a block the split moves into the new item, or a later one it would
+ *  take in. They need not stand before where the paragraph's end goes, as a task's new box after
+ *  blank lines does not. */
+function matchSplitWords(
+  check: CheckOne,
+  matched: Matched,
+  split: SplitIntent,
+  block: ReadBlock
+): Failure | undefined {
+  const { after, before, form, names, place, written } = check;
+  const kept = matched.images.get(names.item);
+  const fresh = matched.added;
+  if (kept === undefined || fresh === undefined) {
+    return failure(names.item, "the split paragraph's item stands nowhere", block);
+  }
+  if (split.start) {
+    const first = firstIn(after, kept);
+    if (
+      first === undefined ||
+      first.kind !== block.kind ||
+      !sameRuns(runs(first), runs(block)) ||
+      !take(matched, first)
+    ) {
+      return failure(names.item, "the split item does not keep its words", block);
+    }
+    matched.images.set(block, first);
+    return undefined;
+  }
+  const own = form.leaves.get(lineStart(written, place(block.at)));
+  const left =
+    own !== undefined && own.holder === kept && !matched.taken.has(own) ? own : undefined;
+  const next = before.find((each) => each.at >= block.end);
+  const bound = next === undefined ? Infinity : lineStart(written, place(next.at));
+  const rest = after.find((each) => each.holder === fresh && lineStart(written, each.at) < bound);
+  if (rest !== undefined && rest.kind !== "paragraph") {
+    return failure(names.item, "the new item opens with another block than words", block);
+  }
+  const whole = runs(block);
+  const restWords = rest === undefined ? [] : runs(rest);
+  const restRuns = split.box ? wordsAfterNewBox(whole, restWords) : restWords;
+  if (restRuns === undefined) {
+    return failure(names.item, "the new item has no unchecked box", block);
+  }
+  const tagLine = left === undefined ? -1 : written.indexOf("\n", left.end) + 1;
+  const tagged =
+    left?.kind === "paragraph"
+      ? after.find(
+          (each) =>
+            each.kind === "html" &&
+            each.holder === left.holder &&
+            !matched.taken.has(each) &&
+            lineStart(written, each.at) === tagLine
+        )
+      : undefined;
+  const leftRuns = left?.kind === block.kind ? runs(left) : undefined;
+  const afterWords =
+    leftRuns !== undefined &&
+    tagged !== undefined &&
+    sameRuns(whole.slice(0, leftRuns.length), leftRuns) &&
+    keptAfterTag(whole.slice(leftRuns.length), tagged, restRuns);
+  const keeps =
+    left === undefined
+      ? keptAcross(whole, [], restRuns)
+      : left.kind === "html" && block.kind === "paragraph"
+        ? keptAfterTag(whole, left, restRuns)
+        : leftRuns !== undefined && (keptAcross(whole, leftRuns, restRuns) || afterWords);
+  if (
+    !keeps ||
+    (left !== undefined && !take(matched, left)) ||
+    (rest !== undefined && !take(matched, rest))
+  ) {
+    return failure(names.item, "the split paragraph's words are not kept", block);
+  }
+  if (afterWords && tagged !== undefined) take(matched, tagged);
+  if (left !== undefined) matched.images.set(block, left);
+  return undefined;
+}
+
+/** Check 1 on `block`, any block but the item a split names and the paragraph it cuts, whose
+ *  holder's image `expected` holds: its image stands right in `expected` and matches no other
+ *  block, and reads as it did, but for an item a lift moves, which reads as an item of the kind
+ *  of the marker the intent names for it and has that marker, the paragraph of a box intent,
+ *  which takes one space after the task's box and changes no other run, and the box of a lifted
+ *  empty task, which may become unchecked. An affected item, one that `moves` into the new item
+ *  or the item the intent names, holds the task state it held, or, for a box intent, the state of
+ *  the box it spaces. */
+function matchBlock(
+  check: CheckOne,
+  matched: Matched,
+  block: ReadBlock,
+  expected: ReadBlock | undefined,
+  moves: boolean
+): Failure | undefined {
+  const { before, form, markers, names, text, written } = check;
+  const { intent, item, paragraph, respelled } = names;
+  const found = form.image(block, expected);
+  if (found === undefined) return failure(item, "a block stands nowhere", block);
+  if (found.holder !== expected) return failure(item, "a block stands in another holder", block);
+  if (!take(matched, found)) return failure(item, "two blocks stand as one", block);
+  const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
+  const reading = marker === undefined ? block.reading : `listItem ${/^\d/.test(marker)}`;
+  const spaced = (whole: readonly Run[]): readonly Run[] => [
+    ...whole.slice(0, TASK_BOX_WIDTH),
+    [" ", ""],
+    ...whole.slice(TASK_BOX_WIDTH),
+  ];
+  const relaxed =
+    block === paragraph
+      ? found.kind === block.kind && sameRuns(runs(found), spaced(runs(block)))
+      : block === respelled && found.kind === "paragraph" && found.words === EMPTY_BOX;
+  if (found.reading !== reading && !relaxed) return failure(item, "a block reads otherwise", block);
+  if (marker !== undefined && markerToken(written, found.at) !== marker) {
+    return failure(item, "a moved item's marker is not the one the intent names", block);
+  }
+  matched.images.set(block, found);
+  if (moves || (block === item && intent.kind !== "remove")) matched.affected.push(found);
+  if ((moves || block === item) && block.kind === "listItem") {
+    const state =
+      intent.kind === "box"
+        ? taskBoxState(text, intent.words)
+        : taskState(text, firstIn(before, block));
+    matched.tasks.push([found, state]);
+  }
+  return undefined;
+}
+
+/** Each list of `before` stands as one list of the form, and no two lists as one, so a form that
+ *  splits a list or joins it to the list next to it, as a change of its bullet can, reads another
+ *  intent though every item keeps its holder. An item a lift moves leaves its list by intent. */
+function listsKept(check: CheckOne, matched: Matched): Failure | undefined {
+  const { before, names } = check;
+  const lists = new Map<number, number>();
+  const owners = new Map<number, number>();
+  for (const block of before) {
+    const image = matched.images.get(block);
+    if (block.list === undefined || image === undefined || names.moved.has(block)) continue;
+    if (image.list === undefined) return failure(names.item, "an item stands in no list", block);
+    const list = lists.get(block.list);
+    if (list !== undefined && list !== image.list) {
+      return failure(names.item, "the items of one list stand in two lists", block);
+    }
+    const owner = owners.get(image.list);
+    if (owner !== undefined && owner !== block.list) {
+      return failure(names.item, "two lists stand as one", block);
+    }
+    lists.set(block.list, image.list);
+    owners.set(image.list, block.list);
+  }
+  return undefined;
+}
+
+/** An item a lift moves goes right after the item it goes beside, in that item's list, as
+ *  Shift+Tab puts it. */
+function movedBesideKept(check: CheckOne, matched: Matched): Failure | undefined {
+  const { before, names } = check;
+  for (const [block, to] of names.moved) {
+    if (to.kind !== "beside") continue;
+    const other = before.find((each) => each.holds && each.at === to.item);
+    const besides = other === undefined ? undefined : matched.images.get(other);
+    if (besides?.list !== undefined && matched.images.get(block)?.list !== besides.list) {
+      return failure(
+        names.item,
+        "a moved item stands outside the list of the item it goes beside",
+        block
+      );
+    }
+  }
+  return undefined;
+}
+
+/** The split item and the item a split adds stand in one list, with no block between them, and
+ *  the new empty item of a task's split at the start holds an unchecked box alone. Nothing to
+ *  check where the intent is no split. */
+function splitItemsKept(
+  check: CheckOne,
+  matched: Matched,
+  split: SplitIntent | undefined
+): Failure | undefined {
+  if (split === undefined) return undefined;
+  const { after, names } = check;
+  const kept = matched.images.get(names.item);
+  const fresh = matched.added;
+  if (kept === undefined || fresh === undefined) {
+    return failure(names.item, "the split item stands nowhere");
+  }
+  if (split.start && split.box) {
+    const box = firstIn(after, fresh);
+    if (box?.kind !== "paragraph" || box.words !== EMPTY_BOX || !take(matched, box)) {
+      return failure(names.item, "the new empty item has no unchecked box");
+    }
+  }
+  if (fresh.list !== kept.list) {
+    return failure(names.item, "the item the split adds stands in another list");
+  }
+  const [from, to] = split.start ? [fresh.at, kept.at] : [kept.at, fresh.at];
+  if (
+    after.some(
+      (each) =>
+        each.holder === kept.holder &&
+        each !== kept &&
+        each !== fresh &&
+        each.at > from &&
+        each.at < to
+    )
+  ) {
+    return failure(names.item, "a block stands between the split item and the item the split adds");
+  }
+  return undefined;
+}
+
+/** No block of the form stands where no block of `before` stood: each is matched. */
+function noExtraBlock(check: CheckOne, matched: Matched): Failure | undefined {
+  const extra = check.after.find((block) => !matched.taken.has(block));
+  if (extra === undefined) return undefined;
+  const at = `the ${extra.kind} at ${extra.at} of the form`;
+  return failure(check.names.item, `a block stands where none stood: ${at}`);
+}
+
+/** Each affected item holds the task state GFM reads that the intent gives it (`tasks`), but no
+ *  state is compared for a box alone where the intent gives one, which GFM reads as words
+ *  (`boxAlone`). */
+function taskStatesKept(check: CheckOne, matched: Matched): Failure | undefined {
+  const { after, names, written } = check;
+  for (const [image, state] of matched.tasks) {
+    const first = firstIn(after, image);
+    if (state !== undefined && boxAlone(written, first)) continue;
+    if (taskState(written, first) !== state) {
+      return failure(
+        names.item,
+        `an item's task state is not the intent's: the listItem at ${image.at}`
+      );
+    }
+  }
+  return undefined;
+}
+
+/** Each list of the form starts with the kind, delimiter and number the intent gives its first
+ *  item: that item's own marker, the marker a lift names for a moved item, and for the item a split
+ *  adds the split item's own marker, with the bullet the intent names in place of a list's own
+ *  (`bullet`). */
+function listStartsKept(
+  check: CheckOne,
+  matched: Matched,
+  split: SplitIntent | undefined
+): Failure | undefined {
+  const { after, markers, names, text, written } = check;
+  const { item } = names;
+  const origins = new Map<ReadBlock, ReadBlock>();
+  for (const [block, image] of matched.images) origins.set(image, block);
+  const respell = (token: string | undefined, list: number | undefined) =>
+    split?.bullet !== undefined && list === item.list ? split.bullet : token;
+  const firsts = new Map<number, ReadBlock>();
+  for (const block of after) {
+    if (block.list !== undefined && !firsts.has(block.list)) firsts.set(block.list, block);
+  }
+  for (const first of firsts.values()) {
+    const origin = first === matched.added ? item : origins.get(first);
+    if (origin === undefined) continue;
+    const token = markers.get(origin.at) ?? respell(markerToken(text, origin.at), origin.list);
+    if (listMarks(markerToken(written, first.at)) !== listMarks(token)) {
+      return failure(item, `a list starts otherwise: the listItem at ${first.at} of the form`);
+    }
+  }
+  return undefined;
+}
+
+/** What check 1 gives check 2 (`BoxRead`): the blocks of the form check 2 compares, the affected
+ *  items' images and the block right before each in its holder, which alone are `priors`, with,
+ *  for a removal, the image of the block right before the removed item; the blocks of `before`
+ *  the intent takes away (`gone`); and the image of the block that holds the item a removal takes
+ *  away (`home`), undefined where none holds it. */
+function comparedBlocks(check: CheckOne, matched: Matched): BoxRead {
+  const { after, before, names } = check;
+  const { intent, item } = names;
+  const compared = new Set<ReadBlock>();
+  for (const block of matched.affected) {
+    compared.add(block);
+    const prior = previousSibling(after, block);
+    if (prior !== undefined) compared.add(prior);
+  }
+  if (intent.kind === "remove") {
+    const kept = previousSibling(before, item);
+    const image = kept === undefined ? undefined : matched.images.get(kept);
+    if (image !== undefined) compared.add(image);
+  }
+  const priors = new Set([...compared].filter((block) => !matched.affected.includes(block)));
+  const home = item.holder === undefined ? undefined : matched.images.get(item.holder);
+  return { compared: [...compared], gone: matched.gone, home, kind: "read", priors };
+}
+
+/** Check 1 on each block of `before` in order, as the intent places it (`placements`): a block the
+ *  intent takes away stands nowhere in the form, and any other block's holder has an image, which
+ *  holds that block's image, as the item a split names (`matchSplitItem`), the paragraph it cuts
+ *  (`matchSplitWords`) or any other block (`matchBlock`) has it. The first failure, or none. */
+function matchPlacements(
+  check: CheckOne,
+  matched: Matched,
+  split: SplitIntent | undefined
+): Failure | undefined {
+  const { into, item, moved, paragraph } = check.names;
+  for (const placed of placements(check.before, moved)) {
+    const { block } = placed;
+    if (placed.kind === "gone") {
+      if (check.form.startsAt(block) !== undefined) {
+        return failure(item, "a block the intent takes away stands", block);
+      }
+      matched.gone.add(block);
+      continue;
+    }
+    if (placed.kind === "fault") return failure(item, placed.fault, block);
+    const { holder } = placed;
+    const moves = into.has(block);
+    const expected = moves
+      ? matched.added
+      : holder === undefined
+        ? undefined
+        : matched.images.get(holder);
+    if ((moves || holder !== undefined) && expected === undefined) {
+      return failure(item, "a block's holder stands nowhere", block);
+    }
+    const failed =
+      split !== undefined && block === item
+        ? matchSplitItem(check, matched, split, block, expected)
+        : split !== undefined && block === paragraph
+          ? matchSplitWords(check, matched, split, block)
+          : matchBlock(check, matched, block, expected, moves);
+    if (failed !== undefined) return failed;
+  }
+  return undefined;
+}
+
 /** Check 1: whether `after`, the box's reading of `written`, a form of the result that the key
  *  writes from `text`, is the intent `names` holds, matched to `before`, the box's reading of
  *  `text`, by identity (`blockImages`). Identity follows the operation's lineage (`place`, where
  *  each offset of `text` stands in `written`), never a marker that stays at an offset: in a split
  *  at the start, the old marker is the new empty item and the marker the key writes, `lead`
  *  characters past the start of the line of `caret`, the caret the form leaves, leads the split
- *  item. A block the intent moves goes where it says, one level only (`placements`), an item a
- *  lift moves with the marker the intent names for it (`MovedBlock`), so in the list of the item
- *  it goes beside. No block is dropped, duplicated or put where none stood. Each block the intent
- *  does not name keeps its kind, its words and its holder, which is compared as the image of the
- *  holder it had, never as a depth. Groups left in original lists stay intact and separate. The
- *  paragraph a split cuts keeps its words with their marks, links and atoms across the split item
- *  and the new item (`keptAcross`), a new item's unchecked box aside, or leaves an inline HTML tag
- *  alone on the split item's line as an HTML block (`keptAfterTag`). The new item stands right
- *  after the split item in its list, or the new empty item right before it, and the box of a
- *  lifted empty task may become unchecked. Each affected item holds the task state GFM reads that
- *  the intent gives it (`taskState`): its own, an unchecked box for a new item where the intent
- *  asks for one and none otherwise, and no state compared for a box alone, which GFM reads as
- *  words (`boxAlone`). Each list starts with the kind, delimiter and number the intent gives its
- *  first item: that item's own marker, the marker a lift names for a moved item, and for the new
- *  empty item of a split at the start the split item's own marker, with the bullet the intent
- *  names in place of a list's own (`bullet`). Returns the blocks of `after` check 2 compares,
- *  those the intent names and the block right before each in its holder, which alone are
- *  `priors`, the blocks of `before` the intent takes away, and the image of the block that holds
- *  the item a removal takes away (`home`), undefined where none holds it; the failure where the
- *  box reads anything else. */
+ *  item (`matchSplitItem`). A block the intent moves goes where it says, one level only
+ *  (`placements`), an item a lift moves with the marker the intent names for it (`MovedBlock`),
+ *  so in the list of the item it goes beside (`movedBesideKept`). No block is dropped, duplicated
+ *  or put where none stood (`noExtraBlock`). Each block the intent does not name keeps its kind,
+ *  its words and its holder, which is compared as the image of the holder it had, never as a depth
+ *  (`matchBlock`). Groups left in original lists stay intact and separate (`listsKept`). The
+ *  paragraph a split cuts keeps its words (`matchSplitWords`). The new item stands right after the
+ *  split item in its list, or the new empty item right before it (`splitItemsKept`), and the box of
+ *  a lifted empty task may become unchecked. Each affected item holds the task state GFM reads that
+ *  the intent gives it (`taskStatesKept`): its own, an unchecked box for a new item where the
+ *  intent asks for one and none otherwise, and no state compared for a box alone, which GFM reads
+ *  as words (`boxAlone`). Each list starts with the kind, delimiter and number the intent gives its
+ *  first item (`listStartsKept`). Returns what check 2 compares (`read`, `comparedBlocks`); the
+ *  first failure where the box reads anything else (`failed`). */
 export function boxReadsIntent(
   text: string,
   written: string,
@@ -285,293 +756,39 @@ export function boxReadsIntent(
   place: (offset: number) => number,
   names: Named,
   caret: number
-):
-  | {
-      readonly compared: readonly ReadBlock[];
-      readonly gone: ReadonlySet<ReadBlock>;
-      readonly home: ReadBlock | undefined;
-      readonly priors: ReadonlySet<ReadBlock>;
-    }
-  | Failure {
-  const { holders, image: imageOf, leaves, startsAt } = blockImages(written, after, place);
-  const { intent, into, item, moved, paragraph, respelled } = names;
-  const fail = (reason: string, block?: ReadBlock): Failure => ({
-    check: 1,
-    later: block !== undefined && block.at >= item.end,
-    reason: block === undefined ? reason : `${reason}: the ${block.kind} at ${block.at}`,
-  });
+): BoxRead | { readonly kind: "failed"; readonly failure: Failure } {
+  const { intent } = names;
   const split = intent.kind === "split" ? intent : undefined;
-  const markers = new Map<number, string | undefined>(
-    intent.kind === "lift" ? intent.moved.map(({ at, marker }) => [at, marker]) : []
-  );
-  const images = new Map<ReadBlock, ReadBlock>();
-  const taken = new Set<ReadBlock>();
-  const gone = new Set<ReadBlock>();
-  const affected: ReadBlock[] = [];
-  const take = (block: ReadBlock) => {
-    if (taken.has(block)) return false;
-    taken.add(block);
-    return true;
+  const check: CheckOne = {
+    after,
+    before,
+    caret,
+    form: blockImages(written, after, place),
+    markers: new Map<number, string | undefined>(
+      intent.kind === "lift" ? intent.moved.map(({ at, marker }) => [at, marker]) : []
+    ),
+    names,
+    place,
+    text,
+    written,
   };
-  const firstIn = (blocks: readonly ReadBlock[], holder: ReadBlock) =>
-    blocks.find((each) => each.holder === holder);
-  // Each affected item of `after` with the task state the intent gives it.
-  const tasks: (readonly [ReadBlock, string | undefined])[] = [];
-  // The item a split adds: the new item, or the new empty item before the split item.
-  let added: ReadBlock | undefined;
-  for (const placed of placements(before, moved)) {
-    const { block } = placed;
-    if (placed.kind === "gone") {
-      if (startsAt(block) !== undefined) {
-        return fail("a block the intent takes away stands", block);
-      }
-      gone.add(block);
-      continue;
-    }
-    if (placed.kind === "fault") return fail(placed.fault, block);
-    const { holder } = placed;
-    const moves = into.has(block);
-    const expected = moves ? added : holder === undefined ? undefined : images.get(holder);
-    if ((moves || holder !== undefined) && expected === undefined) {
-      return fail("a block's holder stands nowhere", block);
-    }
-    if (split !== undefined && block === item) {
-      const marker = lineStart(written, caret) + split.lead;
-      const kept = split.start ? holders.get(marker) : imageOf(block, expected);
-      const fresh = holders.get(split.start ? place(block.at) : marker);
-      if (kept === undefined || fresh === undefined || kept === fresh) {
-        return fail("the split item and the item the split adds are not two items", block);
-      }
-      for (const each of [kept, fresh]) {
-        if (each.reading !== block.reading || each.holder !== expected || !take(each)) {
-          return fail("the split item or the item the split adds stands elsewhere", block);
-        }
-      }
-      if (split.start ? fresh.at > kept.at : kept.at > fresh.at) {
-        return fail("the item the split adds stands on the wrong side", block);
-      }
-      images.set(block, kept);
-      added = fresh;
-      affected.push(kept, fresh);
-      tasks.push(
-        [kept, taskState(text, firstIn(before, block))],
-        [fresh, split.box ? " " : undefined]
-      );
-      continue;
-    }
-    if (split !== undefined && block === paragraph) {
-      const kept = images.get(item);
-      if (kept === undefined || added === undefined) {
-        return fail("the split paragraph's item stands nowhere", block);
-      }
-      if (split.start) {
-        const first = firstIn(after, kept);
-        if (
-          first === undefined ||
-          first.kind !== block.kind ||
-          !sameRuns(runs(first), runs(block)) ||
-          !take(first)
-        ) {
-          return fail("the split item does not keep its words", block);
-        }
-        images.set(block, first);
-        continue;
-      }
-      const own = leaves.get(lineStart(written, place(block.at)));
-      const left = own !== undefined && own.holder === kept && !taken.has(own) ? own : undefined;
-      const fresh = added;
-      // The new item's own words stand on lines before the first block that stood after the
-      // paragraph: a block the split moves into the new item, or a later one it would take in.
-      // They need not stand before where the paragraph's end goes, as a task's new box after
-      // blank lines does not.
-      const next = before.find((each) => each.at >= block.end);
-      const bound = next === undefined ? Infinity : lineStart(written, place(next.at));
-      const rest = after.find(
-        (each) => each.holder === fresh && lineStart(written, each.at) < bound
-      );
-      if (rest !== undefined && rest.kind !== "paragraph") {
-        return fail("the new item opens with another block than words", block);
-      }
-      const whole = runs(block);
-      let restRuns = rest === undefined ? [] : runs(rest);
-      if (split.box) {
-        const box = restRuns
-          .slice(0, 3)
-          .map(([text, marks]) => `${text}${marks}`)
-          .join("");
-        if (box !== "[ ]") return fail("the new item has no unchecked box", block);
-        // The new box takes the blanks that follow the split task's own box, which are no words.
-        const own = /^\[[ \txX]\]$/.test(
-          whole
-            .slice(0, 3)
-            .map(([text]) => text)
-            .join("")
-        );
-        let blanks = 0;
-        while (own && /^[ \t]$/.test(whole[3 + blanks]?.[0] ?? "") && whole[3 + blanks][1] === "") {
-          blanks++;
-        }
-        const separator = whole.slice(3, 3 + blanks);
-        const copied = blanks > 0 && sameRuns(restRuns.slice(3, 3 + blanks), separator);
-        const one = /^[ \t]$/.test(restRuns[3]?.[0] ?? "") && restRuns[3][1] === "";
-        restRuns = restRuns.slice(3 + (copied ? blanks : one ? 1 : 0));
-      }
-      // A tag the split leaves alone on a later line of the words, right under the words the split
-      // item keeps, is such an HTML block too.
-      const tagLine = left === undefined ? -1 : written.indexOf("\n", left.end) + 1;
-      const tagged =
-        left?.kind === "paragraph"
-          ? after.find(
-              (each) =>
-                each.kind === "html" &&
-                each.holder === left.holder &&
-                !taken.has(each) &&
-                lineStart(written, each.at) === tagLine
-            )
-          : undefined;
-      const leftRuns = left?.kind === block.kind ? runs(left) : undefined;
-      const afterWords =
-        leftRuns !== undefined &&
-        tagged !== undefined &&
-        sameRuns(whole.slice(0, leftRuns.length), leftRuns) &&
-        keptAfterTag(whole.slice(leftRuns.length), tagged, restRuns);
-      const keeps =
-        left === undefined
-          ? keptAcross(whole, [], restRuns)
-          : left.kind === "html" && block.kind === "paragraph"
-            ? keptAfterTag(whole, left, restRuns)
-            : leftRuns !== undefined && (keptAcross(whole, leftRuns, restRuns) || afterWords);
-      if (!keeps || (left !== undefined && !take(left)) || (rest !== undefined && !take(rest))) {
-        return fail("the split paragraph's words are not kept", block);
-      }
-      if (afterWords && tagged !== undefined) take(tagged);
-      if (left !== undefined) images.set(block, left);
-      continue;
-    }
-    const found = imageOf(block, expected);
-    if (found === undefined) return fail("a block stands nowhere", block);
-    if (found.holder !== expected) return fail("a block stands in another holder", block);
-    if (!take(found)) return fail("two blocks stand as one", block);
-    const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
-    const reading = marker === undefined ? block.reading : `listItem ${/^\d/.test(marker)}`;
-    // The box intent writes one space after the task's box and changes no other run.
-    const spaced = (whole: readonly Run[]): readonly Run[] => [
-      ...whole.slice(0, 3),
-      [" ", ""],
-      ...whole.slice(3),
-    ];
-    const relaxed =
-      block === paragraph
-        ? found.kind === block.kind && sameRuns(runs(found), spaced(runs(block)))
-        : block === respelled && found.kind === "paragraph" && found.words === EMPTY_BOX;
-    if (found.reading !== reading && !relaxed) return fail("a block reads otherwise", block);
-    if (marker !== undefined && tokenAt(written, found.at) !== marker) {
-      return fail("a moved item's marker is not the one the intent names", block);
-    }
-    images.set(block, found);
-    if (moves || (block === item && intent.kind !== "remove")) affected.push(found);
-    if ((moves || block === item) && block.kind === "listItem") {
-      const state =
-        intent.kind === "box"
-          ? /[xX]/.test(text[intent.words + 1])
-            ? "x"
-            : " "
-          : taskState(text, firstIn(before, block));
-      tasks.push([found, state]);
-    }
-  }
-  // Each list of `before` stands as one list of the form, and no two lists as one, so a form that
-  // splits a list or joins it to the list next to it, as a change of its bullet can, reads another
-  // intent though every item keeps its holder. An item a lift moves leaves its list by intent, and
-  // goes right after the item it goes beside, in that item's list, as Shift+Tab puts it.
-  const lists = new Map<number, number>();
-  const owners = new Map<number, number>();
-  for (const block of before) {
-    const image = images.get(block);
-    if (block.list === undefined || image === undefined || moved.has(block)) continue;
-    if (image.list === undefined) return fail("an item stands in no list", block);
-    const list = lists.get(block.list);
-    if (list !== undefined && list !== image.list) {
-      return fail("the items of one list stand in two lists", block);
-    }
-    const owner = owners.get(image.list);
-    if (owner !== undefined && owner !== block.list) return fail("two lists stand as one", block);
-    lists.set(block.list, image.list);
-    owners.set(image.list, block.list);
-  }
-  for (const [block, to] of moved) {
-    if (to.kind !== "beside") continue;
-    const other = before.find((each) => each.holds && each.at === to.item);
-    const besides = other === undefined ? undefined : images.get(other);
-    if (besides?.list !== undefined && images.get(block)?.list !== besides.list) {
-      return fail("a moved item stands outside the list of the item it goes beside", block);
-    }
-  }
-  if (split !== undefined) {
-    const kept = images.get(item);
-    const fresh = added;
-    if (kept === undefined || fresh === undefined) return fail("the split item stands nowhere");
-    if (split.start && split.box) {
-      const box = firstIn(after, fresh);
-      if (box?.kind !== "paragraph" || box.words !== EMPTY_BOX || !take(box)) {
-        return fail("the new empty item has no unchecked box");
-      }
-    }
-    if (fresh.list !== kept.list) return fail("the item the split adds stands in another list");
-    const [from, to] = split.start ? [fresh.at, kept.at] : [kept.at, fresh.at];
-    if (
-      after.some(
-        (each) =>
-          each.holder === kept.holder &&
-          each !== kept &&
-          each !== fresh &&
-          each.at > from &&
-          each.at < to
-      )
-    ) {
-      return fail("a block stands between the split item and the item the split adds");
-    }
-  }
-  const extra = after.find((block) => !taken.has(block));
-  if (extra !== undefined) {
-    return fail(`a block stands where none stood: the ${extra.kind} at ${extra.at} of the form`);
-  }
-  for (const [image, state] of tasks) {
-    const first = firstIn(after, image);
-    if (state !== undefined && boxAlone(written, first)) continue;
-    if (taskState(written, first) !== state) {
-      return fail(`an item's task state is not the intent's: the listItem at ${image.at}`);
-    }
-  }
-  // The marker each list of the form starts with, as the intent writes its first item.
-  const origins = new Map<ReadBlock, ReadBlock>();
-  for (const [block, image] of images) origins.set(image, block);
-  const respell = (token: string | undefined, list: number | undefined) =>
-    split?.bullet !== undefined && list === item.list ? split.bullet : token;
-  const firsts = new Map<number, ReadBlock>();
-  for (const block of after) {
-    if (block.list !== undefined && !firsts.has(block.list)) firsts.set(block.list, block);
-  }
-  for (const first of firsts.values()) {
-    const origin = first === added ? item : origins.get(first);
-    if (origin === undefined) continue;
-    const token = markers.get(origin.at) ?? respell(tokenAt(text, origin.at), origin.list);
-    if (listMarks(tokenAt(written, first.at)) !== listMarks(token)) {
-      return fail(`a list starts otherwise: the listItem at ${first.at} of the form`);
-    }
-  }
-  const compared = new Set<ReadBlock>();
-  for (const block of affected) {
-    compared.add(block);
-    const prior = previousSibling(after, block);
-    if (prior !== undefined) compared.add(prior);
-  }
-  if (intent.kind === "remove") {
-    const kept = previousSibling(before, item);
-    const image = kept === undefined ? undefined : images.get(kept);
-    if (image !== undefined) compared.add(image);
-  }
-  const priors = new Set([...compared].filter((block) => !affected.includes(block)));
-  const home = item.holder === undefined ? undefined : images.get(item.holder);
-  return { compared: [...compared], gone, home, priors };
+  const matched: Matched = {
+    added: undefined,
+    affected: [],
+    gone: new Set(),
+    images: new Map(),
+    taken: new Set(),
+    tasks: [],
+  };
+  const failed =
+    matchPlacements(check, matched, split) ??
+    listsKept(check, matched) ??
+    movedBesideKept(check, matched) ??
+    splitItemsKept(check, matched, split) ??
+    noExtraBlock(check, matched) ??
+    taskStatesKept(check, matched) ??
+    listStartsKept(check, matched, split);
+  return failed === undefined
+    ? comparedBlocks(check, matched)
+    : { failure: failed, kind: "failed" };
 }

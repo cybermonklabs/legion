@@ -9,10 +9,12 @@ import {
 import {
   contentIndent,
   followsParagraph,
+  interruptingToken,
   type ListMarker,
   marker,
   nextMarker,
   selectionMarker,
+  TASK_BOX_WIDTH,
 } from "./textarea-list-marker";
 import { holdsBoxOrNothing, openingWords } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
@@ -274,20 +276,19 @@ function markerLineOpening(
     { end, start: head.end, text: "" },
   ];
   if (head.wordsStart < head.end) {
-    return opening === undefined ? "words" : put(head.wordsStart + "[ ]".length, opening);
+    return opening === undefined ? "words" : put(head.wordsStart + TASK_BOX_WIDTH, opening);
   }
-  const markerEnd = head.at + head.token.length;
-  if (opening !== undefined) return put(markerEnd, opening);
+  if (opening !== undefined) return put(head.tokenEnd, opening);
   const first = item.children[0];
   const start = first?.position?.start.offset;
   if (start === undefined || start <= head.end || first.type !== "list") return "none";
   const inner = first.children[0];
   const innerHead = inner === undefined ? undefined : marker(text, inner, quotes);
-  if (innerHead === undefined || !/^(?:[-+*]|1[.)])$/.test(innerHead.token)) return "none";
+  if (innerHead === undefined || !interruptingToken(innerHead.token)) return "none";
   const rest = markerLineOpening(text, inner, innerHead, quotes);
   if (rest === "none") return "none";
   const past = Math.max(0, innerHead.indent - contentIndent(head));
-  const own = put(markerEnd, innerHead.at, " ".repeat(1 + past));
+  const own = put(head.tokenEnd, innerHead.at, " ".repeat(1 + past));
   return rest === "words" ? own : [...own, ...rest];
 }
 
@@ -340,7 +341,6 @@ export function moveItem(
   const nextIndent = head.indent + by;
   const quoteSpace = head.needsQuoteSpace && nextIndent > 0 ? 1 : 0;
   const nextBase = head.baseColumn + quoteSpace;
-  const markerEnd = head.at + head.token.length;
   const line = sourceLine(text, head.at);
   const depth = itemDepth(text, head);
   // The opening rewrites the marker line from its first edit on, so the line's own writing stops
@@ -358,7 +358,7 @@ export function moveItem(
     writeLine(line, by, lineTarget(line, depth), edits, line.start, limit);
   }
   if (token !== head.token) {
-    edits.push({ end: markerEnd, start: head.at, text: token });
+    edits.push({ end: head.tokenEnd, start: head.at, text: token });
   }
   const delta = by + token.length - head.token.length;
   const content = contentIndent(head) + delta;

@@ -21,7 +21,8 @@ import {
   typeMore,
   typeZed,
 } from "./textarea-list-fixture";
-import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
+import type { NewlinePlan } from "./textarea-list-newline-contract";
+import { checkedNewline } from "./textarea-list-newline-intent";
 
 // Where a line of markers alone that the box reads as empty items right under an item's words, a
 // chain line, holds the split item's place, holds an item the key names, or stands right before

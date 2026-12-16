@@ -214,7 +214,7 @@ for (const [before, after, caret, items, lifted, typed] of [
       const [words, blocks] = lifted;
       const item = firstItem(commonMarkTree(moved), (node) => itemWords(node) === words);
       expect(blockWords(item)).toEqual(blocks);
-      expect(gfmItems(`${moved.slice(0, caret)}Zed${moved.slice(caret)}`)).toEqual(typed);
+      expect(gfmItems(typeZed(moved, caret))).toEqual(typed);
     });
   }
 }

@@ -11,7 +11,8 @@ import { expect, test } from "bun:test";
 import { gfmTree, itemWords, type TaskNode } from "../../__tests__/markdown-list-items";
 import type { SourceEdit } from "./textarea-list-edits";
 import { applyNewlineEdit, pressedNewline } from "./textarea-list-fixture";
-import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
+import type { NewlinePlan } from "./textarea-list-newline-contract";
+import { checkedNewline } from "./textarea-list-newline-intent";
 
 /** A node of the tree GFM reads, with a list's kind and start. */
 interface ListNode extends TaskNode {

@@ -11,7 +11,7 @@ import {
   gfmTree,
   itemWords,
 } from "../../__tests__/markdown-list-items";
-import { pressedNewline } from "./textarea-list-fixture";
+import { pressedNewline, typeZed } from "./textarea-list-fixture";
 
 // Construct the empty task with the newline key after a task's words, as the live editor does.
 // A second newline and the words typed next must not join two paragraph words into `Zedmore`.
@@ -38,7 +38,7 @@ for (const [before, expected] of [
   test(`an editor-created empty task keeps typed words apart from its later paragraph: ${JSON.stringify(before)}`, () => {
     const first = pressedNewline(before, before.indexOf("Alpha") + "Alpha".length);
     const second = pressedNewline(first.text, first.caret);
-    const typed = second.text.slice(0, second.caret) + "Zed" + second.text.slice(second.caret);
+    const typed = typeZed(second.text, second.caret);
     expect(gfmItems(typed)).toEqual(expected);
     expect(blockWords(firstItem(gfmTree(typed), (item) => itemWords(item) === "Zed"))).toEqual([
       "Zed",
@@ -70,7 +70,7 @@ for (const [before, expected] of [
 ] as const) {
   test(`the newline key after a task's words keeps the new task's box apart from its later paragraph: ${JSON.stringify(before)}`, () => {
     const first = pressedNewline(before, before.indexOf("Alpha") + "Alpha".length);
-    const typed = first.text.slice(0, first.caret) + "Zed" + first.text.slice(first.caret);
+    const typed = typeZed(first.text, first.caret);
     expect(gfmItems(typed)).toEqual(expected);
     expect(blockWords(firstItem(gfmTree(typed), (item) => itemWords(item) === "Zed"))).toEqual([
       "Zed",

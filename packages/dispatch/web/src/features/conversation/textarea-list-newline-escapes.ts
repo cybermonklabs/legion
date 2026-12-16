@@ -1,7 +1,7 @@
 import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
 import { codeSpanAt, newItemCodeSpan } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
-import { lineColumn, markerAt, taskBoxAt } from "./textarea-list-marker";
+import { lineColumn, markerAt, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
 import type { SplitContext, SplitForm } from "./textarea-list-newline-split-context";
 import { markerLineBox } from "./textarea-list-place";
 import {
@@ -19,6 +19,21 @@ import {
  * writes, so that GFM reads as words what were words before the key: one pass over the line
  * openings of the written item (`escapeLineOpenings`), with the rule of each.
  */
+
+/** The characters that can open block syntax at the start of a line's words: a list marker or a
+ *  number, a heading, a heading's underline, a thematic break, a quote, a code fence, an HTML
+ *  block, a table's row, a directive or a reference definition. */
+const BLOCK_OPENER = /^[-+*#=_>`~<|:[\d]/;
+
+/** The digits of a number before its `.` or `)`: a backslash that keeps the number words goes
+ *  after them, before that punctuation. */
+const NUMBER_DIGITS = /^\d+(?=[.)])/;
+
+/** Whether `line`, whose words start at `column` of their line, opens with a task's box GFM reads
+ *  there (`taskBoxAt`), then a blank or the line's end. */
+function opensWithBox(line: string, column: number): boolean {
+  return taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(TASK_BOX_WIDTH));
+}
 
 /** The kinds of the blocks that `read` reads in `markdown`, in document order, through its lists,
  *  items and quotes. */
@@ -59,7 +74,7 @@ export function blockSyntaxEscape(
   if (/^(?:[-+*]|#{1,6})(?:[ \t]|$)|^>/.test(line)) return 0;
   const number = /^\d+(?=[.)](?:[ \t]|$))/.exec(line);
   if (number !== null) return number[0].length;
-  if (taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(3))) return 0;
+  if (opensWithBox(line, column)) return 0;
   // A directive's `:::` with more after it, `::name`, and `:name` on a line that holds a `{`
   // (`unsupportedDirectiveReason`).
   if (/^:::.|^::[\w-]/.test(line)) return 0;
@@ -145,8 +160,8 @@ function leftLineEscape(
   lazy: boolean
 ): number | undefined {
   const line = text.slice(words, cut);
-  if (!/^[-+*#=_>`~<|:[\d]/.test(line)) return undefined;
-  const at = words + (/^\d+(?=[.)])/.exec(line)?.[0].length ?? 0);
+  if (!BLOCK_OPENER.test(line)) return undefined;
+  const at = words + (NUMBER_DIGITS.exec(line)?.[0].length ?? 0);
   if (!lazy && emptyItemChain(`${line}${closing}`)) return at;
   return escapeChangesBlocks(`${text.slice(0, cut)}${closing}`, at) ? at : undefined;
 }
@@ -255,10 +270,7 @@ function paragraphOpeningWords(
       for (let at = lineStart(text, Math.max(start, from)); ; ) {
         const words = sourceLine(text, at).contentStart;
         const slice = text.slice(words, lineEndAt(text, at));
-        if (
-          /^[-+*#=_>`~<|:[\d]/.test(slice) &&
-          !(taskBoxAt(text, words, "gfm") && /^(?:[ \t]|$)/.test(slice.slice(3)))
-        ) {
+        if (BLOCK_OPENER.test(slice) && !opensWithBox(slice, lineColumn(text, words))) {
           const literal = block.children.some(
             (node) =>
               node.type === "text" &&
@@ -269,7 +281,7 @@ function paragraphOpeningWords(
               words < node.position.end.offset
           );
           lines.push({
-            at: words + (/^\d+(?=[.)])/.exec(slice)?.[0].length ?? 0),
+            at: words + (NUMBER_DIGITS.exec(slice)?.[0].length ?? 0),
             markers: literal && emptyItemChain(slice),
           });
         }

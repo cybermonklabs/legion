@@ -5,8 +5,9 @@ import { parse, postprocess, preprocess } from "micromark";
 
 /**
  * The one parse of a box's Markdown that the list keys read: micromark's events, with the columns
- * the parser gives each item, and the pieces each line holds before its block's content. The box's
- * reading of its whole text is built on it (`textarea-list-box-reading.ts`).
+ * the parser gives each item, the pieces each line holds before its block's content, and the
+ * line arithmetic every reading of them shares. The box's reading of its whole text is built on
+ * it (`boxBlocks`).
  */
 
 boundBlockNesting();
@@ -161,13 +162,16 @@ function widthObserver(widths: WeakMap<Token, number>, seen?: (tokenizer: Tokeni
   return observe;
 }
 
-/** micromark's events for `text`, read with `extensions`, and the columns from each item's marker
- *  to its content, by the token of the marker's prefix. The parser holds those columns only in its
- *  list's state, which the list's next item overwrites, so the list construct and its
- *  continuation, which go on tokenizing as they do, get a resolver that changes no event and runs
- *  as either succeeds. A token of a lookahead the parser takes back is kept too, but no event
- *  holds it. */
-export function readEvents(text: string, extensions: Options["extensions"]) {
+/** micromark's events for `text`, read with `extensions`, the box's own where none are given
+ *  (`TEXTAREA_BLOCK_EXTENSIONS`), and the columns from each item's marker to its content, by the
+ *  token of the marker's prefix. The parser holds those columns only in its list's state, which
+ *  the list's next item overwrites, so the list construct and its continuation, which go on
+ *  tokenizing as they do, get a resolver that changes no event and runs as either succeeds. A
+ *  token of a lookahead the parser takes back is kept too, but no event holds it. */
+export function readEvents(
+  text: string,
+  extensions: Options["extensions"] = TEXTAREA_BLOCK_EXTENSIONS.extensions
+) {
   const parser = parse({ extensions });
   const widths = new WeakMap<Token, number>();
   const observeList = listObserver(widthObserver(widths));
@@ -215,7 +219,7 @@ export function readSource(source: string): SourceRead {
   }).children;
   endEmptyItems(source, blocks);
   if (document === undefined) {
-    return { blocks, ...readEvents(source, TEXTAREA_BLOCK_EXTENSIONS.extensions) };
+    return { blocks, ...readEvents(source) };
   }
   return { blocks, events: document.events, widths };
 }
@@ -540,6 +544,26 @@ export function lineEndAt(text: string, offset: number): number {
   const newline = text.indexOf("\n", offset);
   const end = newline === -1 ? text.length : newline;
   return text[end - 1] === "\r" ? end - 1 : end;
+}
+
+/** The starts of the lines of `text` from the one that holds `from` through the one that holds
+ *  `to`. */
+export function linesBetween(text: string, from: number, to: number): number[] {
+  const lines: number[] = [];
+  for (let at = lineStart(text, from); at <= to; ) {
+    lines.push(at);
+    const next = text.indexOf("\n", at) + 1;
+    if (next === 0) break;
+    at = next;
+  }
+  return lines;
+}
+
+/** Where the line break that ends the line of the last character before `end` in `text` stands,
+ *  or the end of `text` where no line break follows: past any blanks after a block's end. */
+export function lineBreakAfter(text: string, end: number): number {
+  const at = text.indexOf("\n", Math.max(end - 1, 0));
+  return at === -1 ? text.length : at;
 }
 
 /** Content put after a bare marker, at `at`, so that CommonMark shows the marker's list context. */

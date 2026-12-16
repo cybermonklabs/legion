@@ -267,10 +267,6 @@ interface SinkTarget {
   otherHead: ListMarker | undefined;
   /** Whether an item has been put in `other` since it became the target. */
   filled: boolean;
-  /** In a numbered list, whether the next item put in `other` joins a list there: the numbered
-   *  list `other` ends with, read as the first item goes in `other` (`filled`), and true once an
-   *  item has opened a list there. Undefined in a bullet list, and before any item is put. */
-  joins: boolean | undefined;
   /** The marker of the item the next item put in `other` comes right after in its sublist
    *  (`sinkToken`): the last item of the list `other` ends with, for the first, then the last
    *  item put there; undefined where none stands there. */
@@ -295,8 +291,8 @@ interface SinkTarget {
  *  kept it out of `other`. The first item put in an empty `other` that holds nothing, after blank
  *  lines that end `other` in CommonMark, takes those blank lines out, as the editor stores the
  *  item there (`blanksAfterEmptyItem`). Adds the changes to `edits` and the item to `moved`, in
- *  `other` (`readsBack`), keeps `target`'s `joins`, `last` and `paragraphEnd` for the next item
- *  put in `other`, and returns whether `item` went in `other`. */
+ *  `other` (`readsBack`), keeps `target`'s `last` and `paragraphEnd` for the next item put in
+ *  `other`, and returns whether `item` went in `other`. */
 function sinkItem(
   text: string,
   list: List,
@@ -322,7 +318,6 @@ function sinkItem(
     const sublist = sublistOf(text, other, quotes);
     target.last = sublist?.last;
     target.earlier = [...(sublist?.items ?? [])];
-    if (list.ordered) target.joins = target.last !== undefined && /^\d/.test(target.last);
   }
   const held =
     !list.ordered ||
@@ -334,13 +329,12 @@ function sinkItem(
   if (placed === undefined) return false;
   if (blanks !== undefined) edits.push(blanks);
   moved.push({ at: head.at, marker: token, to: { item: otherHead.at, kind: "into" } });
-  // In a numbered list, an item that cannot interrupt the paragraph becomes more of it, which then
-  // runs to the item's end. Any other opens the list the next item joins, after no paragraph.
+  // In a numbered list, an item put in `other` after no numbered item there would open a list
+  // there: one that cannot interrupt the paragraph it comes right after becomes more of it, which
+  // then runs to the item's end. Any other opens the list the next item joins, after no paragraph.
+  const opens = list.ordered === true && (target.last === undefined || !/^\d/.test(target.last));
   const continues =
-    target.joins === false &&
-    opening === undefined &&
-    continuesParagraph(text, head, target.paragraphEnd);
-  if (target.joins === false && !continues) target.joins = true;
+    opens && opening === undefined && continuesParagraph(text, head, target.paragraphEnd);
   if (!continues) {
     target.last = token;
     target.earlier.push(head.at);
@@ -466,7 +460,6 @@ function selectionTabEdit(
       const target: SinkTarget = {
         earlier: [],
         filled: false,
-        joins: undefined,
         last: undefined,
         other: undefined,
         otherHead: undefined,

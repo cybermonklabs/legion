@@ -63,7 +63,7 @@ for (const [before, at, after, caret, items] of [
 for (const [name, before, at, caret, items] of [
   // The task reader assigns the later `[x]` paragraph to Zero too; its pre-key state is checked.
   [
-    "reported task boundary",
+    "backticks after a checked task's box",
     "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n*\n* [x] ZedBravo\n",
     55,
     62,

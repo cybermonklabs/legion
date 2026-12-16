@@ -9,7 +9,8 @@ import { expect, test } from "bun:test";
 import { blockWords, firstItem, gfmItems, gfmTree } from "../../__tests__/markdown-list-items";
 import type { SourceEdit } from "./textarea-list-edits";
 import { applyNewlineEdit, pressedNewline, typeZed } from "./textarea-list-fixture";
-import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
+import type { NewlinePlan } from "./textarea-list-newline-contract";
+import { checkedNewline } from "./textarea-list-newline-intent";
 
 test("the newline contract discovers the supplied run the lifted item left", () => {
   const text = "* Alpha\n  * \n  * ";

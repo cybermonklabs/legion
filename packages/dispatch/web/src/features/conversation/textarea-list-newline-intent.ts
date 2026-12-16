@@ -9,11 +9,16 @@ import {
 } from "./textarea-list-edits";
 import { taskBoxAt } from "./textarea-list-marker";
 import { boxReadsIntent, keepsOtherLines } from "./textarea-list-newline-box-check";
-import type { Failure, Named, NewlineIntent, Readings } from "./textarea-list-newline-contract";
+import type {
+  Failure,
+  Named,
+  NewlineIntent,
+  NewlinePlan,
+  Readings,
+} from "./textarea-list-newline-contract";
 import { blankForms, type Form } from "./textarea-list-newline-forms";
 import {
   agreedBefore,
-  boxAlone,
   changesLaterBlocks,
   holdsCodeOpen,
   rawKeepsAgreed,
@@ -21,6 +26,7 @@ import {
   typedWord,
 } from "./textarea-list-newline-reader-check";
 import {
+  boxAlone,
   type Destination,
   destinationsOf,
   outline,
@@ -31,12 +37,9 @@ import { lineStart } from "./textarea-list-reading";
 /**
  * The newline key's one edit contract: what the key means to do (`NewlineIntent`), named from the
  * box's reading of the text before the key, and the one check that each result of the key passes
- * before the key writes it (`checkedNewline`). Check 1 is `textarea-list-newline-box-check.ts`'s,
- * checks 2 to 4 are `textarea-list-newline-reader-check.ts`'s, the forms with blank lines it
- * tries are `textarea-list-newline-forms.ts`'s, and the terms they share are
- * `textarea-list-newline-contract.ts`'s.
+ * before the key writes it (`checkedNewline`).
  *
- * Words used in these modules: the box's reading is `boxBlocks`; micromark's reading is
+ * Words used in the contract: the box's reading is `boxBlocks`; micromark's reading is
  * `micromarkBlocks`, micromark with the box's extensions and none of the box's own empty items,
  * as a reader of the stored text reads it. A chain line is a line of list markers alone that the
  * box reads as a chain of empty items right under an item's words, where micromark reads the
@@ -44,17 +47,6 @@ import { lineStart } from "./textarea-list-reading";
  * and the empty items the box reads under it on lines of their own, down to the first item with
  * words.
  */
-
-/** The plain form of a result of the newline key: what it means to do (`intent`), its edits of the
- *  text before the key, in order of `start` and apart, and the caret it leaves. Where it joins a
- *  sublist's first marker onto its new marker line, `ownLine` holds the edits and caret of the
- *  form that puts the new marker on a line of its own above that sublist instead. */
-export interface NewlinePlan {
-  readonly intent: NewlineIntent;
-  readonly edits: readonly SourceEdit[];
-  readonly caret: number;
-  readonly ownLine?: { readonly edits: readonly SourceEdit[]; readonly caret: number };
-}
 
 /** Both readings of `text`, from the one reading of the text the source keeps for both. */
 function readings(text: string): Readings | undefined {
@@ -118,8 +110,8 @@ function formFailure(
   const place = placeAfter(edits);
   const read = boxReadsIntent(text, written, before.box, after.box, place, names, caret);
   const failure =
-    "check" in read
-      ? read
+    read.kind === "failed"
+      ? read.failure
       : (rawReadsNamed(text, written, edits, before, after, read.compared, read.priors) ??
         rawKeepsAgreed(written, before, after, place, names, read.gone, agreed));
   if (failure !== undefined) {
@@ -130,7 +122,7 @@ function formFailure(
   return typedWord(
     written,
     caret,
-    names.intent.kind === "remove" && !("check" in read) ? read : undefined
+    names.intent.kind === "remove" && read.kind === "read" ? read : undefined
   );
 }
 
@@ -294,14 +286,16 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     for (const { blanks: lines, name } of forms) {
       if (tried === 4) return undefined;
       tried++;
-      const shift = (offset: number) =>
-        lines.reduce((to, blank) => (offset >= blank.at ? to + blank.text.length : to), offset);
-      const made = [...lines]
-        .sort((a, b) => b.at - a.at)
-        .reduce<readonly SourceEdit[]>((all, blank) => putAt(all, blank.at, blank.text), edits);
+      const blankEdits = [...lines]
+        .sort((a, b) => a.at - b.at)
+        .map((blank) => ({ end: blank.at, start: blank.at, text: blank.text }));
+      const made = blankEdits.reduceRight<readonly SourceEdit[]>(
+        (all, blank) => putAt(all, blank.start, blank.text),
+        edits
+      );
       const result = lines.length === 0 ? written : editedText(text, made);
       const after = lines.length === 0 ? read : readings(result);
-      const left = shift(at);
+      const left = placeAfter(blankEdits)(at);
       const failure =
         after === undefined
           ? unplaced

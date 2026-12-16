@@ -1,59 +1,29 @@
 import { boxBlocks, isEmptyItemChain, micromarkBlocks } from "./textarea-list-box-reading";
 import { editedText, placeAfter, placeBefore, type SourceEdit } from "./textarea-list-edits";
-import { taskBoxAt } from "./textarea-list-marker";
 import type { Failure, Named, Readings } from "./textarea-list-newline-contract";
 import {
   blockImages,
+  boxAlone,
   type Destination,
   identities,
   keepsTypedBlocks,
   outline,
   placements,
+  previousSibling,
   type ReadBlock,
+  taskState,
 } from "./textarea-list-readback";
-import { codeFence, lineEndAt, lineStart } from "./textarea-list-reading";
+import { codeFence, lineBreakAfter, lineEndAt, lineStart } from "./textarea-list-reading";
 import { quoteCounts } from "./textarea-list-tree";
 import { listTypingEdit } from "./textarea-list-typing";
 
-/** Checks 2 to 4 of the newline key's contract, which read a form as micromark reads it and a word
- *  typed at its caret, and the comparison of the blocks after the item it names
- *  (`textarea-list-newline-intent.ts`). */
+/** Checks 2 to 4 of the newline key's contract (`checkedNewline`), which read a form as micromark
+ *  reads it and a word typed at its caret, and the comparison of the blocks after the item it
+ *  names. */
 
 /** A word typed at the caret the newline key leaves: letters alone, so it opens no syntax of its
  *  own. */
 const TYPED_WORD = "Zed";
-
-/** The block right before `block` in its holder among `blocks`, a reading's; undefined where it
- *  stands first there. Check 2 compares it with each block the intent names. */
-export function previousSibling(
-  blocks: readonly ReadBlock[],
-  block: ReadBlock
-): ReadBlock | undefined {
-  const siblings = blocks.filter((each) => each.holder === block.holder);
-  return siblings[siblings.indexOf(block) - 1];
-}
-
-/** The task state GFM reads for an item whose first block a reading reads as `first` in `text`:
- *  `x` for a checked box and a space for an unchecked one, where that block is a paragraph that
- *  opens with GFM's box (`taskBoxAt`) and holds words after it, on its line or the next
- *  (`gfmTaskListItem`); none for a heading, which holds no task, and for any other block. */
-export function taskState(text: string, first: ReadBlock | undefined): string | undefined {
-  if (first?.kind !== "paragraph" || !taskBoxAt(text, first.at, "gfm")) return undefined;
-  const after = text.slice(first.at + 3, first.end);
-  if (!/^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(after)) return undefined;
-  return text[first.at + 1].toLowerCase() === "x" ? "x" : " ";
-}
-
-/** Whether `first`, an item's first block in a reading of `text`, holds GFM's task box alone
- *  (`taskBoxAt`): an empty task, whose task state check 2 does not compare, as both readings read
- *  its box as words until words follow. */
-export function boxAlone(text: string, first: ReadBlock | undefined): boolean {
-  return (
-    first?.words !== undefined &&
-    taskBoxAt(text, first.at, "gfm") &&
-    first.words === text.slice(first.at, first.at + 3).replace(/\s/gu, "")
-  );
-}
 
 /** `block`'s words, those of a paragraph or a heading of `text`, with a backslash that ends its
  *  source taken off: where the box's paragraph ends at that backslash, it reads it as a literal
@@ -125,13 +95,6 @@ function absorbs(
   return (
     kept.words === `${wordsBeforeBreak(written, own) ?? ""}${wasWords.slice(wasOwnWords.length)}`
   );
-}
-
-/** Where the line break that ends the line of the last character before `end` in `text` stands,
- *  or the end of `text` where no line break follows: past any blanks after a block's end. */
-export function lineBreakAfter(text: string, end: number): number {
-  const at = text.indexOf("\n", Math.max(end - 1, 0));
-  return at === -1 ? text.length : at;
 }
 
 /** Check 2: whether micromark's reading of `written`, which `edits` write from `text`, reads each

@@ -1,8 +1,9 @@
+import type { SourceEdit } from "./textarea-list-edits";
 import type { Destination, MovedBlock, ReadBlock } from "./textarea-list-readback";
 
-/** The terms of the newline key's contract that its plan, its one check (`checkedNewline` in
- *  `textarea-list-newline-intent.ts`) and the checks and forms that check runs share: what the key
- *  means to do (`NewlineIntent`), both readings of a text (`Readings`), the blocks the intent names
+/** The terms of the newline key's contract that its plan, its one check (`checkedNewline`) and the
+ *  checks and forms that check runs share: what the key means to do (`NewlineIntent`) and the plan
+ *  that names it (`NewlinePlan`), both readings of a text (`Readings`), the blocks the intent names
  *  (`Named`) and why a form fails (`Failure`). */
 
 /** What the newline key means to do. Offsets are those of the text before the key.
@@ -48,6 +49,17 @@ export interface SplitIntent {
   readonly bare: boolean;
   readonly lead: number;
   readonly bullet?: string;
+}
+
+/** The plain form of a result of the newline key: what it means to do (`intent`), its edits of the
+ *  text before the key, in order of `start` and apart, and the caret it leaves. Where it joins a
+ *  sublist's first marker onto its new marker line, `ownLine` holds the edits and caret of the
+ *  form that puts the new marker on a line of its own above that sublist instead. */
+export interface NewlinePlan {
+  readonly intent: NewlineIntent;
+  readonly edits: readonly SourceEdit[];
+  readonly caret: number;
+  readonly ownLine?: { readonly edits: readonly SourceEdit[]; readonly caret: number };
 }
 
 /** The blocks of a text as the box (`box`) and as micromark (`raw`) read it. */

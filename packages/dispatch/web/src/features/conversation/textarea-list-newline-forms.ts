@@ -1,19 +1,15 @@
 import { boxBlocks, isEmptyItemChain, sourceLine } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
-import { holdsWords, quotedBlankLine } from "./textarea-list-marker";
+import { holdsWords, markerToken, quotedBlankLine } from "./textarea-list-marker";
 import type { Named, Readings } from "./textarea-list-newline-contract";
-import {
-  boxAlone,
-  lineBreakAfter,
-  previousSibling,
-  taskState,
-} from "./textarea-list-newline-reader-check";
-import type { ReadBlock } from "./textarea-list-readback";
+import { boxAlone, previousSibling, type ReadBlock, taskState } from "./textarea-list-readback";
 import {
   type Block,
   emptyItemChain,
+  lineBreakAfter,
   lineEndAt,
   lineStart,
+  linesBetween,
   lineView,
 } from "./textarea-list-reading";
 import { quotesAt } from "./textarea-list-tree";
@@ -21,7 +17,7 @@ import { quotesAt } from "./textarea-list-tree";
 /** The blank lines the newline key's contract puts in a form where the plain form fails, before
  *  the empty marker's line and before the topmost line of each chain run that holds it
  *  (`blankForms`): planning that lives in the checker, kept apart from the checks that judge each
- *  form (`textarea-list-newline-intent.ts`). */
+ *  form (`checkedNewline`). */
 
 /** A blank line a form puts in: its text, put in where the line that starts at `at` in the plain
  *  form starts. */
@@ -87,19 +83,6 @@ function runTop(
     block = prior?.kind === "listItem" ? prior : block.holder;
   }
   return top;
-}
-
-/** The starts of the lines of `text` from the one that holds `from` through the one that holds
- *  `to`. */
-export function linesBetween(text: string, from: number, to: number): number[] {
-  const lines: number[] = [];
-  for (let at = lineStart(text, from); at <= to; ) {
-    lines.push(at);
-    const next = text.indexOf("\n", at) + 1;
-    if (next === 0) break;
-    at = next;
-  }
-  return lines;
 }
 
 /** The items the box reads on the line that starts at `line`. */
@@ -279,7 +262,8 @@ export function blankForms(
       const line = lineStart(plain, first.at);
       if (line === markerLine || lineStart(plain, line - 1) !== markerLine) return [];
       const end = plain.indexOf("\n", item.at);
-      const bare = /^(?:[-+*]|\d{1,9}[.)])[ \t]*$/.test(plain.slice(item.at, end));
+      const token = markerToken(plain, item.at);
+      const bare = token !== undefined && /^[ \t]*$/.test(plain.slice(item.at + token.length, end));
       return item === emptyItem || bare ? [line] : [];
     })
   );

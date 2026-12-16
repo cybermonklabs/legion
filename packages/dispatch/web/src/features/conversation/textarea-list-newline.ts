@@ -1,13 +1,13 @@
 import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
 import { composeEdits, editedText, type NewlineEdit, placeAfter } from "./textarea-list-edits";
-import { marker, markerLine, taskBoxAt } from "./textarea-list-marker";
+import { marker, markerLine, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
 import { shiftLaterLines } from "./textarea-list-move";
+import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { emptyItemPlan } from "./textarea-list-newline-empty";
 import { escapeLineOpenings } from "./textarea-list-newline-escapes";
 import { splitInWords } from "./textarea-list-newline-in-words";
-import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
+import { checkedNewline } from "./textarea-list-newline-intent";
 import {
-  type SplitOutcome,
   splitAboveWords,
   splitAtEnd,
   splitAtMarkers,
@@ -17,6 +17,7 @@ import {
   type NewlineItem,
   type SplitContext,
   type SplitForm,
+  type SplitOutcome,
   splitContext,
 } from "./textarea-list-newline-split-context";
 import {
@@ -33,12 +34,7 @@ import { blockEnd } from "./textarea-list-tree";
 
 /**
  * The newline key on a list item's line: the plan of its edit, which names what the key means
- * (`NewlineIntent`) before the one contract judges it (`checkedNewline`). The empty item is
- * `textarea-list-newline-empty.ts`'s, what the split reads once is
- * `textarea-list-newline-split-context.ts`'s, the split's branches are
- * `textarea-list-newline-split.ts`'s and `textarea-list-newline-in-words.ts`'s, and every escape at
- * a line's start is `textarea-list-newline-escapes.ts`'s. Making the edit in the box is
- * `textarea-list-keys.ts`'s.
+ * (`NewlineIntent`) before the one contract judges it (`checkedNewline`).
  */
 
 /** The item the newline key acts on with the caret at `caret`, as `caretLineItem` reads it
@@ -119,7 +115,7 @@ function finishSplit(
     for (let index = items.indexOf(found.item) + 1; index < items.length; index++) {
       const later = marker(text, items[index], found.quotes);
       if (later === undefined) return undefined;
-      edits.push({ end: later.at + later.token.length, start: later.at, text: bullet });
+      edits.push({ end: later.tokenEnd, start: later.at, text: bullet });
     }
   }
   const lineCaret = escapeLineOpenings(text, context, form, edits, caret);
@@ -128,16 +124,41 @@ function finishSplit(
 
 /** The split's branch for `context` (`SplitOutcome`). */
 function splitBranch(text: string, context: SplitContext): SplitOutcome {
-  if (context.keptBox || context.aboveWords) {
-    return { form: splitAboveWords(text, context), kind: "form" };
-  }
+  if (context.keptBox || context.aboveWords) return splitAboveWords(text, context);
   if (context.atEnd) return splitAtEnd(text, context);
-  if (context.place <= context.boxEnd) {
-    return { form: splitAtMarkers(text, context), kind: "form" };
-  }
-  if (context.laterStart) return { form: splitLaterParagraph(text, context), kind: "form" };
-  const inWords = splitInWords(text, context);
-  return inWords === undefined || "kind" in inWords ? inWords : { form: inWords, kind: "form" };
+  if (context.place <= context.boxEnd) return splitAtMarkers(text, context);
+  if (context.laterStart) return splitLaterParagraph(text, context);
+  return splitInWords(text, context);
+}
+
+/** The plan of the newline key right after a task's box as the Proof editor's own keys make one
+ *  (`taskBoxAt`) with words right after it, as in `[x]Zed`, as plain text, for the item `located`
+ *  whose marker `head` reads: the paragraph opens with a text node that starts with it, while a box
+ *  that opens a link, as in `[x](a)`, is the link's words. GFM reads it as words, and right after it
+ *  the editor's Enter makes the item the task the box asks for, with the words after the box as its
+ *  own, rather than split it (`taskFromBox` in the Proof editor), so the key puts in the space
+ *  after which GFM reads a task's words, and the caret goes after it, where the editor's caret
+ *  stands. Undefined for any other place and any other box, which asks for none there, so the key
+ *  splits the words, as anywhere else. */
+function taskBoxPlan(text: string, located: NewlineItem): NewlinePlan | undefined {
+  const { head, nodes, offset } = located;
+  const words = head.wordsStart;
+  const boxEnd = words + TASK_BOX_WIDTH;
+  const firstNode = nodes[0];
+  const firstStart = firstNode?.position?.start.offset;
+  const asksTask =
+    firstNode?.type === "text" &&
+    firstStart !== undefined &&
+    firstStart === words &&
+    taskBoxAt(text, words, "editor") &&
+    boxEnd < head.end &&
+    /[^ \t]/.test(text[boxEnd]);
+  if (!asksTask || offset !== boxEnd) return undefined;
+  return {
+    caret: boxEnd + 1,
+    edits: [{ end: boxEnd, start: boxEnd, text: " " }],
+    intent: { kind: "box", words },
+  };
 }
 
 /** What the newline key does with the caret on a list item's line, its own or a later line of one
@@ -163,35 +184,12 @@ function splitBranch(text: string, context: SplitContext): SplitOutcome {
 function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
-  const { found, head, nodes, offset, start } = located;
+  const { found, head, start } = located;
   const end = blockEnd(text, found.item);
   if (end === undefined) return undefined;
   if (head.empty && end <= head.end) return emptyItemPlan(text, start, found, head);
-  const words = head.wordsStart;
-  // A task's box as the Proof editor's own keys make one (`taskBoxAt`), with words right after it,
-  // as in `[x]Zed`, as plain text: the paragraph opens with a text node that starts with it, while
-  // a box that opens a link, as in `[x](a)`, is the link's words. GFM reads it as words, and right
-  // after it the editor's Enter makes the item the task the box asks for, with the words after the
-  // box as its own, rather than split it (`taskFromBox` in the Proof editor), so the key puts in
-  // the space after which GFM reads a task's words, and the caret goes after it, where the
-  // editor's caret stands. Any other box asks for none there, so the key splits the words, as
-  // anywhere else.
-  const firstNode = nodes[0];
-  const firstStart = firstNode?.position?.start.offset;
-  const asksTask =
-    firstNode?.type === "text" &&
-    firstStart !== undefined &&
-    firstStart === words &&
-    taskBoxAt(text, words, "editor") &&
-    words + 3 < head.end &&
-    /[^ \t]/.test(text[words + 3]);
-  if (asksTask && offset === words + 3) {
-    return {
-      caret: words + 4,
-      edits: [{ end: words + 3, start: words + 3, text: " " }],
-      intent: { kind: "box", words },
-    };
-  }
+  const box = taskBoxPlan(text, located);
+  if (box !== undefined) return box;
   const context = splitContext(text, located, end);
   if (context === undefined) return undefined;
   const outcome = splitBranch(text, context);

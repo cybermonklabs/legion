@@ -1,5 +1,3 @@
-import { TEXTAREA_BLOCK_EXTENSIONS } from "@legion/proof-editor/textarea-block-reading";
-
 import { sourceLine } from "./textarea-list-box-reading";
 import {
   type Item,
@@ -48,6 +46,21 @@ export function taskBoxAt(
   return box === "gfm" && (state === "X" || (state === "\t" && column % 4 === 2));
 }
 
+/** The characters of a task's box (`taskBoxAt`): `[`, its state and `]`. */
+export const TASK_BOX_WIDTH = 3;
+
+/** The state of the task's box that starts at `at` in `text` (`taskBoxAt`): `x` for a checked box,
+ *  `x` or `X`, and a space for an unchecked one. */
+export function taskBoxState(text: string, at: number): "x" | " " {
+  return /[xX]/.test(text[at + 1]) ? "x" : " ";
+}
+
+/** An unchecked box in place of `box`, a task's box with the blanks after it: those blanks kept,
+ *  one space where none follow it. */
+export function uncheckedBox(box: string): string {
+  return `[ ]${box.slice(TASK_BOX_WIDTH) || " "}`;
+}
+
 /** The marker `piece` of `line`, read inside its first `quotes` quotes. */
 function readMarker(
   text: string,
@@ -82,21 +95,22 @@ function readMarker(
       ? { prefix: sourceLead(line, line.start + prefixEnd), start: line.pieces[blanks].start }
       : undefined,
     token: piece.bytes,
+    tokenEnd: piece.start + piece.bytes.length,
     width: piece.width,
     wordsStart: paddingEnd,
   };
 }
 
 /** An item's marker on its line, as the box reads it (`sourceLine`): where it starts (`at`) and
- *  its line ends (`end`), the marker itself (`token`), the blanks after it (`padding`) and where
- *  they end, where the item's words or its task's box start (`wordsStart`), the item's first
- *  `quotes` quotes, where they end in the line (`prefixEnd`), the column there (`baseColumn`) and
- *  whether the last takes no blank (`needsQuoteSpace`), the columns from there to the marker
- *  (`indent`), where the marker starts in its line (`indentEnd`), the columns from the marker to
- *  the item's content (`width`) and that content's column (`contentColumn`), as the parser sets
- *  them, and, where another item's marker comes before it on the line, where the blanks before it
- *  start and the quotes, written with spaces for the rest, that go before it on a line of its own
- *  (`split`). */
+ *  its line ends (`end`), the marker itself (`token`) and where it ends (`tokenEnd`), the blanks
+ *  after it (`padding`) and where they end, where the item's words or its task's box start
+ *  (`wordsStart`), the item's first `quotes` quotes, where they end in the line (`prefixEnd`), the
+ *  column there (`baseColumn`) and whether the last takes no blank (`needsQuoteSpace`), the columns
+ *  from there to the marker (`indent`), where the marker starts in its line (`indentEnd`), the
+ *  columns from the marker to the item's content (`width`) and that content's column
+ *  (`contentColumn`), as the parser sets them, and, where another item's marker comes before it
+ *  on the line, where the blanks before it start and the quotes, written with spaces for the rest,
+ *  that go before it on a line of its own (`split`). */
 export interface ListMarker {
   readonly at: number;
   readonly baseColumn: number;
@@ -115,6 +129,7 @@ export interface ListMarker {
   readonly prefixEnd: number;
   readonly split?: { readonly start: number; readonly prefix: string };
   readonly token: string;
+  readonly tokenEnd: number;
   readonly width: number;
   readonly wordsStart: number;
 }
@@ -147,6 +162,14 @@ export function markerAt(
   return piece === undefined ? undefined : readMarker(text, line, piece, quotes);
 }
 
+/** The list marker that starts at `at` in `text`, read from its bytes alone: a bullet, or a number
+ *  of one to nine digits and its delimiter. */
+export function markerToken(text: string, at: number): string | undefined {
+  const token = /[-+*]|\d{1,9}[.)]/y;
+  token.lastIndex = at;
+  return token.exec(text)?.[0];
+}
+
 /** The columns from a new marker `token`, with `padding` after it, to its item's content
  *  (`width`), and that content's column (`contentColumn`), as the parser sets them, on a new line
  *  after `lead`, the quotes and indent a key writes before it, which hold no tab: the line with a
@@ -161,7 +184,7 @@ export function newMarkerColumns(
 ): Pick<ListMarker, "contentColumn" | "width"> {
   const short = lead.replace(/ +/g, (run) => " ".repeat(run.length % 4));
   const line = `${short}${token}${padding}x`;
-  const { events, widths } = readEvents(line, TEXTAREA_BLOCK_EXTENSIONS.extensions);
+  const { events, widths } = readEvents(line);
   for (const [kind, prefix] of events) {
     if (kind !== "enter" || prefix.type !== "listItemPrefix") continue;
     const width = prefix.start.offset === short.length ? widths.get(prefix) : undefined;
@@ -275,9 +298,16 @@ export function quotedBlankLine(
 /** Whether CommonMark lets the item whose marker `head` reads start on the line right after a
  *  paragraph's, rather than read it as more of the paragraph's words or, for a bare `-`, as a
  *  setext underline: an item with something after its marker, a task's box alone included, and
- *  in a numbered list only an item numbered 1, written with one digit. */
+ *  of an interrupting kind (`interruptingToken`). */
 export function interruptsParagraph(head: ListMarker): boolean {
-  return !blankStart(head) && (/^[-+*]$/.test(head.token) || /^1[.)]$/.test(head.token));
+  return !blankStart(head) && interruptingToken(head.token);
+}
+
+/** Whether a list item marked `token` can start right after a paragraph's line where it has
+ *  something after its marker (`interruptsParagraph`): a bullet, and in a numbered list only an
+ *  item numbered 1, written with one digit. */
+export function interruptingToken(token: string): boolean {
+  return /^[-+*]$/.test(token) || /^1[.)]$/.test(token);
 }
 
 /** Whether the marker that starts at `at` in `text` ends a run of three or more markers of one

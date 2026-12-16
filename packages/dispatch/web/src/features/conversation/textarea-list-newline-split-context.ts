@@ -1,4 +1,4 @@
-import { isEmptyItemChain } from "./textarea-list-box-reading";
+import { isEmptyItemChain, sourceLine } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
 import {
   type BreakRun,
@@ -8,7 +8,12 @@ import {
   splitMarks,
   unitEdge,
 } from "./textarea-list-inline";
-import { type ListMarker, newMarkerColumns, nextMarker } from "./textarea-list-marker";
+import {
+  type ListMarker,
+  newMarkerColumns,
+  nextMarker,
+  uncheckedBox,
+} from "./textarea-list-marker";
 import type { SplitIntent } from "./textarea-list-newline-contract";
 import { type EmptiedLine, emptiedLine, NO_LINE_EDITS } from "./textarea-list-newline-empty";
 import { markerLineBox, openingWords } from "./textarea-list-place";
@@ -17,10 +22,8 @@ import type { Located } from "./textarea-list-tree";
 
 /**
  * What the newline key's split reads once for every branch (`splitContext`), from the item the key
- * acts on (`NewlineItem`), and what a branch writes (`SplitForm`), with the line openings whose
- * escape it knows (`LineOpenings`). The branches are `textarea-list-newline-split.ts`'s and
- * `textarea-list-newline-in-words.ts`'s, and the escape pass is
- * `textarea-list-newline-escapes.ts`'s.
+ * acts on (`NewlineItem`), what a branch writes (`SplitForm`), with the line openings whose escape
+ * it knows (`LineOpenings`), and what it returns to the dispatcher (`SplitOutcome`).
  */
 
 /** The item the newline key acts on with the caret at `caret` (`newlineItem`): that item, as
@@ -144,6 +147,17 @@ export interface SplitForm {
   readonly openings: LineOpenings;
 }
 
+/** What a branch of the split returns to the dispatcher: a form, with the form that puts the new
+ *  marker on a line of its own where the first is a join (`ownLine`); a plan to make at `at`
+ *  instead, where the editor's caret stands there (`replan`); or the plan of the text that `join`
+ *  makes, at `at`, composed with `join` (`join`). Undefined where the newline is the browser's
+ *  own. */
+export type SplitOutcome =
+  | { readonly kind: "form"; readonly form: SplitForm; readonly ownLine?: SplitForm }
+  | { readonly kind: "replan"; readonly at: number }
+  | { readonly kind: "join"; readonly join: SourceEdit; readonly at: number }
+  | undefined;
+
 /** The line openings of the written item whose escape a split's branch knows the rule of, for the
  *  escape pass (`escapeLineOpenings`): the new item's first words, which open at `at` after
  *  `marker` on their line, the new marker and its padding on the marker line the key writes, or
@@ -174,6 +188,21 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
   return below?.type === "table" && below.position?.start.line === paragraph.position.end.line + 1
     ? (below.position.end.offset ?? end)
     : end;
+}
+
+/** Where words go on after the line that ends at `lineEnd`, past each line's reader-owned content
+ *  start and the blanks `blanks` reads after it; the end of `text` where no later line holds any. */
+export function wordsAfterLine(text: string, lineEnd: number, blanks: RegExp): number {
+  let next = text.indexOf("\n", lineEnd) + 1;
+  while (next > 0) {
+    const nextEnd = text.indexOf("\n", next);
+    const line = text.slice(next, nextEnd === -1 ? text.length : nextEnd);
+    const indent = sourceLine(text, next).contentStart - next;
+    const words = indent + (blanks.exec(line.slice(indent))?.[0].length ?? 0);
+    if (words < line.length) return next + words;
+    next = nextEnd + 1;
+  }
+  return text.length;
 }
 
 /** What the split of the item `located`, which ends at `end`, reads once for every branch
@@ -242,7 +271,7 @@ export function splitContext(
       ? ""
       : atEnd || keptBox || breakOpens || place <= boxEnd
         ? "[ ] "
-        : `[ ]${box.slice(3) || " "}`;
+        : uncheckedBox(box);
   // A backslash right before the line's end is a hard break only where the words go on past the
   // split's line, as in a heading underlined on a later line, and a word at the end of their last
   // line (`closingPlace`).

@@ -1,18 +1,17 @@
 import { boxBlocks, micromarkBlocks, sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { afterOpeners } from "./textarea-list-inline";
-import { markerAt } from "./textarea-list-marker";
+import { markerAt, TASK_BOX_WIDTH, taskBoxAt, taskBoxState } from "./textarea-list-marker";
 import { afterTaskBox, markerLineBox } from "./textarea-list-place";
 import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
 
 /**
- * The readings each plan of a list key passes before the key writes it. Tab and Shift+Tab over a
- * caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection (`selectionTabEdit` in
- * `textarea-list-tab.ts`) pass `readsBack`. The newline key passes the one contract of
- * `textarea-list-newline-intent.ts`, which reads the box's and Dispatch's views of each text it
- * compares as blocks (`outline`) and reads words typed at the caret it leaves (`keepsTypedBlocks`).
- * Both keys find a block's place in the text they write by the same identity (`identities`,
- * `blockImages`) and the same holder of each block they move (`placements`).
+ * The readings each plan of a list key passes before the key writes it: Tab's and Shift+Tab's
+ * read-back (`readsBack`), and the blocks the newline key's one contract compares (`outline`), the
+ * task state those blocks hold (`taskState`, `boxAlone`) and the words typed at the caret it
+ * leaves (`keepsTypedBlocks`). Both keys find a block's place in the text they write by the same
+ * identity (`identities`, `blockImages`) and the same holder of each block they move
+ * (`placements`).
  */
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
@@ -58,6 +57,38 @@ export interface ReadBlock {
   readonly list: number | undefined;
   readonly wordsAt: number | undefined;
   readonly words: string | undefined;
+}
+
+/** The block right before `block` in its holder among `blocks`, a reading's; undefined where it
+ *  stands first there. The newline key's check 2 compares it with each block the intent names. */
+export function previousSibling(
+  blocks: readonly ReadBlock[],
+  block: ReadBlock
+): ReadBlock | undefined {
+  const siblings = blocks.filter((each) => each.holder === block.holder);
+  return siblings[siblings.indexOf(block) - 1];
+}
+
+/** The task state GFM reads for an item whose first block a reading reads as `first` in `text`:
+ *  `x` for a checked box and a space for an unchecked one, where that block is a paragraph that
+ *  opens with GFM's box (`taskBoxAt`) and holds words after it, on its line or the next
+ *  (`gfmTaskListItem`); none for a heading, which holds no task, and for any other block. */
+export function taskState(text: string, first: ReadBlock | undefined): string | undefined {
+  if (first?.kind !== "paragraph" || !taskBoxAt(text, first.at, "gfm")) return undefined;
+  const after = text.slice(first.at + TASK_BOX_WIDTH, first.end);
+  if (!/^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(after)) return undefined;
+  return taskBoxState(text, first.at);
+}
+
+/** Whether `first`, an item's first block in a reading of `text`, holds GFM's task box alone
+ *  (`taskBoxAt`): an empty task, whose task state the newline key's checks do not compare, as both
+ *  readings read its box as words until words follow. */
+export function boxAlone(text: string, first: ReadBlock | undefined): boolean {
+  return (
+    first?.words !== undefined &&
+    taskBoxAt(text, first.at, "gfm") &&
+    first.words === text.slice(first.at, first.at + TASK_BOX_WIDTH).replace(/\s/gu, "")
+  );
 }
 
 /** What `node`, a block that holds no other and starts at `start` in `text`, reads as wherever it
@@ -196,6 +227,17 @@ export function identities(text: string, blocks: readonly ReadBlock[]) {
   return { holders, leaves, quotes };
 }
 
+/** Where the blocks of a text before a key stand in the text the key writes (`blockImages`): the
+ *  identities of the blocks of that text (`identities`), the block of it that starts where a
+ *  block's identity goes (`startsAt`), and a block's image in a holder (`image`). */
+export interface BlockImages {
+  readonly holders: Map<number, ReadBlock>;
+  readonly leaves: Map<number, ReadBlock>;
+  readonly quotes: ReadBlock[];
+  readonly startsAt: (block: ReadBlock) => ReadBlock | undefined;
+  readonly image: (block: ReadBlock, holder: ReadBlock | undefined) => ReadBlock | undefined;
+}
+
 /** Where the blocks of a text before a key stand in `written`, the text the key writes, read as
  *  `after`, where `place` takes each offset of the text before the key (`placeAfter`): the block
  *  of `after` that starts where a block's identity goes (`startsAt`, `identities`), and its image
@@ -207,7 +249,7 @@ export function blockImages(
   written: string,
   after: readonly ReadBlock[],
   place: (offset: number) => number
-) {
+): BlockImages {
   const index = identities(written, after);
   const startsAt = (block: ReadBlock) =>
     block.holds

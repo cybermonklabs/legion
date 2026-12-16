@@ -8,10 +8,10 @@ import {
   marker,
   markerAt,
   quotedBlankLine,
+  uncheckedBox,
 } from "./textarea-list-marker";
 import { itemLiftPlan } from "./textarea-list-move";
-import type { NewlineIntent } from "./textarea-list-newline-contract";
-import type { NewlinePlan } from "./textarea-list-newline-intent";
+import type { NewlineIntent, NewlinePlan } from "./textarea-list-newline-contract";
 import {
   type Block,
   codeFence,
@@ -112,7 +112,7 @@ export function emptyItemPlan(
       const { edits, moved } = lift;
       const words = head.wordsStart;
       const rest = text.slice(words, head.end);
-      const unchecked = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
+      const unchecked = rest === "" ? "" : uncheckedBox(rest);
       if (rest !== unchecked) edits.push({ end: head.end, start: words, text: unchecked });
       edits.sort((a, b) => a.start - b.start);
       const intent: NewlineIntent = { item: head.at, kind: "lift", moved };
@@ -206,7 +206,7 @@ export function emptiedLine(
   if (!endsBreakRun(text, head.at)) return NO_LINE_EDITS;
   const bullet = head.token === "-" ? "*" : "-";
   if (!joinsAdjacentList(text, found, bullet)) {
-    const edits = [{ end: head.at + head.token.length, start: head.at, text: bullet }];
+    const edits = [{ end: head.tokenEnd, start: head.at, text: bullet }];
     return { bullet, edits, shift: 0 };
   }
   const line = sourceLine(text, start);
