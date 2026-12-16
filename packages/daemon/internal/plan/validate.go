@@ -29,6 +29,13 @@ func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
 
+// RefusalsWithDefaults is Refusals with each task that names no steps judged by defaults, the
+// steps its project runs (StepsOf): register_plan's check, since a task's pull request, and so
+// whether a task that needs it has work of it to join, comes from the steps it runs.
+func RefusalsWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
+	return append(supportedWithDefaults(p, d, defaults), Validate(p, d)...)
+}
+
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
 // counts the rest of that kind (reasons). It bounds a list and a chain as well: a reason lists at
 // most MostReasons task ids and counts the rest (listed), and a cycle's chain names at most
@@ -830,9 +837,13 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // pushes nothing a task that needs it could join. The one sink's work merges as the issue's.
 //
 // Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
-// order. A task with no steps uses the project's defaults, which pass these same checks.
-// Each kind of refusal is bounded by reasons.
+// order. A task with no steps runs Legion's default steps here (DefaultSteps), and the project's
+// under RefusalsWithDefaults. Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
+	return supportedWithDefaults(p, d, DefaultSteps())
+}
+
+func supportedWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
@@ -853,7 +864,9 @@ func Supported(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
 		taskReasons(task, roles, &found)
-		if len(neededBy[task.ID]) > 0 && task.NamesSteps() && len(task.Needs) == 0 && !slices.ContainsFunc(task.Steps, func(step Step) bool { return step.Role == "implementer" }) {
+		// A task that names owner runs no steps of its own (StepsOf) and is refused for its owner
+		// alone (taskOwner).
+		if task.Owner == "" && len(neededBy[task.ID]) > 0 && len(task.Needs) == 0 && !slices.ContainsFunc(StepsOf(task, defaults), func(step Step) bool { return step.Role == "implementer" }) {
 			found.yet(neededNoPullRequest, task.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and needs no task, so it has no pull request, and a task that needs it has no work of it to join.", task.ID)
 			})
