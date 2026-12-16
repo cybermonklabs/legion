@@ -19,10 +19,10 @@
 // row has to recognise a listener binary of a pre-lease build (819dc283) (a /healthz
 // without "role") say so.
 //
-// Its own build tag, and its own CI job, for the reason cmd/dispatch/multiprocess_test.go has
-// its: a row starts two processes and waits out a lease, an ack wait or a 140 s standby, tens of
-// seconds to minutes each, which go test's default per-package deadline in the unit lane cannot
-// hold.
+// Its own build tag, and its own Bazel test (listener_multiprocess_test, a go_tagged_test of
+// listener_test), for the reason cmd/dispatch/multiprocess_test.go has its: a row starts two
+// processes and waits out a lease, an ack wait or a 140 s standby, tens of seconds to minutes
+// each, which the package's untagged test targets should not carry.
 
 package main
 
@@ -575,6 +575,22 @@ func (p *mpPod) kill(t *testing.T) time.Time {
 	return killed
 }
 
+// stall stops the pod (SIGSTOP) and continues it (SIGCONT) d later, without waiting for that: every
+// thread of the process stops at once while its timers' deadlines pass, as when a loaded box stops
+// scheduling it. It may run off the test's goroutine.
+func (p *mpPod) stall(t *testing.T, d time.Duration) {
+	if err := p.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Errorf("SIGSTOP %s: %v", p.instance, err)
+		return
+	}
+	t.Logf("stopped %s for %s", p.instance, d)
+	continued := time.AfterFunc(d, func() { _ = p.Cmd.Process.Signal(syscall.SIGCONT) })
+	t.Cleanup(func() {
+		continued.Stop()
+		_ = p.Cmd.Process.Signal(syscall.SIGCONT)
+	})
+}
+
 // registerNATS registers sessionID through the pod as a plugin on consumer delivery does,
 // subscribed to topics besides its own inbox, and requires a 200. Its frames reach the row's
 // NATS stand-in (mpNATSSession) on bus.DeliverSubject(sessionID).
@@ -661,7 +677,10 @@ type mpNATSSession struct {
 	// (refuseRelayOf).
 	refusingFirst map[string]bool
 	// splits holds the split splitFrames armed for a session.
-	splits     map[string]*mpFrameSplit
+	splits map[string]*mpFrameSplit
+	// before holds, per session, what runs at the next frame it takes, before it answers
+	// (beforeAnswer).
+	before     map[string]func()
 	unexpected []string
 }
 
@@ -677,7 +696,7 @@ type mpFrameSplit struct {
 func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	t.Helper()
 	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, failing: map[string]bool{}, failed: map[string]int{},
-		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}}
+		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}, before: map[string]func(){}}
 	conn, err := natsgo.Connect(uri, natsgo.Name("mp-sessions"))
 	if err != nil {
 		t.Fatalf("connect the row's sessions to NATS: %v", err)
@@ -745,6 +764,12 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	if failing && !hold {
 		s.failed[sessionID]++
 	}
+	before := s.before[sessionID]
+	if hold || failing {
+		before = nil
+	} else {
+		delete(s.before, sessionID)
+	}
 	s.mu.Unlock()
 	if hold {
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: time.Now(), answer: mpFrameHeld})
@@ -755,6 +780,9 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: time.Now(), answer: mpFrameRefused})
 		s.reply(msg, relayReplyNak)
 	} else {
+		if before != nil {
+			before()
+		}
 		s.reply(msg, relayReplyReceived)
 		s.reply(msg, relayReplyDone)
 		taken := time.Now()
@@ -774,6 +802,15 @@ func mpRelayOf(reply, sessionID string) string {
 		return reply[:index]
 	}
 	return reply
+}
+
+// beforeAnswer runs f once, at the next frame to sessionID the session takes, before it answers
+// that frame: a row that stops a pod there has the session's answers reach that pod while it is
+// stopped, unread.
+func (s *mpNATSSession) beforeAnswer(sessionID string, f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.before[sessionID] = f
 }
 
 // reply answers a frame with one word, as a session's plugin does.
@@ -876,6 +913,24 @@ func (s *mpNATSSession) requireOnce(t *testing.T, messages []mpMessage) {
 	t.Helper()
 	if wrong := s.notOnce(messages); len(wrong) > 0 {
 		t.Fatalf("%d of %d messages were not delivered exactly once: %v", len(wrong), len(messages), wrong)
+	}
+}
+
+// requireOnceUnlessResent fails the test unless every message was delivered exactly once, or
+// twice where one of pods logged that its session's relay sent it again (notOnceUnlessResent),
+// and logs each repeat it passed with the line that let it.
+func (s *mpNATSSession) requireOnceUnlessResent(t *testing.T, messages []mpMessage, pods ...*mpPod) {
+	t.Helper()
+	outputs := make([]string, len(pods))
+	for index, pod := range pods {
+		outputs[index] = pod.Output.String()
+	}
+	wrong, resent := s.notOnceUnlessResent(messages, outputs...)
+	if len(wrong) > 0 {
+		t.Fatalf("%d of %d messages were not delivered exactly once, nor twice after their relay logged a resend: %v", len(wrong), len(messages), wrong)
+	}
+	if len(resent) > 0 {
+		t.Logf("%d of %d messages came twice, each after its relay logged a resend: %v", len(resent), len(messages), resent)
 	}
 }
 
