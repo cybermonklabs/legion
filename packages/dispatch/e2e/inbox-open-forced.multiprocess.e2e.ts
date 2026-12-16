@@ -30,17 +30,38 @@
  * `window.__INBOX_OPEN_ARM_DELAYED`: the watch reads insertions and entries from the press, so the
  * open still ends at its paint. The product has no such hook, so that row runs only where
  * `INBOX_OPEN_FORCED_ARM_DELAY=on` as well.
+ * The picture sequences reopen a root whose picture, which the driver answers with one pixel,
+ * stands above its opening words; the B sequences reopen one of two paragraphs, holder A and the
+ * later holder B. Each of them presses the column before it moves anything (`letTheColumnGo`).
+ * `visible-image-offscreen-text` stands the picture 600 x 1200 px at the pane's top, the root's
+ * words below the fold: the loaded picture's paint in view ends the open, and the words out of
+ * view are not waited for.
+ * `visible-image-scroll-back` stands the picture so too, then scrolls the pane past its content
+ * after the picture's first paint and before Chromium delivers it, and back 300 ms later: that
+ * paint came in view, so it ends the open.
+ * Each B sequence stands A above the pane and what follows B below it, so B is the one holder of
+ * the result in view once the sequence brings it in.
+ * `visible-b-after-scroll` puts B below the pane, where Chromium paints it out of view, and
+ * scrolls it in 250 ms later with no input the page hears: Chromium makes no later entry for B,
+ * so the open is a missing observation, which names no reader's scroll.
+ * `visible-b-after-fade` puts B in the pane at opacity 0 and fades it in 250 ms later: Chromium
+ * times no paint made at opacity 0, as the result watch's premise has it (`waitForDraw`), so the
+ * open is a missing observation.
+ * `no-target-b-after-scroll` takes the identifier off B, removes the root's tagged holders 120 ms
+ * later and scrolls B in at 250 ms: a body in view with no element that carries the open's
+ * identifier makes the open a missing observation.
  *
  * It asserts the harness's sanity, that every estimate mark of a supported browser carries a
  * `missed_paint` record and no native mark carries one, and each sequence's outcome on every
- * iteration, a native mark for the `none` control.
+ * iteration, a native mark for the `none` control; for a picture or B sequence, also that its
+ * force stood where it says and what its missed-paint record names (`forcedProblems`).
  */
 
 import { writeFileSync } from "node:fs";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import type { Page } from "@playwright/test";
 
-import { inboxOpenPrefix } from "../web/src/lib/inbox-open-end";
+import { inboxOpenInView, inboxOpenPrefix } from "../web/src/lib/inbox-open-end";
 import { PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
@@ -54,6 +75,7 @@ import {
 import { LAYOUTS } from "./inbox-open-press-record";
 import { readerMarks, restoreReaderMarks } from "./inbox-open-press-seed";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { tenAtATime } from "./scale-seed";
 import { expect, test } from "./test";
 import { signIn } from "./users";
@@ -73,8 +95,26 @@ const SEQUENCES = {
   "replace-after-paint": "native",
   "tagged-after-paint": "estimate",
   "target-scrolled-out": "native",
+  "visible-image-offscreen-text": "native",
+  "visible-image-scroll-back": "native",
+  "visible-b-after-scroll": "estimate",
+  "visible-b-after-fade": "estimate",
+  "no-target-b-after-scroll": "estimate",
 } as const;
 type Sequence = keyof typeof SEQUENCES;
+/** What a picture or B sequence moves: the picture its root holds above its opening words, or B,
+ *  the later of its root's two paragraphs (`rootBody`). */
+const MOVED: Partial<Record<Sequence, "b" | "picture">> = {
+  "no-target-b-after-scroll": "b",
+  "visible-b-after-fade": "b",
+  "visible-b-after-scroll": "b",
+  "visible-image-offscreen-text": "picture",
+  "visible-image-scroll-back": "picture",
+};
+/** Where the picture sequences' picture is, which the driver answers itself. */
+const PICTURE_URL = "https://forced-picture.test/loop.png";
+/** The words that open B. */
+const B_MARKER = "Paragraph B is the later holder.";
 
 const PROJECT = "FORCED";
 const ARM_DELAY_MS = 200;
@@ -85,12 +125,15 @@ const MARK_GRACE_MS = 3_000;
 /** How long the driver keeps reading entries after a mark that was not an element's paint. */
 const AFTER_ESTIMATE_MS = 3_000;
 
-/** One Element Timing entry as a passive observer saw it. */
+/** One Element Timing entry as a passive observer saw it: whether Chromium painted it in view (a
+ *  non-empty intersection), and whether its element is the picture or B a sequence moved. */
 interface SeenEntry {
   readonly arrival: number;
   readonly connected: boolean | null;
   readonly identifier: string;
+  readonly inView: boolean;
   readonly renderTime: number;
+  readonly role: "b" | "picture" | null;
 }
 
 interface SeenMark {
@@ -106,6 +149,25 @@ interface Note {
   readonly [field: string]: unknown;
 }
 
+/** Where one moved holder stands: whether the end rule's own test reads it in view
+ *  (`inboxOpenInView`), its opacity, whether it carries the open's identifier and, for the
+ *  picture, whether it has loaded. */
+interface Place {
+  readonly loaded?: boolean;
+  readonly opacity: string;
+  readonly shown: boolean;
+  readonly tagged: boolean;
+}
+
+/** Where a picture or B sequence's holders stand: A, B and the picture, each null where the root
+ *  holds none or it has left the page, and the pane's scroll. */
+interface Places {
+  readonly a: Place | null;
+  readonly b: Place | null;
+  readonly picture: Place | null;
+  readonly scrollTop: number;
+}
+
 /** What the page's first script keeps (`instrument`). */
 interface ForcedState {
   armed: boolean;
@@ -119,6 +181,12 @@ interface ForcedState {
   /** The reopened thread's tagged elements already on the page when the reopen was armed. */
   staleTags: WeakSet<Element>;
   lastRequest: number;
+  /** The picture or B, once a picture or B sequence has found it. */
+  moving: Element | null;
+  /** Where the moved holders stand now, once a picture or B sequence has moved them, and where
+   *  they stood at the reopen's mark. */
+  places: (() => Places) | null;
+  atMark: Places | null;
   readonly entries: SeenEntry[];
   readonly inputs: { at: number; type: string; key: string | null }[];
   readonly marks: SeenMark[];
@@ -135,17 +203,32 @@ declare global {
 }
 
 /** The page's first script: the marks, the inputs, the entries a passive observer sees, and the
- *  one forced sequence of this row. */
-function instrument(sequence: Sequence): void {
+ *  one forced sequence of this row. It reads the end rule's in-view test from its source text, so
+ *  where it says a moved holder stands is where the result watch reads it. */
+function instrument({
+  bMarker,
+  inViewSource,
+  moved,
+  sequence,
+}: {
+  bMarker: string;
+  inViewSource: string;
+  moved: "b" | "picture" | null;
+  sequence: Sequence;
+}): void {
+  const inView = new Function(`return (${inViewSource});`)() as (element: Element) => boolean;
   const state: ForcedState = {
     armed: false,
+    atMark: null,
     entries: [],
     fired: false,
     inputs: [],
     lastRequest: performance.now(),
     marker: "",
     marks: [],
+    moving: null,
     notes: [],
+    places: null,
     staleTags: new WeakSet(),
     tagged: "",
     target: null,
@@ -182,12 +265,15 @@ function instrument(sequence: Sequence): void {
       element: Element | null;
       identifier: string;
       renderTime: number;
+      intersectionRect: DOMRectReadOnly;
     })[]) {
       state.entries.push({
         arrival,
         connected: entry.element === null ? null : entry.element.isConnected,
         identifier: entry.identifier,
+        inView: entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0,
         renderTime: entry.renderTime,
+        role: entry.element !== null && entry.element === state.moving ? moved : null,
       });
     }
   }).observe({ buffered: true, type: "element" });
@@ -203,6 +289,9 @@ function instrument(sequence: Sequence): void {
       value.addAction = (name, context) => {
         if (name === "dispatch.inbox.open") {
           const copied: Record<string, unknown> = JSON.parse(JSON.stringify(context ?? {}));
+          if (state.armed && state.atMark === null && state.places !== null) {
+            state.atMark = state.places();
+          }
           state.marks.push({
             at: performance.now(),
             context: copied,
@@ -223,6 +312,144 @@ function instrument(sequence: Sequence): void {
     },
   });
 
+  // The thread's opening hold keeps its first unread reply where the opening scroll put it while
+  // what stands above that reply draws (`holdTheOpeningTurn`, `ThreadBody.tsx`), so it would put
+  // back what a picture or B sequence moves. A press in the column lets it go, as the reader's
+  // does; the open's own record takes a press for the reader's scroll only on a scrollbar, and
+  // this one is on none.
+  const letTheColumnGo = (scroller: HTMLElement) => {
+    scroller.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    scroller.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  };
+  /** The holders a picture or B sequence moves in the reopened root's body: A, the paragraph that
+   *  holds the root's opening words, and the picture or B; undefined until all are attached. */
+  const holdersOf = (body: HTMLElement) => {
+    const paragraphs = [...body.querySelectorAll<HTMLElement>(`p${state.tagged}`)];
+    const a = paragraphs.find((holder) => holder.textContent?.includes(state.marker) === true);
+    const b =
+      moved === "b"
+        ? paragraphs.find((holder) => holder.textContent?.includes(bMarker) === true)
+        : undefined;
+    const picture = moved === "picture" ? body.querySelector("img") : null;
+    if (a === undefined || (moved === "b" ? b === undefined : picture === null)) return undefined;
+    return { a, b: b ?? null, picture };
+  };
+  /** Where A, B and the picture stand in the pane now. */
+  const placesOf =
+    (a: Element, picture: HTMLImageElement | null, scroller: HTMLElement) => (): Places => {
+      const place = (element: Element | null): Place | null =>
+        element === null || !element.isConnected
+          ? null
+          : {
+              opacity: getComputedStyle(element).opacity,
+              shown: inView(element),
+              tagged: element.matches(state.tagged),
+            };
+      const drawn = place(picture);
+      return {
+        a: place(a),
+        b: moved === "b" ? place(state.moving) : null,
+        picture:
+          picture === null || drawn === null
+            ? null
+            : { ...drawn, loaded: picture.complete && picture.naturalWidth > 0 },
+        scrollTop: scroller.scrollTop,
+      };
+    };
+  const forcePicture = (a: HTMLElement, picture: HTMLImageElement, scroller: HTMLElement) => {
+    // Taller than the pane, at its top, the picture leaves the root's words below the fold.
+    picture.style.cssText = "display:block;width:600px;height:1200px;max-height:none";
+    scroller.scrollTop = 0;
+    const places = placesOf(a, picture, scroller);
+    state.moving = picture;
+    state.places = places;
+    note("picture-prepared", { places: places() });
+    if (sequence !== "visible-image-scroll-back") return;
+    // The frame after the picture has loaded paints it first; a task its callback posts runs
+    // after that paint and before Chromium reports it.
+    const clip = () =>
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          const before = scroller.scrollTop;
+          scroller.style.paddingBottom = "200vh";
+          scroller.scrollTop = scroller.scrollHeight;
+          note("clipped", {
+            delivered: state.entries.some((entry) => entry.role === "picture"),
+            places: places(),
+          });
+          setTimeout(() => {
+            scroller.style.paddingBottom = "";
+            scroller.scrollTop = before;
+            note("unclipped", {
+              delivered: state.entries.some((entry) => entry.role === "picture"),
+              places: places(),
+            });
+          }, 300);
+        }, 0)
+      );
+    if (picture.complete) clip();
+    else picture.addEventListener("load", clip, { once: true });
+  };
+  const forceLater = (body: HTMLElement, a: HTMLElement, b: HTMLElement, scroller: HTMLElement) => {
+    const fade = sequence === "visible-b-after-fade";
+    const untagged = sequence === "no-target-b-after-scroll";
+    state.moving = b;
+    const places = placesOf(a, null, scroller);
+    state.places = places;
+    // Room below, kept, so no scroll is clamped back, and no scroll anchoring of the browser's
+    // own moves the pane when A goes.
+    scroller.style.paddingBottom = "300vh";
+    scroller.style.overflowAnchor = "none";
+    // B's margins stay inside the body, so the body stands in the pane with A gone as with A there.
+    body.style.display = "flow-root";
+    // What follows B stays below the pane wherever the pane stands at B.
+    b.style.marginBottom = "1500px";
+    if (fade) {
+      // B starts transparent with no transition, so it paints nothing before it fades in.
+      const style = document.createElement("style");
+      style.textContent =
+        "[data-forced-fade]{opacity:0}[data-forced-fade][data-forced-shown]{opacity:1;transition:opacity 150ms linear}";
+      document.head.append(style);
+      b.setAttribute("data-forced-fade", "");
+      // The document's capture listener runs before the watch's own on the page's root.
+      const faded = (event: Event) => {
+        if (event.target !== b || !("propertyName" in event) || event.propertyName !== "opacity") {
+          return;
+        }
+        document.removeEventListener("transitionend", faded, true);
+        note("b-faded", { places: places() });
+      };
+      document.addEventListener("transitionend", faded, true);
+    }
+    if (untagged) b.removeAttribute("elementtiming");
+    // B lies in the pane for the fade, else below it, inside the area Chromium paints around a
+    // scroller's view, so Chromium paints it out of view.
+    b.style.marginTop = fade ? "300px" : "1500px";
+    // The pane's top sits 100 px below A: the body is shown, and A is not.
+    scroller.scrollTop +=
+      a.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top + 100;
+    note("b-prepared", { places: places() });
+    if (untagged) {
+      setTimeout(() => {
+        const tags = body.querySelectorAll(state.tagged);
+        for (const tag of tags) tag.remove();
+        note("target-removed", {
+          places: places(),
+          removed: tags.length,
+          tagged: body.querySelectorAll(state.tagged).length,
+        });
+      }, 120);
+    }
+    setTimeout(() => {
+      const scrollBefore = scroller.scrollTop;
+      if (fade) b.setAttribute("data-forced-shown", "");
+      else {
+        scroller.scrollTop +=
+          b.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 200;
+      }
+      note("b-shown", { places: places(), scrollBefore });
+    }, 250);
+  };
   const acts = sequence !== "none" && sequence !== "watcher-armed-late";
   // A mutation callback runs in a microtask of the task that changed the page, before the frame
   // that first paints what the change attached.
@@ -242,6 +469,8 @@ function instrument(sequence: Sequence): void {
       );
     const body = tagged?.closest<HTMLElement>("[data-inbox-open-body]");
     if (tagged === undefined || !body) return;
+    const holders = moved === null ? null : holdersOf(body);
+    if (holders === undefined) return;
     state.fired = true;
     const identifier = tagged.getAttribute("elementtiming") ?? "";
     note("built", {
@@ -251,6 +480,16 @@ function instrument(sequence: Sequence): void {
         body.querySelector("[data-markdown-pending]") !== null,
     });
     const scroller = body.closest<HTMLElement>("[data-inbox-pane-scroller]");
+    if (holders !== null) {
+      if (scroller === null) {
+        note("no-scroller");
+        return;
+      }
+      letTheColumnGo(scroller);
+      if (holders.picture !== null) forcePicture(holders.a, holders.picture, scroller);
+      else if (holders.b !== null) forceLater(body, holders.a, holders.b, scroller);
+      return;
+    }
     if (sequence === "target-scrolled-out") {
       if (scroller === null) {
         note("no-scroller");
@@ -338,9 +577,34 @@ interface ForcedSeed {
   readonly threads: readonly { readonly id: string; readonly opening: string }[];
 }
 
+/** The Markdown of an unanchored thread's root: for a picture sequence, the picture above its
+ *  opening words; for a B sequence, holder A and the later holder B; else the words and list
+ *  every other sequence reopens. */
+function rootBody(sequence: Sequence, opening: string): string {
+  const moved = MOVED[sequence];
+  if (moved === "picture") return [`![Loop picture](${PICTURE_URL})`, "", opening].join("\n");
+  if (moved === "b") {
+    return [
+      `${opening} ${"Holder A keeps its words. ".repeat(6)}`,
+      "",
+      `${B_MARKER} ${"Holder B keeps its words. ".repeat(6)}`,
+    ].join("\n");
+  }
+  return [
+    opening,
+    "",
+    "A cached body keeps its completed Markdown, so a reopen draws it at once. ".repeat(8),
+    "",
+    "- The root keeps its words.",
+    "- The reply keeps its own.",
+    "",
+    "The note closes with one sentence.",
+  ].join("\n");
+}
+
 /** Alice's Inbox: a long issue comment thread, then two unanchored comment threads on a project
- *  document, each her root and the session's reply. */
-async function seedInbox(): Promise<ForcedSeed> {
+ *  document, each her root (`rootBody`) and the session's reply. */
+async function seedInbox(sequence: Sequence): Promise<ForcedSeed> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: PROJECT, name: "Forced cached reopen" });
   const issue = await createIssue({ project: PROJECT, title: "A long comment thread" });
@@ -369,16 +633,7 @@ async function seedInbox(): Promise<ForcedSeed> {
   for (const number of [1, 2]) {
     const opening = `Runbook note ${number} opens with one sentence.`;
     const root = await createArtifactComment(document.artifact.id, {
-      body: [
-        opening,
-        "",
-        "A cached body keeps its completed Markdown, so a reopen draws it at once. ".repeat(8),
-        "",
-        "- The root keeps its words.",
-        "- The reply keeps its own.",
-        "",
-        "The note closes with one sentence.",
-      ].join("\n"),
+      body: rootBody(sequence, opening),
     });
     await createArtifactComment(
       document.artifact.id,
@@ -471,6 +726,109 @@ function pathsOf(mark: SeenMark | null): string[] {
   ];
 }
 
+/** What one reopen of a picture or B sequence shows beyond its outcome, each miss one problem: its
+ *  force standing where the sequence says, by the force's notes and where the moved holders stood
+ *  at the mark; Chromium's paints of the picture or of B; and what the missed-paint record names. */
+function forcedProblems(
+  sequence: Sequence,
+  seen: {
+    readonly atMark: Places | null;
+    readonly entries: readonly SeenEntry[];
+    readonly notes: readonly Note[];
+  },
+  mark: SeenMark | null
+): string[] {
+  const moved = MOVED[sequence];
+  if (moved === undefined) return [];
+  const problems: string[] = [];
+  const noted = (event: string) => seen.notes.find((note) => note.event === event);
+  const placed = (event: string) => noted(event)?.places as Places | undefined;
+  const { atMark } = seen;
+  if (moved === "picture") {
+    const prepared = placed("picture-prepared");
+    if (prepared?.picture?.shown !== true || prepared.a?.shown !== false) {
+      problems.push("did not stand the picture in view with the root's words below the fold");
+    }
+    if (
+      atMark?.picture?.shown !== true ||
+      atMark.picture.loaded !== true ||
+      atMark.a?.shown !== false
+    ) {
+      problems.push("had no loaded picture in view, or the root's words in view, at the mark");
+    }
+    if (!seen.entries.some((entry) => entry.role === "picture" && entry.inView)) {
+      problems.push("got no paint of the picture made in view");
+    }
+    const clipped = noted("clipped");
+    if (
+      sequence === "visible-image-scroll-back" &&
+      (clipped === undefined ||
+        mark === null ||
+        clipped.at >= mark.at ||
+        placed("clipped")?.picture?.shown !== false ||
+        placed("unclipped")?.picture?.shown !== true)
+    ) {
+      problems.push("did not scroll the picture out of the pane and back while the open waited");
+    }
+    return problems;
+  }
+  const paths = pathsOf(mark);
+  const prepared = placed("b-prepared");
+  const shown = placed("b-shown");
+  const paintsOfB = seen.entries.filter((entry) => entry.role === "b");
+  if (prepared?.a?.shown !== false || prepared.b?.shown !== false) {
+    problems.push("did not start with A above the pane and B out of view");
+  }
+  if (atMark?.b?.shown !== true || atMark.a?.shown === true) {
+    problems.push("did not have B, and not A, in view at the mark");
+  }
+  if (paths.includes("reader-scroll")) problems.push("named a reader's scroll");
+  if (sequence === "visible-b-after-fade") {
+    const faded = placed("b-faded");
+    if (
+      prepared?.b?.opacity !== "0" ||
+      faded?.b?.shown !== true ||
+      faded.b.opacity !== "1" ||
+      faded.scrollTop !== prepared.scrollTop
+    ) {
+      problems.push("did not fade B in where it stood");
+    }
+    if (paintsOfB.length > 0) problems.push("got a paint of B");
+    if (!paths.includes("incomplete:target_unpainted")) {
+      problems.push("did not stop at B in view with no valid entry");
+    }
+    return problems;
+  }
+  if (shown?.b?.shown !== true || shown.scrollTop === noted("b-shown")?.scrollBefore) {
+    problems.push("did not scroll B into view");
+  }
+  if (sequence === "no-target-b-after-scroll") {
+    const removed = noted("target-removed");
+    if (
+      prepared?.b?.tagged !== false ||
+      removed === undefined ||
+      removed.removed === 0 ||
+      removed.tagged !== 0
+    ) {
+      problems.push("did not leave the root with no tagged holder");
+    }
+    if (!paths.includes("incomplete:body_without_target")) {
+      problems.push("did not stop at a body in view with no target");
+    }
+    return problems;
+  }
+  if (paintsOfB.length === 0 || paintsOfB.some((entry) => entry.inView)) {
+    problems.push("got no paint of B, or one made in view");
+  }
+  if (
+    !paths.includes("incomplete:target_unpainted") ||
+    !(paths.includes("entry:not_visible") || paths.includes("entry:clipped_earlier"))
+  ) {
+    problems.push("did not name a paint made out of view");
+  }
+  return problems;
+}
+
 for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
   const expected = SEQUENCES[sequence];
   // SLOW(>=2s): each iteration loads a fresh context, opens three threads and, after an estimate, reads entries for three more seconds.
@@ -483,7 +841,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
       "only a build with the arm-delay overlay and INBOX_OPEN_FORCED_ARM_DELAY=on runs this"
     );
     test.setTimeout(120_000 + iterations * (3 * (PRESS_LIMIT_MS + MARK_GRACE_MS) + 40_000));
-    const seed = await seedInbox();
+    const seed = await seedInbox(sequence);
     const marks = await readerMarks();
     const records: Record<string, unknown>[] = [];
     const problems: string[] = [];
@@ -494,8 +852,21 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
         await restoreReaderMarks(marks);
         const context = await browser.newContext({ viewport: LAYOUTS.intermediate });
         try {
+          if (MOVED[sequence] === "picture") {
+            await context.route(PICTURE_URL, (route) =>
+              route.fulfill({
+                body: Buffer.from(ONE_PIXEL_PNG, "base64"),
+                contentType: "image/png",
+              })
+            );
+          }
           await signIn(context, "alice");
-          await context.addInitScript(instrument, sequence);
+          await context.addInitScript(instrument, {
+            bMarker: B_MARKER,
+            inViewSource: inboxOpenInView.toString(),
+            moved: MOVED[sequence] ?? null,
+            sequence,
+          });
           const page = await context.newPage();
           await page.goto("/?assignee=everyone");
           await page.locator("[data-inbox-row]").first().waitFor({ timeout: 60_000 });
@@ -582,6 +953,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
               marks: state.marks.slice(from.marks),
               notes: state.notes.slice(from.notes),
               now: performance.now(),
+              atMark: state.atMark,
             };
           }, start);
           const missedPaint = mark?.context.missed_paint;
@@ -608,6 +980,9 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           }
           if (sequence === "watcher-armed-late" && seen.delayed === 0) {
             problems.push(`iteration ${iteration} armed on time: the build lacks the arm delay`);
+          }
+          for (const problem of forcedProblems(sequence, seen, mark)) {
+            problems.push(`iteration ${iteration} ${problem}`);
           }
           if (
             outcome === "estimate" &&
