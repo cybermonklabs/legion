@@ -586,9 +586,10 @@ var spreadMainTexts = map[string]struct {
 
 // spreadBlockBound is the most blocks a live read may read through its function on the second seed,
 // what that bound is, and whether there is one. A read main has may read no more than main's
-// function reads there. ShownClaimsTx and recordedNames have no function on main: they are held by
-// the first seed alone (recordedNames by its pin, ShownClaimsTx by main's read of every claim), and
-// their difference from their own plain statement is printed, not bounded. That difference moves
+// function reads there, the fewer of two readings on each side. ShownClaimsTx and recordedNames
+// have no function on main: they are held by the first seed alone (recordedNames by its pin,
+// ShownClaimsTx by main's read of every claim), and their difference from their own plain
+// statement is printed, not bounded. That difference moves
 // with the seed's empty pages and the statement's form: at main b1706c03 RecordClaimsTx's plain
 // statement read 20,319 blocks where this change's reads 20,303, while both functions read 20,326.
 // Every other live read may read no more than its own statement alone.
@@ -658,20 +659,52 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	mainStore := meteredStore(t, mainDSN, mainMeter)
 	defer mainStore.Close()
 	calls := liveReadCalls(ctx, st)
-	for _, key := range liveReads {
+	// sendRead sends key through its store function and gives the one statement it sent.
+	sendRead := func(key string) (*pgplan.Statement, bool) {
 		meter.Reset()
 		if err := calls[key](); err != nil {
 			t.Errorf("%s on the second seed: %v", key, err)
-			continue
+			return nil, false
 		}
 		read := meter.Statements()
 		if len(read) != 1 || len(read[0].Measured) != 2 {
 			t.Errorf("%s on the second seed sent %d statements that read claims, want one measured in both plan forms", key, len(read))
+			return nil, false
+		}
+		return read[0], true
+	}
+	// sendMain sends main's text of key as main's function sends it, with args.
+	sendMain := func(key, text string, args []any) (*pgplan.Statement, bool) {
+		mainMeter.Reset()
+		if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := storetext.LiveRead(ctx, tx, func() (struct{}, error) {
+				rows, err := tx.Query(ctx, text, args...)
+				if err != nil {
+					return struct{}{}, err
+				}
+				rows.Close()
+				return struct{}{}, rows.Err()
+			})
+			return err
+		}); err != nil {
+			t.Errorf("main's %s through main's function on the second seed: %v", key, err)
+			return nil, false
+		}
+		sent := mainMeter.Statements()
+		if len(sent) != 1 || len(sent[0].Measured) != 2 {
+			t.Errorf("main's %s on the second seed was not measured in both plan forms", key)
+			return nil, false
+		}
+		return sent[0], true
+	}
+	for _, key := range liveReads {
+		read, ok := sendRead(key)
+		if !ok {
 			continue
 		}
 		meter.Reset()
 		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, read[0].SQL, read[0].Args...)
+			rows, err := tx.Query(ctx, read.SQL, read.Args...)
 			if err != nil {
 				return err
 			}
@@ -686,48 +719,46 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 			t.Errorf("%s's statement with no planner setting on the second seed was not measured in both plan forms", key)
 			continue
 		}
-		var main *pgplan.Statement
+		// A read held to main's function read is measured twice on each side, and each side's
+		// fewer blocks are compared: that bound has no slack in the custom plan, and one reading
+		// of the same code has read 3 blocks more than the next.
+		var reads, mains []*pgplan.Statement
 		if spec, ok := spreadMainTexts[key]; ok {
 			texts := readStatementTexts(t, spec.path)[key]
 			if len(texts) != 1 {
 				t.Errorf("%s holds %d texts of %s, want one", spec.path, len(texts), key)
 				continue
 			}
-			mainMeter.Reset()
-			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := storetext.LiveRead(ctx, tx, func() (struct{}, error) {
-					rows, err := tx.Query(ctx, texts[0], spec.args(read[0].Args)...)
-					if err != nil {
-						return struct{}{}, err
-					}
-					rows.Close()
-					return struct{}{}, rows.Err()
-				})
-				return err
-			}); err != nil {
-				t.Errorf("main's %s through main's function on the second seed: %v", key, err)
+			again, ok := sendRead(key)
+			if !ok {
 				continue
 			}
-			sent := mainMeter.Statements()
-			if len(sent) != 1 || len(sent[0].Measured) != 2 {
-				t.Errorf("main's %s on the second seed was not measured in both plan forms", key)
+			reads = []*pgplan.Statement{read, again}
+			for range 2 {
+				main, ok := sendMain(key, texts[0], spec.args(read.Args))
+				if !ok {
+					break
+				}
+				mains = append(mains, main)
+			}
+			if len(mains) != 2 {
 				continue
 			}
-			main = sent[0]
 		}
 		if key == "internal/record Postgres.RecentClaimIssues 1" {
-			requireThroughClaimsLive(t, key, read[0])
+			requireThroughClaimsLive(t, key, read)
 			requireThroughClaimsLive(t, key, alone[0])
 		}
 		for form := range 2 {
-			row := liveReadRow{key: key, read: read[0].Measured[form], alone: alone[0].Measured[form]}
-			readBlocks, aloneBlocks := pgplan.SharedBlocks(t, row.read.Plan), pgplan.SharedBlocks(t, row.alone.Plan)
-			readTotal, aloneTotal := readBlocks.Hit+readBlocks.Read, aloneBlocks.Hit+aloneBlocks.Read
+			row := liveReadRow{key: key, read: read.Measured[form], alone: alone[0].Measured[form]}
+			readTotal := sharedBlocksOf(t, row.read)
+			aloneTotal := sharedBlocksOf(t, row.alone)
 			var mainTotal int64
-			if main != nil {
-				row.main = &main.Measured[form]
-				mainBlocks := pgplan.SharedBlocks(t, row.main.Plan)
-				mainTotal = mainBlocks.Hit + mainBlocks.Read
+			if mains != nil {
+				row.read, readTotal = fewerBlocks(t, reads[0].Measured[form], reads[1].Measured[form])
+				var main pgplan.Measurement
+				main, mainTotal = fewerBlocks(t, mains[0].Measured[form], mains[1].Measured[form])
+				row.main = &main
 			}
 			if bound, what, held := spreadBlockBound(key, aloneTotal, mainTotal); held && exceedsBlockBound(readTotal, bound) {
 				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above %s, %d (the same statement alone read %d)",
@@ -737,6 +768,21 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 		}
 	}
 	return seed
+}
+
+// sharedBlocksOf is the shared blocks, hits and reads, one measurement read.
+func sharedBlocksOf(t *testing.T, m pgplan.Measurement) int64 {
+	blocks := pgplan.SharedBlocks(t, m.Plan)
+	return blocks.Hit + blocks.Read
+}
+
+// fewerBlocks is whichever of a and b read fewer shared blocks, and that count.
+func fewerBlocks(t *testing.T, a, b pgplan.Measurement) (pgplan.Measurement, int64) {
+	at, bt := sharedBlocksOf(t, a), sharedBlocksOf(t, b)
+	if bt < at {
+		return b, bt
+	}
+	return a, at
 }
 
 // The problem statements and each statement whose texts this change writes, main's and the new
