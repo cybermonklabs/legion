@@ -192,10 +192,12 @@ export interface SentRequest {
    *  (`StatementAnchor`); absent from every other send. A send that carries one carries no
    *  `anchor` of its own. */
   readonly statement?: StatementAnchor;
-  /** Set on a send the build before this one kept, which sent an edit's body and an ask's
-   *  question trimmed: every attempt of it sends and compares them trimmed, as that build did, so
-   *  the block offsets it kept still point into the body it saves (`sentBody`, `readsAsSent`). A
-   *  send this build makes has none, and its kept record says so (`HeldSends`, `asWritten`). */
+  /** Set on an edit, which this build sends trimmed, as the build before it does
+   *  (`composeRequest`), and on any send the build before kept, which sent an ask's question
+   *  trimmed too: every attempt of it sends and compares them trimmed, so the block offsets it
+   *  keeps point into the body it saves (`sentBody`, `readsAsSent`). Any other send has none,
+   *  and its kept record says so (`HeldSends`, `asWritten`); so has an edit a later build kept
+   *  marked as written, which goes as written. */
   readonly trimsBody?: true;
 }
 
@@ -562,21 +564,21 @@ function attempt(
     : api.createArtifactComment(owner.artifactId, input, bounds);
 }
 
-/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text: a save
- *  sends the field as written, and the field reads each CR LF as LF, so a comment that reads as
- *  the edit would save it holds that edit, and leaves nothing to offer beside it. */
+/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text, as a
+ *  save that sends it as written saves it: the field reads each CR LF as LF, so a comment that
+ *  reads as the edit would save it holds that edit, and leaves nothing to offer beside it. */
 export function readsAs(body: string, text: string): boolean {
   return textareaValue(body) === textareaValue(text);
 }
 
-/** The body an attempt of `sent` carries: its draft as written, or, for a send the build before
- *  this one kept (`trimsBody`), its draft trimmed, as that build sent it. */
+/** The body an attempt of `sent` carries: its draft trimmed where it trims its body
+ *  (`trimsBody`), and as written otherwise. */
 export function sentBody(sent: Pick<SentRequest, "draft" | "trimsBody">): string {
   return sent.trimsBody === true ? sent.draft.body.trim() : sent.draft.body;
 }
 
 /** Whether `body`, a comment's body as Dispatch holds it, reads as what a save of `sent` saves
- *  (`readsAs`): for a send the build before this one kept, trimmed, as that build read it. */
+ *  (`readsAs`): trimmed, for a save that trims its body. */
 export function readsAsSent(body: string, sent: Pick<SentRequest, "draft" | "trimsBody">): boolean {
   return sent.trimsBody === true
     ? textareaValue(body).trim() === textareaValue(sent.draft.body).trim()

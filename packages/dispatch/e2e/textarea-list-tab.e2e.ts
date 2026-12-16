@@ -387,7 +387,10 @@ test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
 
 // Each box below sends the text of its field as written, sends nothing for whitespace alone, and
 // still acts on a command after leading whitespace. A body's opening indent carries meaning: four
-// columns open indented code, and fewer set a list's indent.
+// columns open indented code, and fewer set a list's indent. A comment's edit is the one save that
+// goes trimmed, as the build before this one saves it, since that build makes a save this build's
+// page kept again from its record after a reload in the same tab (`composeRequest`): its opening
+// indent goes.
 const CODE = "\n    code\n1) b  \n";
 const LIST = "   - a\n   - b";
 const BTW = " /btw x";
@@ -410,6 +413,16 @@ function listItem(words: string) {
 const CODE_TREE = {
   content: [
     { content: ["code"], type: "code_block" },
+    { content: [listItem("b")], order: 1, type: "ordered_list" },
+  ],
+  type: "doc",
+};
+
+/** How CODE trimmed reads, as a comment's edit saves it: its opening indent gone, `code` is a
+ *  paragraph, and the ordered list from 1 whose one item is `b` follows it. */
+const TRIMMED_CODE_TREE = {
+  content: [
+    { content: ["code"], type: "paragraph" },
     { content: [listItem("b")], order: 1, type: "ordered_list" },
   ],
   type: "doc",
@@ -653,7 +666,7 @@ test("S4: Enter in the agent live view stores a message that opens with indented
 });
 
 // SLOW(>=2s): Seeds the writing world, edits a comment in the spec's margin, and reads it back.
-test("S5: Save stores a comment's edit that opens with indented code as written", async ({
+test("S5: Save stores a comment's edit that opens with indented code trimmed, as the build before this one saves it", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -663,7 +676,7 @@ test("S5: Save stores a comment's edit that opens with indented code as written"
   await save.click();
   expect((await saved).ok()).toBe(true);
   const { comment } = await getComment(world.anchored, TREES);
-  expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
+  expectStored(comment.body, comment.body_tree, CODE.trim(), TRIMMED_CODE_TREE);
 });
 
 // SLOW(>=2s): Seeds the writing world, asks from the spec's margin, and reads the stored ask.
@@ -777,8 +790,8 @@ test("S11: Answer stores an answer that is an indented list as written, its item
 // and its blocks back. The edit also puts a new paragraph before the words and changes them. A
 // save that carries no block ids has the server give the stored paragraph's id to the first
 // paragraph of the new body, the new one (`itemblocks.Align`), so the words keep their id only
-// through the id Save carries.
-test("S12: Save stores indented code and a new paragraph put before a comment's changed words as written, and the words keep their block id", async ({
+// through the id Save carries, at its start in the trimmed text the save sends.
+test("S12: Save stores indented code and a new paragraph put before a comment's changed words trimmed, and the words keep their block id", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -802,7 +815,7 @@ test("S12: Save stores indented code and a new paragraph put before a comment's 
   const saved = answerTo(page, "PUT", commentBodyPath(world.anchored));
   await save.click();
   expect((await saved).ok()).toBe(true);
-  expect((await getComment(world.anchored, TREES)).comment.body).toBe(edited);
+  expect((await getComment(world.anchored, TREES)).comment.body).toBe(edited.trim());
   await expect
     .poll(async () => (await blocks()).find((block) => block.text === changed)?.id, {
       message: "the id of the block that holds the comment's words",
@@ -850,7 +863,7 @@ for (const [id, body, command] of [
 
 // SLOW(>=2s): Seeds the writing world, opens a comment's edit, leaves the page, saves the comment
 // from another session, and opens the edit again to save the kept edit.
-test("K1: an edit kept with leading spaces over a comment saved since is offered, and Use my edit saves it as written", async ({
+test("K1: an edit kept with leading spaces over a comment saved since as its words goes back in the field with nothing offered, and Save saves it trimmed", async ({
   page,
   playwright,
 }) => {
@@ -874,19 +887,21 @@ test("K1: an edit kept with leading spaces over a comment saved since is offered
     await otherSession.dispose();
   }
 
+  // The comment reads as the kept edit would save it, trimmed: nothing waits beside it, and the
+  // field holds the kept edit.
   const { card, field, save } = await editAnchored(page, world);
-  await expect(
-    card.getByRole("status").filter({ hasText: "This comment changed since you wrote your edit." })
-  ).toContainText("new");
-  await expect(field).toHaveValue("new");
-  await expect(field).not.toBeEditable();
-  await card.getByRole("button", { name: "Use my edit" }).click();
   await expect(field).toHaveValue(written);
   await expect(field).toBeEditable();
+  await expect(
+    card.getByRole("status").filter({ hasText: "This comment changed since you wrote your edit." })
+  ).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Use my edit" })).toHaveCount(0);
   const saved = answerTo(page, "PUT", commentBodyPath(world.anchored));
   await save.click();
-  expect((await saved).ok()).toBe(true);
-  expect((await getComment(world.anchored, TREES)).comment.body).toBe(written);
+  const answer = await saved;
+  expect(answer.ok()).toBe(true);
+  expect(answer.request().postDataJSON()).toMatchObject({ body: "new" });
+  expect((await getComment(world.anchored, TREES)).comment.body).toBe("new");
 });
 
 // SLOW(>=2s): Seeds the writing world and a second ask, and answers both from their Inbox cards.

@@ -30,6 +30,7 @@ import {
   getArtifactText,
   getAsk,
   getComment,
+  getCommentBlocks,
   getIssueArtifactText,
   getIssueEvents,
   getMyState,
@@ -1982,6 +1983,164 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await context.close();
   }
 });
+
+/** Why row (e) cannot run with the B this run was given, or undefined where it can. The row needs
+ *  a previous build whose page takes a save this tree's page kept back to its editor, and makes it
+ *  again from the record over the comment body route: a page that holds "comment-body-save". A
+ *  build before that saves over PATCH /api/v1/comments/{id}, and row (d) reads what it does. */
+const noBodySaveTakeUp =
+  binaryB === undefined
+    ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no page of a " +
+      "previous build takes up the save in row (e)"
+    : assetsContain(webDistOf("b"), "comment-body-save")
+      ? undefined
+      : "Dispatch B is a build before the comment body routes, which never makes this tree's " +
+        "kept save again; row (d) reads what its page does with it.";
+
+/** The comment of row (e) as alice first wrote it: three blocks of three characters each. Dispatch
+ *  gives a carried id to the block its start falls in, each block running to the next one's start
+ *  (`itemblocks.Carry`), so a start moved by the eight characters typed before the first block
+ *  falls in a later block, or past the end of the text. */
+const SHORT_BLOCKS = "One\n\nTwo\n\nSix";
+
+for (const [ends, typedBefore, typedAfter] of [
+  ["with whitespace at its ends", "   \n   \n", "!  "],
+  ["with no whitespace at its ends (the control)", "", "!"],
+] as const) {
+  // (e) A save of a comment edit this tree's page keeps, through a rollback. Every attempt of the
+  // save fails at the connection, so it reaches Dispatch nowhere, and the tab reloads with its
+  // page and its API the previous build's while the save is still out. That build makes the save
+  // again from the tab's record: the edit's text trimmed, with the block ids the record keeps at
+  // the starts it keeps. The comment then holds the text as typed less its ends, and each block
+  // keeps its id. Ids measured in the text as typed would move into later blocks, or past the end
+  // of the trimmed text, which Dispatch refuses 400 INVALID_COMMENT. The control types nothing at
+  // the ends, so trimming changes nothing.
+  // SLOW(>=2s): two page loads in one tab, an editor's read of the body, and the save made again
+  // by the page reloaded.
+  test(`a comment edit (e): a save of an edit ${ends} a page of ${builds.a} kept unsent is made by a page of ${builds.b} reloaded in the same tab, as typed less its ends, each block keeping its id`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    if (noBodySaveTakeUp !== undefined) console.log(noBodySaveTakeUp);
+    test.skip(noBodySaveTakeUp !== undefined, noBodySaveTakeUp);
+    const on = { process: "a" as const };
+    await createProject({ key: "XB", name: "Cross build" }, on);
+    const issue = await createIssue({ project: "XB", title: `A trimmed edit ${ends}` }, on);
+    const comment = await createComment(issue.key, { body: SHORT_BLOCKS }, on);
+    const bodyPath = `/api/v2/comments/${comment.id}/body`;
+    const blocksOf = async () =>
+      ((await getCommentBlocks(comment.id, on)).blocks ?? []).map(({ id, text }) => ({ id, text }));
+    const before = await blocksOf();
+    expect(before, "the comment's three blocks, each with an id").toEqual([
+      { id: expect.any(String), text: "One" },
+      { id: expect.any(String), text: "Two" },
+      { id: expect.any(String), text: "Six" },
+    ]);
+
+    // This tree's release: the tab's page and its API are both A's.
+    const context = await splitContext(browser, "a", "a");
+    try {
+      const page = await context.newPage();
+      page.on("dialog", (dialog) => void dialog.accept());
+      const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+      const saves = watchBodySaves(page, bodyPath);
+      // The outage: every attempt of the save fails at the connection, as on a network that is
+      // down, until the reloaded document commits, so no attempt of this page's reaches Dispatch
+      // before the page of the previous build is the tab's.
+      let reloading = false;
+      let down = true;
+      page.on("framenavigated", (frame) => {
+        if (reloading && frame === page.mainFrame()) down = false;
+      });
+      await page.route(`**${bodyPath}`, (route) =>
+        down && route.request().method() === "PUT"
+          ? route.abort("internetdisconnected")
+          : route.fallback()
+      );
+      await measuredLoad(page, "a", "a", () => page.goto(`/issues/${issue.key}/conversation`));
+      await expect(entry, `the page is ${builds.a}'s`).toHaveAttribute(
+        "src",
+        entryChunkOf(webDistOf("a"))
+      );
+      const card = commentCard(page, comment.id);
+      await card.getByRole("button", { name: "Expand thread" }).click();
+      const opening = answerTo(page, "GET", bodyPath);
+      await card.getByRole("button", { exact: true, name: "Edit" }).click();
+      const field = card.getByLabel("Edit comment");
+      await expect(field).toHaveValue(SHORT_BLOCKS);
+      expect((await opening).status(), "the editor read the body and its blocks").toBe(200);
+      const save = card.getByRole("button", { exact: true, name: "Save" });
+      await expect(save).toBeVisible();
+      // Typed key by key, so the field follows each block through the edit: the end first, then
+      // the start.
+      await field.press("Control+End");
+      await field.pressSequentially(typedAfter);
+      await field.press("Control+Home");
+      for (const character of typedBefore) {
+        if (character === "\n") await field.press("Enter");
+        else await field.pressSequentially(character);
+      }
+      const typed = `${typedBefore}${SHORT_BLOCKS}${typedAfter}`;
+      await expect(field).toHaveValue(typed);
+      await save.click();
+      await expect
+        .poll(() => keptBodySaves(page, bodyPath), { message: "the save the tab keeps" })
+        .toHaveLength(1);
+      await expect.poll(() => saves.length, { message: "the save was tried" }).toBeGreaterThan(0);
+      expect(
+        (saves[0]?.body as { blocks?: { id: string }[] } | undefined)?.blocks?.map(({ id }) => id),
+        "the save carries each block's id"
+      ).toEqual(before.map(({ id }) => id));
+      expect(
+        (await proxiedRequests()).filter(
+          (request) => request.method === "PUT" && request.path === bodyPath
+        ),
+        "no attempt of the save reached either server"
+      ).toEqual([]);
+
+      // The rollback: the same tab, its page and its API the previous build's, reloaded while
+      // the save is out, the network back once that page is the tab's.
+      await context.addCookies([
+        { name: pagePinCookie, url: baseUrl, value: "b" },
+        { name: apiPinCookie, url: baseUrl, value: "b" },
+      ]);
+      const madeAgain = answerTo(page, "PUT", bodyPath);
+      reloading = true;
+      await measuredLoad(page, "b", "b", () => page.reload());
+      await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
+        "src",
+        entryChunkOf(webDistOf("b"))
+      );
+      const made = await madeAgain;
+      const answer: unknown = await made.json().catch(() => null);
+      expect(
+        {
+          code:
+            answer !== null && typeof answer === "object" && "code" in answer
+              ? answer.code
+              : undefined,
+          status: made.status(),
+        },
+        `${builds.b}'s page made the save again from the tab's record`
+      ).toEqual({ code: undefined, status: 200 });
+      const stored = typed.trim();
+      expect(
+        await storedBodies(comment.id),
+        "the comment holds the edit as typed less its ends"
+      ).toEqual({
+        a: stored,
+        b: stored,
+      });
+      expect(await blocksOf(), "each block keeps its id, the reworded one included").toEqual([
+        { id: before[0]?.id, text: "One" },
+        { id: before[1]?.id, text: "Two" },
+        { id: before[2]?.id, text: "Six!" },
+      ]);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 /** Why the mention row cannot run with the B this run was given, or undefined where it can. The
  *  row reads B's stored mentions of the comment a page of A sends, so it needs a server of B that

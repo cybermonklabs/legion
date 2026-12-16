@@ -219,27 +219,29 @@ export function followEdit(
 }
 
 /**
- * The ids Save carries, each with where its span starts in `sent`, the body it sends, which is
- * `value`, the textarea's value the spans are offsets into. A span starting outside `sent` is
- * dropped, as is a span starting where an earlier one does (the server would keep the first); the
- * rest go in increasing order, each id once. A start inside a surrogate pair moves to the pair's
- * start, since the server refuses an offset inside a character. Undefined when `sent` is not
- * `value`: the spans are not offsets into what Save sends, so it carries no ids.
+ * The ids Save carries, each with where its span starts in `trimmed`, the body it sends: `value`
+ * (the textarea's value the spans are offsets into) with its whitespace trimmed, so each start
+ * moves back by the leading whitespace. A span starting outside `trimmed` is dropped, as is a
+ * span starting where an earlier one does (the server would keep the first); the rest go in
+ * increasing order, each id once. A start inside a surrogate pair moves to the pair's start, since
+ * the server refuses an offset inside a character. Undefined when `trimmed` is not `value`
+ * trimmed: the spans are not offsets into what Save sends, so it carries no ids.
  */
 export function carriedBlocks(
   spans: BlockSpans,
   value: string,
-  sent: string
+  trimmed: string
 ): CarriedBlock[] | undefined {
-  if (value !== sent) return undefined;
+  if (value.trim() !== trimmed) return undefined;
+  const lead = value.length - value.trimStart().length;
   const named = new Set<string>();
   const carried: CarriedBlock[] = [];
   for (const span of [...spans.live].sort((left, right) => left.start - right.start)) {
-    const from = characterStart(sent, span.start);
+    const from = characterStart(trimmed, span.start - lead);
     const last = carried.at(-1);
     if (
       from < 0 ||
-      from >= sent.length ||
+      from >= trimmed.length ||
       named.has(span.id) ||
       (last !== undefined && from <= last.from)
     ) {
@@ -252,17 +254,18 @@ export function carriedBlocks(
 }
 
 /** The block ids a save held to `etag` carries, given `followed`, the comment's blocks as the
- *  editor followed them, and `body`, the text the save sends: where each carried id starts in
- *  `body`. None when the editor follows no blocks, when they were read under another
- *  ETag than the one the save is held to, or when the spans are no longer offsets into `body`;
- *  the server then keeps each block's id by its text. Worked out once, at the press, and kept with
- *  the send (`SentEdit.blocks`), so a Retry and a reload send exactly what its first attempt
- *  did. */
+ *  editor followed them, and `body`, the edit's text: where each carried id starts in `body`
+ *  once trimmed, the text the save sends (`SentRequest.trimsBody`). None when the editor follows
+ *  no blocks, when they were read under another ETag than the one the save is held to, or when
+ *  the spans are no longer offsets into `body`; the server then keeps each block's id by its
+ *  text. Worked out once, at the press, and kept with the send (`SentEdit.blocks`), so a Retry
+ *  and a reload send exactly what its first attempt did - a reload into the build before this
+ *  one too, which makes the save from that record trimmed with these ids. */
 export function editBlocks(
   etag: string,
   followed: FollowedBlocks | undefined,
   body: string
 ): CarriedBlock[] | undefined {
   if (followed === undefined || followed.etag !== etag) return undefined;
-  return carriedBlocks(followed.spans, followed.value, body);
+  return carriedBlocks(followed.spans, followed.value, body.trim());
 }
