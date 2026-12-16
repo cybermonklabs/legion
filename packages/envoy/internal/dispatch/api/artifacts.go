@@ -2373,6 +2373,20 @@ func (s *server) earlierPageDocuments(ctx context.Context) bool {
 	return webcaps.EarlierPage(ctx) && s.deps.SafeDeleteHooks.EarlierPageListsOn()
 }
 
+// earlierPageCaller and earlierPageAsBefore are how the description of each read that
+// earlierPageDocuments steers names an earlier page and what it answers that page, so those
+// routes say it in one wording. The rule holds at a cut too, where the route's AtACut text
+// describes every other caller.
+const (
+	earlierPageCaller = "An earlier page (a request that sends " + contracts.DispatchWebBuildHeader + " and no " +
+		contracts.DispatchWebCapabilitiesHeader + " value holding " + contracts.WebCapabilityDocumentDelete + ")"
+	earlierPageAsBefore = "as it stood before the delete, with no deleted_at and no deleted_by, at the present and at a cut"
+	// earlierPageListText is what a list of an issue's or a project's documents says of an
+	// earlier page.
+	earlierPageListText = earlierPageCaller + " gets each deleted document listed " + earlierPageAsBefore +
+		", whatever include_deleted holds; a caller that names no page build, and a page that sends the capability, get the list as above."
+)
+
 // withoutTheDeleteMark is artifact as it stood before its delete: its row with no mark, which is
 // what an earlier page's read answers for a deleted document (earlierPageDocuments).
 func withoutTheDeleteMark(artifact model.Artifact) model.Artifact {
