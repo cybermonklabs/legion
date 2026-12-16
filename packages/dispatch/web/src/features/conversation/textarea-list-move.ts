@@ -247,7 +247,6 @@ function markerLineOpening(
   quotes: number
 ): readonly SourceEdit[] | "words" | "none" {
   if (!holdsBoxOrNothing(text, head)) return "words";
-  const words = head.at + head.token.length + head.padding.length;
   const opening = openingWords(text, item, head);
   // The marker's padding, or the blanks after a box, become one space, and the line break and
   // the next line's quotes and indent go.
@@ -255,7 +254,9 @@ function markerLineOpening(
     { end: head.end, start: padding, text: blanks },
     { end, start: head.end, text: "" },
   ];
-  if (words < head.end) return opening === undefined ? "words" : put(words + "[ ]".length, opening);
+  if (head.wordsStart < head.end) {
+    return opening === undefined ? "words" : put(head.wordsStart + "[ ]".length, opening);
+  }
   const markerEnd = head.at + head.token.length;
   if (opening !== undefined) return put(markerEnd, opening);
   const first = item.children[0];

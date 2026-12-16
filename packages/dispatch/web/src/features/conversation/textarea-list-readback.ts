@@ -152,7 +152,7 @@ export function outline(
             node === nodes[0] && holder?.kind === "listItem"
               ? markerAt(text, holder.at)
               : undefined;
-          if (head !== undefined && start === head.at + head.token.length + head.padding.length) {
+          if (head !== undefined && start === head.wordsStart) {
             const box = markerLineBox(text, head, end > head.end);
             if (box !== undefined) {
               words = Math.max(start + box.length, afterTaskBox(text, start, end));

@@ -209,9 +209,7 @@ function touchesItem(
     return true;
   }
   if (!opensWithWords) {
-    const end = head.empty
-      ? wordsPlace(text, head, head.end, item)
-      : head.at + head.token.length + head.padding.length;
+    const end = head.empty ? wordsPlace(text, head, head.end, item) : head.wordsStart;
     const reached = lines.has(lineStart(text, end)) ? from < end : from <= end;
     if (reached && end <= to) return true;
   }
