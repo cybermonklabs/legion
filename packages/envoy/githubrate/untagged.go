@@ -83,27 +83,39 @@ func logOf(log *slog.Logger) *slog.Logger {
 }
 
 // callerFrames is the frames of stack that run no transport, at most untaggedShown of them from
-// the innermost out, each as "function file:line". A transport frame is left out wherever it falls
-// (transportFrame, or any RoundTrip method), since a program may wrap the Counter's transport in
-// its own, which runs above it with net/http's frames between.
+// the innermost out, each as "function file:line". Every frame inside the outermost RoundTrip
+// runs the call: a program may wrap the Counter's transport in its own, as a type or as a closure
+// a function type's RoundTrip runs, so those frames are left out whatever their names, and so is
+// each transportFrame (net/http's and the runtime's) above them.
 func callerFrames(stack []uintptr) []string {
+	all := make([]runtime.Frame, 0, len(stack))
 	frames := runtime.CallersFrames(stack)
-	var shown []string
-	for {
-		frame, more := frames.Next()
-		if !transportFrame(frame.Function) && !strings.HasSuffix(frame.Function, ".RoundTrip") {
-			shown = append(shown, fmt.Sprintf("%s %s:%d", frame.Function, filepath.Base(frame.File), frame.Line))
-		}
-		if !more || len(shown) == untaggedShown {
-			return shown
+	for more := true; more; {
+		var frame runtime.Frame
+		frame, more = frames.Next()
+		all = append(all, frame)
+	}
+	start := 0
+	for at, frame := range all {
+		if strings.HasSuffix(frame.Function, ".RoundTrip") {
+			start = at + 1
 		}
 	}
+	var shown []string
+	for _, frame := range all[start:] {
+		if transportFrame(frame.Function) {
+			continue
+		}
+		shown = append(shown, fmt.Sprintf("%s %s:%d", frame.Function, filepath.Base(frame.File), frame.Line))
+		if len(shown) == untaggedShown {
+			break
+		}
+	}
+	return shown
 }
 
-// transportFrame says whether function runs a call rather than makes it: the runtime's, net/http's,
-// and this package's Counter and transport.
+// transportFrame says whether function runs a call rather than makes it, above the outermost
+// RoundTrip: net/http's client and the runtime's.
 func transportFrame(function string) bool {
-	const self = "github.com/sjawhar/envoy/githubrate."
-	return strings.HasPrefix(function, "runtime.") || strings.HasPrefix(function, "net/http.") ||
-		strings.HasPrefix(function, self+"(*Counter).") || strings.HasPrefix(function, self+"countingTransport.")
+	return strings.HasPrefix(function, "runtime.") || strings.HasPrefix(function, "net/http.")
 }

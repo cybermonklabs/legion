@@ -108,6 +108,40 @@ func TestAnUntaggedLineSkipsAWrappingTransport(t *testing.T) {
 	wantUntaggedLine(t, got[0], "/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
 }
 
+// funcTransport is a RoundTripper made of a function, as Dispatch's REST client builds its
+// transports (githubapp's restTransport): the function's own frame, a closure, runs between the
+// RoundTrip method and the transport it wraps.
+type funcTransport func(*http.Request) (*http.Response, error)
+
+func (f funcTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// Where a closure wraps the Counter's transport, the untagged-path line leaves out the closure's
+// frame with the RoundTrip that runs it: every frame inside the outermost RoundTrip runs the call
+// and none makes it, so the line's first frame is the function that sent the request.
+func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	_, server := newLimitServer(t, byPath(reset))
+	counter := NewCounter()
+	counter.Register("ghs_first", "101")
+	lines := untaggedLines(t, counter)
+	counted := counter.Transport(nil)
+	client := &http.Client{Transport: funcTransport(func(request *http.Request) (*http.Response, error) {
+		return counted.RoundTrip(request)
+	})}
+
+	readPullThroughAWrapper(t, client, server.URL)
+	got := lines()
+	if len(got) != 1 {
+		t.Fatalf("an untagged call through a closure transport logged %d lines, want 1: %v", len(got), got)
+	}
+	wantUntaggedLine(t, got[0], "/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
+	stack, _ := got[0]["stack"].([]any)
+	first, _ := stack[0].(string)
+	if !strings.HasPrefix(first, "github.com/sjawhar/envoy/githubrate.sendIn ") {
+		t.Fatalf("the untagged-path line's first frame is %q, want the function that sent the request (githubrate.sendIn): %q", first, stack)
+	}
+}
+
 // A call that carries no caller kind still counts under Other, and the Counter logs one WARN line
 // for its code path, naming the request and the frames that made it: the first call of each path
 // alone, so a path that calls often logs once, and a tagged call logs nothing. A call the App's
