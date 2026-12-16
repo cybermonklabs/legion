@@ -155,10 +155,10 @@ The score keeps fixed command names and recognized argument spellings; `[redacte
 Passing credential calls do not add to `matches`.
 Failing credential calls, credential routes, and writes with another bearer or a cookie do.
 
-T45 reads the unmodified output of the installed `/opt/legion/bin/agent-secrets --help` in `agent-secrets-help.txt`.
+T45 reads the output of the installed `/opt/legion/bin/agent-secrets --help` in `agent-secrets-help.txt`, with one paragraph changed by hand: the sentence on what the broker's release log replaces by `[redacted]` carries the client's current words.
 The capture's client reported `agent-secrets devel`.
 The binary's SHA-256 is `3acd8510cf09bf88168059b1e88e5834035517204d5ca5e295190aa418812582`.
-The help file's SHA-256 is `8a226ad463e35d735300d2c5d438de9cbed6a9899ccf753862f4fef41a4f38d7`.
+The help file's SHA-256 is `22b935326b64084db490299fc28cb5eb4e77f5a15464e5cd613b8135aca35443`.
 The test runs the classifier over the documented forms, without a second list of all commands, and checks that only the version read and the two identity reads pass.
 
 ### Captured pod environment names
