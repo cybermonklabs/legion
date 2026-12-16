@@ -84,7 +84,7 @@ A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, 
 When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself.
-The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
+The tool names are `bun`, `bun_checkout`, `go`, `postgresql` and `postgresql_server`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -105,6 +105,10 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
+
+- `postgresql_server` declares the checksum-pinned PostgreSQL 18 server tree of `//bazel/postgres` (`bazel/postgres/extensions.bzl`: PostgreSQL 18.7 with pgvector and pg_textsearch merged in), for a test that starts its own server, as the launcher's `TestPGDisk` tests do.
+  The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
+  It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.

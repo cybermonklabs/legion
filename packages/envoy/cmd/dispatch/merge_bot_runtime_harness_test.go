@@ -315,7 +315,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			return
 		}
 		request.Header = r.Header.Clone()
-		response, err := http.DefaultClient.Do(request)
+		response, err := dispatchTestClient.Do(request)
 		if err != nil {
 			record.Status, record.Answer = http.StatusBadGateway, err.Error()+"\n"
 			h.workerRecorder.add(record)
@@ -338,6 +338,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
 	flags = append(flags, h.overlayFlags("server")...)
 	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below
+	// is written: the cases run beside other tests, and a start that then waited for a slot could
+	// let the claim come due before the server's startup step, whose empty window snapshot would
+	// take the first staging poll. The restart case's second start takes this slot again once its
+	// first process has exited.
+	dispatchSlots.reserve(t, 1)
 	// Resume a real pacing claim so the startup's empty window snapshot cannot consume
 	// the first staging poll. This changes no interval or transition in the executable.
 	claimAge := 61 * time.Second

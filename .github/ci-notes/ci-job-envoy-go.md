@@ -37,6 +37,14 @@ On a pull request, `.github/workflows/ci-job-envoy-go.yaml` also skips
 and on a pull request whose change reaches it unless the newest `test-times` artifact measures it
 above 600 s uncached. On a pull request, then, the race build of that target runs the storm that
 the native leg skips.
+The target is `exclusive`, so Bazel runs it alone in its leg, as the plain build's
+`natscallout_alone_test` target is tagged: the test holds the hub to its real 2 s authorization
+timeout. On one CPU shared with a CPU burner, the race build failed 3 of 5 and then 17 of 20 runs,
+with the hub giving up on requests the returning service had admitted; alone on four CPUs it
+passed 25 of 25. The same target runs the race build of the two other storms that hold a hub to
+its 2 s timeout, `TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout` and
+`TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout`, which
+`natscallout_test` skips too.
 
 The native command's anchored `--skip` leaves the following rows out of the unit legs:
 
@@ -91,7 +99,7 @@ The loop runs in the background past its own step, until the runner ends the job
 ## Why leg 3 installs Bun and the workspace
 
 `cmd/dispatch` runs in leg 3 (`.github/go-legs.yaml`).
-Its `TestMergeBotStagingRuntime` proves the merge bot with the real server, worker, checker and CLI, and its cases `group` and `tell` read the result through the real `dispatch` command: `dispatch merge-bot-staging` and `dispatch read` against the server the case started.
+Its `TestMergeBotStagingRuntime` proves the merge bot with the real server, worker, checker and CLI, and its cases `group/three-members` and `tell` read the result through the real `dispatch` command: `dispatch merge-bot-staging` and `dispatch read` against the server the case started.
 The harness (`packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go`, `cli`) runs `packages/envoy-client/bin/dispatch.ts` under the `bun` it finds on `PATH`, so the command, its imports and the Bun that runs it are part of what the two cases prove.
 So leg 3 installs the pinned Bun through `.github/actions/setup-bun` and the workspace's packages with `bun install --frozen-lockfile --ignore-scripts`, the install every other Go job that runs a TypeScript program takes.
 The other legs run no Bun and skip both steps; a change that moves `cmd/dispatch` to another leg moves their `if:` with it.
