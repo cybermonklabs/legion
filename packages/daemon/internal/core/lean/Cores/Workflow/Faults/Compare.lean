@@ -273,7 +273,7 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
   let (entry, _) := entryRun st.s.runs t.id t.«at» role
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
-    return (true, st)
+    return (false, st)
   if allDone st.s.tasks failed then
     return (false, st)
   st := waitAttestation st ti

@@ -483,6 +483,7 @@ MODULES = {
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
         "Cores.Workflow.Faults.DoneInputsWait",
+        "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.L15",
@@ -499,6 +500,8 @@ MODULES = {
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.RestartMoots",
         "Cores.Workflow.Faults.ReturnOweFailure",
+        "Cores.Workflow.Faults.ReviewModelSol",
+        "Cores.Workflow.Faults.ReviewReportRefused",
         "Cores.Workflow.Faults.ReviewReturnExactRefused",
         "Cores.Workflow.Faults.ReviewReturnRefused",
         "Cores.Workflow.Faults.ReviewReturnRefused2",
@@ -535,6 +538,7 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.MergedForwardReview",
+        "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.StationaryMove",
@@ -645,6 +649,10 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
+    "Cores.Workflow.Faults.EmptyFailedStays": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.Witnesses.NoFailedInputs",
+    ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -694,6 +702,12 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReturnOweFailure": [
         "Cores.Workflow.ProofsReturn",
+    ],
+    "Cores.Workflow.Faults.ReviewModelSol": [
+        "Cores.Workflow.Faults.ReviewReturnSol",
+    ],
+    "Cores.Workflow.Faults.ReviewReportRefused": [
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.Faults.ReviewReturnExactRefused": [
         "Cores.Workflow.Faults.ReviewReturnSol",
@@ -896,6 +910,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Witnesses.NoFailedInputs": [
+        "Cores.Workflow.Witnesses.DoneInputs",
     ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",

@@ -632,7 +632,7 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
   split
   · intro _; rfl
   · split
-    · intro h; simp at h
+    · intro _; rfl
     · split
       · intro _; rfl
       · intro h; simp at h

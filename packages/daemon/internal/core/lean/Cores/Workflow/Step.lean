@@ -304,11 +304,13 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
     st := returnInput st id place { base with input := id, head := input.passedHead } carried
   return st
 
-/-- Go's `returnAttested`. A failure every one of whose failed inputs is done claims nothing (`false`,
-the stepping unchanged): no return takes a done input's work back, so the failure falls to
-`returnPlace` in `returnWork`. This is LEGION's decision of 2026-12-16 07:45Z, made on the owner's
-no-stopped-tasks comment dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585, which
-LEGION reads as: no run may reach a step where it can neither move on nor return. -/
+/-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt, or
+every one of whose failed inputs is done, claims nothing (`false`, the stepping unchanged): no return
+takes an input's work back, so the failure falls to `returnPlace` in `returnWork`, and the step runs
+again, or the first implementation step before it is entered. These are LEGION's decisions of
+2026-12-16 07:45Z (done inputs) and 11:25Z (no failed input), made on the owner's no-stopped-tasks
+comment dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585, which LEGION reads as: no
+run may reach a step where it can neither move on nor return. -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -319,7 +321,7 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let (entry, _) := entryRun st.s.runs t.id t.«at» role
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
-    return (true, st)
+    return (false, st)
   if allDone st.s.tasks failed then
     return (false, st)
   st := waitAttestation st ti
