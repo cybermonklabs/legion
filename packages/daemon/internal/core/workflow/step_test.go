@@ -1100,7 +1100,7 @@ func sequences() []sequence {
 			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
 				s.RunningAgentsKnown = true
 				s.Tasks[1].State = TaskRunning
-				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
+				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 4, ClaimAgent: cReviewer}}
 			}), resumedReviewerEffects()}},
 		},
 		{

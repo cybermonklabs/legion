@@ -3,7 +3,6 @@ package workflowcore
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,10 +53,7 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 }
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
-// transaction: first each step of the issue that waits for its agent on no wait of the core's (a
-// wait a re-admission carried to the issue's generation, or one an earlier release of the engine
-// wrote) is handed to the core as the engine's start hands a busy start (AwaitAgent), so the core
-// holds every wait for an agent; then the core's settle (workflow.NewSettle: the attestation settle,
+// transaction: the core's settle (workflow.NewSettle: the attestation settle,
 // the end of the issue's own runs that are over, the release of its own retro held for its
 // children, the join of its own carried join waits); then the hand-on of each agent the fact freed
 // (workflow.NewAgentAvailable at the issue's generation). An issue the record does not hold has
@@ -71,9 +67,6 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	}
 	stood, err := e.core.store.Issue(ctx, tx, issue)
 	if err != nil || stood == nil {
-		return err
-	}
-	if err := e.adoptWaits(ctx, tx, *stood, key); err != nil {
 		return err
 	}
 	now := TimeOf(e.core.flow.Now())
@@ -117,66 +110,16 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return nil
 }
 
-// adoptWaits hands the core each step of issue that waits for its agent at the issue's generation
-// on no wait the core holds open (ownsWait: its row's mark names no start obligation the project's
-// table holds open for that step, the mark 0 of a wait the core never opened among them), with the
-// start its row keeps (record.PlanTask.WaitedStart) as its begun start: the core takes it onto its
-// one wait for that agent, keeping the moment that step began to wait. A mark whose obligation is
-// gone would otherwise leave the step waiting on a wait nobody holds.
-func (e Events) adoptWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, key string) error {
-	waiters, err := e.core.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || len(waiters) == 0 {
-		return err
-	}
-	stored, err := e.core.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
-	obligations, err := startObligations(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	lines := linesOf(stored)
-	for _, w := range waiters {
-		row, ok := stored.TaskOf(w.Task)
-		l, onLine := lineOf(lines, w.Task)
-		at := l.place(w.Place)
-		if !ok || !onLine || at < 1 || at > int64(len(l.phases)) {
-			continue
-		}
-		start, err := e.core.agentStart(issue, l, at)
-		if err != nil {
-			return err
-		}
-		if ownsWait(obligations, issue, start, w.AgentWaitEffect) {
-			continue
-		}
-		if err := e.AwaitAgent(ctx, tx, issue.Key, key+":adopt:"+w.Task, w.Task, w.Place, row.StartMovedBack, row.StartReason, row.WaitedStart); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ownsWait says whether mark, the mark a step's row keeps of the core's wait for its agent, names a
-// start obligation the project's table holds open for that step of issue at its generation, as the
-// loader reads a wait the core owns (agentWaiters).
-func ownsWait(obligations []startObligation, issue record.Issue, start workflow.Owe, mark int64) bool {
-	subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue.Key, start.Task, start.Place, start.Role)
-	return mark > 0 && slices.ContainsFunc(obligations, func(o startObligation) bool {
-		return o.episode == mark && o.subject == subject && o.generation == issue.Generation
-	})
-}
-
-// AwaitAgent hands the core the start of task's step at place of issue that the engine's start
-// found the step's agent busy for (the engine's agentBusyFor), in the transaction of the engine's
-// fact: the core takes it onto its one wait for that agent (workflow.NewAwaitAgent), opening that
-// wait's start obligation where it holds none for it yet, and the wait's carrier keeps begun, the
-// start whole as the engine would have made it, on the task's row with the wait's mark and moment
-// (keepAgentWait), for the start after the wait. The start's claim, role and phase are those of the
-// step at place on the task's line as the core reads it, its move back and reason the start's. The
-// event's source time is the engine's clock (Engine.Now).
-func (e Events) AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
+// Start hands the core the start of task's step at place of issue that the engine made and the core
+// did not owe, busy or free, in the transaction of the engine's fact (INFRA-3570 S2): the core
+// decides (workflow.NewAwaitAgent). Where the step's agent is free it owes the start at once, and
+// the owe's carrier starts begun, the start whole as the engine made it (Engine.StartHandedStep);
+// where it is busy it takes the start onto its one wait for that agent, opening that wait's start
+// obligation where it holds none for it yet, and the wait's carrier keeps begun on the task's row
+// with the wait's mark and moment (keepAgentWait), for the start after the wait. The start's claim,
+// role and phase are those of the step at place on the task's line as the core reads it, its move
+// back and reason the start's. The event's source time is the engine's clock (Engine.Now).
+func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 	begun record.WaitedStart) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
@@ -188,7 +131,7 @@ func (e Events) AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task stri
 	}
 	l, ok := lineOf(linesOf(stored), task)
 	if !ok || !l.planned {
-		return fmt.Errorf("hand the busy start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
+		return fmt.Errorf("hand the start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
 	}
 	start, err := e.core.agentStart(stood, l, l.place(place))
 	if err != nil {
@@ -197,7 +140,7 @@ func (e Events) AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task stri
 	start.MovedBack, start.Reason = movedBack, reason
 	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, place: start.Place, begun: begun})
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start))); err != nil {
-		return fmt.Errorf("hand the busy start of task %s of %s to the workflow core: %w", task, issue, err)
+		return fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
 	}
 	return nil
 }
@@ -232,11 +175,12 @@ func claimAt(issue record.Issue, l line, step workflow.LineStep) (string, error)
 	return string(own), err
 }
 
-// handOffKey is the context key of the busy start an AwaitAgent hands the core.
+// handOffKey is the context key of the start a Start hands the core.
 type handOffKey struct{}
 
-// handOff is the busy start an AwaitAgent hands the core: its issue, task and the core's place,
-// and begun, the start whole, which the wait's carrier keeps on the task's row (keepAgentWait).
+// handOff is the start a Start hands the core: its issue, task and the core's place, and begun, the
+// start whole, which the owe's carrier starts (StartHandedStep) or the wait's carrier keeps on the
+// task's row (keepAgentWait).
 type handOff struct {
 	issue string
 	task  string
@@ -244,7 +188,7 @@ type handOff struct {
 	begun record.WaitedStart
 }
 
-// handedOff is the busy start ctx's AwaitAgent hands the core for o's task and place of subject.
+// handedOff is the start ctx's Start hands the core for o's task and place of subject.
 func handedOff(ctx context.Context, subject string, o workflow.Owe) (handOff, bool) {
 	h, ok := ctx.Value(handOffKey{}).(handOff)
 	return h, ok && h.issue == subject && h.task == o.Task && h.place == o.Place

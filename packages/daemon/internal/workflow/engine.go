@@ -4280,7 +4280,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// whose phase names no role of its own, so only the moved task's
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
-	// task, the step waits for it (agentBusyFor, the core's wait) and keeps this start whole: the
+	// task, the core holds the step on its wait for it (CoreEvents.Start) and keeps this start whole: the
 	// report of the step that ended (only the commit of a deployment step whose verdict and summary
 	// the standing names, which the start after the wait reads again: deploymentReportInStanding) and
 	// the pull request, the move's reason, and its mark of a move back with the phase it left, which

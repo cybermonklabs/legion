@@ -44,6 +44,7 @@ go_test(
         "return_while_waiting_test.go",
         "settle_gen0_test.go",
         "settle_workstands_test.go",
+        "start_handed_off_test.go",
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",

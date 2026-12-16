@@ -228,10 +228,12 @@ type Owed struct {
 	Entry  int64
 }
 
-// AgentOccupant is a running step's two agent identities. The record also lists held steps;
-// ChildrenHeld marks the distinct children-wait case that does not reserve an agent.
+// AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
+// at. The record also lists held steps; ChildrenHeld marks the distinct children-wait case that
+// does not reserve an agent.
 type AgentOccupant struct {
 	Task         string
+	Place        int64
 	Agent        string
 	ClaimAgent   string
 	ChildrenHeld bool

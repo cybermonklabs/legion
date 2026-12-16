@@ -730,15 +730,15 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // destination cannot select the restart's pull request. A deferred first start resolves after
 // its wait without adding an own-pull-request line to its text.
 //
-// It is the one place a phase worker's step starts, and an agent does one step at a time: where
-// the step's agent does a step of another task, or a step of another task has waited for it since
-// earlier, the step waits for its agent instead (agentBusyFor), and nothing of it starts: no entry
-// is raised, no start is counted, no start is queued and no record of the step is written. The
-// workflow core holds the one wait for that agent (awaitAgent): the task stands at the step, and
-// its row keeps begun whole (record.Store.KeepWaitedStart) with the core's wait's mark, so the start
-// after the wait, which the core makes once the agent is free (its agent_available, at the settle
-// of a fact, StartWaitedStep), raises the entry and sends the work this start kept. A start waiting
-// for its join queues that join first.
+// It is the one place a phase worker's step starts, and an agent does one step at a time. The workflow
+// core alone decides whether the step's agent is busy (INFRA-3570 S2): every start the core did not
+// owe is handed to it (handOff, given at the fact's settle through CoreEvents.Start), and nothing of
+// it starts here. The core owes the start at once where its agent is free (an owe_task its carrier,
+// StartWaitedStep, makes), holds it on its one wait for the agent where it is busy (the task stands
+// at the step, and its row keeps begun whole with the wait's mark, keepStart), or answers nothing. A
+// start the core owed (its owe_task's obligation, startMarks.owedEffect) is not judged again: it
+// ends the wait its row records and any start of it this fact still holds for the core, and starts.
+// A start waiting for its join queues that join first.
 // The merge never waits for an agent, so its sign-off mark is never lost in this queue.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
@@ -799,26 +799,21 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
-	waited := s.walk.Wait == record.StepWaitAgent
 	if begun.AgentWaitEffect > 0 {
-		return e.awaitAgent(ctx, tx, s, begun)
+		return e.keepStart(ctx, tx, s, begun)
 	}
-	waits, err := e.agentBusyFor(ctx, tx, &s, role, marks.owedEffect != 0)
-	if err != nil {
-		return err
+	if marks.owedEffect == 0 {
+		return e.handOff(ctx, s, begun)
 	}
-	if !waited {
-		for _, step := range s.stepsToStart() {
-			if step.join == "" {
-				continue
-			}
-			if err := e.clearHandoff(ctx, tx, step.issue, step.walk, step.walk.endingRole(step.walk.placePhase())); err != nil {
-				return err
-			}
+	dropHandOffs(ctx, s.issue.Key, s.walk.Task)
+	if s.walk.Wait != record.StepWaitNone {
+		if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitNone, nil); err != nil {
+			return err
 		}
-	}
-	if waits {
-		return e.awaitAgent(ctx, tx, s, begun)
+		s.walk.Wait, s.walk.WaitSince = record.StepWaitNone, nil
+		if s.issue.Running, err = e.running(ctx, tx, s); err != nil {
+			return err
+		}
 	}
 	if pull, err = e.resolvedFirst(ctx, tx, s, pull); err != nil {
 		return err
@@ -898,129 +893,13 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 	return taskReported(issue, at, begun.StartReport, begun.StartReason)
 }
 
-// agentBusyFor says whether the step at the place of s's task must wait for its agent rather than
-// start. Both the logical agent and the actual claim must be free, and, for a start the workflow
-// core did not owe (decided false), no step of another task may wait for either from earlier: a step
-// the record holds waiting for it (record.Store.AgentWaiters), or a busy start of the same fact that
-// the fact's settle hands the core (handOff). The core's owed start was decided on the core's own
-// queue of the agent's waits (its agentBusy, agent_available), which the engine does not judge
-// again: only an agent that turned busy since then holds it. It replaces the deleted waitForAgent,
-// which wrote the legacy wait; it writes no wait: the core holds it (awaitAgent). A step that starts
-// ends the wait its row records, and any busy start of it this fact still holds. At a join, every
-// step of it is a step at the task's place (stepAgentsOfPlace, Walk.joinAt), and the join waits
-// where the agent of any of them is busy.
-func (e *Engine) agentBusyFor(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, decided bool) (bool, error) {
-	issue, w := s.issue, &s.walk
-	agents := stepAgentsForStart(*s)
-	if len(agents) == 0 {
-		if w.Wait == record.StepWaitAgent {
-			if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, w.Task, record.StepWaitNone, nil); err != nil {
-				return false, err
-			}
-			w.Wait, w.WaitSince = record.StepWaitNone, nil
-			running, err := e.running(ctx, tx, *s)
-			if err != nil {
-				return false, err
-			}
-			s.issue.Running = running
-		}
-		return false, nil
-	}
-	on := issue
-	if issue.ChildrenWait != nil {
-		stored, err := e.store.Issue(ctx, tx, issue.Key)
-		if err != nil {
-			return false, err
-		}
-		if stored == nil {
-			return false, fmt.Errorf("read whether agents %v of %s are busy for task %s: the record holds no such issue", placedNames(agents), issue.Key, w.Task)
-		}
-		on = *stored
-	}
-	running, err := e.running(ctx, tx, *s)
-	if err != nil {
-		return false, err
-	}
-	var (
-		holder  record.RunningStep
-		busy    bool
-		named   stepAgents
-		behind  string
-		waiters []record.RunningStep
-	)
-	for at := range agents {
-		named = agents[at].agents
-		for _, step := range running {
-			if step.Task == w.Task && agents[at].stands(step) && step.RunsAsAgent != "" {
-				named.claim = step.RunsAsAgent
-				break
-			}
-		}
-		if holder, busy = agentBusyIn(running, on, s.plan, named, w.Task); busy {
-			break
-		}
-		if decided {
-			continue
-		}
-		first := false
-		if at == 0 {
-			if waiters, err = e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation); err != nil {
-				return false, err
-			}
-		}
-		for _, waiter := range waiters {
-			if !named.holds(waiter) || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
-				continue
-			}
-			if waiter.Task != w.Task {
-				behind = waiter.Task
-			}
-			first = waiter.Task == w.Task
-			break
-		}
-		if behind == "" && !first {
-			behind = handedOffBefore(ctx, issue.Key, w.Task, named)
-		}
-		if behind != "" {
-			break
-		}
-	}
-	if !busy && behind == "" {
-		dropHandOffs(ctx, issue.Key, w.Task)
-		if w.Wait == record.StepWaitNone {
-			return false, nil
-		}
-		if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, w.Task, record.StepWaitNone, nil); err != nil {
-			return false, err
-		}
-		w.Wait, w.WaitSince = record.StepWaitNone, nil
-		s.issue.Running, err = e.running(ctx, tx, *s)
-		return false, err
-	}
-	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", named.name()}
-	if busy {
-		args = append(args, "runs", fmt.Sprintf("%s %d", holder.Task, holder.Place.Position))
-	} else {
-		args = append(args, "behind", behind)
-	}
-	e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
-	return true, nil
-}
-
-// awaitAgent holds begun, the start of s's step whose agent agentBusyFor found busy, on the workflow
-// core's one wait for that agent, and makes nothing of the step. The start the core's own wait makes
-// (the carrier of its await_agent, whose start obligation begun.AgentWaitEffect names) writes that
-// wait on the record as the core keeps it: the step waits for its agent from now where its row
-// records no such wait (the move into the place ended the wait the core's save wrote), and its row
-// keeps begun with the wait's mark (record.Store.KeepWaitedStart), so the start after the wait is
-// this start (StartWaitedStep). Every other start is handed to the core (handOff), which the fact's
-// settle gives it (CoreEvents.AwaitAgent): the core opens the one wait, or keeps the one it holds,
-// and its carrier keeps begun on the row. The engine writes no wait of its own.
-func (e *Engine) awaitAgent(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) error {
+// keepStart writes, for the carrier of the workflow core's await_agent (whose start obligation
+// begun.AgentWaitEffect names), the core's wait on the record: the step waits for its agent from now
+// where its row records no such wait (the move into the place ended the wait the core's save wrote),
+// and its row keeps begun with the wait's mark (record.Store.KeepWaitedStart), so the start after
+// the wait is this start (StartWaitedStep). The engine writes no wait of its own.
+func (e *Engine) keepStart(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) error {
 	w := s.walk
-	if begun.AgentWaitEffect == 0 {
-		return e.handOff(ctx, s, begun)
-	}
 	if w.Wait != record.StepWaitAgent || w.WaitSince == nil {
 		since := e.now()
 		if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, w.Task, record.StepWaitAgent, &since); err != nil {
@@ -1030,9 +909,9 @@ func (e *Engine) awaitAgent(ctx context.Context, tx pgx.Tx, s TaskScope, begun r
 	return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, w.Task, begun)
 }
 
-// handOff is a start of a step the engine found its agent busy for (agentBusyFor), which the
-// fact's settle hands the workflow core (CoreEvents.AwaitAgent): the issue, the task, the place
-// its step stands at and the agents that step reserves, and begun, the start whole.
+// handOff is a start of a step the workflow core did not owe, which the fact's settle hands the core
+// (CoreEvents.Start), which decides it: the issue, the task, the place its step stands at and the
+// agents that step reserves, and begun, the start whole.
 type handOff struct {
 	issue  string
 	task   string
@@ -1041,8 +920,8 @@ type handOff struct {
 	begun  record.WaitedStart
 }
 
-// handOff holds begun, the busy start of s's step, for the fact's settle to hand the core, in place
-// of the start of the same task the fact held before; errOutsideFact where no fact holds it.
+// handOff holds begun, the start of s's step, for the fact's settle to hand the core, in place of the
+// start of the same task the fact held before; errOutsideFact where no fact holds it.
 func (e *Engine) handOff(ctx context.Context, s TaskScope, begun record.WaitedStart) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -1060,22 +939,6 @@ func dropHandOffs(ctx context.Context, issue, task string) {
 	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
 		runs.handOffs = slices.DeleteFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
 	}
-}
-
-// handedOffBefore is the task of the first busy start of another task of issue ctx's fact holds for
-// the core whose step reserves either of agents, "" for none: a step that waits for that agent since
-// earlier in the fact.
-func handedOffBefore(ctx context.Context, issue, task string, agents stepAgents) string {
-	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
-	if !ok {
-		return ""
-	}
-	for _, h := range runs.handOffs {
-		if h.issue == issue && h.task != task && (h.agents.claim == agents.claim || agents.planned != "" && h.agents.planned == agents.planned) {
-			return h.task
-		}
-	}
-	return ""
 }
 
 // stepAgents reserves both the stored claim's name and the plan's logical agent.
@@ -1096,66 +959,6 @@ func stepAgentsOf(w Walk, place record.TaskPlace, role claim.Role) (stepAgents, 
 	return agents, ok && agents.claim != ""
 }
 
-// placedAgents is the agents of the step at place, one step at the place of a task.
-type placedAgents struct {
-	place  record.TaskPlace
-	agents stepAgents
-}
-
-// stands says whether step, a running step of the task, is the step at a's place: its own place
-// (record.RunningStep.At), or the task's place where the running step names no place of its own.
-func (a placedAgents) stands(step record.RunningStep) bool {
-	if step.At != (record.TaskPlace{}) {
-		return step.At == a.place
-	}
-	return step.Place == a.place
-}
-
-// stepAgentsOfPlace is the agents of each step at the place of w's task: the step at w.Place
-// (stepAgentsAt), and, where the task stands at a join (Walk.joinAt), each later step of it at its
-// own place with its own role (record.PlaceRoleAt), in place order, since the steps of a join wait
-// for their agents as one. A step whose agent reserves nothing (stepAgentsOf's false) is left out.
-func stepAgentsOfPlace(w Walk) []placedAgents {
-	var all []placedAgents
-	if agents, ok := stepAgentsAt(w); ok {
-		all = append(all, placedAgents{place: w.Place, agents: agents})
-	}
-	if places := w.joinAt(w.Place); len(places) > 1 {
-		for _, at := range places[1:] {
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: at}
-			if agents, ok := stepAgentsOf(w, place, record.PlaceRoleAt(w.Steps, place)); ok {
-				all = append(all, placedAgents{place: place, agents: agents})
-			}
-		}
-	}
-	return all
-}
-
-// stepAgentsForStart leaves out joined steps whose reports are already held. They are not being
-// started again, so their agents cannot hold a stale step's retry in another task.
-func stepAgentsForStart(s TaskScope) []placedAgents {
-	agents := stepAgentsOfPlace(s.walk)
-	if !s.walk.joins() || s.plan == nil {
-		return agents
-	}
-	task, ok := s.plan.TaskOf(s.walk.Task)
-	if !ok {
-		return agents
-	}
-	return slices.DeleteFunc(agents, func(agent placedAgents) bool {
-		return slices.Contains(task.JoinReported, agent.place.Position)
-	})
-}
-
-// placedNames is the name of the agent of each of agents (stepAgents.name), as an error names them.
-func placedNames(agents []placedAgents) []claim.Agent {
-	names := make([]claim.Agent, len(agents))
-	for i, placed := range agents {
-		names[i] = placed.agents.name()
-	}
-	return names
-}
-
 // holds says whether step reserves either the same claim or the same nonempty plan name.
 func (a stepAgents) holds(step record.RunningStep) bool {
 	return step.RunsAsAgent == a.claim || a.planned != "" && step.Agent == a.planned
@@ -1167,22 +970,6 @@ func (a stepAgents) name() claim.Agent {
 		return a.planned
 	}
 	return a.claim
-}
-
-// agentBusyIn is the step of running, the issue's running steps, that holds agents busy for a step
-// of task, and whether there is one: a step either of the agents works for another task
-// (stepAgents.holds), whose own start issue's wait on its open children does not hold
-// (record.StartHeldByChildren, on issue and plan). A step whose start that wait holds has no start
-// under way, so it holds its agent for no other step. It is the one busy rule of a step's agent that
-// the engine's start reads (agentBusyFor); the core's own agent model reads its RunningAgents.
-func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agents stepAgents, task string) (record.RunningStep, bool) {
-	at := slices.IndexFunc(running, func(step record.RunningStep) bool {
-		return agents.holds(step) && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
-	})
-	if at < 0 {
-		return record.RunningStep{}, false
-	}
-	return running[at], true
 }
 
 // placeWords is place as a log line names it: `step <i>`, `retro` or `merge`.
@@ -1545,18 +1332,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
-	waits, err := e.agentBusyFor(ctx, tx, &s, role, false)
-	if err != nil {
-		return false, err
-	}
-	if waits {
-		return false, e.awaitAgent(ctx, tx, s, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission})
-	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
-	if err != nil {
-		return false, err
-	}
-	return false, e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true, readmission: readmission})
+	return false, e.handOff(ctx, s, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission})
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and

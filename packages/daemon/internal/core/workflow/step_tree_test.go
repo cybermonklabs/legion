@@ -337,7 +337,7 @@ func treeSequences() []sequence {
 				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
 				s.Tasks[0].Line[1].Agent, s.Tasks[0].Line[1].ClaimAgent = "builder", "impl"
 			}), signOffChildInWorkflow, 3), func(s *State) {
-				s.RunningAgents = []AgentOccupant{{Task: "a", Agent: "builder", ClaimAgent: "impl"}}
+				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 5, Agent: "builder", ClaimAgent: "impl"}}
 			}), []Effect{reviewFinished,
 				retroHeld(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
 					"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)),

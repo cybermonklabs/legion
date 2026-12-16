@@ -1575,6 +1575,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
 			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report
 			from task_attestations where issue = $1 and generation = $2`)
+		// A wait for an agent is the workflow core's, and its start obligation is of the generation
+		// that opened it (INFRA-3570 S2): the carried row keeps no such wait, nor the start it kept,
+		// and the new generation's start is handed to the core again. A join's wait is carried.
+		names = append(names, `update plan_tasks set `+endsStepWait+`
+			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
 	}
 	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)

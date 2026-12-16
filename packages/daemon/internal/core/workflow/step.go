@@ -453,15 +453,16 @@ const EffectTellCloseHolds EffectKind = "tell_close_holds"
 // Entry 0, since no entry is raised (the engine's waitForAgent and KeepWaitedStart).
 const EffectAwaitAgent EffectKind = "await_agent"
 
-// agentBusy says whether the step of t at its place waits for its agent rather than starts (the
-// engine's waitForAgent): the step's claim works the step of another task, running there with no
-// wait, or another task already waits for that claim. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt).
-func agentBusy(s State, t Task, step LineStep, claim string) bool {
+// agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
+// starts (the engine's waitForAgent): a claim of it works the step of another task, running there
+// with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
+// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
+// plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
+// pull request that turns joins back on gives this read the join's steps first.
+func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
 	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
 		return false
 	}
-	identity := agentOfStep(step, claim)
 	if agentRunning(s, t.ID, identity) {
 		return true
 	}
@@ -482,6 +483,18 @@ func agentBusy(s State, t Task, step LineStep, claim string) bool {
 		}
 	}
 	return false
+}
+
+// agentBusy is the busy read of a move's own entry, under the agents the line gives the step: enter
+// forgets the task's running agent before it asks, so no stored claim of its own stands to read.
+func agentBusy(s State, t Task, step LineStep, claim string) bool {
+	return agentBusyUnder(s, t, step, claim, agentOfStep(step, claim))
+}
+
+// startBusy is the busy read of a start the engine hands the core, under the agent that start runs as
+// (startIdentity).
+func startBusy(s State, t Task, step LineStep, claim string) bool {
+	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
 // takesMergeAtMove says whether a move into merging takes a merge already made (the engine's

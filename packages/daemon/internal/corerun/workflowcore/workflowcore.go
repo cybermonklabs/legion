@@ -99,6 +99,11 @@ type Engine interface {
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
+	// StartHandedStep starts role's step of task as begun, the start the engine handed the core
+	// (Events.Start), with the marks of owed, the owe_task the core made of it at once because its
+	// agent was free (workflow.Owe.FromAgentWait).
+	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, begun record.WaitedStart,
+		owed record.ObligationRef, obligationGeneration uint64) error
 	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
 	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
 	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed.
@@ -113,9 +118,6 @@ type Engine interface {
 	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
 	// for a merge run while the tree lingers (State.MergeCannotLand).
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// HandedOff says whether a start of task of issue in ctx's fact found its agent busy and is held
-	// for the core's wait for that agent (Events.AwaitAgent at the fact's settle) rather than made.
-	HandedOff(ctx context.Context, issue, task string) bool
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context

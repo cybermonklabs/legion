@@ -27,10 +27,11 @@ type CoreEvents interface {
 	// SettleStart has the core end issue's own runs that are over before a start of task's step at
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
 	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error
-	// AwaitAgent hands the core the start of task's step at place of issue that the engine's start
-	// found the step's agent busy for (agentBusyFor), with begun, the start whole: the core holds
-	// the one wait for that agent, and the engine writes no wait of its own.
-	AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
+	// Start hands the core every start of task's step at place of issue the engine makes and the core
+	// did not owe, busy or free, with begun, the start whole: the core decides (INFRA-3570 S2). It owes
+	// the start at once where the step's agent is free, holds the one wait for that agent where it is
+	// busy, or answers nothing; the engine writes no wait of its own.
+	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 		begun record.WaitedStart) error
 }
 

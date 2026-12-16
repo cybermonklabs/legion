@@ -161,8 +161,7 @@ func (c Core) owedOn(ctx context.Context, tx pgx.Tx, subject, task string, place
 // (Engine.StartWaitedStep), not one composed again. The engine raises the entry by its own rule,
 // and starts nothing where the step waits for its agent or for the join of its task's needs, which
 // the core does not decide; the apply fails where the run the start opened is not the one f owes
-// (raised), since the core's wait names that run, unless the engine found the agent busy and held
-// the start for the core's wait (Engine.HandedOff).
+// (raised), since the core's wait names that run.
 func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	o := f.Owe
 	on, err := c.owedOn(ctx, tx, subject, o.Task, o.Place)
@@ -223,10 +222,10 @@ type start struct {
 // the release of the task held before its retro where s is that release (Engine.ReleaseHeldStep),
 // the start its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
-// the check that the run it opened holds the entry owed (raised), unless the engine found the step's
-// agent busy and held the start for the core's wait (Engine.HandedOff). An await_agent start owes
-// nothing: the engine's start finds the step's agent busy and keeps the start whole on the task's
-// row for the start after the wait (KeepWaitedStart), opening no run.
+// the check that the run it opened holds the entry owed (raised). An owe_task the core made at once
+// of a start the engine handed it (Events.Start) starts that start whole (Engine.StartHandedStep).
+// An await_agent start owes nothing: its carrier keeps the start whole on the task's row for the
+// start after the wait (KeepWaitedStart), opening no run.
 func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	issue, err := c.issue(ctx, tx, s.subject)
 	if err != nil {
@@ -242,11 +241,15 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	case s.release:
 		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation)
 	case s.waited:
-		err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+		if h, handed := handedOff(ctx, s.subject, o); handed {
+			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), h.begun, identity.ref, identity.generation)
+		} else {
+			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+		}
 	default:
 		err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation)
 	}
-	if err != nil || s.owe.Kind == workflow.EffectAwaitAgent || c.flow.HandedOff(ctx, issue.Key, o.Task) {
+	if err != nil || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
 	}
 	return c.raised(ctx, tx, s.on, o)

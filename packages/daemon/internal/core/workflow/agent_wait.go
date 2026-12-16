@@ -26,6 +26,25 @@ func agentsMatch(a, b agentIdentity) bool {
 	return a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 }
 
+// startIdentity is the agent a start of t's step at t's place runs under (the engine's busy read took
+// it at workflow/effects.go:951-958): the line's names, but the claim agent of the task's own running
+// step at that place where the record holds one. A run admitted before #9565 moved a cross-role step
+// onto its own role's claim keeps the agent-named claim it was stored with (record_running.go's
+// StepRunClaim), so the two names can differ until that run ends; the busy read uses the one the
+// claim runs as.
+func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
+	a := agentOfStep(step, claim)
+	if !s.RunningAgentsKnown {
+		return a
+	}
+	if i := slices.IndexFunc(s.RunningAgents, func(o AgentOccupant) bool {
+		return o.Task == t.ID && o.Place == t.At && o.ClaimAgent != ""
+	}); i >= 0 {
+		a.claim = s.RunningAgents[i].ClaimAgent
+	}
+	return a
+}
+
 func agentRunning(s State, except string, identity agentIdentity) bool {
 	if s.RunningAgentsKnown {
 		for _, running := range s.RunningAgents {
@@ -66,12 +85,15 @@ func (st *stepping) forgetRunningAgent(task string) {
 	}
 }
 
+// rememberRunningAgent records that t occupies the agent its step runs as at its place
+// (startIdentity), so a run stored under an agent-named claim keeps that name in the snapshot the
+// step leaves, as the record's own next read gives it.
 func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
 	if !st.s.RunningAgentsKnown || t.ID == "" || claim == "" || step.Owner || step.Phase == Merging {
 		return
 	}
-	a := agentOfStep(step, claim)
-	st.s.RunningAgents = put(st.s.RunningAgents, AgentOccupant{Task: t.ID, Agent: a.planned, ClaimAgent: a.claim},
+	a := startIdentity(st.s, t, step, claim)
+	st.s.RunningAgents = put(st.s.RunningAgents, AgentOccupant{Task: t.ID, Place: t.At, Agent: a.planned, ClaimAgent: a.claim},
 		func(a, b AgentOccupant) int { return cmp.Compare(a.Task, b.Task) })
 }
 
@@ -258,6 +280,10 @@ func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
 	return AgentWaiter{}
 }
 
+// agentWaitReady says whether the held start at index may start. The agent it reads is the one the
+// start runs under now (startIdentity), not the names the wait recorded: the stored claim of the
+// task's own open run is what the busy read held it against, and what it will run as. An earlier
+// waiter is read by the names it recorded, which can only hold a start back.
 func agentWaitReady(s State, index int) bool {
 	w := s.AgentWaiters[index]
 	ti, ok := taskIndex(s.Tasks, w.Task)
@@ -265,6 +291,9 @@ func agentWaitReady(s State, index int) bool {
 		return false
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
+	if step, found := stepAt(s.Tasks[ti], w.Place); found {
+		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
+	}
 	if agentRunning(s, w.Task, identity) {
 		return false
 	}
@@ -321,6 +350,15 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 		}
 	}
 	st := &stepping{s: s, at: at}
+	if !startBusy(s, t, step, start.Claim) {
+		if slices.ContainsFunc(s.Owed, func(o Owed) bool {
+			return o.Task == t.ID && o.Place == t.At && o.Role == step.Role && o.Claim == start.Claim
+		}) {
+			return s, nil
+		}
+		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
+		return st.s, st.effects
+	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	st.forgetRunningAgent(t.ID)
 	st.waitAgent(t, step, start, since)

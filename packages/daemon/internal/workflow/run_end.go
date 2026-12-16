@@ -149,14 +149,14 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
-			return e.giveBusyStarts(ctx, tx, runs, "")
+			return e.giveStarts(ctx, tx, runs, "")
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
 			return err
 		}
 		for _, key := range own {
 			settled[key] = true
-			if err := e.giveBusyStarts(ctx, tx, runs, key); err != nil {
+			if err := e.giveStarts(ctx, tx, runs, key); err != nil {
 				return err
 			}
 			if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
@@ -166,7 +166,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 		}
-		if err := e.giveBusyStarts(ctx, tx, runs, ""); err != nil {
+		if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
 			return err
 		}
 	}
@@ -281,10 +281,11 @@ func (runs *factRuns) handedOffIssues() []string {
 	return issues
 }
 
-// giveBusyStarts hands the workflow core each busy start runs holds of issue, of every issue for
-// "", in the order the fact made them (CoreEvents.AwaitAgent): the core holds the one wait for
-// each start's agent, and the record keeps the start whole for the start after it.
-func (e *Engine) giveBusyStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
+// giveStarts hands the workflow core each start runs holds of issue, of every issue for "", in the
+// order the fact made them (CoreEvents.Start): the core decides each, owing it at once where its
+// agent is free, else holding its one wait for that agent, whose carrier keeps the start whole on
+// the record for the start after it.
+func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
 	for {
 		i := slices.IndexFunc(runs.handOffs, func(h handOff) bool { return issue == "" || h.issue == issue })
 		if i < 0 {
@@ -292,8 +293,8 @@ func (e *Engine) giveBusyStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, 
 		}
 		h := runs.handOffs[i]
 		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
-		key := fmt.Sprintf("await_agent:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
-		if err := e.coreEvents.AwaitAgent(ctx, tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack, h.begun.StartReason, h.begun); err != nil {
+		key := fmt.Sprintf("start:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
+		if err := e.coreEvents.Start(ctx, tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack, h.begun.StartReason, h.begun); err != nil {
 			return err
 		}
 	}
