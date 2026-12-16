@@ -68,8 +68,7 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 			Name: Stream, Subjects: []string{"notifications.agent.>"}, Replicas: 3,
 		})
 		held := testnats.HoldStreamWithoutLeader(t, cluster, Stream, RequestTimeout)
-		// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
-		client := connectForStreamRead(t, cluster.Servers[held.Kept].URL(), sendsAgain()...)
+		client := connectForStreamRead(t, cluster.Servers[held.Kept].URL())
 		if exists, err := client.StreamExists(testwait.Context(t)); !exists || err != nil {
 			t.Fatalf("read the copy that named no leader = (%t, %v), want (true, nil)", exists, err)
 		}
@@ -343,8 +342,7 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 }
 
 // connectForStreamRead is a client (Connect) of the server at url on options, closed when the test
-// ends, whose JetStream requests and start wait to the test's give-up (answered) unless options set
-// a wait of their own, as a client started on a cluster member does (sendsAgain).
+// ends, whose JetStream requests and start wait to the test's give-up (answered).
 func connectForStreamRead(t *testing.T, url string, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{url}, answered(t, options...)...)

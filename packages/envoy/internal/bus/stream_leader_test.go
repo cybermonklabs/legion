@@ -222,7 +222,10 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	if !hasLeader(t, wait, js, "KV_"+bucket) {
 		t.Fatal("the start answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The first put is the row's subject, under the row's wait (PutWithin), not the handle's ten
+	// seconds: it is sent again only on a "no response from stream" answer, never on silence, so a
+	// put the leaderless stream leaves unanswered still fails the row.
+	if _, err := kv.PutWithin(wait, "key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -248,7 +251,10 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	if !hasLeader(t, wait, js, "KV_"+bucket) {
 		t.Fatal("the start at one copy answered while the raised bucket's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The first put is the row's subject, under the row's wait (PutWithin), not the handle's ten
+	// seconds: it is sent again only on a "no response from stream" answer, never on silence, so a
+	// put the leaderless stream leaves unanswered still fails the row.
+	if _, err := kv.PutWithin(wait, "key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -361,7 +367,10 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	if info.Cluster == nil || info.Cluster.Leader == "" {
 		t.Fatal("the start at one copy answered while the other start's stream had no leader")
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The first put is the row's subject, under the row's wait (PutWithin), not the handle's ten
+	// seconds: it is sent again only on a "no response from stream" answer, never on silence, so a
+	// put the leaderless stream leaves unanswered still fails the row.
+	if _, err := kv.PutWithin(wait, "key", []byte("value")); err != nil {
 		t.Fatalf("the first put after the start: %v", err)
 	}
 }
@@ -457,7 +466,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	early := &earlyAnswerJetStream{JetStreamContext: js, wait: wait, creates: creates}
-	if _, err := ensureStreamWithConfig(wait, slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
 	}
 	if !hasLeader(t, wait, js, Stream) {

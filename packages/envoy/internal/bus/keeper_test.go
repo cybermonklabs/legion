@@ -134,9 +134,12 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	deployed.Subjects = slices.Clone(streamCarriedSubjects[:len(streamCarriedSubjects)-1])
 	deployed.Replicas = 1
 	deployed.Metadata = map[string]string{StreamIDMetadataKey: id}
-	if _, err := js.AddStream(&deployed); err != nil {
-		t.Fatalf("deploy the R1 stream with the old subjects: %v", err)
-	}
+	// The deploy is one create on a fresh cluster, whose young meta group can leave a send
+	// unanswered: CreateStream sends it again until the cluster answers.
+	cluster.CreateStream(t, deployed)
+	// The hook's read of the stream the setting program's start left is one the row needs
+	// answered, so it goes through a context that waits to the test's give-up.
+	reads := clusterJetStream(t, cluster.URL())
 
 	defaults := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 	// The hook runs on the goroutine the default program's update is bounded on (Bounded), not on
@@ -158,7 +161,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
 		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithKeepInterval(testKeepInterval), WithLogger(logs.logger))...)...)
 		if started.err == nil {
-			started.left = readOf(js, Stream)
+			started.left = readOf(reads, Stream)
 		}
 		setting <- started
 	}}

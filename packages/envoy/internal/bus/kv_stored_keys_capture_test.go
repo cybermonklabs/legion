@@ -74,7 +74,7 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	for _, key := range captureKeys {
-		if _, err := kv.Put(key, []byte("1")); err != nil {
+		if _, err := kv.PutWithin(ctx, key, []byte("1")); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 	}

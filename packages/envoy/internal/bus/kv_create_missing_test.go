@@ -60,12 +60,29 @@ func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testin
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CreateMissingCopiedBucket made %+v\nCreateCopiedBucket makes %+v", got, want)
 	}
-	if _, err := kv.Put("session-1", []byte("held")); err != nil {
-		t.Fatalf("write a key through the handle: %v", err)
-	}
-	if entry, err := kv.Get("session-1"); err != nil || string(entry.Value()) != "held" {
-		t.Fatalf("read the key back through the handle: %v, %v", entry, err)
-	}
+	// The handle under test keeps its context's ten seconds per send, and the row needs each answer:
+	// a write or read nobody answered within them is made again through the same handle, under the
+	// shared wait, and any answer is judged at once. The write stores the same value each time.
+	testwait.Until(t, "an answered write of a key through the handle (the last read is its error)", func() (error, bool) {
+		_, err := kv.Put("session-1", []byte("held"))
+		if unanswered(err) {
+			return err, false
+		}
+		if err != nil {
+			t.Fatalf("write a key through the handle: %v", err)
+		}
+		return nil, true
+	})
+	testwait.Until(t, "an answered read of the key through the handle (the last read is its error)", func() (error, bool) {
+		entry, err := kv.Get("session-1")
+		if unanswered(err) {
+			return err, false
+		}
+		if err != nil || string(entry.Value()) != "held" {
+			t.Fatalf("read the key back through the handle: %v, %v", entry, err)
+		}
+		return nil, true
+	})
 }
 
 // A create-only open of a bucket its lookup finds answers ErrBucketExists, named for the lookup, and

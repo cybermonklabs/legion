@@ -45,7 +45,9 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
-	if _, err := kv.Put(kvPlaceKey, []byte("value")); err != nil {
+	// The put is setup the row needs answered: it goes under the shared wait (PutWithin), not the
+	// one send the handle's ten seconds would bound.
+	if _, err := kv.PutWithin(testwait.Context(t), kvPlaceKey, []byte("value")); err != nil {
 		t.Fatalf("write the row's key: %v", err)
 	}
 	return client, proxy, kv
@@ -136,7 +138,9 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 		t.Cleanup(read.Release)
 		answered := make(chan jetStreamPlaceAnswer, 1)
 		go func() {
-			_, err := kv.Put(kvPlaceKey, bytes.Repeat([]byte("v"), 128))
+			// The write's refusal for its size must be answered: it goes under the shared wait
+			// (PutWithin), whose answer runs through the same tooLarge read as Put's.
+			_, err := kv.PutWithin(testwait.Context(t), kvPlaceKey, bytes.Repeat([]byte("v"), 128))
 			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
 		}()
 		awaitJetStreamPlaceSend(t, answered, read.Held(), "the read of the bucket's largest value to be withheld")

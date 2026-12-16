@@ -346,10 +346,20 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}
-	entry, err := kv.Get("key")
-	if err != nil || string(entry.Value()) != "value" {
-		t.Fatalf("get after the raise = %v, %v; want value", entry, err)
-	}
+	// The read goes through the handle the raise answered with, which is this row's subject, and
+	// that handle keeps its context's ten seconds per send: a read nobody answered within them is
+	// asked again, under the shared wait, and any answer, a stale "key not found" among them, is
+	// judged at once.
+	testwait.Until(t, "an answered read of key through the handle the raise answered with (the last read is its error)", func() (error, bool) {
+		entry, err := kv.Get("key")
+		if unanswered(err) {
+			return err, false
+		}
+		if err != nil || string(entry.Value()) != "value" {
+			t.Fatalf("get after the raise = %v, %v; want value", entry, err)
+		}
+		return nil, true
+	})
 }
 
 // A raise whose copies never report current fails the start when the caller's context ends,

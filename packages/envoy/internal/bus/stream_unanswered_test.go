@@ -201,11 +201,12 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 
 // The session registry's start sets the bucket's maximum age right after it opens the bucket, and
 // fails if that call fails, so the call's read of the stream is sent again when the server leaves
-// it unanswered, as every read a start makes is.
+// it unanswered, as every read a start makes is. The call runs on the connection of a client
+// whose start waits to the test's give-up (sharedServerClient, answered), so its hang guard is
+// that client's and not the bus's 36 s, which a call on a connection no client owns takes.
 func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
+	conn := sharedServerClient(t).Conn
 	// No shared wait: SetKeyValueMaxAge, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {

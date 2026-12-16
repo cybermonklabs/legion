@@ -41,7 +41,9 @@ type deniedKeeper struct {
 // startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
 // given subject, its start waiting to the test's give-up (answered) and each of its JetStream
 // requests keeping the bus's own wait, so a send a member leaves unanswered is sent again
-// (sendsAgain). The relay counts sends to counted.
+// (sendsAgain). Its keeper's step guard ends where the test's own waits give up
+// (heldKeeperStepGuard), so a row may hold its updates (holdKeeperUpdates). The relay counts sends
+// to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
 	seed, user := testnats.User(t)
@@ -49,7 +51,7 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	cluster := testnats.StartClusterConfig(t, 3, fmt.Sprintf(
 		"authorization {\n  users = [ {nkey: %q, permissions: {publish: {allow: [\">\"], deny: [%q]}}}, {nkey: %q} ]\n}\nno_auth_user: %q\n",
 		user, denied, admin, admin))
-	// No shared wait: the rows hand k.js to awaitKept, a read asked again only when a send's own wait ends.
+	// No shared wait: the rows hand k.js to awaitKept and testnats.UpdateStream, which read again when a send's own wait ends.
 	k := &deniedKeeper{js: cluster.JetStream(t), clock: keeperTestClock()}
 	adminConn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(adminConn.Close)
@@ -61,7 +63,7 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	t.Setenv("NATS_NKEY_SEED", seed)
 	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
 	client, err := ConnectOwningStream([]string{k.relay.URL()}, answered(t, sendsAgain(WithReplicas(3), WithKeptBuckets(buckets...),
-		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))...)...)
+		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger), heldKeeperStepGuard(t))...)...)
 	if err != nil {
 		t.Fatalf("start the keeper's client: %v", err)
 	}
@@ -88,9 +90,12 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEach
 		if round > 0 {
 			lowered := testnats.AwaitSettledStream(t, k.js, stream).Config
 			lowered.Replicas = 1
-			if _, err := k.js.UpdateStream(&lowered); err != nil {
-				t.Fatalf("lower %s to one copy: %v", stream, err)
-			}
+			// The lowering is read back (testnats.UpdateStream), which an update the server
+			// answers late or never needs, while the keeper's own update, which restores what the
+			// lowering takes away, is held until that read-back has come (holdKeeperUpdates).
+			open := holdKeeperUpdates(t, k.client)
+			testnats.UpdateStream(t, k.js, lowered)
+			open()
 		}
 		awaitKept(t, k.js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
 	}
@@ -145,9 +150,9 @@ func TestTheKeeperClaimsNoGrantForAnUpdateItHasNotSentAgain(t *testing.T) {
 
 	raised := testnats.AwaitSettledStream(t, k.js, stream).Config
 	raised.Replicas = 3
-	if _, err := k.js.UpdateStream(&raised); err != nil {
-		t.Fatalf("raise %s to three copies as an operator: %v", stream, err)
-	}
+	// The operator's raise is read back (testnats.UpdateStream), which an update the server answers
+	// late or never needs; the keeper's grant refuses its own update, so nothing races it.
+	testnats.UpdateStream(t, k.js, raised)
 	awaitKept(t, k.js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
 	before := k.relay.Sent()
 	k.clock.Advance(CopiedBucketNoGrantBackoff)

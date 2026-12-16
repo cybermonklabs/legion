@@ -244,8 +244,10 @@ func TestAKeyValueReadLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
-	entry, answered, err := BoundedOn(testwait.Context(t), kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+	// The read made again on the connection that came back is answered: it is one send the row
+	// needs answered, so it goes under the shared wait (GetWithin), not the handle's ten seconds.
+	again := testwait.Context(t)
+	entry, answered, err := BoundedOn(again, kv, func() (nats.KeyValueEntry, error) { return kv.GetWithin(again, key) })
 	if err != nil || !answered || string(entry.Value()) != "row" {
 		t.Fatalf("the read again after the reconnect = %v, answered %t; want the row", err, answered)
 	}
@@ -355,7 +357,7 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 		t.Fatalf("open JetStream: %v", err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

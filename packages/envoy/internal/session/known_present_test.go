@@ -12,19 +12,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// retryPastTheRun is a known-session store's retry wait (withKnownSessionRetry) that no run of
+// the test reaches: the time left to the test binary's deadline and an hour more, or
+// testwait.PastTheRun under -timeout 0, which has none. A row whose subject is something other
+// than the retry, BucketPresent or the watcher, then passes only on that subject: a retry the run
+// could reach, as a fixed hour is under a deadline more than an hour away or none at all, would
+// open or follow the bucket on its own while the row's shared wait still waits.
+func retryPastTheRun(t *testing.T) time.Duration {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		return time.Until(deadline) + time.Hour
+	}
+	return testwait.PastTheRun
+}
+
 // A store whose open found its bucket missing opens it as soon as the listener says a read found
-// the bucket there (BucketPresent), not at its retry's next attempt. The retry's waits here are an
-// hour, standing in for the five-minute cap the production retry backs off to: the store stays
-// unopened for the whole control window once the bucket is created, and opens once BucketPresent
-// wakes it, with nothing else to open it inside the hour. Before BucketPresent nothing woke such a
-// store but its retry or a connection event, so it wrote no record for up to five minutes after
-// /healthz read the bucket there. A write while the bucket is missing answers nil and writes
-// nothing: the listener serves without the bucket.
+// the bucket there (BucketPresent), not at its retry's next attempt. The retry's waits here are
+// past the run (retryPastTheRun), standing in for the five-minute cap the production retry backs
+// off to: the store stays unopened for the whole control window once the bucket is created, and
+// opens once BucketPresent wakes it, with nothing else to open it while the row runs. Before
+// BucketPresent nothing woke such a store but its retry or a connection event, so it wrote no
+// record for up to five minutes after /healthz read the bucket there. A write while the bucket is
+// missing answers nil and writes nothing: the listener serves without the bucket.
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+	retry := retryPastTheRun(t)
+	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(retry, retry))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -33,9 +48,9 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
 	bustest.ProvisionURL(t, uri, 1)
-	// No shared wait: an absence control; only the store's hour's retry would open it in the span.
+	// No shared wait: an absence control; only the store's retry, past the run, would open it in the span.
 	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
+		t.Fatal("control: the store opened the created bucket on its own, with its retry past the run, so this test says nothing about BucketPresent")
 	}
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_before_present"}); err != nil {
 		t.Fatalf("a write before the store opened its bucket = %v, want nil: the store writes nothing and its caller is answered", err)
@@ -58,15 +73,16 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 }
 
 // A store that opened its bucket needs no word from the listener when the bucket is deleted under
-// it and created again: its watcher follows the new bucket by itself, with its retry's waits an
-// hour so nothing else moves it, and BucketPresent leaves such a store alone. This is why
-// BucketPresent wakes only a store that never opened its bucket.
+// it and created again: its watcher follows the new bucket by itself, with its retry's waits past
+// the run (retryPastTheRun) so nothing else moves it, and BucketPresent leaves such a store alone.
+// This is why BucketPresent wakes only a store that never opened its bucket.
 func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
 	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+	retry := retryPastTheRun(t)
+	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(retry, retry))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
