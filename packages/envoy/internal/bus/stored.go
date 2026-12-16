@@ -500,6 +500,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if err := awaitConnected(ctx, conn); err != nil {
 			return nil, err
 		}
+		beforeHeldStateRead(conn)
 		watch, read := readWithin(ctx, func() connWatch { return watchUnowned(conn) })
 		if !read {
 			return nil, reconnectWaitEnded(ctx)

@@ -320,7 +320,9 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	subject := consumerCreateSubject(c.Connection().ConnectedServerVersion(), stream, &config)
+	conn := c.Connection()
+	beforeHeldStateRead(conn)
+	subject := consumerCreateSubject(conn.ConnectedServerVersion(), stream, &config)
 	reply, err := c.requestConfirmed(ctx, subject, data)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
