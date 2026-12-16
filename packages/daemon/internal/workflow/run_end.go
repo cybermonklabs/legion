@@ -566,7 +566,10 @@ func (e *Engine) planOfRun(ctx context.Context, tx pgx.Tx, plans map[runGenerati
 // endOverRuns), with the end the fact named for it (nameEnd: a move of the table's, a stop's) and
 // stopped where it named none (endOpenRun): the core decides that the run is over, and the engine
 // writes its end as it writes every end of a run. In any phase of issue, the settle judges the
-// start of its next change again once the core has settled it (changeAfterRunEnds, INFRA-3570 R22).
+// start of its next change again once the core has settled it (changeAfterRunEnds, INFRA-3570 R22),
+// except for the run a stop ends through the core (endStoppedRun, stoppedRun): the stop's end was
+// the engine's own write before INFRA-3570 S2 and judged nothing, and a next change started at the
+// owner's stop would put the issue on a generation the owner's next version of it is not for.
 func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.Run) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -579,9 +582,21 @@ func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row 
 	if err := e.endOpenRun(ctx, tx, runs, row, &issue, ranPlan); err != nil {
 		return err
 	}
-	runs.endedRuns[issue.Key] = true
+	if stopped, ok := ctx.Value(stoppedRunKey{}).(stoppedRun); !ok || stopped != (stoppedRun{issue: issue.Key, place: row.Ref.Place()}) {
+		runs.endedRuns[issue.Key] = true
+	}
 	return nil
 }
+
+// stoppedRun is the issue and the place of the run a stop ends through the workflow core
+// (endStoppedRun), whose end EndRun does not count as a run end that judges the next change.
+type stoppedRun struct {
+	issue string
+	place record.StepPlace
+}
+
+// stoppedRunKey is the context key of the stoppedRun endStoppedRun names.
+type stoppedRunKey struct{}
 
 // changeAfterRunEnds judges again whether key's next change starts (startChangeIfDue) where the
 // workflow core's settle of key, just over, ended a run of it (EndRun), in any phase: the next
@@ -612,7 +627,9 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 // live start of the task's start again at that place, which it then makes no second time (its
 // awaitAgent, INFRA-3570 S2). The route the agents slice deletes takes this with it.
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
-	return e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace())
+	place := step.place.TaskPlace()
+	ctx = context.WithValue(ctx, stoppedRunKey{}, stoppedRun{issue: s.issue.Key, place: place.StepPlace(s.taskID.String())})
+	return e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), place)
 }
 
 // endOpenRun ends row, an open run that is over, with the end the fact named for it or stopped
