@@ -635,7 +635,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
-		read, err := readBM25(ctx, tx, parameters, time.Minute)
+		read, err := readBM25(ctx, tx, parameters, time.Now().Add(time.Minute))
 		if err != nil {
 			t.Fatalf("read the bm25 candidates: %v", err)
 		}
@@ -659,15 +659,13 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
-	if err != nil {
-		t.Fatalf("begin the search's transaction: %v", err)
+	var body displaymodel.SearchResponse
+	if err := server.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute, func(_ context.Context, tx pgx.Tx, _ time.Time) error {
+		body = answer(t, tx, snapshot.Key)
+		return nil
+	}); err != nil {
+		t.Fatalf("run the search's transaction: %v", err)
 	}
-	// Rolled back however the test ends: a transaction a failed check leaves open holds its
-	// connection, and the pool's close waits for it until the binary's deadline.
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	body := answer(t, tx, snapshot.Key)
-	_ = tx.Rollback(context.Background())
 	if len(body.Results) != 1 || body.Results[0].ID != snapshot.Key || body.Results[0].Owner.Status != "triage" || body.Total != 1 {
 		t.Fatalf("the search's transaction answered %+v, total %d; want the issue %s as triage, as the read saw it, and counted", body.Results, body.Total, snapshot.Key)
 	}
@@ -854,6 +852,21 @@ func bm25ReadOf(parameters searchParameters) string {
 	return statements.bm25Read
 }
 
+// bm25CappedReadOf is the capped bm25 read a search of parameters runs where it reads the capped
+// form, as runCappedBM25Read chooses it among the set's four forms.
+func bm25CappedReadOf(parameters searchParameters) string {
+	statements := parameters.statements()
+	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
+	case several && until:
+		return statements.bm25CappedSeveralUntil
+	case several:
+		return statements.bm25CappedSeveral
+	case until:
+		return statements.bm25CappedUntil
+	}
+	return statements.bm25Capped
+}
+
 // bm25ReadPlan is the plan Postgres builds for the bm25 read of parameters (bm25ReadOf), sent as
 // readBM25 sends it (explainBM25Read).
 func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
@@ -895,12 +908,13 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	return explaintest.OnePlan(t, raw)
 }
 
-// readBM25ForTest prepares a bare test transaction as the search transaction is prepared.
+// readBM25ForTest prepares a bare test transaction as the search transaction is prepared, and
+// reads within bound of now.
 func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		return searchBM25Read{}, err
 	}
-	return readBM25(ctx, tx, parameters, bound)
+	return readBM25(ctx, tx, parameters, time.Now().Add(bound))
 }
 
 // searchItemsPlanNode is what the bm25 plan assertions read of one plan node: the relation it
@@ -1139,6 +1153,11 @@ func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames)
 				if !matches(read, len(arguments)-1) {
 					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
+				}
+				capped := searchBM25CappedReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames,
+					statements.bm25CappedSliced, searchBM25CappedSlice)
+				if !matches(bm25CappedReadOf(parameters), len(capped)-1) {
+					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match the capped read's placeholders", step, kinds, variant.name, len(capped)-1)
 				}
 				checked++
 			}

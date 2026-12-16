@@ -3,6 +3,9 @@ package api
 import (
 	"context"
 	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -76,7 +79,7 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
      and coalesce(i.project_key, a.project_key) <> $2
      and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
      and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
-	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
+	"", "e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates), false) + `best as (
   select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
    where 1 - distance >= $4
    order by other_project_candidates.id, r desc, window_id
@@ -133,59 +136,61 @@ func (s *server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	tx, err := s.beginMeaningScan(ctx)
+	results := []displaymodel.SearchResult{}
+	err := s.beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+		results = results[:0]
+		rows, err := tx.Query(ctx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer)...)
+		if err != nil {
+			return fmt.Errorf("search the answered questions of other projects: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var issueKey, issueTitle, issueStatus, ownerArtifactID, ownerSlug, ownerName *string
+			var slug, name, blockID *string
+			var rowProject, id string
+			var primary bool
+			var rank float64
+			if err := rows.Scan(
+				&issueKey, &issueTitle, &issueStatus, &ownerArtifactID, &ownerSlug, &ownerName,
+				&rowProject, &slug, &name, &primary, &id, &blockID, &rank,
+			); err != nil {
+				return fmt.Errorf("scan an answered question of another project: %w", err)
+			}
+			result := displaymodel.SearchResult{Kind: "ask", ID: id, Rank: rank}
+			if issueKey != nil {
+				result.Owner = model.SearchOwner{
+					Kind:    "issue",
+					Key:     *issueKey,
+					Title:   deref(issueTitle),
+					Status:  deref(issueStatus),
+					Project: rowProject,
+				}
+			} else {
+				result.Owner = model.SearchOwner{
+					Kind:       "document",
+					Project:    rowProject,
+					Slug:       deref(ownerSlug),
+					ArtifactID: deref(ownerArtifactID),
+					Name:       deref(ownerName),
+				}
+			}
+			if slug != nil {
+				result.Artifact = &model.SearchArtifact{Slug: *slug, Name: deref(name)}
+			}
+			// The href of an ask, as the same-project ask rows build it. The query text is empty
+			// because an ask's href holds none (searchHref writes it for a document alone), and the
+			// matched block is nil because this leg ranks no block of the window it found: it offers
+			// the ask, and a reader of the href lands on the ask or on its typed block.
+			result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, nil, "")
+			results = append(results, result)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the answered questions of other projects: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rows, err := tx.Query(ctx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer)...)
-	if err != nil {
-		return nil, fmt.Errorf("search the answered questions of other projects: %w", err)
-	}
-	defer rows.Close()
-	results := []displaymodel.SearchResult{}
-	for rows.Next() {
-		var issueKey, issueTitle, issueStatus, ownerArtifactID, ownerSlug, ownerName *string
-		var slug, name, blockID *string
-		var rowProject, id string
-		var primary bool
-		var rank float64
-		if err := rows.Scan(
-			&issueKey, &issueTitle, &issueStatus, &ownerArtifactID, &ownerSlug, &ownerName,
-			&rowProject, &slug, &name, &primary, &id, &blockID, &rank,
-		); err != nil {
-			return nil, fmt.Errorf("scan an answered question of another project: %w", err)
-		}
-		result := displaymodel.SearchResult{Kind: "ask", ID: id, Rank: rank}
-		if issueKey != nil {
-			result.Owner = model.SearchOwner{
-				Kind:    "issue",
-				Key:     *issueKey,
-				Title:   deref(issueTitle),
-				Status:  deref(issueStatus),
-				Project: rowProject,
-			}
-		} else {
-			result.Owner = model.SearchOwner{
-				Kind:       "document",
-				Project:    rowProject,
-				Slug:       deref(ownerSlug),
-				ArtifactID: deref(ownerArtifactID),
-				Name:       deref(ownerName),
-			}
-		}
-		if slug != nil {
-			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: deref(name)}
-		}
-		// The href of an ask, as the same-project ask rows build it. The query text is empty
-		// because an ask's href holds none (searchHref writes it for a document alone), and the
-		// matched block is nil because this leg ranks no block of the window it found: it offers
-		// the ask, and a reader of the href lands on the ask or on its typed block.
-		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, nil, "")
-		results = append(results, result)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the answered questions of other projects: %w", err)
 	}
 	return results, nil
 }

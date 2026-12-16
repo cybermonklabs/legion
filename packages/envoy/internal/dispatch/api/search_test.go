@@ -549,6 +549,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	if noded != len(seeded) {
 		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
 	}
+	RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()

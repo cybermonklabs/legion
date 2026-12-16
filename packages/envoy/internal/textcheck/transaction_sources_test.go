@@ -338,8 +338,8 @@ type transactionBound struct {
 // deadline: path-specific work budgets do not bound every transaction that can run on them.
 var callerTransactionBound = transactionBound{
 	text: "none",
-	why: "each caller bounds its own statements or context, some above 5 s (search's SearchStatementBound and " +
-		"embedqueue.CoverageStatementTimeout); no common whole-transaction timeout is installed",
+	why: "each caller bounds its own statements or context, some above 5 s (embedqueue.CoverageStatementTimeout); " +
+		"no common whole-transaction timeout is installed",
 }
 
 var operatorTransactionBound = transactionBound{

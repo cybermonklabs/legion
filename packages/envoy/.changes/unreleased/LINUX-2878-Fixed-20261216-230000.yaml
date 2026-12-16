@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  A search by meaning of the present reads far fewer pages when the caches are cold. Its ask and
+  message arms walk 200 windows rather than 1,000, its walks start from `hnsw.ef_search` 100, and
+  each walk ends after `hnsw.max_scan_tuples` 1,000 index tuples. A walk that comes back short is
+  replaced by an exact sort where at most 1,000 rows of its kind qualify; over a wider scope it
+  stands, so a search over more than 1,000 near-duplicate items can miss its best meaning match, as
+  any HNSW walk can, and a reader who sees few of a kind's rows gets the nearest the walk reached.
+  On the recipe's fixture with every cache emptied, the statement read 10,777 pages instead of
+  26,021 for a search of every project, and kept the previous first ten and first fifty hits at
+  the median of 25 query vectors for each of five readers. The count of a search no longer reads
+  the `search_items` row of a hit that the bm25 read already matched. A search's statements are
+  bounded at 4.5 s instead of 15 s, and the transaction they run in ends within 4.75 s
+  (`transaction_timeout`), so a search that cannot finish answers `503 SEARCH_TIMEOUT` within 5 s.
+  A search at a past time gives its meaning statement 4.5 s and its keyword fallback 4.5 s, each in
+  a transaction of its own. A failover that cuts a search's read now runs the read again on a new
+  connection.
+  `DISPATCH_SEARCH_HEDGE_AFTER` must now be below `4.5s`: a server whose value is `4.5s` or more,
+  such as `9s`, refuses to start.
+time: 2026-12-16T23:00:00Z
+custom:
+    Issue: LINUX-2878
