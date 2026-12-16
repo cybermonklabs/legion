@@ -171,8 +171,7 @@ def every_step_file_declared(execution):
     for label in sorted(labels):
         if label not in read:
             problems.append(f"{labels[label]}: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target "
-                            "reads it: put it in the data of the harness that checks it, or of the retained job's "
-                            "//.github/ci/jobs:<job>_steps")
+                            "reads it: put it in the data of the harness that checks it")
 
 
 def step_directories_declared():
