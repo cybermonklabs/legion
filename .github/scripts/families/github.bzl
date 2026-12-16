@@ -156,16 +156,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the check and the masks of the CI results secret (placeholder values).
-    harness_test(
-        name = "ci_results_private_forms_test",
-        src = "ci-results-private-forms.test.sh",
-        data = [
-            "ci-results-private-forms.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
     # histories.
     harness_test(
