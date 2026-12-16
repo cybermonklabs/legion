@@ -145,8 +145,8 @@ for (const [row, before, after] of [
 // directly under words, also where no run stood there before the key, as where the lifted task's
 // box stood on that line.
 for (const [row, before, after] of [
-  ["a numbered chain line in a quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   2. ‸"],
-  ["a numbered chain line after a tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    2. ‸"],
+  ["a numbered chain line in a quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   1. ‸"],
+  ["a numbered chain line after a tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    1. ‸"],
   ["a numbered item under a star chain item", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   * ‸"],
   [
     "the ordinary empty sibling after the supplied star item",
@@ -191,7 +191,7 @@ for (const [row, before, after] of [
   [
     "markers left under a quoted empty item: form 3 passes, so the indented-code refusal does not apply",
     ">+ A\n>\t- \n>\t    1. -‸\n>\t  * \n>\t  \t1. -",
-    ">+ A\n>\n>\t- \n>\t    1.\n>       2. ‸\n>\t  * \n>\t  \t1. -",
+    ">+ A\n>\n>\t- \n>\t    1.\n>       1. ‸\n>\t  * \n>\t  \t1. -",
   ],
 ] as const) {
   test(`the newline key lifts an empty item with the form both readings read: ${row}`, () => {
@@ -632,7 +632,7 @@ for (const [row, before, caret, text, at, items, typed] of [
     "a run on the first line of Dispatch's paragraph",
     "- A\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\t             1. \n\t                - [ ] ",
     68,
-    "- A\n\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\n\t             1. \n                 2. [ ] ",
+    "- A\n\n\t- - \n\t    1. \n\t        2. \n\t          - [ ] \n\n\t             1. \n                 1. [ ] ",
     94,
     [
       ["A", null, 1, null],

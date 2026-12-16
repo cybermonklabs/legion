@@ -17,12 +17,13 @@ import {
 } from "./textarea-list-marker";
 import {
   blanksAfterEmptyItem,
+  dispatchHoldsAny,
   itemOpening,
   itemTabEdit,
   liftItems,
   moveItem,
   sinkToken,
-  sublistEnd,
+  sublistOf,
 } from "./textarea-list-move";
 import {
   afterTaskBox,
@@ -250,6 +251,9 @@ interface SinkTarget {
    *  (`sinkToken`): the last item of the list `other` ends with, for the first, then the last
    *  item put there; undefined where none stands there. */
   last: string | undefined;
+  /** Where the markers of that sublist's items start, those put there included, which Dispatch's
+   *  reading must hold one of for a numbered item put after them to count on (`sinkToken`). */
+  earlier: number[];
   /** Where the paragraph ends that the next item put in `other` comes right after, if any: the
    *  one `other` ends with, for the first, and in a numbered list one the items before it became
    *  more of. */
@@ -291,10 +295,16 @@ function sinkItem(
   if (!target.filled) {
     target.filled = true;
     target.paragraphEnd = endingParagraph(other);
-    target.last = sublistEnd(text, other, quotes);
+    const sublist = sublistOf(text, other, quotes);
+    target.last = sublist?.last;
+    target.earlier = [...(sublist?.items ?? [])];
     if (list.ordered) target.joins = target.last !== undefined && /^\d/.test(target.last);
   }
-  const token = sinkToken(head.token, target.last);
+  const held =
+    !list.ordered ||
+    target.last === undefined ||
+    dispatchHoldsAny(text, edits, head.at, target.earlier);
+  const token = sinkToken(head.token, target.last, held);
   const opening = itemOpening(text, item, head, target.paragraphEnd, quotes);
   const placed = moveItem(text, item, head, by, token, edits, opening);
   if (placed === undefined) return false;
@@ -307,7 +317,10 @@ function sinkItem(
     opening === undefined &&
     continuesParagraph(text, head, target.paragraphEnd);
   if (target.joins === false && !continues) target.joins = true;
-  if (!continues) target.last = token;
+  if (!continues) {
+    target.last = token;
+    target.earlier.push(head.at);
+  }
   target.paragraphEnd = continues ? placed.end : undefined;
   return true;
 }
@@ -435,6 +448,7 @@ function selectionTabEdit(
       const lifted: number[] = [];
       // What a touched item joins on Tab (`sinkItem`): no item before the list's first stays.
       const target: SinkTarget = {
+        earlier: [],
         filled: false,
         joins: undefined,
         last: undefined,

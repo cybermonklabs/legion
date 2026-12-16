@@ -1,9 +1,9 @@
-import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
+import { boxBlocks, micromarkBlocks, sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { afterOpeners } from "./textarea-list-inline";
 import { markerAt } from "./textarea-list-marker";
 import { afterTaskBox, markerLineBox } from "./textarea-list-place";
-import { type Block, type Inline, lineStart } from "./textarea-list-reading";
+import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
 
 /**
  * The readings each plan of a list key passes before the key writes it. Tab and Shift+Tab over a
@@ -300,7 +300,137 @@ function readPlan(text: string, edits: readonly SourceEdit[]) {
     }
     return found;
   };
-  return { after, before, match, place, startsAt };
+  return { after, before, match, place, startsAt, written };
+}
+
+/** Whether Dispatch's reading (`micromarkBlocks`) of `written`, which a key's plan writes from
+ *  `text`, reads each block of `before`, the box's reading of `text`, that `moves`, and each block
+ *  such a block holds, at its image in the box's reading of `written` (`images`) as it read it in
+ *  `text`: the same reading, but an item's kind, which the marker the plan writes for it gives
+ *  (`markers`), and right in the image's holder where Dispatch and the box agreed on its holder
+ *  before the key. A block Dispatch read nowhere before is not compared. Dispatch may lose, as
+ *  words of the item above or of an item it finds on the same line, an item on a line of only
+ *  markers that the box reads as a chain of items ending in an empty item that holds nothing on
+ *  that line (`chainLine`), and a numbered item past 1 that the plan puts into a list right after
+ *  such an empty item (`into`), as Markdown reads them until words are typed there; a single `-`
+ *  there it reads as the underline of a heading of the words above. The paragraph those words end
+ *  may then read longer by that line and the lines that go on lazily after it, or as a heading of
+ *  the same words. A block such an item holds on its own lines goes right into the item that holds
+ *  those words, as the same kind of block. Any other change the plan makes to Dispatch's reading
+ *  of a block it moves is refused. */
+function keepsDispatchReading(
+  text: string,
+  written: string,
+  before: readonly ReadBlock[],
+  after: readonly ReadBlock[],
+  images: ReadonlyMap<ReadBlock, ReadBlock>,
+  into: ReadonlySet<ReadBlock>,
+  moves: (block: ReadBlock) => boolean,
+  markers: ReadonlyMap<number, string | undefined>
+): boolean {
+  const then = outline(text, micromarkBlocks(text));
+  const now = outline(written, micromarkBlocks(written));
+  if (then === undefined || now === undefined) return false;
+  const was = identities(text, then);
+  const is = identities(written, now);
+  // A line of only markers that the box reads as a chain of items ending in an empty item, one
+  // that holds no other block on that line, as CommonMark reads such a line at the start of a
+  // block.
+  const chainLine = (line: number) => {
+    const on = after.filter((block) => lineStart(written, block.at) === line);
+    const last = on.at(-1);
+    return (
+      last !== undefined &&
+      on.every((block) => block.kind === "listItem") &&
+      !after.some((block) => block.holder === last && lineStart(written, block.at) === line)
+    );
+  };
+  const onChain = (item: ReadBlock) =>
+    item.kind === "listItem" && chainLine(lineStart(written, item.at));
+  const readsItem = (item: ReadBlock) => is.holders.get(item.at)?.kind === "listItem";
+  const asWords = (image: ReadBlock): boolean => {
+    if (image.kind !== "listItem" || readsItem(image)) return false;
+    if (onChain(image)) return true;
+    const number = /^\d+/.exec(markerAt(written, image.at)?.token ?? "")?.[0];
+    const previous = after
+      .filter(
+        (block) =>
+          block.kind === "listItem" &&
+          block.holder === image.holder &&
+          block.list === image.list &&
+          block.at < image.at
+      )
+      .at(-1);
+    return (
+      into.has(image) &&
+      number !== undefined &&
+      Number(number) !== 1 &&
+      previous !== undefined &&
+      onChain(previous) &&
+      !readsItem(previous) &&
+      !after.some((block) => block.holder === previous)
+    );
+  };
+  const lost = (image: ReadBlock): boolean =>
+    asWords(image) ||
+    (image.holder !== undefined &&
+      lineStart(written, image.holder.at) === lineStart(written, image.at) &&
+      lost(image.holder));
+  // The holder of the words Dispatch reads a lost item's marker as, which then takes what the
+  // item holds on its own lines.
+  const joins = (item: ReadBlock) =>
+    now.find((words) => !words.holds && words.at <= item.at && item.at <= words.end)?.holder;
+  // The lines of a paragraph that goes on lazily after a line of only markers join the words
+  // Dispatch reads those markers as, which then hold every word of it.
+  const absorbed = (image: ReadBlock) =>
+    image.kind === "paragraph" &&
+    now.some((words) => {
+      if (words.kind !== "paragraph" || words.at >= image.at || image.at >= words.end) return false;
+      if (!(words.words ?? "").endsWith(image.words ?? "")) return false;
+      for (let at = lineStart(written, words.at); at < image.at; ) {
+        if (chainLine(at)) return true;
+        at = written.indexOf("\n", at) + 1;
+        if (at === 0) break;
+      }
+      return false;
+    });
+  for (const block of before) {
+    const image = images.get(block);
+    if (image === undefined || !moves(block) || lost(image)) continue;
+    const read = block.holds
+      ? was.holders.get(block.at)
+      : was.leaves.get(lineStart(text, block.at));
+    if (read === undefined) continue;
+    const kept = image.holds
+      ? is.holders.get(image.at)
+      : is.leaves.get(lineStart(written, image.at));
+    if (kept === undefined) {
+      if (absorbed(image)) continue;
+      return false;
+    }
+    // Such a block may keep, as its own, blanks that stood before the lost item's content column.
+    if (image.holder !== undefined && lost(image.holder)) {
+      const owner = joins(image.holder);
+      if (owner === undefined || kept.holder?.at !== owner.at || kept.kind !== image.kind) {
+        return false;
+      }
+      continue;
+    }
+    const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
+    const reading = marker === undefined ? read.reading : `listItem ${/^\d/.test(marker)}`;
+    const below = written.indexOf("\n", image.end) + 1;
+    const under = written.slice(below, lineEndAt(written, below));
+    const joined =
+      read.kind === "paragraph" &&
+      below > 0 &&
+      chainLine(below) &&
+      ((kept.kind === "paragraph" && (kept.words ?? "").startsWith(read.words ?? "")) ||
+        (kept.kind === "heading" && kept.words === read.words && /^[ \t>]*-[ \t]*$/.test(under)));
+    // A block Dispatch now reads as the box does has lost nothing, whatever it read before.
+    if (kept.reading !== reading && kept.reading !== image.reading && !joined) return false;
+    if (read.holder?.at === block.holder?.at && kept.holder?.at !== image.holder?.at) return false;
+  }
+  return true;
 }
 
 /** Whether `text`, once `edits`, in order of `start` and apart, are made to it, reads as the key's
@@ -325,7 +455,9 @@ function readPlan(text: string, edits: readonly SourceEdit[]) {
  *  whole guard of what it writes, so a plan moves no line of a block outside the items and blocks
  *  it moves to keep it in place. The writing of a moved item's own marker line that a key makes
  *  after its plan, as the space after a bare marker or a task's box (`spaceAfterMarker` in
- *  `textarea-list-tab.ts`), is no move and is not read here. */
+ *  `textarea-list-tab.ts`), is no move and is not read here. Dispatch's reading of each block the
+ *  plan moves must not change but as an empty item on a line of only markers under an item's words
+ *  is lost to those words (`keepsDispatchReading`). */
 export function readsBack(
   text: string,
   edits: readonly SourceEdit[],
@@ -333,7 +465,7 @@ export function readsBack(
 ): boolean {
   const plan = readPlan(text, edits);
   if (plan === undefined) return false;
-  const { after, before, match, startsAt } = plan;
+  const { after, before, match, startsAt, written } = plan;
   const destinations = destinationsOf(before, moved);
   if (destinations === undefined) return false;
   const markers = new Map(moved.map((block) => [block.at, block.marker]));
@@ -357,7 +489,15 @@ export function readsBack(
     images.set(block, found);
     taken.add(found);
   }
-  return taken.size === after.length;
+  if (taken.size !== after.length) return false;
+  const moves = (block: ReadBlock): boolean =>
+    destinations.has(block) || (block.holder !== undefined && moves(block.holder));
+  const into = new Set<ReadBlock>();
+  for (const [block, to] of destinations) {
+    const image = images.get(block);
+    if (to.kind === "into" && image !== undefined) into.add(image);
+  }
+  return keepsDispatchReading(text, written, before, after, images, into, moves, markers);
 }
 
 /** Whether words typed at the caret a newline key leaves keep every block of `text`, the key's
