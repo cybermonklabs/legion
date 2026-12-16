@@ -582,9 +582,9 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 //
 // What that claim records of its process is the verdict that raised the relaunch, kept where
 // every verdict is judged (Claim.ProcessGone, reportedProcess): state, the compaction in
-// flight, the suspension held and the wake waiting all read as a claim genuinely in a turn
-// reads, so this record is the whole of what the machine's own side has to tell the two apart,
-// and a suspension that reaches such a claim lands where it arrives on it (holdSuspension).
+// flight and the wake waiting all read as a claim genuinely in a turn reads, so this record is
+// the whole of what the machine's own side has to tell the two apart, and an end that reaches
+// such a claim is answered that it is in a turn (ErrInTurn) and is asked again after it.
 // It is memory, so it is no answer for a recovery door: a restart forgets it, and both doors
 // read the process itself at the moment of the request instead (ReadProcess, api's
 // refuseWorkingClaim). What ends this window is a launch, raised by the next report of that

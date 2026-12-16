@@ -511,8 +511,8 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	}
 	process := h.locator()
 
-	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_suspended_by_check"`,
-		Severity: "ERROR", ConstraintName: "claims_suspended_by_check"}
+	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		Severity: "ERROR", ConstraintName: "claims_state_check"}
 	h.store.fail("PutClaim", refusal)
 	err := h.handle(RequestEnd{Claim: h.token})
 	if !errors.Is(err, refusal) {

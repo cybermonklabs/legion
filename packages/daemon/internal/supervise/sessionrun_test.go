@@ -158,7 +158,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 	})
 
-	t.Run("e: the stale-plugin relaunch and a daemon suspension are not counted", func(t *testing.T) {
+	t.Run("e: the stale-plugin relaunch and the daemon's end of the session are not counted", func(t *testing.T) {
 		h := controllerUp(t)
 		h.deps.PluginRelaunchable = true
 		h.restart()
@@ -176,7 +176,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
 
-		// The daemon suspends the claim, and a RequestResume asked by the operator brings it back.
+		// The daemon ends the claim's session, and the operator's start brings it back.
 		h.relaunched()
 		h.must(RequestEnd{Claim: h.token})
 		h.wantState(StateQueued)

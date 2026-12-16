@@ -163,9 +163,9 @@ func TestTheBackstopLeavesAClaimWhoseRecordMovedInsideItsBound(t *testing.T) {
 }
 
 // The backstop acts on its own deadline rather than waiting for the turn to end, which is what
-// every other mid-turn stop of the daemon's does: a suspension that arrives mid-turn is held for
-// that turn (holdSuspension, whose deadline is what bounds the wait), and the turn this exists
-// for is one that never ends. The same claim, in the same state, answers the two differently.
+// every other mid-turn stop of the daemon's does: an end that arrives mid-turn is answered that
+// the claim is in a turn (ErrInTurn) and is asked again after it, and the turn this exists for is
+// one that never ends. The same claim, in the same state, answers the two differently.
 func TestTheBackstopDoesNotWaitForATurnThatNeverEnds(t *testing.T) {
 	held := newHarness(t)
 	held.workingOnATask("implement the plan")

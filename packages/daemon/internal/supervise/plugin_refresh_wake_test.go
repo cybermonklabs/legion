@@ -66,8 +66,7 @@ const (
 // for a contract this harness gives it no way to speak.
 //
 // It parks at the rate these tests chose (wakeRate), so the turn comes one interval of it after
-// the burst is spent (pacedDeps), inside the stop deadline the tests' held suspension names
-// (testStop, RequestSuspend.Deadline).
+// the burst is spent (pacedDeps), inside the harness's stop deadline (testStop, Timeouts.Stop).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, StateReady)

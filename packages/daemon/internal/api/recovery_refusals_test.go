@@ -104,8 +104,7 @@ func parkedRelaunchCauses() []parkedRelaunchCause {
 // the provider-error ladder whose process the runtime gave its verdict on while the session was
 // being compacted, with the relaunch that replaces it held by the daemon's wake pacing. What is
 // left is a claim stored working, not being compacted, with a launch waiting its turn: that
-// turn is what the claim waits for, and it comes by itself. Nothing is held over the claim,
-// which is the window the fixture below adds (suspensionHeldOverTheParkedRelaunch).
+// turn is what the claim waits for, and it comes by itself. Nothing is held over the claim.
 //
 // observation is the verdict, less the locator this reads off the claim
 // (parkedRelaunchCauses). The two that lose the process drop the compaction in flight with it,
