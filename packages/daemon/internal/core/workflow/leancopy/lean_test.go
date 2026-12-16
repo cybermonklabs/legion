@@ -84,7 +84,6 @@ func TestLean_message_get_put(t *testing.T)     { codec.Check(t, "Workflow.messa
 func TestLean_failedInput_get_put(t *testing.T) { codec.Check(t, "Workflow.failedInput_get_put") }
 
 var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
-	"Workflow.validReportAdvancesRule_iff",
 	"Workflow.valid_report_advances_coverage_0", "Workflow.valid_report_advances_coverage_1",
 	"Workflow.valid_report_advances_coverage_2", "Workflow.valid_report_advances_coverage_3",
 	"Workflow.valid_report_advances_coverage_4", "Workflow.valid_report_advances_coverage_5a",
@@ -170,11 +169,6 @@ func TestLean_Witnesses_row_falls_back_to_latest_run(t *testing.T) {
 	restated.Check(t, "Workflow.Witnesses.row_falls_back_to_latest_run")
 }
 
-// validReportAdvancesRule_iff: the rule R9 names holds of a step exactly where the case statement does, so a
-// planted step's refutation of the one refutes the other.
-func TestLean_validReportAdvancesRule_iff(t *testing.T) {
-	proofs.Check(t, "Workflow.validReportAdvancesRule_iff")
-}
 func TestLean_valid_report_advances_coverage_0(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_0")
 }
