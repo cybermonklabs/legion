@@ -56,17 +56,13 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
 }
 
-// stagingWriteRefused names the write a refused staging grant lacked: Contents write or Actions
-// write where the grant lacks it, else Workflows write.
+// stagingWriteRefused names the write a refused staging grant lacked: Contents write where the
+// grant lacks it, else Workflows write.
 func stagingWriteRefused(err error) string {
-	switch {
-	case errors.Is(err, githubapp.ErrNoContentsWrite):
+	if errors.Is(err, githubapp.ErrNoContentsWrite) {
 		return "Contents: write"
-	case errors.Is(err, githubapp.ErrNoActionsWrite):
-		return "Actions: write"
-	default:
-		return "Workflows: write"
 	}
+	return "Workflows: write"
 }
 func (b *Bot) logRetryError(s Staging, err error) {
 	b.stagingLogs.mu.Lock()
@@ -205,11 +201,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if found && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
-		// The check reads the grant, and mints nothing: Workflows write and Contents write, since a
-		// push whose member's file list cannot show it changes no workflow needs both, and Actions
-		// write, which starts its CI. Without them such a staging would stall, or end with its CI
-		// never started; any failure to read the grant starts no staging either.
-		if err := b.Tokens.StagingGranted(ctx, repo, "contents", "workflows", "actions"); err != nil {
+		// The check reads the grant, and mints nothing: Contents write, and Workflows write, since
+		// a push whose member's file list cannot show it changes no workflow needs both. Without
+		// them such a staging would stall; any failure to read the grant starts no staging either.
+		// The push's own run is the staging's CI, so the bot asks for no Actions write.
+		if err := b.Tokens.StagingGranted(ctx, repo, "contents", "workflows"); err != nil {
 			b.logTokenRefusal(repo, stagingWriteRefused(err), err)
 			return false, nil
 		}

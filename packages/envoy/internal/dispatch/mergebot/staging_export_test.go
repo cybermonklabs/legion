@@ -72,12 +72,12 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	if got := strings.Count(logs.String(), "Contents: write"); got != 3 {
 		t.Fatalf("expired permission log = %d: %s", got, logs.String())
 	}
-	// Each permission keeps its own hour: a logged Contents refusal does not hide an Actions one.
+	// Each permission keeps its own hour: a logged Contents refusal does not hide a Workflows one.
 	for range 2 {
-		b.logTokenRefusal("acme/widgets", "Actions: write", errors.New("refused"))
+		b.logTokenRefusal("acme/widgets", "Workflows: write", errors.New("refused"))
 	}
-	if got := strings.Count(logs.String(), "Actions: write"); got != 1 {
-		t.Fatalf("actions permission logs = %d: %s", got, logs.String())
+	if got := strings.Count(logs.String(), "Workflows: write"); got != 1 {
+		t.Fatalf("workflows permission logs = %d: %s", got, logs.String())
 	}
 }
 

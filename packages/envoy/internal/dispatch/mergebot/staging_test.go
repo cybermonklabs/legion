@@ -234,12 +234,12 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 	return nil
 }
 
-// stagingTokens answers every mint and grant read with err, and the Workflows write mint and the
-// Workflows write of a grant read with workflowsErr where that is set. It counts the Workflows
-// write tokens it mints.
+// stagingTokens answers every mint and grant read with err, the Workflows write mint and the
+// Workflows write of a grant read with workflowsErr where that is set, and a grant read that asks
+// for Actions write with actionsErr. It counts the Workflows write tokens it mints.
 type stagingTokens struct {
-	err, workflowsErr error
-	workflowsMints    int
+	err, workflowsErr, actionsErr error
+	workflowsMints                int
 }
 
 func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
@@ -257,10 +257,13 @@ func (g *stagingTokens) FetchToken(context.Context, string) (string, error) {
 }
 
 // StagingGranted answers as the mints of writes would refuse: workflowsErr for Workflows write,
-// else err.
+// actionsErr for Actions write, else err.
 func (g *stagingTokens) StagingGranted(_ context.Context, _ string, writes ...string) error {
 	if g.workflowsErr != nil && slices.Contains(writes, "workflows") {
 		return g.workflowsErr
+	}
+	if g.actionsErr != nil && slices.Contains(writes, "actions") {
+		return g.actionsErr
 	}
 	return g.err
 }
@@ -518,6 +521,19 @@ func TestMergeBotStagingAnAppWithoutWorkflowsWriteStartsNothing(t *testing.T) {
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("staging needs Workflows: write")) {
 		t.Fatalf("an App without Workflows write started a staging or logged no permission: %s", r.logs.String())
+	}
+}
+
+// The bot starts no workflow run: the push's own run is its CI. So an App that holds Contents and
+// Workflows write, and Actions read alone, starts a staging; a start check that asked for Actions
+// write would refuse every such App.
+func TestMergeBotStagingStartsWithoutActionsWrite(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.tokens.actionsErr = githubapp.ErrNoActionsWrite
+	r.step(t)
+	if len(r.all(t)) != 1 {
+		t.Fatalf("an App without Actions write made %d stagings, want one: %s", len(r.all(t)), r.logs.String())
 	}
 }
 

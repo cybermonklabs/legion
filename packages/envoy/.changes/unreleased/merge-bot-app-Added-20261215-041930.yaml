@@ -3,11 +3,11 @@ body: |-
   The merge bot can write to GitHub as a GitHub App of its own:
   `DISPATCH_MERGE_BOT_APP_CLIENT_ID`, `DISPATCH_MERGE_BOT_APP_ID` and
   `DISPATCH_MERGE_BOT_APP_PEM_B64`, all three or none. Set, every GitHub write of
-  the bot is made as that App: the staging pushes and the staging dispatch, the
-  `merge-bot` check runs, the tree check's CI dispatches and cancels, and the
-  merge-queue entries and removals. Each write mints a token of that App that
-  names one repository by its name and holds only that write's permission, and
-  the App mints no installation-wide token. The bot's reads, the merge window and
+  the bot is made as that App: the staging pushes, the `merge-bot` check runs,
+  and the merge-queue entries and removals. Each write mints a token of that App
+  that names one repository by its name and holds only that write's permission,
+  and the App mints no installation-wide token. The push's own run is the
+  staging's CI, so the App needs no Actions write. The bot's reads, the merge window and
   every other part of Dispatch stay on the `DISPATCH_APP_*` App; the bot's reads
   take its own check runs and queue events to be its App's. In stage and land
   mode the bot's App needs Workflows write beside Contents write: a staging push,
@@ -19,8 +19,8 @@ body: |-
   permission it lacks, rather than stall those stagings.
   Deleting a staging ref needs no Workflows write. Unset, the bot writes as the
   `DISPATCH_APP_*` App, as before, but in stage and land mode the check before a
-  staging starts now reads that App's grant for Contents, Workflows and Actions
-  write, so a `DISPATCH_APP_*` App without Workflows write starts no staging
+  staging starts now reads that App's grant for Contents and Workflows write, so
+  a `DISPATCH_APP_*` App without Workflows write starts no staging
   where it staged before. The `dispatch: merge window on` line
   names the App the bot writes as in `merge_bot_app_id` (0 where the bot writes
   as the `DISPATCH_APP_*` App and `DISPATCH_APP_ID` is unset). A setting given in

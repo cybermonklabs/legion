@@ -47,21 +47,21 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   a gate.
 - `DISPATCH_MERGE_BOT_APP_CLIENT_ID`, `DISPATCH_MERGE_BOT_APP_ID` and `DISPATCH_MERGE_BOT_APP_PEM_B64`
   give the bot a GitHub App of its own; set one and all three are required. Every GitHub write the
-  bot makes is then made as that App: the staging pushes and the staging dispatch, the `merge-bot`
-  check runs, the tree check's CI dispatches and cancels, and the queue entries and removals. Each
-  write mints a token of that App that names one repository and holds only the permission the
-  write needs: Checks write, Actions write, or Contents write. A queue write holds Contents write
-  with Pull requests write, and a staging push holds Contents write. Each adds Workflows write for
-  a member whose file list does not show that it changes no workflow ("Exact groups and staging
-  refs", below): GitHub refuses an App's push of such a change, and its queue entry, without it.
+  bot makes is then made as that App: the staging pushes, the `merge-bot` check runs, and the queue
+  entries and removals. Each write mints a token of that App that names one repository and holds
+  only the permission the write needs: Checks write, or Contents write. A queue write holds
+  Contents write with Pull requests write, and a staging push holds Contents write. Each adds
+  Workflows write for a member whose file list does not show that it changes no workflow ("Exact
+  groups and staging refs", below): GitHub refuses an App's push of such a change, and its queue
+  entry, without it. The push's own run is the staging's CI, so the App needs no Actions write.
   In stage and land mode the App needs every one of those writes granted on each repository the
   bot lands in, Workflows write included: without it the bot starts no staging and logs
   `dispatch: merge bot: staging needs Workflows: write`.
   The bot's reads stay on Dispatch's own App and take the bot's own check runs and queue events to
   be the bot App's. The staging worker fetches with the push token too. With none of the three set,
   the bot writes as Dispatch's own App, which then needs the same writes in stage and land mode,
-  Workflows write included: the check before a staging starts reads that App's grant for Contents,
-  Workflows and Actions write, and starts no staging without them. The
+  Workflows write included: the check before a staging starts reads that App's grant for Contents
+  and Workflows write, and starts no staging without them. The
   `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`: the bot
   App's ID, or `DISPATCH_APP_ID` where none of the three is set, which logs 0 when
   `DISPATCH_APP_ID` is unset too.

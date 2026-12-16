@@ -413,9 +413,9 @@ func strayed(requests []botAppRequest, tokens map[string]botAppToken, app string
 }
 
 // With the DISPATCH_MERGE_BOT_APP_* settings, every GitHub write of the merge bot main wires
-// (wireMergeWindow) goes through the merge bot's App: the staging push's token, the staging
-// dispatch, the merge-bot check run's post and completion, the tree check's CI dispatch and cancel,
-// and the queue entry and removal. Each is made with a token that App minted by the repository's
+// (wireMergeWindow) goes through the merge bot's App: the staging push's token and its
+// Workflows-write twin, the merge-bot check run's post and completion, and the queue entry and
+// removal. Each is made with a token that App minted by the repository's
 // name for that repository alone, with exactly the permissions the write needs, and that App mints
 // no installation-wide token. Nothing else goes through that App: every read beside the writes is
 // Dispatch's own App's, and the merge window's evaluator main wires posts through Dispatch's own
