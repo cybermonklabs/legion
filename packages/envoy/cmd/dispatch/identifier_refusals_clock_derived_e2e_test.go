@@ -146,7 +146,9 @@ func identifierRequireWitnessed(t *testing.T, label string, body []byte, clocks 
 // stored then, which nothing writes until the process starts, so it is what the pass reads, the
 // github_rate_limits rows then, and the process. The process's stand-in receipts and its log, both
 // whole once it has exited, give the rest, with the rows the pass left each runs backfill it walks
-// and the rate limits it left (pass).
+// and the rate limits it left (pass). A record of a window (closeWindow) is instead the one pass a
+// running process ran inside that window, its readings taken as the window opened, while the stack
+// still held the reconcile's lease, so no pass of the process wrote between them and the pass.
 type identifierPassRecord struct {
 	role         string
 	started      identifierClockReading
@@ -156,12 +158,23 @@ type identifierPassRecord struct {
 	alignment    *identifierProcessAlignment
 	gh           identifierPassStandIn
 	pool         *pgxpool.Pool
+	// until, set for a record of a window, is the harness reading as that window closed: the
+	// record's pass is the one whose lines reached the harness from started until then, and a pass
+	// the process ran before, as a stack's own loop does before the stack holds its lease, or after,
+	// is none of the record's.
+	until *identifierClockReading
 	// settled is the witness settle read while pool was open, for a stack that closes its pool
 	// before the comparison runs.
 	settled *identifierReconcilePass
 	// logged makes the record's witness and requests logged once, however many comparisons hold
 	// the record.
 	logged sync.Once
+}
+
+// closeWindow makes the record one of the window it started in, which closes now (until).
+func (r *identifierPassRecord) closeWindow() {
+	end := identifierReadHarnessClock()
+	r.until = &end
 }
 
 // settle reads the record's witness now, once its process has exited, so a later pass() answers
@@ -251,10 +264,11 @@ func identifierPassStepKey(r *http.Request, body []byte) string {
 	return ""
 }
 
-// identifierReconcilePassStart reads, while no process serves s's database, each windowed step's
-// stored progress (delivery/reconcile.go stepSince and delivery/reconcile_backfill.go backfillRuns
-// read it by step and scope) and the github_rate_limits rows, then the harness clock, and marks the
-// reading on gh, the stand-in the next process reads.
+// identifierReconcilePassStart reads, while no process serves s's database, or, for a record of a
+// window (closeWindow), while s holds the reconcile's lease inside that window, each windowed
+// step's stored progress (delivery/reconcile.go stepSince and delivery/reconcile_backfill.go
+// backfillRuns read it by step and scope) and the github_rate_limits rows, then the harness clock,
+// and marks the reading on gh, the stand-in the next pass reads.
 func identifierReconcilePassStart(t *testing.T, s *identifierRoleStack, scopes identifierPassScopes, gh identifierPassStandIn) *identifierPassRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -375,10 +389,11 @@ func identifierOutputsOf(process *dispatchProcess) []identifierPassOutput {
 
 // pass is the record's witness. The process must have exited, so its log is whole, and have run
 // exactly one leased reconcile pass (duty.Exclusive logs each pass that ran or that a shutdown cut
-// short): the launch bounds that pass's sample below, and above it the first request the stand-in
-// received from the launch until the next process's that the pass's own steps send after the
-// sample (identifierPassStepKey), the merged search or a listing of one of its steps' workflows,
-// or the harness's receipt of the process's first step failure line where that came first
+// short), or, for a record of a window, exactly one inside that window (passesRanError): the launch,
+// or the window's opening, bounds that pass's sample below, and above it the first request the
+// stand-in received from the record's start until the next mark that the pass's own steps send
+// after the sample (identifierPassStepKey), the merged search or a listing of one of its steps'
+// workflows, or the harness's receipt of the pass's first step failure line where that came first
 // (identifierOnePassOf, identifierObserveOutput).
 func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	gap := func(format string, args ...any) *identifierReconcilePass {
@@ -395,10 +410,8 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	default:
 		return gap("process pid=%d has not exited, so its passes are not all known", r.process.Cmd.Process.Pid)
 	}
-	ran := len(r.process.logLines("dispatch duty: leased pass ran", "lease=delivery-reconcile")) +
-		len(r.process.logLines("dispatch duty: leased pass cut short by shutdown", "lease=delivery-reconcile"))
-	if ran != 1 {
-		return gap("process pid=%d ran %d reconcile passes, so the stand-in's receipts are not one pass's", r.process.Cmd.Process.Pid, ran)
+	if err := r.passesRanError(); err != nil {
+		return gap("%v", err)
 	}
 	steps := slices.Clone(r.steps)
 	for index := range steps {
@@ -430,11 +443,51 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	return pass
 }
 
+// passesRanError is why the record holds other than exactly one reconcile pass, nil where it holds
+// one: among the pass lines of its process's whole log, or, for a record of a window, among those
+// that reached the harness inside the window (outputs).
+func (r *identifierPassRecord) passesRanError() error {
+	if r.until == nil {
+		ran := len(r.process.logLines("dispatch duty: leased pass ran", "lease=delivery-reconcile")) +
+			len(r.process.logLines("dispatch duty: leased pass cut short by shutdown", "lease=delivery-reconcile"))
+		if ran != 1 {
+			return fmt.Errorf("process pid=%d ran %d reconcile passes, so the stand-in's receipts are not one pass's", r.process.Cmd.Process.Pid, ran)
+		}
+		return nil
+	}
+	ran := 0
+	for _, output := range r.outputs() {
+		if holdsAll(output.Line, "dispatch duty: leased pass ran", "lease=delivery-reconcile") ||
+			holdsAll(output.Line, "dispatch duty: leased pass cut short by shutdown", "lease=delivery-reconcile") {
+			ran++
+		}
+	}
+	if ran != 1 {
+		return fmt.Errorf("process ran %d reconcile passes from the record's start until its window closed, so the stand-in's receipts are not one pass's", ran)
+	}
+	return nil
+}
+
+// outputs is every line of the record's process the harness received (identifierOutputsOf), or,
+// for a record of a window, those it received from the record's start until the window closed.
+func (r *identifierPassRecord) outputs() []identifierPassOutput {
+	outputs := identifierOutputsOf(r.process)
+	if r.until == nil {
+		return outputs
+	}
+	return slices.DeleteFunc(outputs, func(output identifierPassOutput) bool {
+		return output.Receipt.Mono < r.started.Mono || output.Receipt.Mono > r.until.Mono
+	})
+}
+
 // bound gives pass the bounds of its sample from requests, those the stand-in received from the
-// record's launch until the next launch, and from the process's output (identifierOnePassOf).
+// record's start until the next mark, and from the process's output (identifierOnePassOf, outputs).
 func (r *identifierPassRecord) bound(pass *identifierReconcilePass, requests []identifierStandInRequest) {
-	one := identifierOnePassOf(r.started, identifierStepRequests(pass.Steps, requests), identifierOutputsOf(r.process))
+	one := identifierOnePassOf(r.started, identifierStepRequests(pass.Steps, requests), r.outputs())
 	pass.Lower, pass.Upper, pass.LowerSource, pass.UpperSource, pass.Gap = one.Lower, one.Upper, one.LowerSource, one.UpperSource, one.Gap
+	if r.until != nil && pass.Gap == "" {
+		pass.LowerSource = "the harness reading as the pass's window opened, before the window gave the lease back"
+	}
 }
 
 // witnessWith is the record's witness had the stand-in received requests from the record's launch
@@ -857,5 +910,60 @@ func TestIdentifierDerivedConfigBindsOnlyTheNamedWindowsPass(t *testing.T) {
 	}
 	if passes := cfg.AnswerConfigs["window:read"].EffectPasses; passes[0] != nil || passes[1] != nil {
 		t.Error("a window the case named no pass for took the pass a prefix of its name names")
+	}
+}
+
+// TestIdentifierWindowPassRecordHoldsOnlyItsWindowsPass holds a record of a window (closeWindow) to
+// the pass lines its process logged from the record's start until the window closed
+// (passesRanError, bound): the passes the process ran before the record started, a step failure
+// line among them, are none of its own, so its one pass inside the window binds its sample between
+// the record's start and that pass's first step request, and a pass logged after the window closed
+// is not its own either; a second pass inside the window, or none, fails the record.
+func TestIdentifierWindowPassRecordHoldsOnlyItsWindowsPass(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 16, 2, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) identifierClockReading {
+		return identifierClockReading{Source: identifierHarnessClockSource, Wall: base.Add(offset), Mono: offset}
+	}
+	output := func(offset time.Duration, rest string) identifierPassOutput {
+		return identifierPassOutput{Receipt: at(offset), Line: "time=" + base.Add(offset).Format(time.RFC3339Nano) + " " + rest}
+	}
+	ran := func(offset time.Duration) identifierPassOutput {
+		return output(offset, `level=INFO msg="dispatch duty: leased pass ran" lease=delivery-reconcile`)
+	}
+	// The stack's own loop ran passes as its process booted, before the stack held the reconcile's
+	// lease, one of them failing a step; the record starts at 10 s as its window opens, and the
+	// window closes at 20 s.
+	boot := []identifierPassOutput{ran(time.Second), output(1500*time.Millisecond, `level=ERROR msg="dispatch delivery: close pull requests" error="boot"`), ran(2 * time.Second)}
+	start, end := at(10*time.Second), at(20*time.Second)
+	record := func(outputs []identifierPassOutput) *identifierPassRecord {
+		lines := make([]string, len(outputs))
+		for index, line := range outputs {
+			lines[index] = line.Line
+		}
+		process := identifierExitedProcess(lines...)
+		identifierProcessOutputs.Store(process, &identifierOutputLines{lines: outputs})
+		t.Cleanup(func() { identifierProcessOutputs.Delete(process) })
+		return &identifierPassRecord{role: "W-d27-prclose", started: start, until: &end, process: process,
+			steps: []identifierReconcileStep{{Scope: "search merged PRs for acme/d27-prclose", Step: "merged_pull_requests/installation/1"}}}
+	}
+	requests := []identifierStandInRequest{{Key: "search", Receipt: at(12 * time.Second)}}
+
+	one := record(slices.Concat(boot, []identifierPassOutput{ran(15 * time.Second), ran(25 * time.Second)}))
+	if err := one.passesRanError(); err != nil {
+		t.Fatalf("the window's one pass, between the boot passes and one after the window closed, is not the record's one pass: %v", err)
+	}
+	witness := &identifierReconcilePass{Steps: one.steps}
+	one.bound(witness, requests)
+	if witness.Gap != "" || witness.Lower.Mono != start.Mono || witness.Upper.Mono != requests[0].Receipt.Mono {
+		t.Errorf("the window's one pass binds %+v, want its sample between the record's start and its first step request, bound by no boot pass's line", witness)
+	}
+	for name, outputs := range map[string][]identifierPassOutput{
+		"a second pass inside the window": slices.Concat(boot, []identifierPassOutput{ran(15 * time.Second), ran(18 * time.Second)}),
+		"no pass inside the window":       boot,
+	} {
+		if err := record(outputs).passesRanError(); err == nil {
+			t.Errorf("%s: the record holds one pass", name)
+		}
 	}
 }
