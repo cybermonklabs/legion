@@ -706,6 +706,96 @@ fi
 	}
 }
 
+// lazyReaperEnv runs this test as the helper of TestStopGroupLeavesAGroupOfZombiesToTheirReaper:
+// it names the directory the helper writes its group's leader and child pids in.
+const lazyReaperEnv = "CI_TEST_RESULTS_LAZY_REAPER"
+
+// prSetChildSubreaper is prctl's PR_SET_CHILD_SUBREAPER (linux/prctl.h).
+const prSetChildSubreaper = 36
+
+// A stopped group whose every member has exited is stopped, even while the members wait for a
+// reaper outside the reading: an orphaned member's parent is then the nearest subreaper, such as
+// systemd --user, and a loaded one reaps it seconds later. The helper here is that reaper, and it
+// never reaps.
+func TestStopGroupLeavesAGroupOfZombiesToTheirReaper(t *testing.T) {
+	if dir := os.Getenv(lazyReaperEnv); dir != "" {
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
+			t.Fatalf("prctl(PR_SET_CHILD_SUBREAPER): %v", errno)
+		}
+		// A call and its child, as a merge-inventory page and a legion gh helper: the child
+		// blocks on a FIFO nothing writes, and the stop's SIGTERM ends both.
+		cmd := exec.Command("/bin/sh", "-c", `cat "$1" >/dev/null 2>&1 & printf %s "$!" > "$2"; wait`, "sh",
+			filepath.Join(dir, "child.fifo"), filepath.Join(dir, "child.pid.part"))
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "leader.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// This process reaps nothing: neither the call it started nor the child the call's exit
+		// hands it. The test kills it.
+		time.Sleep(10 * time.Minute)
+		return
+	}
+	// Not parallel: the helper is a process of this test's own binary.
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "child.fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(os.Args[0], "-test.run=^TestStopGroupLeavesAGroupOfZombiesToTheirReaper$")
+	// Under Bazel, TESTBRIDGE_TEST_ONLY (--test_filter) would replace the helper's -test.run, and
+	// rules_go would run the helper as a child of a wrapper that writes XML_OUTPUT_FILE, the
+	// outer test's report; GO_TEST_WRAP=0 runs the helper itself.
+	helper.Env = []string{lazyReaperEnv + "=" + dir, "GO_TEST_WRAP=0"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TESTBRIDGE_TEST_ONLY=") && !strings.HasPrefix(kv, "XML_OUTPUT_FILE=") && !strings.HasPrefix(kv, "GO_TEST_WRAP=") {
+			helper.Env = append(helper.Env, kv)
+		}
+	}
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Its exit hands the zombies to a reaper that reaps.
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+	})
+	var leader, child int
+	for start := time.Now(); leader == 0 || child == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Since(start) > time.Minute {
+			t.Fatalf("the helper wrote no leader and child pid in a minute")
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "leader.pid")); err == nil {
+			leader, _ = strconv.Atoi(string(raw))
+		}
+		// The shell writes the child's pid after it starts the child, so a file there names it whole
+		// once the write has ended: the read takes it only when the shell has gone on to wait.
+		if raw, err := os.ReadFile(filepath.Join(dir, "child.pid.part")); err == nil && len(raw) > 0 {
+			child, _ = strconv.Atoi(string(raw))
+		}
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- stopGroup(leader) }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Errorf("stopGroup = %v, want the SIGTERM's nil", err)
+		}
+	case <-time.After(readingStopGrace / 2):
+		t.Fatalf("stopGroup still waits %v after its SIGTERM, for a group whose members have exited: it waits for their reaper, not for them", readingStopGrace/2)
+	}
+	// The control: the group is still there, held as zombies, so the stop did not wait for a reap.
+	if errors.Is(syscall.Kill(-leader, 0), syscall.ESRCH) {
+		t.Fatalf("group %d is gone, so this row's reaper reaped it and the row proves nothing", leader)
+	}
+	for _, pid := range []int{leader, child} {
+		if processLive(t, pid) {
+			t.Errorf("process %d of the stopped group still runs", pid)
+		}
+	}
+}
+
 func TestReadingOptionsRefuseWhatTheProfileDoesNotTake(t *testing.T) {
 	t.Parallel()
 	reading := readingOptions{limit: 340 * time.Minute}

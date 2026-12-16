@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -873,18 +874,68 @@ func setStopped(state string, stopped bool) error {
 	})
 }
 
-// groupGone asks, until wait is over, whether the process group has no member left: signal 0
-// sends nothing and answers ESRCH then. A member that has ended but that its parent has not
-// reaped still answers, and it runs no more code.
+// groupScanEvery is how long the stop asks signal 0 alone before it also reads the group's members
+// from /proc, and how often it reads them after that.
+const groupScanEvery = 250 * time.Millisecond
+
+// groupGone asks, until wait is over, whether the process group has no member left that runs.
+// Signal 0 sends nothing and answers ESRCH once the group has no member at all. A member that has
+// exited but that its parent has not reaped still answers it, and runs no more code; that parent
+// can be a reaper outside the reading, such as systemd --user or a container's init for a member
+// whose own parent the stop ended, and a loaded machine's reaps it seconds later (10.9 s, measured
+// with systemd --user on a machine at load 1100). So once signal 0 has answered for
+// groupScanEvery, the stop also reads the group's members from /proc every groupScanEvery, and
+// two reads in a row that find no member still running end the wait: two, so a member that a
+// surviving one starts during a read is not missed by both.
 func groupGone(group int, wait time.Duration) bool {
-	for deadline := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
+	deadline := time.Now().Add(wait)
+	scan, quiet := time.Now().Add(groupScanEvery), 0
+	for ; ; time.Sleep(20 * time.Millisecond) {
 		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
 			return true
+		}
+		if now := time.Now(); !now.Before(scan) {
+			scan = now.Add(groupScanEvery)
+			if running, err := groupRunning(-group); err == nil && !running {
+				if quiet++; quiet == 2 {
+					return true
+				}
+			} else {
+				quiet = 0
+			}
 		}
 		if !time.Now().Before(deadline) {
 			return false
 		}
 	}
+}
+
+// groupRunning says whether /proc lists a member of process group pgrp that has not exited: one
+// whose state, the field after its command's name, is neither Z (exited, not yet reaped) nor X
+// (being freed). A process that ends during the read is passed over; a /proc that cannot be
+// listed is an error, which groupGone reads as a member still running.
+func groupRunning(pgrp int) (bool, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, err
+	}
+	want := strconv.Itoa(pgrp)
+	for _, e := range entries {
+		if e.Name()[0] < '0' || e.Name()[0] > '9' {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// The command's name may hold spaces and parentheses; the fields after its last ')' are
+		// state, ppid and pgrp.
+		fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if len(fields) > 2 && fields[2] == want && fields[0] != "Z" && fields[0] != "X" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // runScript runs a reader's bytes once over the window in dir, with its own cache, the shims
