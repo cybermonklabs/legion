@@ -340,9 +340,11 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 	}
 }
 
+// connectForStreamRead is a client (Connect) of the server at url on options, closed when the test
+// ends, whose JetStream requests and start wait to the test's give-up (answered).
 func connectForStreamRead(t *testing.T, url string, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := Connect([]string{url}, options...)
+	client, err := Connect([]string{url}, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect the stream reader: %v", err)
 	}

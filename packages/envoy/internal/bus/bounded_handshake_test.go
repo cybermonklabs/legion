@@ -41,6 +41,7 @@ type heldRow struct {
 func atBound(what, want string, call func(context.Context) error) heldRow {
 	return heldRow{what: what, want: want, run: func() error {
 		began := time.Now()
+		// No shared wait: heldBound, the bound this ctx sets, is the row's subject.
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 		defer cancel()
 		err := call(ctx)
@@ -139,6 +140,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	conn := client.Connection()
 	runs := func(t *testing.T, when string) {
 		t.Helper()
+		// No shared wait: heldBound, the bound this ctx sets, is the row's subject.
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 		defer cancel()
 		ran, answered, err := Bounded(ctx, conn, func() (bool, error) { return true, nil })
@@ -160,6 +162,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 		}
 		return err
 	}
+	// No shared wait: a ctx that had ended before the call is the row's subject.
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	answerByName(t, hold, conn, []heldRow{
@@ -385,6 +388,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
+	// No shared wait: a ctx that had ended before the call is the row's subject.
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	named := "bus: " + ErrReconnecting.Error()

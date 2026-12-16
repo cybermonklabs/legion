@@ -18,7 +18,7 @@ import (
 // publish and flush with time left, which the server confirms.
 func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -34,6 +34,7 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 		if err := w.conn.Publish(subject, []byte("{}")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
+		// No shared wait: the window under test is deadline, which the control takes from testwait.
 		return confirmFlushed(context.Background(), w.conn, subject, before, deadline)
 	}
 	// No span of its own: the server's answer can come late on a loaded machine with nothing wrong,
@@ -67,6 +68,7 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 
 		proxy.FreezeServerReplies()
 		flushed := runCall(func() (struct{}, error) {
+			// No shared wait: the row asserts the flush's window timeout on the fake.
 			return struct{}{}, client.flushWithin(t.Context(), conn, timeout)
 		})
 		t.Cleanup(func() {
@@ -85,7 +87,7 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithClock(fake))
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithClock(fake))...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,6 +97,7 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 			if err := client.Connection().Publish(subject, nil); err != nil {
 				t.Fatal(err)
 			}
+			// No shared wait: ctx is the caller's end the row asserts, cancelled or timed on the fake.
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			wait, want := time.Second, nats.ErrTimeout

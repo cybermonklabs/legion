@@ -20,14 +20,14 @@ import (
 func TestALifeEndsAtTheDropWhileNatsGosCallbacksAreHeld(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := Connect([]string{proxy.URL()})
+	client, err := Connect([]string{proxy.URL()}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
 	holdCallbacks(t, conn)
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	ctx, cancel := context.WithTimeout(testwait.Context(t), ownWait(t))
 	defer cancel()
 	started := make(chan struct{})
 	answered := make(chan error, 1)

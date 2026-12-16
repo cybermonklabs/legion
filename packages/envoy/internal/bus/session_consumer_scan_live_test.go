@@ -87,7 +87,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	_, refused := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err == nil {
 		consumers.Close()
 		t.Fatal("ConnectSessionConsumers to nats:2.10 connected, want a refusal naming its version")
@@ -96,7 +96,7 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 		t.Fatalf("the refusal = %q, want it to name 2.10.29 and %q", err, natsversion.FixedReleases)
 	}
 	_, taken := testnats.StartImageConfig(t, testnats.HubImage, "jetstream {}\n", liveServerArgs, true)
-	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, WithEnvironment(liveServerEnvironment))
+	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("ConnectSessionConsumers to the hub's image: %v, want a connection", err)
 	}
@@ -113,12 +113,12 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	client, err := Connect([]string{uri}, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))
+	client, err := Connect([]string{uri}, answered(t, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -191,16 +191,17 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 const liveQuietWindow = 500 * time.Millisecond
 
 // liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
+// the owner, both closed when the test ends, and both waiting to the test's give-up for their
+// JetStream requests and their starts (answered).
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

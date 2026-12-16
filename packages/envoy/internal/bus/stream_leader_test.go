@@ -48,7 +48,7 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
@@ -159,9 +159,10 @@ func rowRead(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream
 // copies (copiesBehind), and a start's check of a stream it finds (leaderless).
 func TestAWaitForTheLeaderEndsOnlyOnceTheLeaderTakesWrites(t *testing.T) {
 	t.Parallel()
+	ctx := testwait.Context(t)
 	for _, step := range []streamStep{afterCreate, afterRaise, afterOpen} {
 		reads := &scriptedReads{script: []string{"unserved", "unserved"}}
-		if err := awaitStreamLeader(t.Context(), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_unserved_test"); err != nil {
+		if err := awaitStreamLeader(ctx, slog.New(slog.DiscardHandler), reads, step, "KV_envoy_unserved_test"); err != nil {
 			t.Fatalf("after %s: the wait = %v, want nil once the leader serves", step, err)
 		}
 		if got := reads.reads.Load(); got != 3 {
@@ -299,6 +300,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	var abandon context.CancelFunc
 	var abandoned chan error
 	send := func() {
+		// No shared wait: the row abandons this create by its cancel; RequestTimeout(t) bounds it.
 		createCtx, cancel := context.WithCancel(t.Context())
 		abandon, abandoned = cancel, make(chan error, 1)
 		go func(ended chan<- error) {
@@ -556,7 +558,10 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	// The poll below reads the stream again after a read the lone member leaves unanswered, as one
+	// that does not yet see the stream's group leaderless does, so the client keeps the bus's own
+	// request wait (WithRequestWait(0) over answered's), and only its start waits to the give-up.
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithRequestWait(0))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)
 	}

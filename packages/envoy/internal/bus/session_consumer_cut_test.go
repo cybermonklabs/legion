@@ -86,6 +86,7 @@ func connectedAgain(conn *natsgo.Conn, least uint64) (string, bool) {
 	if status != natsgo.CONNECTED || reconnects < least {
 		return reading, false
 	}
+	// No shared wait: a flush that fails reads as not yet connected, and the poll asks again.
 	if err := conn.Flush(); err != nil {
 		return fmt.Sprintf("%s, flush: %v", reading, err), false
 	}

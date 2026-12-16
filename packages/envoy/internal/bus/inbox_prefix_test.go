@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,7 +37,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 	}
 
 	t.Run("with the prefix", func(t *testing.T) {
-		client, err := bus.Connect([]string{uri}, bus.WithInboxPrefix(testInboxPrefix))
+		client, err := bus.Connect([]string{uri}, bustest.Answered(t, bus.WithInboxPrefix(testInboxPrefix))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -48,7 +49,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		if err := ask(testwait.Context(t), client); err != nil {
 			t.Fatalf("JetStream's account info under the prefix: %v", err)
 		}
-		consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.WithInboxPrefix(testInboxPrefix))
+		consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bustest.Answered(t, bus.WithInboxPrefix(testInboxPrefix))...)
 		if err != nil {
 			t.Fatalf("connect the session consumers: %v", err)
 		}
@@ -66,7 +67,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		}
 	})
 	t.Run("without it", func(t *testing.T) {
-		client, err := bus.Connect([]string{uri})
+		client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}

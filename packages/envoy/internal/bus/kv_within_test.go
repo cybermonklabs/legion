@@ -20,15 +20,17 @@ import (
 )
 
 // withinBucket opens a memory-backed KV bucket named bucket on uri with config adjustments in
-// cfg, and removes it when the test ends.
+// cfg, and removes it when the test ends. Its client, on opts, waits to the test's give-up for its
+// requests and its start (answered), and so does the legacy JetStream context the bucket is opened
+// on (testnats.MaxWait).
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
-	client, err := Connect([]string{uri}, opts...)
+	client, err := Connect([]string{uri}, answered(t, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -36,7 +38,7 @@ func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfi
 	if cfg != nil {
 		cfg(spec)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, spec)
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, spec)
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
@@ -263,6 +265,7 @@ func TestKeyValueWithinRespectsContextCancellationAndTimeout(t *testing.T) {
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	kv := withinBucket(t, proxy.URL(), bucket, nil)
 
+	// No shared wait: a ctx cancelled before the calls is the row's subject.
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	for name, call := range map[string]func() error{
@@ -352,7 +355,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	uri := testnats.URL(t)
 	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect watcher: %v", err)
 	}
@@ -462,6 +465,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 	base := withinBucket(t, testnats.URL(t), "kv_within_retry_limit", nil)
 	for _, withDeadline := range []bool{true, false} {
 		t.Run(fmt.Sprintf("caller deadline %t", withDeadline), func(t *testing.T) {
+			// No shared wait: a caller with no deadline, or with an hour of its own, is the subject.
 			caller, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if withDeadline {

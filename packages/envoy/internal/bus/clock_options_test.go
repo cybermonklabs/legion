@@ -95,11 +95,11 @@ func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			options := answered(t, WithName(t.Name()))
+			options := []ConnectOption{WithName(t.Name())}
 			for _, option := range row.options {
 				options = append(options, option)
 			}
-			connect := func() (*Client, error) { return Connect([]string{uri}, options...) }
+			connect := func() (*Client, error) { return Connect([]string{uri}, answered(t, options...)...) }
 			var client *Client
 			var err error
 			if row.dialClock != nil {
@@ -144,11 +144,11 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			options := answered(t, WithName(t.Name()))
+			options := []ConnectOption{WithName(t.Name())}
 			for _, option := range row.options {
 				options = append(options, option)
 			}
-			client, err := Connect([]string{uri}, options...)
+			client, err := Connect([]string{uri}, answered(t, options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -201,6 +201,7 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			// No shared wait: the row reads the bus's own request waits, which answered would set.
 			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
@@ -280,7 +281,7 @@ func TestWithConnectedVersionSetsAClientsVersionRead(t *testing.T) {
 				return
 			}
 			before := reads.Load()
-			version, err := client.versionRead()(t.Context(), client.Connection())
+			version, err := client.versionRead()(testwait.Context(t), client.Connection())
 			if version != own || err != nil || reads.Load() != before+1 {
 				t.Fatalf("the client's version read answered %q (%v), %d reads of the row's own, want %q from one read of the row's own", version, err, reads.Load()-before, own)
 			}
@@ -303,6 +304,7 @@ func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	js := newStuckJetStream(t)
 	cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 	client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
+	// No shared wait: the row cancels this ensure itself; its read limits run on the row's fake.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ensured := make(chan error, 1)
@@ -339,12 +341,14 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
+			// No shared wait: the row asserts the hang guard a start with no deadline arms on the fake.
 			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
+				// No shared wait: the row asserts the hang guard a start with no deadline arms on the fake.
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
 			})
@@ -353,6 +357,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
+				// No shared wait: the row asserts the hang guard a start with no deadline arms on the fake.
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
 				return struct{}{}, err
 			})
@@ -420,6 +425,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 		{name: "ReadStreamState", call: func(t *testing.T, conn *nats.Conn, _ *testnats.Server) func() error {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, newStuckStreams(conn))
 			return func() error {
+				// No shared wait: the row asserts the bound armed on the fake for a call with no deadline.
 				_, err := kv.ReadStreamState(context.Background())
 				return err
 			}
@@ -446,25 +452,27 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			}
 		}},
 		{name: "GetFromLeader", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
-			streams, err := jetstream.New(conn)
+			streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatalf("open the jetstream context: %v", err)
 			}
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, streams)
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
+				// No shared wait: the row asserts the bound armed on the fake for a call with no deadline.
 				_, err := kv.GetFromLeader(context.Background(), "key")
 				return err
 			}
 		}},
 		{name: "StoredKeys", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
-			streams, err := jetstream.New(conn)
+			streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatalf("open the jetstream context: %v", err)
 			}
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, streams)
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
+				// No shared wait: the row asserts the bound armed on the fake for a call with no deadline.
 				_, err := kv.StoredKeys(context.Background(), ">", 0)
 				return err
 			}
@@ -473,6 +481,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
+				// No shared wait: the row asserts the bound armed on the fake for a call with no deadline.
 				_, _, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
@@ -546,6 +555,7 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 		publish func(client *Client) error
 	}{
 		{name: "PublishCoreContext", bounds: 1, publish: func(client *Client) error {
+			// No shared wait: the row asserts the bound a publish with no deadline arms on the fake.
 			return client.PublishCoreContext(context.Background(), item.Topic, item)
 		}},
 		{name: "PublishReportingDuplicate", bounds: 2, publish: func(client *Client) error {
@@ -620,6 +630,7 @@ func TestASendsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *testing.
 	passes := make(chan struct{}, 8)
 	client, server := ownServerClient(t, WithClock(fake), WithReconnectWaitTick(func() { passes <- struct{}{} }))
 	cutUntilDisconnected(t, client, server)
+	// No shared wait: the row cancels this wait itself; its recheck runs on the row's fake.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	waited := runCall(func() (struct{}, error) { return struct{}{}, client.ensureConnWithContext(ctx) })
@@ -645,6 +656,7 @@ func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *te
 	fake := clocktest.New(start)
 	client, server := ownServerClient(t, WithClock(fake))
 	cutUntilDisconnected(t, client, server)
+	// No shared wait: the row cancels this call itself; its recheck runs on the row's fake.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	called := runCall(func() (struct{}, error) {

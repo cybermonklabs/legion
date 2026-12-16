@@ -53,12 +53,12 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	fake := clocktest.New(start)
 	client, hold := heldHandshakeClient(t, WithClock(fake))
 	conn := client.Connection()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket, key, valueBound = "kv_stalled_size", "large", 4096
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, MaxValueSize: valueBound})
+	kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, MaxValueSize: valueBound})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -248,6 +248,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	item := contracts.AgentSendEnvelope("ses_stalled", "msg-1:send", contracts.Message{Text: "queue this"})
 	published := make(chan error, 1)
 	go func() {
+		// No shared wait: the row asserts the bound a stored publish with no deadline arms on clock.
 		_, err := client.PublishReportingDuplicateWithin(context.Background(), item)
 		published <- err
 	}()

@@ -88,6 +88,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	})
 
 	t.Run("a publish whose deadline ends while reconnecting fails by name", func(t *testing.T) {
+		// No shared wait: publishDeadline, the deadline that ends while reconnecting, is the subject.
 		ctx, cancel := context.WithTimeout(context.Background(), publishDeadline)
 		defer cancel()
 		err := client.PublishWithin(ctx, item)

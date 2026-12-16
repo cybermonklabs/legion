@@ -31,7 +31,7 @@ func TestAKeepTimeLanesReadUnderTheGuardWhileTheConnectionIsDownAnswersAtOnce(t 
 		return connected, !connected
 	})
 
-	own, cancel := context.WithTimeout(WithLockHeld(context.Background()), ownWait(t))
+	own, cancel := context.WithTimeout(WithLockHeld(testwait.Context(t)), ownWait(t))
 	defer cancel()
 	_, err := client.KeptRoleForLaneSubjects(own, role)
 	fired := own.Err() != nil
