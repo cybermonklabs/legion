@@ -93,7 +93,8 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr),
+		newWorkspaceSaveCommand(stdout, stderr), newPackRefsCommand(stdout, stderr))
 	return cmd
 }
 
@@ -207,6 +208,39 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the read leaves out with its ancestors; repeated for each")
 	cmd.RunE = runs(func(context.Context, []string) int {
 		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *mergedHeads, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
+const workspaceSaveUsage = "usage: legion launcher workspace-save --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] [--merged-head <id>]... --issue <key> --workspace <dir> --push-url <https URL> --budget-ms <n> (the launcher's own save of the issue's workspace, which the launcher starts with the save's token in its environment: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+
+// newWorkspaceSaveCommand is `legion launcher workspace-save`, the launcher's hidden save of the
+// issue workspace once every role's process has stopped, in the namespaces the read runs in. It
+// pushes each working copy's unsaved work to --push-url from a repository of its own, with the
+// token the launcher put in its environment (launcher.SaveTokenVariable), and runs nothing the
+// clone's configuration names. Its own lines pass the URL rule; stdout carries its answer to the
+// launcher as written, one JSON object (launcher.WorkspaceSave).
+func newWorkspaceSaveCommand(stdout, stderr io.Writer) *cobra.Command {
+	stderr = redact.Writer(stderr)
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(workspaceSaveUsage, "usage: legion launcher "),
+		Short:  "the launcher's save of the issue's workspace, in a namespace of its own (the launcher runs it, never a person)",
+		Hidden: true,
+		Args:   noArguments,
+	}
+	cover := launcher.RoleCoverFlags(cmd.Flags())
+	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	issue := cmd.Flags().String("issue", "", "the issue whose working copies the save pushes")
+	dir := cmd.Flags().String("workspace", "", "the issue's workspace to save, an absolute path")
+	pushURL := cmd.Flags().String(launcher.PushURLFlag, "", "origin's https URL, which the save pushes to by this URL alone")
+	budget := cmd.Flags().Int64("budget-ms", 0, "the save's budget in milliseconds, which its jj and git commands hold")
+	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the save leaves out with its ancestors; repeated for each")
+	cmd.RunE = runs(func(context.Context, []string) int {
+		if err := launcher.WorkspaceSave(cover(), *microVM, *dir, *issue, *pushURL, time.Duration(*budget)*time.Millisecond, *mergedHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

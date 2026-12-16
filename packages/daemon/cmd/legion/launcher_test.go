@@ -519,6 +519,42 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 	}
 }
 
+// The command line the launcher runs its workspace save with is read by `legion launcher
+// workspace-save` whole (launcher.WorkspaceSaveArgv): run by hand with the token in its environment,
+// it gets past every flag to the check that it is where the launcher starts it. A flag the
+// launcher wrote that the command did not register would end it with its usage. The controls are
+// a URL that is not https and no token, each refused by name before that check.
+func TestTheLaunchersCommandLineForItsWorkspaceSaveIsOneWorkspaceSaveReads(t *testing.T) {
+	// Not parallel: it sets the save's token in this process's environment.
+	cover := launcher.RoleCover{
+		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
+		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+	}
+	argv, err := launcher.WorkspaceSaveArgv(cover, false, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", "https://github.com/acme/widgets.git", 2*time.Minute, []string{strings.Repeat("a", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WorkspaceSaveSubcommand {
+		t.Fatalf("the launcher runs its workspace save as %q, want this binary's launcher %s", argv, launcher.WorkspaceSaveSubcommand)
+	}
+	for _, tc := range []struct {
+		name, token, says string
+		args              []string
+	}{
+		{"the launcher's own command line", "t0ken", "workspace-save: not the init of a PID namespace of its own", argv[3:]},
+		{"a URL that is not https", "t0ken", `workspace-save: origin's URL "git@github.com:acme/widgets" is not an https URL`,
+			append(slices.Clone(argv[3:]), "--"+launcher.PushURLFlag, "git@github.com:acme/widgets")},
+		{"no token", "", "workspace-save: no token was given for the push", argv[3:]},
+	} {
+		t.Setenv(launcher.SaveTokenVariable, tc.token)
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), append([]string{"legion", "launcher", launcher.WorkspaceSaveSubcommand}, tc.args...), &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
+			t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit 1, %q and no answer", tc.name, tc.args, code, stdout.String(), stderr.String(), tc.says)
+		}
+	}
+}
+
 // The command line the launcher runs its pack's init with is read by `legion launcher pack-refs`
 // whole (launcher.PackRefsArgv, which answers what packLaunch builds): the cover, the reviews
 // directory, the clone, the status descriptor and git's argv after -- all reach the refusal of a

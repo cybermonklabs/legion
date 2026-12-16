@@ -210,6 +210,11 @@ type LauncherHello struct {
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
 	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
+	// SavesWorkspace says this launcher answers a WorkspaceWork that asks a save with a push URL
+	// and a token (WorkspaceWork.PushURL): it pushes the issue workspace's unsaved work to origin
+	// itself, from a repository of its own, once no role's process runs. A launcher of an image
+	// before that save sends no member, and the daemon asks it no save.
+	SavesWorkspace bool `json:"savesWorkspace,omitempty"`
 	// CredentialWait says this launcher starts a child only once its role's gh files hold the
 	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
 	// that wait sends no member.
@@ -1011,11 +1016,19 @@ type WorkspaceWork struct {
 	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
 	// decoding ignores a member it does not know.
 	MergedHeads []string `json:"mergedHeads,omitempty"`
-	// Save asks the role's shim to push each working copy's unsaved work to origin under the
-	// issue's saved refs before it answers (workspace.SaveWork), with the role's git credential:
-	// the save a move to backlog makes before the pod goes. A shim built before the field ignores
-	// it and answers a read, whose result does not affirm the save (WorkspaceWorkResult.Save).
+	// Save asks for each working copy's unsaved work pushed to origin under the issue's saved refs
+	// before the answer (workspace.SaveWork): the save a move to backlog makes before the pod goes.
+	// A role's shim pushes with the role's git credential. A shim built before the field ignores it
+	// and answers a read, whose result does not affirm the save (WorkspaceWorkResult.Save).
 	Save bool `json:"save,omitempty"`
+	// PushURL and Token are a launcher's save, which the daemon asks once every role's process has
+	// stopped: origin's URL, which the launcher pushes to by that URL alone, never by a remote's name
+	// the clone's configuration could rewrite, and the token minted for that one save, which reaches
+	// the push and nothing else (workspace.IsolatedOrigin, workspace.IsolatedGitEnv). A save to a
+	// role's shim carries neither. The daemon sends them only to a launcher whose hello said
+	// SavesWorkspace.
+	PushURL string `json:"pushUrl,omitempty"`
+	Token   string `json:"token,omitempty"`
 }
 
 // MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
@@ -1367,6 +1380,10 @@ func (f WorkspaceWork) Validate() error {
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
 	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
 		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
+	case f.PushURL != "" && (!f.Save || f.Token == "" || !strings.HasPrefix(f.PushURL, "https://")):
+		return fmt.Errorf("%w: a workspace-work push URL names a launcher's save, which asks a save, carries a token and pushes to an https URL", ErrMalformedFrame)
+	case f.Token != "" && f.PushURL == "":
+		return fmt.Errorf("%w: workspace-work carries a token and no push URL", ErrMalformedFrame)
 	}
 	for i, head := range f.MergedHeads {
 		if !commitIDShape.MatchString(head) {

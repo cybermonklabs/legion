@@ -30,6 +30,7 @@ go_library(
         "volumeusage.go",
         "volumewalk.go",
         "workspaceread.go",
+        "workspacesave.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -129,6 +130,7 @@ go_test(
         "volumewalk_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
+        "workspacesave_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/legion-testpg",  # keep

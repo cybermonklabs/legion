@@ -234,13 +234,44 @@ type workspaceReadAnswer struct {
 // it started and refused, and one whose processes cannot all be ended is refused, which keeps the
 // pod as any read that cannot be made does.
 func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
-	attr, err := roleNamespaceAttr(microVM)
-	if err != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
-	}
 	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, mergedHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
+	}
+	out, err := runOwnNamespace(ctx, guard, microVM, argv, extra, budget, "workspace read")
+	if err != nil {
+		return "", false, nil, err
+	}
+	var answer workspaceReadAnswer
+	if err := json.Unmarshal(out.answer, &answer); err != nil {
+		return "", false, nil, fmt.Errorf("launcher: the workspace read's answer cannot be read: %w: %s", err, out.said)
+	}
+	if answer.Error != "" {
+		return "", false, nil, errors.New(answer.Error)
+	}
+	return answer.Head, answer.Changed, answer.Work, nil
+}
+
+// ownNamespaceOutput is what a process the launcher ran in a namespace of its own wrote: its
+// answer on its standard output, and what it said on its standard error, redacted.
+type ownNamespaceOutput struct {
+	answer []byte
+	said   string
+}
+
+// runOwnNamespace runs argv, with extra beside the launcher's environment, in its own process and
+// namespaces (roleNamespaceAttr), the launcher's own child started through guard, so PID 1's reaper
+// leaves its exit to this wait, and answers what it wrote. The process is bounded by budget and the
+// setup's own margin (workspaceReadSetup). In a gVisor pod its end ends every process of its PID
+// namespace. A microVM pod's process has no PID namespace of its own, so the launcher holds its user
+// namespace from the start, as it holds a microVM role-init's, and once the process has ended kills
+// every process left in that namespace or one nested under it (sweepUserNamespace) before it
+// answers: a process whose namespace cannot be held is ended with what it started and refused, and
+// one whose processes cannot all be ended is refused. what names the process in every refusal.
+func runOwnNamespace(ctx context.Context, guard *pidGuard, microVM bool, argv, extra []string, budget time.Duration, what string) (ownNamespaceOutput, error) {
+	attr, err := roleNamespaceAttr(microVM)
+	if err != nil {
+		return ownNamespaceOutput{}, fmt.Errorf("launcher: the %s's own namespace: %w", what, err)
 	}
 	bounded, cancel := context.WithTimeout(ctx, budget+workspaceReadSetup)
 	defer cancel()
@@ -251,19 +282,19 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	stdout, stderr := newAnswerBuffer(workspaceReadAnswerBytes), newAnswerBuffer(workspaceReadAnswerBytes)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if _, err := guard.start(cmd); err != nil {
-		return "", false, nil, fmt.Errorf("launcher: start the workspace read in a namespace of its own: %w", err)
+		return ownNamespaceOutput{}, fmt.Errorf("launcher: start the %s in a namespace of its own: %w", what, err)
 	}
 	var user *os.File
 	if microVM {
 		if user, err = holdRoleNamespace(cmd.Process.Pid); err != nil {
-			refusal := fmt.Errorf("launcher: hold the workspace read's user namespace, which the launcher ends the read's processes by: %w", err)
-			// The read is ended as a microVM role-init whose namespace cannot be held is.
+			refusal := fmt.Errorf("launcher: hold the %s's user namespace, which the launcher ends its processes by: %w", what, err)
+			// The process is ended as a microVM role-init whose namespace cannot be held is.
 			if ended := endUnheldRoleInit(cmd.Process.Pid); ended != nil {
-				refusal = fmt.Errorf("%w; end the read and the processes it started: %w", refusal, ended)
+				refusal = fmt.Errorf("%w; end the %s and the processes it started: %w", refusal, what, ended)
 			}
 			_ = cmd.Wait()
 			guard.done(cmd.Process.Pid)
-			return "", false, nil, refusal
+			return ownNamespaceOutput{}, refusal
 		}
 		defer func() { _ = user.Close() }()
 	}
@@ -271,24 +302,17 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	guard.done(cmd.Process.Pid)
 	if user != nil {
 		if err := sweepUserNamespace(user); err != nil {
-			return "", false, nil, fmt.Errorf("launcher: end the processes the workspace read left: %w", err)
+			return ownNamespaceOutput{}, fmt.Errorf("launcher: end the processes the %s left: %w", what, err)
 		}
 	}
 	said := strings.TrimSpace(redact.Read(stderr.buf.String(), true))
 	if waited != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process ended: %w: %s", waited, said)
+		return ownNamespaceOutput{}, fmt.Errorf("launcher: the %s's own process ended: %w: %s", what, waited, said)
 	}
 	if stdout.over() {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered %d bytes, more than the %d an answer holds", stdout.written, workspaceReadAnswerBytes)
+		return ownNamespaceOutput{}, fmt.Errorf("launcher: the %s answered %d bytes, more than the %d an answer holds", what, stdout.written, workspaceReadAnswerBytes)
 	}
-	var answer workspaceReadAnswer
-	if err := json.Unmarshal(stdout.buf.Bytes(), &answer); err != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's answer cannot be read: %w: %s", err, said)
-	}
-	if answer.Error != "" {
-		return "", false, nil, errors.New(answer.Error)
-	}
-	return answer.Head, answer.Changed, answer.Work, nil
+	return ownNamespaceOutput{answer: stdout.buf.Bytes(), said: said}, nil
 }
 
 // answerBuffer keeps what the read's process writes on one of its streams up to limit bytes and

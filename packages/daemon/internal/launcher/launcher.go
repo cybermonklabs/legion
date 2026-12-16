@@ -445,6 +445,9 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		// Only an issue pod's launcher, which runs a roles directory, makes the save
+		// (workspaceSave).
+		SavesWorkspace: m.cfg.RolesDir != "",
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -535,9 +538,14 @@ func (m *manager) serve(ctx context.Context, address string) error {
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
-			// The read answers on this connection when it is done, from a goroutine of its own,
-			// so this role's starts and stops do not wait behind jj (readWorkspace).
-			go m.readWorkspace(ctx, writer, command)
+			// The read and the save answer on this connection when they are done, from a
+			// goroutine of their own, so this role's starts and stops do not wait behind jj and
+			// git (readWorkspace, saveWorkspace).
+			if command.Save {
+				go m.saveWorkspace(ctx, writer, command)
+			} else {
+				go m.readWorkspace(ctx, writer, command)
+			}
 			continue
 		default:
 			return fmt.Errorf("command: got %T", next.frame)
