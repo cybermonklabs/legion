@@ -46,3 +46,6 @@ After an upgrade back, each dropped list costs this:
 
 A slash command whose result a restart left unknown is saved as `started` in `commands`, so the release before answers a returned frame of it with nothing and no reply claims it was not sent.
 Under the release before, that command's attempt stays unanswered until this release runs the session again and posts the reply that its result is unknown.
+
+The bridge of the release before keeps no journal, so a rollback leaves this release's journal file unread and in place, and the release before decides no hand-over from it.
+A roll-forward reads the file again, with the records written before the rollback, so a Send that the release before ran during the rollback can run again after the roll-forward.
