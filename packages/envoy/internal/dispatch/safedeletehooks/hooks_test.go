@@ -1,6 +1,8 @@
 package safedeletehooks
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,33 +51,49 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	}
 }
 
-// fail_next_append fails one append, the next one a room makes after the test sets it, and the
-// appends after it run; production's nil fails none, and setting it again fails one more.
-func TestFailNextAppendFailsOneAppend(t *testing.T) {
+// fail_next_append fails the next append of the one document it names, once: another document's
+// appends run and leave it set, the named document's appends after it run, and of appends of the
+// named document that ask at once exactly one fails. Production's nil, and a setting that names
+// none, fail no append.
+func TestFailNextAppendFailsTheNamedDocumentsNextAppend(t *testing.T) {
 	t.Parallel()
+	const named, other = "0193b4c2-7d1e-7a00-8000-000000000001", "0193b4c2-7d1e-7a00-8000-000000000002"
 	var production *Switches
-	if production.FailNextAppend() {
+	if production.FailNextAppend(named) {
 		t.Fatal("a nil *Switches fails an append")
 	}
 	switches := &Switches{}
-	if switches.FailNextAppend() {
+	if switches.FailNextAppend(named) || switches.FailNextAppend("") {
 		t.Fatal("new switches fail an append")
 	}
-	switches.Set(Settings{FailNextAppend: true})
-	if !switches.FailNextAppend() {
-		t.Fatal("the first append after fail_next_append runs, want it failed")
+	switches.Set(Settings{FailNextAppend: named})
+	if switches.FailNextAppend(other) || switches.FailNextAppend("") {
+		t.Fatalf("fail_next_append %s fails another document's append", named)
 	}
-	if switches.FailNextAppend() {
-		t.Fatal("the second append after fail_next_append fails, want it run")
+	if !switches.FailNextAppend(named) {
+		t.Fatalf("the next append of %s after fail_next_append names it runs, want it failed", named)
 	}
-	switches.Set(Settings{FailNextAppend: true})
+	if switches.FailNextAppend(named) {
+		t.Fatalf("the second append of %s after fail_next_append names it fails, want it run", named)
+	}
+	switches.Set(Settings{FailNextAppend: named})
 	switches.Set(Settings{})
-	if switches.FailNextAppend() {
+	if switches.FailNextAppend(named) {
 		t.Fatal("an append fails after a setting that leaves fail_next_append out")
 	}
-	switches.Set(Settings{FailNextAppend: true})
-	if !switches.FailNextAppend() {
-		t.Fatal("the first append after fail_next_append is set again runs, want it failed")
+	switches.Set(Settings{FailNextAppend: named})
+	var failed atomic.Int32
+	var appends sync.WaitGroup
+	for range 64 {
+		appends.Go(func() {
+			if switches.FailNextAppend(named) {
+				failed.Add(1)
+			}
+		})
+	}
+	appends.Wait()
+	if got := failed.Load(); got != 1 {
+		t.Fatalf("of 64 appends of %s that asked at once, %d failed, want 1", named, got)
 	}
 }
 
