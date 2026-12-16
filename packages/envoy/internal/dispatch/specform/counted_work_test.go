@@ -4,21 +4,23 @@ import (
 	"bufio"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/countedtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The work table (work_test.go) counts the work of a judgment with Go's coverage counters, as
-// pmdoc's heavy-bodies rows count a parse's (pmdoc/heavy_bodies_test.go): countedBinary builds
-// this package's tests once for the table with a counter in each basic block of every package this
+// pmdoc's heavy-bodies rows count a parse's (pmdoc/heavy_bodies_test.go): countedBinary is this
+// package's tests built once for the table with a counter in each basic block of every package this
 // one imports outside the standard library, and in this one (countedPackages), and a row runs its
 // judgment in that binary as a child process (TestCountedWorkOfOneJudgment), selected by the
 // environment countedRun sets. The child runs twice at each size: once to build the judgment's
@@ -45,6 +47,20 @@ const (
 // a run that executed nothing.
 const countedMark = "specform counted run: "
 
+// countedBinaryEnv names, under Bazel, the runfiles path of the counted test binary the target
+// declares: :specform_counted_test_binary in its data and its $(rlocationpath) here.
+const countedBinaryEnv = "SPECFORM_COUNTED_TEST_BINARY"
+
+// steImportPath is the package whose walks the work table counts, which every set of counted
+// packages and every profile of a counted run must name.
+const steImportPath = "github.com/sjawhar/envoy/internal/dispatch/specform/ste"
+
+// countedBuild is the counted test binary and the packages its counters count.
+type countedBuild struct {
+	binary   string
+	packages map[string]bool
+}
+
 // countedWrap is the count at which a block's counter wraps: the coverage counters are 32 bits wide
 // (cmd/cover), and no build widens them, so a block run countedWrap times or more reads as the
 // remainder.
@@ -59,26 +75,43 @@ type countedJudgment struct {
 	busiestBlock string
 }
 
-// countedBinary builds this package's test binary with coverage counters in countedPackages into
-// t's temporary directory and returns its path: `go test -c` with -covermode=atomic, the one mode
-// a GOFLAGS of -race, which reaches this build, allows. The build reads the environment and none
-// of the flags this build was given (-race, -tags), and it reads the packages it counts from their
-// files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage build
-// applies none to the packages it puts counters in), so a change of the code under test, such as a
-// planted walk, is made in the tree.
-func countedBinary(t *testing.T) string {
+// countedBinary is this package's test binary with coverage counters in countedPackages, and those
+// packages.
+//
+// Under Bazel it is the binary the target declares (countedBinaryEnv, countedtest.Declared), which
+// a build action made (bazel/go/cover_test_binary.bzl) and whose packages it lists beside it, and
+// the test builds none.
+//
+// Under go test it is built here, into t's temporary directory: `go test -c` with -covermode=atomic,
+// the one mode a GOFLAGS of -race, which reaches this build, allows. The build reads the environment
+// and none of the flags this build was given (-race, -tags), and it reads the packages it counts
+// from their files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage
+// build applies none to the packages it puts counters in), so a change of the code under test, such
+// as a planted walk, is made in the tree.
+func countedBinary(t *testing.T) countedBuild {
 	t.Helper()
+	if binary, declared, err := countedtest.Declared(countedBinaryEnv); declared {
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := countedtest.Packages(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return countedBuild{binary: binary, packages: checkedPackages(t, "specform_counted_test_binary's list", slices.Collect(maps.Keys(listed)))}
+	}
+	packages := countedPackages(t)
 	binary := filepath.Join(t.TempDir(), "specform.test")
 	countedCommand(t, "the build of the counted test binary", nil, "go", "test", "-c", "-o", binary,
-		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
-	return binary
+		"-covermode=atomic", "-coverpkg="+strings.Join(slices.Sorted(maps.Keys(packages)), ","), ".")
+	return countedBuild{binary: binary, packages: packages}
 }
 
 // countedPackages are the packages whose statements the work table counts: this one and every
 // package outside the standard library that it imports, directly or through another (go list
 // -deps): ste, the reader (pmdoc), goldmark with its extensions, the server's reference grammar
 // (text), golang.org/x/text and the rest.
-func countedPackages(t *testing.T) []string {
+func countedPackages(t *testing.T) map[string]bool {
 	t.Helper()
 	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
@@ -88,13 +121,25 @@ func countedPackages(t *testing.T) []string {
 			packages = append(packages, line)
 		}
 	}
-	if !slices.Contains(packages, "github.com/sjawhar/envoy/internal/dispatch/specform/ste") {
-		t.Fatalf("go list -deps named %q, without ste, whose walks the work table counts", packages)
-	}
-	return packages
+	return checkedPackages(t, "go list -deps", packages)
 }
 
-// countedCommand runs name with args, and env added to the test's own, and returns what it wrote.
+// checkedPackages is packages, which source named, as a set, failing t unless it holds ste, whose
+// walks the work table counts.
+func checkedPackages(t *testing.T, source string, packages []string) map[string]bool {
+	t.Helper()
+	if !slices.Contains(packages, steImportPath) {
+		t.Fatalf("%s named %q, without ste, whose walks the work table counts", source, packages)
+	}
+	set := make(map[string]bool, len(packages))
+	for _, pkg := range packages {
+		set[pkg] = true
+	}
+	return set
+}
+
+// countedCommand runs name with args, and env added to the test's own, in the test's working
+// directory (under go test the package's, where go builds it), and returns what it wrote.
 // A run that does not end before the shared wait's end (testwait.Context), or that ends with an
 // error, fails t with what it wrote. At the shared wait's end the context kills the run, and
 // CombinedOutput returns once its output closes: the go command's own steps write to pipes of the
@@ -105,9 +150,6 @@ func countedCommand(t *testing.T, what string, env []string, name string, args .
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
-	if name == "go" {
-		cmd.Dir = testcheckout.Dir(t)
-	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline; its output:\n%s",
@@ -119,13 +161,13 @@ func countedCommand(t *testing.T, what string, env []string, name string, args .
 	return string(out)
 }
 
-// countedWork counts row's judgment at n in the counted test binary, binary: the run that builds
+// countedWork counts row's judgment at n in the counted test binary, counted: the run that builds
 // its input and judges it, less the run that only builds it. want is what this build's own
 // judgment of that text answered (findingsAnswer), which the counted build's must be.
-func countedWork(t *testing.T, binary, row string, n int, want string) countedJudgment {
+func countedWork(t *testing.T, counted countedBuild, row string, n int, want string) countedJudgment {
 	t.Helper()
-	built := countedRun(t, binary, row, n, false, "built")
-	judged := countedRun(t, binary, row, n, true, want)
+	built := countedRun(t, counted, row, n, false, "built")
+	judged := countedRun(t, counted, row, n, true, want)
 	if judged.statements < built.statements {
 		t.Fatalf("the counted run that judged %d units executed %d statements, fewer than the %d of the run that only built them",
 			n, judged.statements, built.statements)
@@ -134,15 +176,16 @@ func countedWork(t *testing.T, binary, row string, n int, want string) countedJu
 	return judged
 }
 
-// countedRun runs row's judgment at n in the counted test binary, binary, judging its text when
+// countedRun runs row's judgment at n in the counted test binary, counted, judging its text when
 // judge is set and only building it otherwise, and reads the statements the run counted and its
 // busiest block from the coverage profile the run writes. It fails t unless the run wrote
-// countedMark with want, what its judgment answered. The run writes its profile, and the raw
-// counter files it makes the profile from (-test.gocoverdir), in directories made for it here
-// (t.TempDir): the binary makes its profile from every counter file of its build in its counter
-// directory, so a run that shared one with another run, of its own row or of a row that runs at
-// the same time, would count that run's statements as its own.
-func countedRun(t *testing.T, binary, row string, n int, judge bool, want string) countedJudgment {
+// countedMark with want, what its judgment answered, and unless the profile counts the counted
+// packages (profileCounts). The run writes its profile, and the raw counter files it makes the
+// profile from (-test.gocoverdir), in directories made for it here (t.TempDir): the binary makes
+// its profile from every counter file of its build in its counter directory, so a run that shared
+// one with another run, of its own row or of a row that runs at the same time, would count that
+// run's statements as its own.
+func countedRun(t *testing.T, counted countedBuild, row string, n int, judge bool, want string) countedJudgment {
 	t.Helper()
 	profile := filepath.Join(t.TempDir(), "profile.out")
 	what := fmt.Sprintf("the counted run of %d units", n)
@@ -153,13 +196,13 @@ func countedRun(t *testing.T, binary, row string, n int, judge bool, want string
 		what += ", building them alone"
 	}
 	out := countedCommand(t, what, []string{countedRowEnv + "=" + row, countedSizeEnv + "=" + strconv.Itoa(n),
-		countedJudgeEnv + "=" + judging}, binary, "-test.run=^TestCountedWorkOfOneJudgment$", "-test.count=1",
+		countedJudgeEnv + "=" + judging}, counted.binary, "-test.run=^TestCountedWorkOfOneJudgment$", "-test.count=1",
 		"-test.coverprofile="+profile, "-test.gocoverdir="+t.TempDir())
 	if line := countedMark + countedLine(row, n, judging, want); !strings.Contains(out, line) {
 		t.Fatalf("%s did not write %q: it ran nothing, or a counter changed what it reads, so its count is of another path:\n%s",
 			what, line, out)
 	}
-	run, err := profileCounts(profile)
+	run, err := profileCounts(profile, counted.packages)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,14 +225,16 @@ func findingsAnswer(found []Finding) string {
 }
 
 // profileCounts is what a coverage profile counts: each block's statements times the times it ran,
-// summed, and the block that ran most often, with its count.
-func profileCounts(path string) (countedJudgment, error) {
-	file, err := os.Open(path)
+// summed, and the block that ran most often, with its count. It refuses a profile that counts a
+// package outside packages, or that names no block of ste: such a profile counts another set.
+func profileCounts(profile string, packages map[string]bool) (countedJudgment, error) {
+	file, err := os.Open(profile)
 	if err != nil {
 		return countedJudgment{}, err
 	}
 	defer file.Close()
 	var counted countedJudgment
+	ste := false
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
 		line := lines.Text()
@@ -197,23 +242,34 @@ func profileCounts(path string) (countedJudgment, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			return countedJudgment{}, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", path, line)
+		if len(fields) != 3 || !strings.Contains(fields[0], ":") {
+			return countedJudgment{}, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", profile, line)
 		}
+		pkg := path.Dir(fields[0][:strings.LastIndex(fields[0], ":")])
+		if !packages[pkg] {
+			return countedJudgment{}, fmt.Errorf("%s counts %s, which is not one of the counted packages, so it is another build's profile", profile, pkg)
+		}
+		ste = ste || pkg == steImportPath
 		stmts, err := strconv.ParseUint(fields[1], 10, 64)
 		if err != nil {
-			return countedJudgment{}, fmt.Errorf("%s: %q: %w", path, line, err)
+			return countedJudgment{}, fmt.Errorf("%s: %q: %w", profile, line, err)
 		}
 		count, err := strconv.ParseUint(fields[2], 10, 64)
 		if err != nil {
-			return countedJudgment{}, fmt.Errorf("%s: %q: %w", path, line, err)
+			return countedJudgment{}, fmt.Errorf("%s: %q: %w", profile, line, err)
 		}
 		counted.statements += stmts * count
 		if count > counted.busiest {
 			counted.busiest, counted.busiestBlock = count, fields[0]
 		}
 	}
-	return counted, lines.Err()
+	if err := lines.Err(); err != nil {
+		return countedJudgment{}, err
+	}
+	if !ste {
+		return countedJudgment{}, fmt.Errorf("%s names no block of %s, whose walks the work table counts, so it counts another set", profile, steImportPath)
+	}
+	return counted, nil
 }
 
 // TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it

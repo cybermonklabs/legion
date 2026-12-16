@@ -12,27 +12,36 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/countedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
 	blockPathProbeEnv = "DOCS_BLOCK_PATH_COUNTED_CALL"
 	blockPathSmallEnv = "DOCS_BLOCK_PATH_VISIT_SMALL_FIXTURE"
 	blockPathProbeRan = "counted block path: "
+	// blockPathBinaryEnv names, under Bazel, the runfiles path of the counted test binary the
+	// target declares: :docs_counted_test_binary in its data and its $(rlocationpath) here.
+	blockPathBinaryEnv = "DOCS_COUNTED_TEST_BINARY"
 )
 
+// blockPathCountedPackages are the packages whose blocks the counted binary counts and whose
+// sources findBlockPathVisitSites reads: docs_counted_test_binary's coverpkg in BUILD.bazel names
+// the same, and profileVisits refuses a profile that counts any other set.
+var blockPathCountedPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/docs", "github.com/sjawhar/envoy/internal/dispatch/pmdoc"}
+
 func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
-	// Not parallel: builds and runs a separate coverage binary for the resident document.
+	// Not parallel: runs a separate coverage binary for the resident document.
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
@@ -40,20 +49,14 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 		t.Skip(storetest.DatabaseURLEnv + " is not set")
 	}
 
-	// Build once and subtract a child that stops just before the call. The counted child
-	// makes the weak load rendering and settlement deterministic before the two paths split.
+	// Subtract a child that stops just before the call. The counted child makes the weak load
+	// rendering and settlement deterministic before the two paths split.
 	dir := t.TempDir()
-	// Use the checkout's module: go:embed refuses runfiles symlinks.
-	// The host build and the visit-site parser must read that same source tree.
-	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
-	binary := filepath.Join(dir, "counted.test")
-	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
-	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
-		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
-	build.Dir = module
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build counted docs tests: %v\n%s", err, out)
-	}
+	// The module's directory, from this package's: under go test the checkout's, and under Bazel
+	// the runfiles', which hold the sources of the counted packages (pmdoc's go_files and this
+	// package's files). The visit-site parser reads the sources the counted binary was built from.
+	module := filepath.Join("..", "..", "..")
+	binary := blockPathBinary(t, module, dir)
 	sites := findBlockPathVisitSites(t, module)
 
 	if !t.Run("full scan control", func(t *testing.T) {
@@ -83,6 +86,29 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 			})
 		}
 	}
+}
+
+// blockPathBinary is this package's tests with coverage counters in blockPathCountedPackages,
+// -covermode=atomic: under Bazel the binary the target declares (blockPathBinaryEnv), which a build
+// action made (bazel/go/cover_test_binary.bzl), and under go test one built here, into dir, from
+// the module's directory. Atomic is the only coverage mode that allows -race, which GOFLAGS can
+// pass to that build.
+func blockPathBinary(t *testing.T, module, dir string) string {
+	t.Helper()
+	if binary, declared, err := countedtest.Declared(blockPathBinaryEnv); declared {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return binary
+	}
+	binary := filepath.Join(dir, "counted.test")
+	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
+		"-covermode=atomic", "-coverpkg="+strings.Join(blockPathCountedPackages, ","), "./internal/dispatch/docs")
+	build.Dir = module
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build counted docs tests: %v\n%s", err, out)
+	}
+	return binary
 }
 
 type blockPathCallCount struct {
@@ -429,7 +455,8 @@ func nodeSlice(typ ast.Expr) bool {
 	return ok && slice.Len == nil && treeNodeType(slice.Elt)
 }
 
-// profileVisits sums the coverage counters at the detected tree visit sites.
+// profileVisits sums the coverage counters at the detected tree visit sites. It refuses a profile
+// that counts a package outside blockPathCountedPackages or names no block of one of them.
 func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int64 {
 	t.Helper()
 	file, err := os.Open(profile)
@@ -442,12 +469,18 @@ func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int
 		t.Fatalf("%s: want atomic-mode coverage profile, got %q (%v)", profile, lines.Text(), lines.Err())
 	}
 	var total int64
+	named := make(map[string]bool)
 	for lines.Scan() {
 		fields := strings.Fields(lines.Text())
 		if len(fields) != 3 {
 			t.Fatalf("%s: malformed coverage block %q", profile, lines.Text())
 		}
 		path, span, _ := strings.Cut(fields[0], ":")
+		pkg := path[:max(strings.LastIndex(path, "/"), 0)]
+		if !slices.Contains(blockPathCountedPackages, pkg) {
+			t.Fatalf("%s counts %s, outside %v, so it is not docs_counted_test_binary's profile", profile, pkg, blockPathCountedPackages)
+		}
+		named[pkg] = true
 		starts := sites[path]
 		if len(starts) == 0 {
 			continue
@@ -469,6 +502,11 @@ func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int
 	}
 	if err := lines.Err(); err != nil {
 		t.Fatal(err)
+	}
+	for _, pkg := range blockPathCountedPackages {
+		if !named[pkg] {
+			t.Fatalf("%s names no block of %s, so it counts another set than %v", profile, pkg, blockPathCountedPackages)
+		}
 	}
 	return total
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -12,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/internal/countedtest"
 )
 
 // references is the 10,943 distinct bare references (#10 to #10952) a 64 KiB pull request body of
@@ -62,16 +63,21 @@ const stepsAValue = 4
 // the time the row needs to read its profile and fail by name before Go's alarm panics the binary.
 const childMargin = 30 * time.Second
 
+// countedBinaryEnv names, under Bazel, the runfiles path of the counted test binary the target
+// declares: :distinct_counted_test_binary in its data and its $(rlocationpath) here.
+const countedBinaryEnv = "DISTINCT_COUNTED_TEST_BINARY"
+
 // TestAddingCostsAConstantNumberOfStepsAValue counts the work of adding values rather than timing
-// it. It runs TestAddingEachValueThreeTimesKeepsItOnce alone in a child `go test` in the checkout,
-// built with coverage of this package and of slices (-coverpkg, -covermode=atomic), and reads the child's
-// profile: each statement block of every file of this package and of slices/*.go, with how many
-// times it ran. Adding 32,829 values may run at most stepsAValue blocks for each. A scan of the
-// list for each value, in any file of this package or through slices, runs a block of its loop once
-// for each value already held, about 179 million more blocks for this workload, and fails here by
-// name. The row needs the go command, and the child must end childMargin before the test binary's
-// deadline (it gets the rest as its own -timeout); a child that cannot build, does not end in time,
-// or writes a profile without the blocks the row reads is a failure, never a pass.
+// it. It runs TestAddingEachValueThreeTimesKeepsItOnce alone in the counted test binary
+// (countedBinary), which has counters in this package and in slices (-coverpkg, -covermode=atomic),
+// and reads the child's profile: each statement block of every file of this package and of
+// slices/*.go, with how many times it ran. Adding 32,829 values may run at most stepsAValue blocks
+// for each. A scan of the list for each value, in any file of this package or through slices, runs
+// a block of its loop once for each value already held, about 179 million more blocks for this
+// workload, and fails here by name. The child must end childMargin before the test binary's
+// deadline (it gets the rest as its own -test.timeout); a binary that cannot be built, a child that
+// does not end in time, or a profile without the blocks the row reads or with blocks of another
+// package is a failure, never a pass.
 func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 	const added = 3 * 10943
 	self := reflect.TypeFor[Strings]().PkgPath()
@@ -84,15 +90,16 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 		defer cancel()
 		timeout = max(time.Until(end), time.Millisecond).String()
 	}
-	child := exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", "^TestAddingEachValueThreeTimesKeepsItOnce$",
-		"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
-	child.Dir = testcheckout.Dir(t)
+	counted := []string{self, "slices"}
+	binary := countedBinary(ctx, t, counted)
+	child := exec.CommandContext(ctx, binary, "-test.run=^TestAddingEachValueThreeTimesKeepsItOnce$", "-test.count=1",
+		"-test.timeout="+timeout, "-test.coverprofile="+profile)
 	out, err := child.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("UNKNOWN: the counting child go test did not end %s before the test binary's deadline, so nothing was counted: %v\n%s", childMargin, ctx.Err(), out)
+		t.Fatalf("UNKNOWN: the counting child did not end %s before the test binary's deadline, so nothing was counted: %v\n%s", childMargin, ctx.Err(), out)
 	}
 	if err != nil {
-		t.Fatalf("UNKNOWN: the counting child go test failed, so nothing was counted: %v\n%s", err, out)
+		t.Fatalf("UNKNOWN: the counting child failed, so nothing was counted: %v\n%s", err, out)
 	}
 	file, err := os.Open(profile)
 	if err != nil {
@@ -111,13 +118,16 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		switch {
-		case strings.HasPrefix(fields[0], self+"/"):
+		block, _, _ := strings.Cut(fields[0], ":")
+		switch pkg := path.Dir(block); pkg {
+		case self:
 			ownBlocks++
 			own += count
-		case strings.HasPrefix(fields[0], "slices/"):
+		case "slices":
 			slicesBlocks++
 			inSlices += count
+		default:
+			t.Fatalf("UNKNOWN: the child's profile counts %s, outside %v, so the binary is not this row's: under Bazel, distinct_counted_test_binary's coverpkg is not %v", pkg, counted, counted)
 		}
 	}
 	if err := lines.Err(); err != nil {
@@ -130,4 +140,24 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 	if most := stepsAValue * added; own+inSlices > most {
 		t.Errorf("adding %d values ran %d blocks of this package and %d of slices, want at most %d (%d a value): adding a value scans the values already held", added, own, inSlices, most, stepsAValue)
 	}
+}
+
+// countedBinary is this package's test binary with coverage counters in packages: under Bazel the
+// one the target declares (countedBinaryEnv), which a build action made, and under go test one
+// built here, in the package's directory, under ctx.
+func countedBinary(ctx context.Context, t *testing.T, packages []string) string {
+	t.Helper()
+	if binary, declared, err := countedtest.Declared(countedBinaryEnv); declared {
+		if err != nil {
+			t.Fatalf("UNKNOWN: %v", err)
+		}
+		return binary
+	}
+	binary := filepath.Join(t.TempDir(), "distinct.test")
+	build := exec.CommandContext(ctx, "go", "test", "-c", "-o", binary, "-vet=off", "-covermode=atomic",
+		"-coverpkg="+strings.Join(packages, ","), ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("UNKNOWN: the build of the counted test binary failed, so nothing was counted: %v\n%s", err, out)
+	}
+	return binary
 }

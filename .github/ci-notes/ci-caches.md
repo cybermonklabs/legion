@@ -362,9 +362,8 @@ Who reads what.
 The retained native envoy-go legs read this fill's test binaries, package objects and modules through `scripts/database-skips.sh`.
 The `go-checks` job of ci-results.yaml also runs a host `go test` on any package a `.dispatch/spec` check names (none is named today).
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
-Two Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
-Their counted readers remain unmeasured.
-The API's counted test binary, which api_norace_counted_test runs, is a build action's output (`api_counted_test_binary`, bazel/go/cover_test_binary.bzl): it reads no family, and Bazel's own caches hold it.
+No Bazel test builds a counted test binary with the host go: each counted test binary is a build action's output (`go_cover_test_binary`, bazel/go/cover_test_binary.bzl), which reads no family, and Bazel's own caches hold it (`api_counted_test_binary`, `distinct_counted_test_binary`, `docs_counted_test_binary`, `pmdoc_counted_test_binary` and `specform_counted_test_binary`, each run by the counted part beside it).
+The native legs' runs of internal/dispatch/specform, internal/dispatch/pmdoc and internal/dispatch/docs still build their counted test binaries with the host go (`go test -c -covermode=<mode> -coverpkg=...`), and those counted readers remain unmeasured.
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages database-skips.test.sh runs, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).

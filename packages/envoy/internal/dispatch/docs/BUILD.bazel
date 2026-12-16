@@ -1,5 +1,13 @@
+load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
+
+# The test of BlockPath's visits, which counts them in docs_counted_test_binary
+# (block_path_visits_test.go): it runs in docs_counted_test alone, whose data holds that binary, so
+# docs_test skips it.
+# keep
+COUNTED = ["TestBlockPathVisitsInProportionToItsPath"]
 
 go_library(
     name = "docs",
@@ -483,19 +491,13 @@ go_test(
         "xid_window_softirq_linux_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl).
+    # The race legs' third group, and every test no group names (test_groups.bzl), but COUNTED.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1]),
+        anchored(GROUPS[0] + GROUPS[1] + COUNTED),
     ],  # keep
     data = [
-        "//:go_work",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
-        # block_path_visits_test.go builds this package's tests with the host go in the checkout's
-        # module (testcheckout).
-        "//packages/envoy:tree",  # keep
-        "//packages/envoy/cmd:tree",  # keep
-        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -503,10 +505,9 @@ go_test(
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
-    # Its tests run the host Go in the checkout, with the runner's module cache. slow: it measures
-    # above 600 s uncached in .github/ci/test-times.json, so pull requests leave it out.
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs. slow:
+    # it measures above 600 s uncached in .github/ci/test-times.json, so pull requests leave it out.
     tags = [
-        "no-sandbox",
         "requires-network",
         "slow",
     ],  # keep
@@ -514,6 +515,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/countedtest",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
@@ -553,7 +555,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -590,7 +591,6 @@ go_test_part(
     # of this group, and docs_test also runs tests they skip.
     tags = [
         "native-envoy-go",
-        "no-sandbox",
         "requires-network",
     ],
 )
@@ -607,7 +607,6 @@ go_test_part(
     # of this group, and docs_test also runs tests they skip.
     tags = [
         "native-envoy-go",
-        "no-sandbox",
         "requires-network",
     ],
 )
@@ -662,10 +661,60 @@ go_test_part(
         "-test.v",
     ],
     deadline = 480,
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = ["requires-network"],
+)
+
+# BlockPath's visits (COUNTED), on the job's Postgres: the test runs docs_counted_test_binary, named
+# by DOCS_COUNTED_TEST_BINARY, and builds nothing, and finds the visits in the sources of pmdoc
+# and of this package, the ones that binary counts.
+# keep
+go_test_part(
+    name = "docs_counted_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(COUNTED),
+        "-test.v",
     ],
+    data = [
+        ":docs_counted_test_binary",
+        "//packages/contracts:files_fixtures_decision_blocks_any",
+        "//packages/envoy/internal/dispatch/pmdoc:go_files",
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    deadline = 900,
+    env = {
+        "DOCS_COUNTED_TEST_BINARY": "$(rlocationpath :docs_counted_test_binary)",
+        "GODEBUG": "checkfinalizers=1",
+    },
+    tags = ["requires-network"],
+)
+
+# The counted test binary docs_counted_test runs: this package's tests with coverage counters in
+# pmdoc and in this package (TestBlockPathVisitsInProportionToItsPath, which refuses a profile that
+# counts any other set), built by `go test -c` in a build action from docs_test's sources
+# (bazel/go/cover_test_binary.bzl).
+# keep
+go_cover_test_binary(
+    name = "docs_counted_test_binary",
+    testonly = True,
+    srcs = [
+        ":docs_test_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = [
+        "github.com/sjawhar/envoy/internal/dispatch/docs",
+        "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
+    ],
+)
+
+# The sources a build of docs_test reads (bazel/go/srcs.bzl), for docs_counted_test_binary.
+# keep
+go_srcs(
+    name = "docs_test_go_srcs",
+    testonly = True,
+    deps = [":docs_test"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

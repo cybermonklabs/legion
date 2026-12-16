@@ -1,10 +1,33 @@
+load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
     "TestWebDisplayFixture",
+]
+
+# The rows that count work in pmdoc_counted_test_binary (countedRows in counted_work_test.go, each
+# a runLinearRow) and the census of that binary against this build: they run in
+# pmdoc_counted_test alone, whose data holds that binary, so pmdoc_test skips them.
+# keep
+COUNTED = [
+    "TestBareURLShapesParseAndRenderLinearly",
+    "TestDisplayBodyIsLinearInItsComments",
+    "TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter",
+    "TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength",
+    "TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength",
+    "TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText",
+    "TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly",
+    "TestParseIsLinearInATableOfEscapedPipes",
+    "TestParseIsLinearInFootnoteReferences",
+    "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
+    "TestSearchSnippetIsLinearInItsSource",
+    "TestTheCountedBuildReadsEveryTextAsThePlainBuild",
+    "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
+    "TestUpdateIsLinearInTheBlockCount",
 ]
 
 go_library(
@@ -269,22 +292,18 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE),
+        anchored(WEB_FIXTURE + COUNTED),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = ["native-envoy-go"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/countedtest",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
@@ -320,12 +339,49 @@ go_test_part(
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
     deadline = 600,
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
-    # test-x86_64. The rest are pmdoc_test's.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # test-x86_64, and not native-envoy-go, which would keep every run from selecting it.
+    tags = ["x86_64"],
+)
+
+# The counting rows and the census (COUNTED), which run pmdoc_counted_test_binary, named by
+# PMDOC_COUNTED_TEST_BINARY, and build nothing.
+# keep
+go_test_part(
+    name = "pmdoc_counted_test",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(COUNTED),
     ],
+    data = glob(["testdata/**"]) + [
+        ":pmdoc_counted_test_binary",
+        "//packages/contracts:fixtures/minutes-attribute-values.json",
+    ],
+    env = {"PMDOC_COUNTED_TEST_BINARY": "$(rlocationpath :pmdoc_counted_test_binary)"},
+)
+
+# The counted test binary pmdoc_counted_test runs: this package's tests with coverage counters in
+# count mode in this package and in every package outside the standard library it imports
+# (buildCounted in counted_work_test.go, which holds each profile to the list beside the binary),
+# built by `go test -c` in a build action from pmdoc_test's sources (bazel/go/cover_test_binary.bzl).
+# keep
+go_cover_test_binary(
+    name = "pmdoc_counted_test_binary",
+    testonly = True,
+    srcs = [
+        ":pmdoc_test_go_srcs",
+        "//:go_work",
+    ],
+    cover_imports = True,
+    covermode = "count",
+)
+
+# The sources a build of pmdoc_test reads (bazel/go/srcs.bzl), for pmdoc_counted_test_binary.
+# keep
+go_srcs(
+    name = "pmdoc_test_go_srcs",
+    testonly = True,
+    deps = [":pmdoc_test"],
 )
 
 # The tables in a build without inlining: this target compiles pmdoc's own sources
@@ -341,12 +397,8 @@ go_test_part(
     deadline = 600,
     gc_goopts = ["-l"],
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
-    # test-x86_64. The rest are pmdoc_test's.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    # test-x86_64, and not native-envoy-go, which would keep every run from selecting it.
+    tags = ["x86_64"],
 )
 
 # The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the task form's

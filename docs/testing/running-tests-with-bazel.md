@@ -27,6 +27,8 @@ For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 A test that runs a second build of its own package's tests with coverage counters, to count the statements a run executes, takes it from `go_cover_test_binary` (`bazel/go/cover_test_binary.bzl`) in its `data` rather than running `go test -c` itself: a build action makes the binary, the remote cache keeps it, and the test only runs it (`api_norace_counted_test` and its `api_counted_test_binary`).
+The binary is built from the sources of the package's `go_test` (`go_srcs`), so the counting test runs in a `go_test_part` of its own whose `data` holds the binary and whose `env` names it, and the `go_test` skips it: the `go_test`'s own `data` holding the binary would be a dependency cycle.
+Under Bazel, `countedtest.Declared` (`packages/envoy/internal/countedtest`) finds the binary and fails the test when the target declares none; under plain `go test` the test builds its own.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:

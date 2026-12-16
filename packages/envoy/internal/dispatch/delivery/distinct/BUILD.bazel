@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# The test that counts the steps of adding values in distinct_counted_test_binary: it runs in
+# distinct_counted_test alone, whose data holds that binary, so distinct_test skips it.
+# keep
+COUNTED = ["TestAddingCostsAConstantNumberOfStepsAValue"]
 
 go_library(
     name = "distinct",
@@ -10,13 +17,52 @@ go_library(
 go_test(
     name = "distinct_test",
     srcs = ["distinct_test.go"],
+    args = [
+        "-test.skip",
+        anchored(COUNTED),
+    ],  # keep
     deadline = 1800,  # keep
     embed = [":distinct"],
     race = "on",  # keep
-    # Its counting test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    deps = ["//packages/envoy/testcheckout"],
+    deps = ["//packages/envoy/internal/countedtest"],
+)
+
+# The counting test (COUNTED), which runs distinct_counted_test_binary, named by
+# DISTINCT_COUNTED_TEST_BINARY, and builds nothing.
+# keep
+go_test_part(
+    name = "distinct_counted_test",
+    of = "distinct_test",
+    args = [
+        "-test.run",
+        anchored(COUNTED),
+    ],
+    data = [":distinct_counted_test_binary"],
+    env = {"DISTINCT_COUNTED_TEST_BINARY": "$(rlocationpath :distinct_counted_test_binary)"},
+)
+
+# The counted test binary distinct_counted_test runs: this package's tests with coverage counters in
+# this package and in slices (TestAddingCostsAConstantNumberOfStepsAValue, which refuses a profile
+# that counts any other set), built by `go test -c` in a build action from distinct_test's sources
+# (bazel/go/cover_test_binary.bzl).
+# keep
+go_cover_test_binary(
+    name = "distinct_counted_test_binary",
+    testonly = True,
+    srcs = [
+        ":distinct_test_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = [
+        "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
+        "slices",
+    ],
+)
+
+# The sources a build of distinct_test reads (bazel/go/srcs.bzl), for distinct_counted_test_binary.
+# keep
+go_srcs(
+    name = "distinct_test_go_srcs",
+    testonly = True,
+    deps = [":distinct_test"],
 )

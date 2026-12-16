@@ -393,7 +393,7 @@ func workTable() []workRow {
 // each of which writes its files in directories of its own (countedRun), and no verdict reads a
 // clock, so a row that runs beside others counts what it counts alone.
 func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
-	binary := countedBinary(t)
+	counted := countedBinary(t)
 	for _, row := range workRows(raceEnabled) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -406,7 +406,7 @@ func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
 				} else if row.rule == "" && len(found) > 0 {
 					t.Fatalf("the judgment of %d units finds %.300v, want none", n, found)
 				}
-				counts[index] = countedWork(t, binary, row.name, n, findingsAnswer(found))
+				counts[index] = countedWork(t, counted, row.name, n, findingsAnswer(found))
 			}
 			if line, ok := workVerdict(sizes, counts); ok {
 				t.Log(line)

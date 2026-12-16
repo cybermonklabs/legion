@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/bits"
 	"os"
@@ -21,8 +22,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/countedtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The parent selects the input and operation through the child's environment.
@@ -171,9 +172,9 @@ func TestMain(m *testing.M) {
 }
 
 // countedCommand waits on the test's deadline and keeps the command's output with a failure. It
-// runs in dir, or in the test's own working directory when dir is empty.
+// runs in the test's own working directory: under go test this package's, where go builds it.
 // Go writes module-download diagnostics to standard error, not to its package-data stream.
-func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) ([]byte, error) {
+func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	// A subprocess of go can inherit these descriptors. Files let the wait end
@@ -190,7 +191,6 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	}
 	defer stderr.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
@@ -216,22 +216,41 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	return out, nil
 }
 
-// buildCounted instruments every non-standard dependency in count mode. The command-line
-// -race=false overrides GOFLAGS, including when cgo is disabled.
+// countedBinaryEnv names, under Bazel, the runfiles path of the counted test binary the target
+// declares: :pmdoc_counted_test_binary in its data and its $(rlocationpath) here.
+const countedBinaryEnv = "PMDOC_COUNTED_TEST_BINARY"
+
+// buildCounted makes ready the counted test binary: this package's tests with counters in count
+// mode in every package outside the standard library that this one imports, and in this one, each
+// with its module.
+//
+// Under Bazel it is the binary the target declares (countedBinaryEnv, countedtest.Declared), which
+// a build action made (bazel/go/cover_test_binary.bzl) and whose packages it lists beside it, and
+// the test builds none.
+//
+// Under go test it is built here, with the packages go list names. The command-line -race=false
+// overrides GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
-	// go runs in the checkout's copy of this package: under Bazel the test's working directory is
-	// its runfiles tree, which holds no module (testcheckout).
-	checkout, err := testcheckout.Find()
-	if err != nil {
-		return err
+	if binary, declared, err := countedtest.Declared(countedBinaryEnv); declared {
+		if err != nil {
+			return err
+		}
+		modules, err := countedtest.Packages(binary)
+		if err != nil {
+			return err
+		}
+		if err := checkCountedModules("pmdoc_counted_test_binary's list", modules); err != nil {
+			return err
+		}
+		countedBuild.binary, countedBuild.modules = binary, modules
+		return nil
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, checkout, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
 	}
-	var packages []string
 	modules := make(map[string]string)
 	for _, line := range strings.Split(string(listed), "\n") {
 		if line == "" {
@@ -241,14 +260,10 @@ func buildCounted(t *testing.T) error {
 		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
 			return fmt.Errorf("go list did not name a package and its module in %q", line)
 		}
-		packages = append(packages, pkg)
 		modules[pkg] = module
 	}
-	if len(packages) < 2 {
-		return fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
-	}
-	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
-		return fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	if err := checkCountedModules("go list", modules); err != nil {
+		return err
 	}
 	dir, err := os.MkdirTemp("", "pmdoc-counted-")
 	if err != nil {
@@ -259,12 +274,24 @@ func buildCounted(t *testing.T) error {
 		return err
 	}
 	countedBuild.dir = dir
-	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false",
-		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
+	binary := filepath.Join(dir, "pmdoc.test")
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, "go", "test", "-c", "-race=false", "-cover",
+		"-covermode=count", "-coverpkg="+strings.Join(slices.Sorted(maps.Keys(modules)), ","), "-o", binary, "."); err != nil {
 		return err
 	}
-	countedBuild.modules = modules
+	countedBuild.binary, countedBuild.modules = binary, modules
+	return nil
+}
+
+// checkCountedModules refuses a set of counted packages, which source named, that is not pmdoc
+// with its dependencies: fewer than two, or without goldmark's extensions.
+func checkCountedModules(source string, modules map[string]string) error {
+	if len(modules) < 2 {
+		return fmt.Errorf("%s named %d packages to count, want pmdoc and its non-standard dependencies", source, len(modules))
+	}
+	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
+		return fmt.Errorf("%s did not name github.com/yuin/goldmark/extension among the counted packages", source)
+	}
 	return nil
 }
 
@@ -291,7 +318,7 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	if profile != "" {
 		args = append(args, "-test.coverprofile="+profile)
 	}
-	output, err := countedCommand(t, what, env, "", binary, args...)
+	output, err := countedCommand(t, what, env, binary, args...)
 	if err != nil {
 		return countedMeasurement{}, err
 	}
@@ -646,8 +673,13 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 // countedPosition matches the start and end positions after a file name in a coverage profile.
 var countedPosition = regexp.MustCompile(`^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$`)
 
+// countedProfilePackages are the packages each counted profile must name a block of: pmdoc, and
+// goldmark's extensions, which pmdoc's parse runs.
+var countedProfilePackages = []string{"github.com/sjawhar/envoy/internal/dispatch/pmdoc", "github.com/yuin/goldmark/extension"}
+
 // parseCountedProfile reads a count-mode coverage profile and sums statements times executions.
-// It refuses unknown packages and counts outside the nonnegative signed 64-bit range.
+// It refuses unknown packages, a profile that names no block of one of countedProfilePackages
+// (it counts another set), and counts outside the nonnegative signed 64-bit range.
 func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile, error) {
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() && lines.Err() != nil {
@@ -657,6 +689,7 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		return countedProfile{}, fmt.Errorf("coverage mode: got %q, want mode: count", lines.Text())
 	}
 	var result countedProfile
+	named := make(map[string]bool)
 	for lines.Scan() {
 		line := lines.Text()
 		fields := strings.Fields(line)
@@ -673,6 +706,7 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		if !ok {
 			return countedProfile{}, fmt.Errorf("profile line %q: package %q is not counted", line, pkg)
 		}
+		named[pkg] = true
 		readNumber := func(field, raw string) (uint64, error) {
 			n, err := strconv.ParseUint(raw, 10, 63)
 			if err != nil {
@@ -697,6 +731,11 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 	}
 	if err := lines.Err(); err != nil {
 		return countedProfile{}, err
+	}
+	for _, pkg := range countedProfilePackages {
+		if !named[pkg] {
+			return countedProfile{}, fmt.Errorf("the profile names no block of %s, so it counts another set than this package's", pkg)
+		}
 	}
 	return result, nil
 }
