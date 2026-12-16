@@ -852,6 +852,10 @@
       "needs": "Linux on x86-64 with go, git, python3, sha256sum, HTTPS to registry.npmjs.org, from which it fetches Claude Code 2.1.310 and 2.1.311, and an absolute, writable TMPDIR of 36 characters at most; it builds the daemon's internal/claudebridge test binary from the checkout and runs it as the bridge over real Claude Code and a local stand-in for the Messages API, with no model key, daemon, Envoy or database"
     },
     {
+      "script": "held-in-flight-limit.sh",
+      "needs": "a build Job, never CI: it builds the whole stack (the daemon, Dispatch with its web app, the Envoy listener and natsd) from the checkout, fetches the pinned Claude Code native build (HELD_LIMIT_PIN, 2.1.310 or 2.1.311) and, for HELD_LIMIT_PLUGIN=release, the pinned claude-envoy release held to its sha256, and drives Chromium (Playwright's own, or HELD_LIMIT_CHROMIUM) on the live view; it needs tmux or tmux sources (HELD_LIMIT_TMUX_SRC), Go, Bun with the checkout's node_modules, a writable TMPDIR and a loopback PostgreSQL with pgvector whose login creates databases (LEGION_TEST_PG_DSN)"
+    },
+    {
       "script": "completion-rollback.sh",
       "needs": "the remote-test builds-Job route, the published canonical support-release tag (--support-ref) with its recorded image and archive digests and entry stamp, the rollback-promise inventory bound to the head under test (--pairings or LATE_COMPLETION_PAIRINGS), the pinned Oh My Pi (LEGION_OMP_PATH) and, for --claude, Claude Code (LEGION_TEST_CLAUDE), a PostgreSQL 18 with pgvector and pg_textsearch whose login creates databases (LEGION_TEST_PG_DSN), a writable TMPDIR, tmux, psql, Go, Bun with the checkout's node_modules, jj, git, jq, awk, tar and python3"
     },
