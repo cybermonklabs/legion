@@ -63,7 +63,7 @@
 #   person-scope
 #               c-person-scope: each row from its own starting state on a fresh unmarked tree; the
 #               shared bearer naming `ses-other` (each read-back records ses-other), and each
-#               command in AskGate's literal form (`dispatch <subcommand> <literal words>`):
+#               command in literal form (`dispatch <subcommand> <literal words>`):
 #                 rename-v1                             PATCH /api/v1/artifacts/{id}
 #                 rename-v2                             PATCH /api/v2/artifacts/{id}
 #                 rename-cli                            dispatch artifact-rename
@@ -578,11 +578,10 @@ cli_broker() {
     "$bun_bin" "$cli_entry" "$@"
 }
 
-# cli_literal LINE: runs LINE, one `dispatch <subcommand> <literal words…>` call in AskGate's
-# literal form (packages/pi-envoy/README.md, "The form the gate reads"), through `cli`: every word
-# is bare (letters, digits and ._/+@%:,=-) or single-quoted, and the CLI is handed the words bash
-# reads from LINE. A LINE outside that form is a fixture failure. The output goes to $work/out, and
-# the status is the CLI's.
+# cli_literal LINE: runs LINE, one `dispatch <subcommand> <literal words…>` call, through `cli`:
+# every word is bare (letters, digits and ._/+@%:,=-) or single-quoted, and the CLI is handed the
+# words bash reads from LINE. A LINE outside that form is a fixture failure. The output goes to
+# $work/out, and the status is the CLI's.
 cli_literal() {
   local rest="$1"
   local -a words=()

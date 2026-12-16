@@ -148,7 +148,6 @@ class OmpClient {
       JSON.stringify({
         envoy: { url: stack.envoyUrl, natsUrls: [stack.natsUrl] },
         dispatch: { enabled: false },
-        askgate: { enabled: false },
       })
     );
     const log = path.join(work, `${label}.err`);
