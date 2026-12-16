@@ -1,0 +1,6 @@
+docker docker
+gh gh
+helm helm
+node node npm
+pulumi pulumi pulumi-language-go pulumi-language-yaml
+yq yq

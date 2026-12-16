@@ -33,15 +33,58 @@ import (
 // them, every program a PATH-shim observation of every cacheable test saw run, whether or not it
 // could tie the call to a test (a test that starts a program with an environment of its own hides
 // its name; Bazel's own test-setup.sh runs whoami and file in every test), and the ldd this code
-// runs. A test that starts running another host program adds it there, or declares it as a tool.
-// A program that is not on PATH is null, so a runner with it and one without it differ: a test
-// that skips where the program is missing (workspace_test without codegraph) reuses no result
-// across the two. setup-bazel's warm-up reads the same file
-// (.github/actions/setup-bazel/warm-runner-inputs.sh).
+// runs, less the named tools' programs (namedRunnerTools). A test that starts running another host
+// program adds it there, or declares it as a tool. A program that is not on PATH is null, so a
+// runner with it and one without it differ: a test that skips where the program is missing
+// (workspace_test without codegraph) reuses no result across the two. setup-bazel's warm-up reads
+// the same file (.github/actions/setup-bazel/warm-runner-inputs.sh).
 var runnerTools = strings.Fields(runnerToolsList)
 
 //go:embed runner_tools.txt
 var runnerToolsList string
+
+// NamedTool is a host program, or a few run together, that a runner image installs from its own
+// release feed and moves in most weekly image updates (node with npm, gh, yq, pulumi with its
+// language hosts, helm, docker), which few of the tests whose results may be reused run. Its bytes
+// are not in LEGION_RUNNER_TOOLS, which every such test holds: each has an identity of its own
+// (Variable), which only the tests that run it inherit (env_inherit), so an image update that
+// moves node re-keys the tests that run node and no other. In a CI test leg a test that runs one
+// without inheriting its variable fails (.github/scripts/runner-tool-shims.sh), unless it is
+// external, whose result is never reused.
+type NamedTool struct {
+	// Name is the first word of its line of named_runner_tools.txt.
+	Name string
+	// Programs are the names it is run by, the other words of that line.
+	Programs []string
+}
+
+// Variable is the environment variable whose value is the tool's identity: LEGION_RUNNER_TOOL_
+// and its name in upper case.
+func (t NamedTool) Variable() string {
+	return "LEGION_RUNNER_TOOL_" + strings.ToUpper(t.Name)
+}
+
+// namedRunnerTools are the lines of named_runner_tools.txt, in their order: a tool's name, then
+// the programs it is run by. setup-bazel's warm-up and runner-tool-shims.sh read the same file.
+var namedRunnerTools = parseNamedTools(namedRunnerToolsList)
+
+//go:embed named_runner_tools.txt
+var namedRunnerToolsList string
+
+func parseNamedTools(list string) []NamedTool {
+	var tools []NamedTool
+	for _, line := range strings.Split(strings.TrimSuffix(list, "\n"), "\n") {
+		if words := strings.Fields(line); len(words) > 0 {
+			tools = append(tools, NamedTool{Name: words[0], Programs: words[1:]})
+		}
+	}
+	return tools
+}
+
+// NamedRunnerTools returns the named tools, in the order of named_runner_tools.txt.
+func NamedRunnerTools() []NamedTool {
+	return append([]NamedTool(nil), namedRunnerTools...)
+}
 
 // python3ImportsScript is the script the runner's python3 runs, isolated (-I: no user site and no
 // PYTHON* variable, as a test's environment holds neither), to name the files the tests' imports
@@ -145,7 +188,7 @@ func Runner(host Host) (map[string]any, error) {
 	r := newRunner(host)
 	var tools, helpers, templates, compiler, imports, postgresql, locales any
 	sections := [...]func() error{
-		func() (err error) { tools, err = r.tools(); return err },
+		func() (err error) { tools, err = r.programs(runnerTools); return err },
 		func() (err error) { helpers, err = r.gitHelpers(); return err },
 		func() (err error) { templates, err = r.tree(host.GitTemplateDir); return err },
 		func() (err error) { compiler, err = r.compiler(lookPath("gcc", host.Path)); return err },
@@ -166,6 +209,22 @@ func Runner(host Host) (map[string]any, error) {
 		"python3_imports": imports,
 		"host_postgresql": postgresql,
 		"host_locales":    locales,
+	}, nil
+}
+
+// RunnerTool returns the value of one named tool, whose identity is its Variable: each of its
+// programs by name, executableInputs of the one first on PATH or null, as Runner keys each of
+// runnerTools; and the machine, as Runner holds it.
+func RunnerTool(host Host, tool NamedTool) (map[string]any, error) {
+	programs, err := newRunner(host).programs(tool.Programs)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"schema":   1,
+		"machine":  host.Machine,
+		"tool":     tool.Name,
+		"programs": programs,
 	}, nil
 }
 
@@ -269,11 +328,11 @@ func each(n int, f func(i int) error) error {
 	return nil
 }
 
-// tools returns each of runnerTools by name: executableInputs of the one first on PATH, or null.
-func (r *runner) tools() (map[string]any, error) {
-	inputs := make([]map[string]any, len(runnerTools))
-	if err := each(len(runnerTools), func(i int) error {
-		found := lookPath(runnerTools[i], r.host.Path)
+// programs returns each of names: executableInputs of the one first on PATH, or null.
+func (r *runner) programs(names []string) (map[string]any, error) {
+	inputs := make([]map[string]any, len(names))
+	if err := each(len(names), func(i int) error {
+		found := lookPath(names[i], r.host.Path)
 		if found == "" {
 			return nil
 		}
@@ -283,15 +342,15 @@ func (r *runner) tools() (map[string]any, error) {
 	}); err != nil {
 		return nil, err
 	}
-	tools := make(map[string]any, len(runnerTools))
-	for i, name := range runnerTools {
+	programs := make(map[string]any, len(names))
+	for i, name := range names {
 		if inputs[i] == nil {
-			tools[name] = nil
+			programs[name] = nil
 		} else {
-			tools[name] = inputs[i]
+			programs[name] = inputs[i]
 		}
 	}
-	return tools, nil
+	return programs, nil
 }
 
 // gitHelpers returns the tree of the directory git --exec-path names, or null with no git.

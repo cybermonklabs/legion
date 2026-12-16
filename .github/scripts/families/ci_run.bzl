@@ -24,11 +24,26 @@ def ci_run_targets():
             "edited-migrations-base.sh",
             "fetch-depth-if-shallow.sh",
             "leg-evidence.sh",
+            "runner-tool-shims.sh",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
+            "//tools/bazelci/runtimeinputs:named_runner_tools.txt",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+    )
+
+    # Job test-arm64: the named runner tools' guard (runner-tool-shims.sh), whose shims ci-leg.sh's
+    # service step puts first on the tests' PATH: a cached test that runs node, gh, yq, pulumi, helm
+    # or docker without inheriting its LEGION_RUNNER_TOOL_<NAME> is refused, an external one is not.
+    harness_test(
+        name = "runner_tool_shims_test",
+        src = "runner-tool-shims.test.sh",
+        data = [
+            "runner-tool-shims.sh",
+            "test-lib.sh",
+            "//tools/bazelci/runtimeinputs:named_runner_tools.txt",
+        ],
     )
 
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the

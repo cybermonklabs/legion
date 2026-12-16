@@ -861,14 +861,17 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 ]
 
 # Job test-arm64: the typecheck of the count-filters HTTP driver
-# (`bunx tsc --noEmit -p packages/envoy/scripts/count-filters` from the root), within the 900 s
-# main's executor gave it (--test_timeout=900).
+# (`bun x --bun tsc --noEmit -p packages/envoy/scripts/count-filters` from the root), within the
+# 900 s main's executor gave it (--test_timeout=900). --bun runs tsc in Bun's own runtime, so the
+# target starts no host node and holds none of its bytes in its key (the named runner tools of
+# tools/bazelci/runtimeinputs/named_runner_tools.txt).
 bun_script_test(
     name = "count_filters_typecheck",
     before = GEN_API,
     command = [
         "bun",
         "x",
+        "--bun",
         "tsc",
         "--noEmit",
         "-p",

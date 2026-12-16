@@ -28,7 +28,6 @@ dd
 df
 diff
 dirname
-docker
 du
 echo
 env
@@ -40,7 +39,6 @@ gcc
 getconf
 getent
 getopt
-gh
 git
 go
 gofmt
@@ -48,7 +46,6 @@ grep
 groups
 gzip
 head
-helm
 iconv
 id
 initdb
@@ -74,9 +71,7 @@ mount
 mv
 nice
 nm
-node
 nohup
-npm
 nproc
 od
 openssl
@@ -93,9 +88,6 @@ pkill
 printenv
 ps
 psql
-pulumi
-pulumi-language-go
-pulumi-language-yaml
 python
 python3
 quint
@@ -145,5 +137,4 @@ wget
 whoami
 xargs
 yes
-yq
 zsh

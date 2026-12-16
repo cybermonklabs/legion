@@ -133,15 +133,32 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	bare := host
 	bare.Path = root
 	bare.PostgreSQLPrefix = ""
-	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:c5c5ec6376550ae5198a6b85b018b23b5176398f13100f321458ea0285fe3f42" {
+	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:ecd7c7eaaec9c0f45b24b4ea2299e0d1c73f9de51c945963294bddf5f2354c32" {
 		t.Errorf("bare runner identity %s differs from Python's", got)
+	}
+	// Each named tool's identity follows LEGION_RUNNER_TOOLS, in the list's order: here none of
+	// their programs is on PATH, so each is the value of a tool whose programs are all null.
+	want := "LEGION_RUNNER_TOOLS=" + identity + "\n"
+	for _, tool := range runtimeinputs.NamedRunnerTools() {
+		programs := map[string]any{}
+		for _, program := range tool.Programs {
+			programs[program] = nil
+		}
+		named, err := inputidentity.Identity(map[string]any{"schema": 1, "machine": host.Machine, "tool": tool.Name, "programs": programs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += tool.Variable() + "=" + named + "\n"
 	}
 	var stdout, stderr bytes.Buffer
 	// runner, like the Python CLI, does not parse JSON options it does not use.
 	code := run([]string{"runner", "--services-json", "invalid", "--images-json", "invalid", "--settings-json", "invalid"}, &stdout, &stderr)
-	want := "LEGION_RUNNER_TOOLS=" + identity + "\n" + emptyServicesOutput
+	want += emptyServicesOutput
 	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
 		t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, &stdout, &stderr, want)
+	}
+	if !strings.Contains(want, "\nLEGION_RUNNER_TOOL_NODE=") || !strings.Contains(want, "\nLEGION_RUNNER_TOOL_GH=") {
+		t.Errorf("runner prints no identity of node or gh: %q", want)
 	}
 }
 

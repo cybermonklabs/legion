@@ -141,8 +141,14 @@
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
 #             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
-#             test steps' environment alone, and no --test_env name may be set twice. Then it makes
-#             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
+#             test steps' environment alone, and no --test_env name may be set twice. Last, the
+#             tests' PATH, which runner-tool-shims.sh beside this file prints: its shims of the
+#             named runner tools (node, npm, gh, yq, pulumi, helm, docker) in
+#             $RUNNER_TEMP/runner-tool-shims, first, then this step's PATH, so a test that runs one
+#             without inheriting its identity, LEGION_RUNNER_TOOL_<NAME>, fails unless it is one of
+#             the part's external tests (a bazel query of their tag, in
+#             $RUNNER_TEMP/runner-tool-shims.external). Then it makes the file read-only and
+#             records its SHA-256 in leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
@@ -662,14 +668,16 @@ cmd_service() {
       --images-json "$images" --settings-json "$settings" --bazelrc "$rc"
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
-  # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
-  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
-  # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
-  # bytes, and only the targets that read it inherit it), and target data, declared tools,
-  # arguments and execution configuration by Bazel itself. Do not hash the caller: an unrelated
-  # workflow comment is not a runtime dependency. Uncovered host, Docker/kernel and job-service
-  # inputs keep their targets external.
+  # Runner bytes are keyed by runtime-inputs runner: those of every host program a cached test runs
+  # by LEGION_RUNNER_TOOLS, and those of each named runner tool by its own LEGION_RUNNER_TOOL_<NAME>,
+  # which only the targets that run it inherit (the PATH line below enforces it). The container is
+  # keyed by the command above (a Playwright browser leg's by `runtime-inputs browser <lane>`, its
+  # container's image and options, prepared contracts, tools and PostgreSQL server, so the
+  # cacheable shards key them), a tool a test finds through a LEGION_TEST_* path by that path (its
+  # install names the pinned bytes, and only the targets that read it inherit it), and target
+  # data, declared tools, arguments and execution configuration by Bazel itself. Do not hash the
+  # caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
+  # Docker/kernel and job-service inputs keep their targets external.
   local lines=()
   if [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")
@@ -689,6 +697,13 @@ cmd_service() {
       lines+=("$line")
     done < "$file"
   done
+  # The tests' PATH, with the named runner tools' shims first: a cached test that runs one must
+  # inherit its identity, and an external test, whose result is never reused, need not.
+  local external=$RUNNER_TEMP/runner-tool-shims.external shim_path
+  query_part "the part's external tests" "attr(tags, \"\\bexternal\\b\", $(part_set))" > "$external"
+  shim_path=$(bash "$script_dir/runner-tool-shims.sh" "$RUNNER_TEMP/runner-tool-shims" "$external") ||
+    fail "runner-tool-shims.sh failed (its error is above), so the tests' PATH would admit a named runner tool their keys do not hold"
+  lines+=("$shim_path")
   local twice
   twice=$({ cat "$rc"; printf '%s\n' "${lines[@]}"; } | sed -n 's/^test:ci --test_env=\([^=]*\)=.*/\1/p' | sort | uniq -d | paste -sd ' ' -)
   [ -z "$twice" ] || fail "runtime.bazelrc would set $twice more than once"

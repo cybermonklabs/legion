@@ -18,6 +18,8 @@
 #     the same run and head, runs its part and passes, and an empty part of attempt 1's selection
 #     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
+#     last line, the tests' PATH with runner-tool-shims.sh's shims of the named runner tools first
+#     and the part's external tests, which a bazel query of their tag names, listed for them; its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
 #     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
 #     on a group), built and run from the checkout's root with the container's image and options,
@@ -92,8 +94,10 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
+mkdir -p "$root/tools/bazelci/runtimeinputs"
 cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
-  "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
+  "$script_dir/fetch-depth-if-shallow.sh" "$script_dir/runner-tool-shims.sh" "$root/.github/scripts/"
+cp "$script_dir/../../tools/bazelci/runtimeinputs/named_runner_tools.txt" "$root/tools/bazelci/runtimeinputs/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
@@ -149,8 +153,9 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
 #         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
 #         label the query's set names, it prints the answer, the label where the line gives none.
-#         A word is a variable the tests inherit, or STABLE_DAEMON_CONTRACT_ORDER, whose answer
-#         is the target that links it (a wrapper's inner);
+#         A word is a variable the tests inherit, STABLE_DAEMON_CONTRACT_ORDER, whose answer is
+#         the target that links it (a wrapper's inner), or external, the tag of a test whose
+#         result is never reused;
 #   query --query_file=FILE --output=streamed_jsonproto ...
 #         logs the query and prints $STUB_GRAPH, the rules as Bazel prints them, where set.
 cat > "$work/bin/bazel" <<'STUB'
@@ -681,6 +686,10 @@ check "reads no target verdict" "$(is "$(count "$calls" "verdict --command test 
 
 # --------------------------------------------------------------------------------- the service
 
+# shims_line: the frozen runtime.bazelrc's last line, the tests' PATH: the case's shims of the
+# named runner tools first, then the PATH the step ran with (leg puts the stand-ins first).
+shims_line() { printf 'test:ci --test_env=PATH=%s:%s' "$temp/runner-tool-shims" "$work/bin:$PATH"; }
+
 new_case "the service step writes runtime.bazelrc once, with every identity, and freezes it"
 select_leg test-arm64 1 '["//:pass_test"]'
 mkdir -p "$temp/runtime.bazelrc.d"
@@ -694,8 +703,9 @@ check "starts no container of its own" "$(is "$docker_calls" "")"
 expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
 test:ci --test_env=GOCACHE=/home/runner/.cache/go-build
-test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc"
-check "holds actual service identities, fixed GOCACHE and the further collector line" "$(is "$(cat "$rc")" "$expected")"
+test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc
+$(shims_line)"
+check "holds actual service identities, fixed GOCACHE, the further collector line and the tests' PATH" "$(is "$(cat "$rc")" "$expected")"
 check "is read-only" "$(is "$(stat -c %a "$rc")" 444)"
 sum=$(sha256sum < "$rc")
 check "records its SHA-256 in the leg's evidence" "$(is "$(cat "$temp/leg/runtime.bazelrc.sha256")" "${sum%% *}")"
@@ -707,9 +717,34 @@ new_case "a test-x86_64 leg's runtime.bazelrc has no GOCACHE line"
 select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "two service identity lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "2 0")"
+check "two service identity lines and the tests' PATH, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "3 0")"
 check "the job's services are no input: runtime-inputs reads no --services-json" \
   "$(is "$(count "$calls" "--services-json")" 0)"
+
+# The named runner tools' guard: a part with a cached test and an external one, and a node on
+# PATH. The shim runs node for the external test and for a test that inherits node's identity, and
+# refuses the cached test that does not.
+new_case "the service step puts the named runner tools' shims first on the tests' PATH"
+select_leg test-arm64 1 '["//:pass_test", "//:ext_test"]'
+export STUB_INHERITS="external //:ext_test"
+mkdir -p "$temp/fakes"
+printf '#!/usr/bin/env bash\necho "node ran $*"\n' > "$temp/fakes/node"
+chmod +x "$temp/fakes/node"
+PATH="$temp/fakes:$PATH" leg service test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "asks Bazel for the part's external tests by their tag" \
+  "$(has "$calls" "query attr(tags, \"\\bexternal\\b\", set(\"//:pass_test\" \"//:ext_test\"))")"
+check "lists them for the shims" "$(is "$(cat "$temp/runner-tool-shims.external")" //:ext_test)"
+check "the frozen file's last line is the tests' PATH, the shims first" \
+  "$(is "$(tail -n 1 "$temp/runtime.bazelrc")" "test:ci --test_env=PATH=$temp/runner-tool-shims:$work/bin:$temp/fakes:$PATH")"
+node_shim=$temp/runner-tool-shims/node
+check "the shim of node runs it for the external test" \
+  "$(is "$(env -i PATH=/usr/bin:/bin TEST_TARGET=//:ext_test "$node_shim" --version 2>&1)" "node ran --version")"
+check "and for a test that inherits LEGION_RUNNER_TOOL_NODE" \
+  "$(is "$(env -i PATH=/usr/bin:/bin TEST_TARGET=//:pass_test LEGION_RUNNER_TOOL_NODE=v1:sha256:abc "$node_shim" --version 2>&1)" "node ran --version")"
+refused=0
+env -i PATH=/usr/bin:/bin TEST_TARGET=//:pass_test "$node_shim" --version > /dev/null 2>&1 || refused=$?
+check "and refuses the cached test that does not, with 127" "$(is "$refused" 127)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
 # `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
@@ -731,7 +766,8 @@ for route in pull_request group; do
     "$(has "$calls" "runtime-inputs browser $lane in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
   check "builds it rather than running it under bazel run, whose directory is its runfiles" \
     "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
-  check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
+  check "the frozen runtime.bazelrc holds the browser identities and the tests' PATH, and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc
+$(shims_line)")"
   check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"
   check "is read-only and recorded" \
     "$(is "$(stat -c %a "$temp/runtime.bazelrc") $(test -s "$temp/leg/runtime.bazelrc.sha256" && echo recorded)" "444 recorded")"
@@ -744,7 +780,8 @@ leg service test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
 check "holds the services' identities" "$(is "$(cat "$temp/runtime.bazelrc")" "test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
-test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)")"
+test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
+$(shims_line)")"
 check "passes no container: a host leg runs in none, whatever BROWSER_IMAGE says" \
   "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {} --settings-json {} --bazelrc $temp/runtime.bazelrc")"
 
@@ -799,14 +836,16 @@ new_case "an unrelated caller comment changes no declared runtime input"
 select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
 check "the initial service file is written" "$(is "$status" 0)"
-before_comment=$(cat "$temp/runtime.bazelrc")
+# Each case has its own runner temporary directory, which the shims' PATH names; CI's is one fixed
+# path, so the comparison reads both with it as RUNNER_TEMP.
+before_comment=$(sed "s|$temp|RUNNER_TEMP|g" "$temp/runtime.bazelrc")
 printf '# A caller comment changes no executable, service or test argument.\n' >> "$root/.github/workflows/ci.yaml"
 new_case "the same target and runtime after the caller comment"
 select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
 check "the service file after the comment is written" "$(is "$status" 0)"
 check "the frozen runtime inputs are identical after an unrelated caller comment" \
-  "$(is "$(cat "$temp/runtime.bazelrc")" "$before_comment")"
+  "$(is "$(sed "s|$temp|RUNNER_TEMP|g" "$temp/runtime.bazelrc")" "$before_comment")"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 
 # refused_line <what> <line> <the reason's text>: a further line the service step refuses.

@@ -205,6 +205,139 @@ func TestRunnerToolsListHoldsOneNameALine(t *testing.T) {
 	}
 }
 
+// named_runner_tools.txt holds one tool to a line, each line ended by a newline: its name, then
+// the programs it is run by, one space between words, as runner-tool-shims.sh and setup-bazel's
+// warm-up read it. A program is named once, in one tool, and in no line of runner_tools.txt: a
+// program in both would put a named tool's bytes back in every test's key.
+func TestNamedToolsListHoldsOneToolALine(t *testing.T) {
+	if err := oneToolALine(namedRunnerToolsList, runnerToolsList); err != nil {
+		t.Errorf("named_runner_tools.txt: %v", err)
+	}
+	for _, planted := range []struct{ named, base string }{
+		{"node node npm\ngh gh", "awk\n"},
+		{"node node npm\n\ngh gh\n", "awk\n"},
+		{"node  node npm\n", "awk\n"},
+		{"node\n", "awk\n"},
+		{"node node npm\nnpm npm\n", "awk\n"},
+		{"node node npm\nnode gh\n", "awk\n"},
+		{"Node node\n", "awk\n"},
+		{"node node npm\n", "awk\nnpm\n"},
+	} {
+		if oneToolALine(planted.named, planted.base) == nil {
+			t.Errorf("%q beside %q passed", planted.named, planted.base)
+		}
+	}
+	if len(namedRunnerTools) == 0 {
+		t.Fatal("no named tool")
+	}
+	for _, tool := range NamedRunnerTools() {
+		if !regexp.MustCompile(`^LEGION_RUNNER_TOOL_[A-Z0-9]+$`).MatchString(tool.Variable()) {
+			t.Errorf("%s: variable %s", tool.Name, tool.Variable())
+		}
+	}
+}
+
+var toolName = regexp.MustCompile(`^[a-z0-9]+$`)
+
+func oneToolALine(named, base string) error {
+	if !strings.HasSuffix(named, "\n") {
+		return errors.New("the last line has no newline")
+	}
+	inBase := map[string]bool{}
+	for _, name := range strings.Fields(base) {
+		inBase[name] = true
+	}
+	tools, programs := map[string]bool{}, map[string]bool{}
+	for i, line := range strings.Split(strings.TrimSuffix(named, "\n"), "\n") {
+		words := strings.Split(line, " ")
+		if len(words) < 2 || !toolName.MatchString(words[0]) {
+			return fmt.Errorf("line %d, %q, is not a tool name and its programs", i+1, line)
+		}
+		if tools[words[0]] {
+			return fmt.Errorf("line %d names the tool %s again", i+1, words[0])
+		}
+		tools[words[0]] = true
+		for _, program := range words[1:] {
+			switch {
+			case !programName.MatchString(program):
+				return fmt.Errorf("line %d, %q: %q is not one program name", i+1, line, program)
+			case programs[program]:
+				return fmt.Errorf("line %d names the program %s again", i+1, program)
+			case inBase[program]:
+				return fmt.Errorf("line %d names %s, which runner_tools.txt holds too", i+1, program)
+			}
+			programs[program] = true
+		}
+	}
+	return nil
+}
+
+func toolIdentity(t *testing.T, host Host, name string) string {
+	t.Helper()
+	for _, tool := range NamedRunnerTools() {
+		if tool.Name != name {
+			continue
+		}
+		value, err := RunnerTool(host, tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := inputidentity.Identity(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identity
+	}
+	t.Fatalf("no named tool %s", name)
+	return ""
+}
+
+// A runner image update that moves node (runner images 20261207.207 and 20261213.212 differ in
+// node, npm, gh, yq and pulumi) re-keys the tests that run node, which inherit
+// LEGION_RUNNER_TOOL_NODE, and no other: LEGION_RUNNER_TOOLS and every other named identity stay.
+func TestANamedToolsBytesMoveItsIdentityAlone(t *testing.T) {
+	root, host := fixtureRunner(t)
+	for _, tool := range NamedRunnerTools() {
+		for _, program := range tool.Programs {
+			writeFixture(t, root+"/bin2/"+program, program+" one\n", 0o755)
+		}
+	}
+	identities := func() map[string]string {
+		got := map[string]string{"LEGION_RUNNER_TOOLS": runnerIdentity(t, host)}
+		for _, tool := range NamedRunnerTools() {
+			got[tool.Variable()] = toolIdentity(t, host, tool.Name)
+		}
+		return got
+	}
+	before := identities()
+	for _, program := range []string{"node", "npm"} {
+		writeFixture(t, root+"/bin2/"+program, program+" two\n", 0o755)
+		after := identities()
+		for variable, identity := range after {
+			moved := identity != before[variable]
+			if want := variable == "LEGION_RUNNER_TOOL_NODE"; moved != want {
+				t.Errorf("a changed %s moved %s: %v, want %v", program, variable, moved, want)
+			}
+		}
+		writeFixture(t, root+"/bin2/"+program, program+" one\n", 0o755)
+	}
+	writeFixture(t, root+"/bin2/stat", "stat two\n", 0o755)
+	after := identities()
+	for variable, identity := range after {
+		if moved, want := identity != before[variable], variable == "LEGION_RUNNER_TOOLS"; moved != want {
+			t.Errorf("a changed stat moved %s: %v, want %v", variable, moved, want)
+		}
+	}
+	// A named tool missing from the runner is null, so a test that skips without it is not served
+	// on a runner that has it.
+	if err := os.Remove(root + "/bin2/gh"); err != nil {
+		t.Fatal(err)
+	}
+	if toolIdentity(t, host, "gh") == before["LEGION_RUNNER_TOOL_GH"] {
+		t.Error("a runner with no gh gave the identity of one with gh")
+	}
+}
+
 var programName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
 func oneNameALine(list string) error {
@@ -251,11 +384,27 @@ func TestRunnerKeysEachHostProgramTheTestsRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools := value["tools"].(map[string]any)
+	keyed := map[string]any{}
+	for name, inputs := range value["tools"].(map[string]any) {
+		keyed[name] = inputs
+	}
+	// A named tool's programs are keyed by its own identity, and not by LEGION_RUNNER_TOOLS.
+	for _, tool := range NamedRunnerTools() {
+		named, err := RunnerTool(host, tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, inputs := range named["programs"].(map[string]any) {
+			if _, twice := keyed[name]; twice {
+				t.Errorf("%s: keyed by LEGION_RUNNER_TOOLS and by %s", name, tool.Variable())
+			}
+			keyed[name] = inputs
+		}
+	}
 	for _, name := range censusPrograms {
-		inputs, ok := tools[name].(map[string]any)
+		inputs, ok := keyed[name].(map[string]any)
 		if !ok {
-			t.Errorf("%s: %#v, want its bytes", name, tools[name])
+			t.Errorf("%s: %#v, want its bytes", name, keyed[name])
 			continue
 		}
 		if got, want := inputs["bytes"], sha256Hex(name+" bytes\n"); got != want {
@@ -647,7 +796,7 @@ func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "v1:sha256:bddba73be5cf8948e22caaf653cfc43600fa1be9bee2575b4bb168278468722f"
+	const want = "v1:sha256:51d793728d1f1472eab0c959acd340e96c3bb14f089d504c7469c2358e0cb107"
 	if got != want {
 		t.Errorf("runner identity %s, want Python's %s", got, want)
 	}
@@ -770,4 +919,4 @@ func TestLookupAndKernelMachine(t *testing.T) {
 // Python's json.dumps (sort_keys, compact separators, ASCII escapes) of the value fixtureRunner's
 // layout gives; only its temporary absolute root has been replaced. No digest or projection is
 // computed by the code under test here.
-const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"host_locales":null,"host_postgresql":null,"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"bazel":null,"blkid":null,"bun":null,"bunx":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"changie":null,"chmod":null,"cksum":null,"cmp":null,"codegraph":null,"comm":null,"cp":null,"crane":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"df":null,"diff":null,"dirname":null,"docker":null,"du":null,"echo":null,"env":null,"false":null,"file":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"getopt":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"groups":null,"gzip":null,"head":null,"helm":null,"iconv":null,"id":null,"initdb":null,"install":null,"ip":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"lake":null,"ld":null,"ldd":{"bytes":"6439550f6827c8fa10771c57bf1981af43f9607edf7e58966cc72d3c831dbbe5","libraries":{}},"ln":null,"locale":null,"ls":null,"lsb_release":null,"lscpu":null,"mise":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mount":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pg_config":null,"pg_dump":null,"pg_isready":null,"pg_restore":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"psql":null,"pulumi":null,"pulumi-language-go":null,"pulumi-language-yaml":null,"python":null,"python3":null,"quint":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh":null,"ssh-keygen":null,"stat":null,"stdbuf":null,"strace":null,"sudo":null,"systemd-run":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"test":null,"timeout":null,"tmux":null,"touch":null,"tput":null,"tr":null,"tree":null,"true":null,"umount":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"weed":null,"wget":null,"whoami":null,"xargs":null,"yes":null,"yq":null,"zsh":null}}`
+const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"host_locales":null,"host_postgresql":null,"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"bazel":null,"blkid":null,"bun":null,"bunx":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"changie":null,"chmod":null,"cksum":null,"cmp":null,"codegraph":null,"comm":null,"cp":null,"crane":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"df":null,"diff":null,"dirname":null,"du":null,"echo":null,"env":null,"false":null,"file":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"getopt":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"groups":null,"gzip":null,"head":null,"iconv":null,"id":null,"initdb":null,"install":null,"ip":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"lake":null,"ld":null,"ldd":{"bytes":"6439550f6827c8fa10771c57bf1981af43f9607edf7e58966cc72d3c831dbbe5","libraries":{}},"ln":null,"locale":null,"ls":null,"lsb_release":null,"lscpu":null,"mise":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mount":null,"mv":null,"nice":null,"nm":null,"nohup":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pg_config":null,"pg_dump":null,"pg_isready":null,"pg_restore":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"psql":null,"python":null,"python3":null,"quint":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh":null,"ssh-keygen":null,"stat":null,"stdbuf":null,"strace":null,"sudo":null,"systemd-run":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"test":null,"timeout":null,"tmux":null,"touch":null,"tput":null,"tr":null,"tree":null,"true":null,"umount":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"weed":null,"wget":null,"whoami":null,"xargs":null,"yes":null,"zsh":null}}`

@@ -9,10 +9,19 @@ go_library(
         "runner.go",
         "services.go",
     ],
-    embedsrcs = ["runner_tools.txt"],
+    embedsrcs = [
+        "named_runner_tools.txt",
+        "runner_tools.txt",
+    ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/runtimeinputs",
     visibility = ["//visibility:public"],
     deps = ["//tools/bazelci/inputidentity"],
+)
+
+# The named tools' list, which .github/scripts/runner-tool-shims.sh reads, and its test with it.
+exports_files(
+    ["named_runner_tools.txt"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 go_test(

@@ -5,8 +5,9 @@
 //	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]
 //	runtime-inputs browser <lane>
 //
-// runner prints LEGION_RUNNER_TOOLS, the identity of this runner's tools, then the service
-// identities of a job with no services. services prints LEGION_SERVICE_IMAGES and
+// runner prints LEGION_RUNNER_TOOLS, the identity of this runner's tools, then
+// LEGION_RUNNER_TOOL_<NAME>, the identity of each named tool (runtimeinputs.NamedTool), then the
+// service identities of a job with no services. services prints LEGION_SERVICE_IMAGES and
 // LEGION_SERVICE_SETTINGS: --services-json is the job's service containers by name (toJSON of the
 // job's services), each read with docker inspect; --images-json and --settings-json are the
 // inputs of services the job starts itself, by name. Empty JSON is {}. With --bazelrc, services
@@ -210,6 +211,17 @@ func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, 
 			return nil, err
 		}
 		assignments = append(assignments, "LEGION_RUNNER_TOOLS="+tools)
+		for _, tool := range runtimeinputs.NamedRunnerTools() {
+			value, err := runtimeinputs.RunnerTool(host, tool)
+			if err != nil {
+				return nil, err
+			}
+			identity, err := inputidentity.Identity(value)
+			if err != nil {
+				return nil, err
+			}
+			assignments = append(assignments, tool.Variable()+"="+identity)
+		}
 	} else {
 		var err error
 		if services, err = runtimeinputs.ParseObject(servicesJSON); err != nil {
