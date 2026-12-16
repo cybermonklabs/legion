@@ -264,8 +264,9 @@ const (
 	// JournalObservedRow is a row of the conversation that Claude Code showed on its stdout during
 	// a turn that holds hand-overs, the Legion-owned record a repair writes a lost row from:
 	// Handovers, the turn's frames; RowUUID, the uuid the line carries, Claude Code's own for an
-	// answer or a tool result, the delivery's for an echo, and the source uuid of a fold, ""
-	// where the line carries none; Row, the uuid of the conversation row Claude Code showed before
+	// answer or a tool result, the delivery's for an echo, and the source uuid of a fold; every
+	// observed row carries the uuid its line carries, since a line with none is not recorded;
+	// Row, the uuid of the conversation row Claude Code showed before
 	// it, or for its first row the transcript's last row as Claude Code started, "" where it held
 	// none, which is no native parent but the source of the parent a repair gives the row; Line,
 	// the exact line; Reason, what the line shows (observedAssistant, observedToolResult,
@@ -929,8 +930,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalObservedRow:
-			unsettled := slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] })
-			if owing[r.RowUUID] || r.RowUUID != "" && !rowHeld[r.RowUUID] || r.RowUUID == "" && unsettled {
+			if owing[r.RowUUID] || !rowHeld[r.RowUUID] {
 				kept = append(kept, entry)
 			}
 		case JournalRepairOwed, JournalRepairDone:
