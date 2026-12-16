@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -196,10 +197,11 @@ func rawDispatchRequest(method, target, body, login string) *http.Request {
 }
 
 // absentShaped reports whether value is one serveAsAbsent puts in place of a hidden target in
-// wildcard: a uuid whose version digit is 0, or a key under absentProject.
+// wildcard: a uuid whose version digit is 0, absentProject, or an issue numbered math.MaxInt32,
+// the number absentIssueNumber finds free while no project holds that many issues.
 func absentShaped(wildcard, value string) bool {
 	if wildcard == "key" {
-		return value == absentProject || strings.HasPrefix(value, absentProject+"-")
+		return value == absentProject || strings.HasSuffix(value, "-"+strconv.Itoa(math.MaxInt32))
 	}
 	canonical, ok := postgresUUID(value)
 	return ok && canonical[14] == '0'
@@ -1111,9 +1113,11 @@ func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 // its length, the case of each letter, its hyphens and its braces - and has version digit 0, which
 // no uuid generator Dispatch uses makes; the write-back turns the substitute back into the caller's
 // value as spelled, in canonical form, in upper case and inside a JSON body. An issue key's
-// substitute is absentProject's issue of the caller's number, and the write-back gives back the key
-// and its project part. Both create-project routes refuse absentProject, so no project and no issue
-// of one is ever written under it; the control is a key one letter from it, which they create.
+// substitute is the caller's project's issue numbered math.MaxInt32, stepping down past a number a
+// row holds, and the write-back gives back the key alone, so the largest int4 a message names as a
+// bound stays as written. Both create-project routes
+// refuse absentProject, so no project is ever written under it; the control is a key one letter
+// from it, which they create.
 func TestAnAbsentTargetIsAValueNoRowCanHold(t *testing.T) {
 	t.Parallel()
 	const id = "6f1c041c-a6ce-4f2a-9b3e-12ab34cd56ef"
@@ -1131,7 +1135,7 @@ func TestAnAbsentTargetIsAValueNoRowCanHold(t *testing.T) {
 	for _, spelled := range []string{id, strings.ToUpper(id), hyphenatedEveryFour(id), "{" + id + "}", strings.ReplaceAll(id, "-", "")} {
 		canonical, _ := postgresUUID(spelled)
 		for range 1000 {
-			substitute, writeBack := absentValue(absentUUID, spelled)
+			substitute, writeBack := absentValue(absentUUID, spelled, 0)
 			substituteCanonical, ok := postgresUUID(substitute)
 			if !ok || substituteCanonical[14] != '0' || len(substitute) != len(spelled) {
 				t.Fatalf("the substitute for %s is %s, want a uuid Postgres reads, of version 0, as long as the caller's", spelled, substitute)
@@ -1160,15 +1164,26 @@ func TestAnAbsentTargetIsAValueNoRowCanHold(t *testing.T) {
 			}
 		}
 	}
-	substitute, writeBack := absentValue(absentIssueKey, "PRIV-12")
-	if substitute != absentProject+"-12" {
-		t.Errorf("the substitute for PRIV-12 is %s, want %s-12", substitute, absentProject)
+	substitute, writeBack := absentValue(absentIssueKey, "PRIV-12", math.MaxInt32)
+	if want := "PRIV-" + strconv.Itoa(math.MaxInt32); substitute != want {
+		t.Errorf("the substitute for PRIV-12 is %s, want %s: the caller's project, the number no issue holds", substitute, want)
 	}
-	echo := "no issue " + substitute + " in " + absentProject + "; see /api/v1/issues/" + substitute + "/artifacts"
-	if got, want := writeBack.Replace(echo), "no issue PRIV-12 in PRIV; see /api/v1/issues/PRIV-12/artifacts"; got != want {
+	echo := "no issue " + substitute + " in PRIV; version number must be from 1 to " + strconv.Itoa(math.MaxInt32) + "; see /api/v1/issues/" + substitute + "/artifacts"
+	if got, want := writeBack.Replace(echo), "no issue PRIV-12 in PRIV; version number must be from 1 to 2147483647; see /api/v1/issues/PRIV-12/artifacts"; got != want {
 		t.Errorf("the write-back of %q is %q, want %q", echo, got, want)
 	}
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "STEP", "name": "Step"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create the project STEP: %d %s", created.Code, created.Body.String())
+	}
+	if free, err := served.absentIssueNumber(t.Context(), "STEP"); err != nil || free != math.MaxInt32 {
+		t.Errorf("the free issue number of STEP is %d (%v), want %d", free, err, math.MaxInt32)
+	}
+	seedExec(t, database, "an issue holding the largest number", `insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('STEP-2147483647', 'STEP', 2147483647, 'Held', 'todo', '{"kind":"user","id":"alice"}', 'U')`)
+	if free, err := served.absentIssueNumber(t.Context(), "STEP"); err != nil || free != math.MaxInt32-1 {
+		t.Errorf("the free issue number of STEP once STEP-2147483647 is held is %d (%v), want %d", free, err, math.MaxInt32-1)
+	}
 	for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
 		refused := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"key": absentProject, "name": "Reserved"}, "alice")
 		if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || !strings.HasSuffix(code, "INVALID_PROJECT") {
