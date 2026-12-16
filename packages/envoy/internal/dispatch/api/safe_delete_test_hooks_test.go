@@ -147,10 +147,6 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 					path, cleared.Code, cleared.Body.String(), switches.CapabilityCheckOn(), switches.EventOmissionOn(), switches.StoreDelay())
 			}
 		}
-		if refused := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
-			map[string]any{"store_delay_ms": -1}, "alice"); refused.Code != http.StatusBadRequest {
-			t.Fatalf("PUT of a negative store delay answered %d %s, want 400", refused.Code, refused.Body.String())
-		}
 		// A member the body does not declare is a mistake in the test that sent it: it is refused by
 		// name and changes no switch, rather than answering 204 with every check back on.
 		if set := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
@@ -164,6 +160,81 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			t.Fatalf("PUT of a misspelled switch answered %d %s and left the capability check on %t; want 400 INVALID_JSON naming the member, and the check still off",
 				misspelled.Code, misspelled.Body.String(), deps.SafeDeleteHooks.CapabilityCheckOn())
 		}
+	}
+}
+
+// A switch that counts time is refused 400 INVALID_BODY when the body makes it negative, by its
+// name, and the refused PUT changes no switch: the test that sent it would otherwise run with no
+// delay, or with production's retirement hour, while it took one to be set.
+func TestTheSafeDeleteSwitchesRefuseANegativeTime(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
+	const path = "/api/v1/artifacts/_test/safe-delete"
+	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
+	set := map[string]any{
+		"generation_check_off": true, "store_delay_ms": 5, "observer_delay_ms": 7,
+		"hold_off_artifact": document, "retirement_after_s": 9,
+	}
+	switches := deps.SafeDeleteHooks
+	for _, member := range []string{"store_delay_ms", "observer_delay_ms", "retirement_after_s"} {
+		t.Run(member, func(t *testing.T) {
+			if answer := dispatchRequest(t, handler, http.MethodPut, path, set, "alice"); answer.Code != http.StatusNoContent {
+				t.Fatalf("PUT %v answered %d %s, want 204", set, answer.Code, answer.Body.String())
+			}
+			refused := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: -1}, "alice")
+			if refused.Code != http.StatusBadRequest {
+				t.Fatalf("PUT of %s -1 answered %d %s, want 400 INVALID_BODY naming %s", member, refused.Code, refused.Body.String(), member)
+			}
+			if code, text := refusalOf(t, refused); code != "INVALID_BODY" || !strings.Contains(text, member) {
+				t.Errorf("PUT of %s -1 was refused %s %q, want INVALID_BODY naming %s", member, code, text, member)
+			}
+			if switches.GenerationCheckOn() || switches.StoreDelay() != 5*time.Millisecond || switches.ObserverDelay() != 7*time.Millisecond ||
+				switches.HoldOn(document) || switches.RetiredAfter(time.Hour) != 9*time.Second {
+				t.Errorf("after the refused PUT of %s -1 the switches read generation check %t, store delay %v, observer delay %v, hold on %t, retirement %v; want the PUT before it kept: off, 5ms, 7ms, false, 9s",
+					member, switches.GenerationCheckOn(), switches.StoreDelay(), switches.ObserverDelay(), switches.HoldOn(document), switches.RetiredAfter(time.Hour))
+			}
+		})
+	}
+}
+
+// A switch that names a document takes its id, in any spelling the API reads a document's id in,
+// and refuses 400 INVALID_BODY, by its name, anything else but "" (none): the refused PUT changes
+// no switch. Otherwise a slug or a misspelled id would leave every document held, or every append
+// stored, while the test that sent it took the switch to be set.
+func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
+	const path = "/api/v1/artifacts/_test/safe-delete"
+	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
+	set := map[string]any{"store_delay_ms": 5, "hold_off_artifact": document, "fail_next_append": document}
+	switches := deps.SafeDeleteHooks
+	for member, took := range map[string]func() bool{
+		"hold_off_artifact": func() bool { return !switches.HoldOn(document) },
+		"fail_next_append":  func() bool { return switches.FailNextAppend(document) },
+	} {
+		t.Run(member, func(t *testing.T) {
+			for _, value := range []string{"notes.md", document[:35]} {
+				if answer := dispatchRequest(t, handler, http.MethodPut, path, set, "alice"); answer.Code != http.StatusNoContent {
+					t.Fatalf("PUT %v answered %d %s, want 204", set, answer.Code, answer.Body.String())
+				}
+				refused := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: value}, "alice")
+				if refused.Code != http.StatusBadRequest {
+					t.Fatalf("PUT of %s %q answered %d %s, want 400 INVALID_BODY naming %s", member, value, refused.Code, refused.Body.String(), member)
+				}
+				if code, text := refusalOf(t, refused); code != "INVALID_BODY" || !strings.Contains(text, member) {
+					t.Errorf("PUT of %s %q was refused %s %q, want INVALID_BODY naming %s", member, value, code, text, member)
+				}
+				if switches.StoreDelay() != 5*time.Millisecond || switches.HoldOn(document) || !switches.FailNextAppend(document) {
+					t.Errorf("after the refused PUT of %s %q the switches read store delay %v, hold on %t; want the PUT before it kept: 5ms, false, the next append failing",
+						member, value, switches.StoreDelay(), switches.HoldOn(document))
+				}
+			}
+			upper := strings.ToUpper(document)
+			if answer := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: upper}, "alice"); answer.Code != http.StatusNoContent || !took() {
+				t.Errorf("PUT of %s %q answered %d %s and the switch did not name the document %s; want 204 and the switch set for it",
+					member, upper, answer.Code, answer.Body.String(), document)
+			}
+		})
 	}
 }
 
@@ -288,11 +359,14 @@ func TestTheEventsHookAppendsAnyType(t *testing.T) {
 // The delete-mark hook closes the document's room on every process, as a delete does, each case on
 // a document of its own. The process that marks a document closes its own room once the mark has
 // committed (CloseDeletedRoom): it runs no room-sync listener here, so nothing else can close it.
-// Another process, which holds a room and a socket of the other document, closes both once that
-// document is marked. The mark announces the removal (AnnounceDocumentRemoved), but this case holds
-// only the outcome: with the announcement removed the other process still closes its room, so it
-// does not show which path closed it. The marking process closes its own room of that document
-// before the mark (the document's create left one there), so its own close plays no part there.
+// Another process closes its room of the other document on the announcement the mark's
+// transaction sends (AnnounceDocumentRemoved). That process holds its room through a socket the
+// test opens; its rooms never idle out (repairRoomsNeverIdleOut), and the close must be the
+// service's own (RoomCounters.RoomCloses), so ygo's retirement of an idle room cannot pass for it.
+// The socket's close is not held: the socket sends no frame, so ygo's own first-read deadline
+// closes it 30 s after the dial whatever the mark does. The marking process closes its own room of
+// that document before the mark (the document's create left one there), so its own close plays no
+// part there.
 func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -303,7 +377,10 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
 	}
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	holding := docs.New(docs.Deps{
+		Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock,
+		RoomIdleTimeout: repairRoomsNeverIdleOut, TestHooks: true,
+	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
@@ -355,11 +432,31 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		t.Fatalf("once the mark answered, the marking process still holds the room of %s: %v", own.ID, rooms)
 	}
 	mark(announced.ID)
-	testwait.Until(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
-		"(the rooms it holds)", announced.ID), func() ([]string, bool) {
-		rooms := holding.ResidentRooms()
-		return rooms, !slices.Contains(rooms, announced.ID)
+	// The service counts its close (afterClose) just after ygo has dropped the room, so the wait
+	// takes both: the room gone and a close the service made. The close comes within about two
+	// seconds of the mark, so the wait ends at Eventually's one minute rather than the test
+	// binary's deadline: a mark whose announcement reaches nobody fails here in a minute. The last
+	// reading is logged when the wait fails, since Eventually prints none.
+	var last struct {
+		Rooms      []string
+		RoomCloses int64
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the second process's last reading of %s: rooms %v, its own closes of the room %d", announced.ID, last.Rooms, last.RoomCloses)
+		}
 	})
-	waitForDocumentConnectionClose(t, connection)
+	testwait.Eventually(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
+		"(the rooms it holds, and its own closes of the room)", announced.ID), func() bool {
+		counters, err := holding.RoomCounters(announced.ID)
+		if err != nil {
+			t.Fatalf("read the second process's room counters of %s: %v", announced.ID, err)
+		}
+		last.Rooms, last.RoomCloses = holding.ResidentRooms(), counters.RoomCloses
+		return !slices.Contains(last.Rooms, announced.ID) && last.RoomCloses >= 1
+	})
+	if last.RoomCloses != 1 {
+		t.Fatalf("the second process closed its room of %s %d times, want the one close the announcement made", announced.ID, last.RoomCloses)
+	}
 	settleArmed(t, "the settlements the two processes had armed before the marks to run", markingClock, holdingClock)
 }
