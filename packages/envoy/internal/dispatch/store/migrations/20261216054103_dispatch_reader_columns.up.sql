@@ -21,7 +21,7 @@
 -- TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration). A partition is read through its
 -- partitioned table, and gets no grant of its own. schema_migrations is the migration runner's
 -- table, not a migration's, and the runner grants its columns after each run's migrations
--- (store.go, grantVersionTable).
+-- (read_role.go, grantVersionTable).
 --
 -- A deployment may already have given the role SELECT on every table and a default privilege of
 -- the owner on each later table and schema. The revokes below end those grants. Where the role

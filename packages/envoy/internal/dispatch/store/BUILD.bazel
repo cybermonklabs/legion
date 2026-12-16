@@ -43,6 +43,7 @@ go_library(
         "queryer.go",
         "quote.go",
         "rank_revisions.go",
+        "read_role.go",
         "refresh_token_seal.go",
         "request_time.go",
         "search_indexes.go",

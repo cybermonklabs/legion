@@ -84,7 +84,7 @@ A column grant covers the columns it names alone, so a column a migration adds, 
 Grant no column that holds a credential, a key, a token, the hash of a token or another secret; such a column stays unreadable with no further step.
 Grant nothing else to the role: no table privilege, no write, no privilege on a sequence, no default privilege and no membership, since each of those reaches a later column too.
 `dispatch_reader_test.go`'s `TestTheReadRoleHoldsNoGrantThatReachesALaterColumn` refuses each of them on the newest schema.
-`schema_migrations` is the runner's table, not a migration's, so the runner grants the role its columns after each run's migrations (`store.go`'s `grantVersionTable`), after `20261216054103` has taken the role's grants on every table of the schema away.
+`schema_migrations` is the runner's table, not a migration's, so the runner grants the role its columns after each run's migrations (`read_role.go`'s `grantVersionTable`), after `20261216054103` has taken the role's grants on every table of the schema away.
 
 **A migration that drops a table or column the session rule functions read, or retypes such a column, changes them around it.**
 `session_clause_visible` and `session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261212064519_rule_functions_standard_bodies`).
