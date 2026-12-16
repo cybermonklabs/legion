@@ -291,6 +291,8 @@ export interface HostProof extends HostSetup {
   start: (resume: boolean) => Promise<void>;
   // Stops the current process, if it lives, and starts a new session in a process of its own.
   fresh: () => Promise<void>;
+  // Stops the current process, if it lives, and resumes the session `id` in a process of its own.
+  resume: (id: string) => Promise<void>;
   open: () => Promise<void>;
   send: (body: string) => Promise<string>;
   counts: (token: string) => NativeCounts;
@@ -455,6 +457,11 @@ export function hostProof(setup: HostSetup): HostProof {
   const fresh = async () => {
     if (setup.alive(current)) await setup.stopGroup(current, "SIGTERM");
     await start(false);
+  };
+  const resume = async (id: string) => {
+    if (setup.alive(current)) await setup.stopGroup(current, "SIGTERM");
+    session = id;
+    await start(true);
   };
   const open = async () => {
     await page.goto(`${dispatch}/agents/${session}/live`);
@@ -621,6 +628,7 @@ export function hostProof(setup: HostSetup): HostProof {
     gone,
     start,
     fresh,
+    resume,
     open,
     send,
     counts,
@@ -935,10 +943,15 @@ export async function recoveryWindows(
   scenarios: readonly RecoveryWindow[] = RECOVERY_WINDOWS
 ): Promise<void> {
   const { host, page, emit, latest } = proof;
+  // The session the host's own scenarios ran on, whose process they leave ended. `accept-dropped`
+  // resumes it rather than start a new one, so that its Send reaches a session that already holds
+  // the state those scenarios' Sends left in the host and its plugin.
+  const earlier = proof.session;
   for (const scenario of scenarios) {
+    if (scenario === "accept-dropped") await proof.resume(earlier);
     // Step (9) reads the host's log; a Claude Code channel's stderr reaches the run only from a
     // process this driver started (`channelStderr`).
-    if (!proof.alive(proof.current) || (scenario === "slash-never" && !proof.launched))
+    else if (!proof.alive(proof.current) || (scenario === "slash-never" && !proof.launched))
       await proof.fresh();
     await proof.open();
     const token = `recovery-${crypto.randomUUID()}`;
@@ -1037,6 +1050,7 @@ export async function recoveryWindows(
           "pass and once from the redelivered frame"
       );
       outcome = {
+        session: proof.session,
         recovers: total,
         stoppedProcessRecovers: wire.slice(0, dropIndex).filter(isRecover).length,
         accepts: wire.filter((row) => row.id === id && row.kind === "accept"),
