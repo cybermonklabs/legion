@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -979,6 +980,147 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 	}
 }
 
+// A restart whose read cannot stat a project directory, for any cause but its absence, fails that
+// read: the project may hold the session's transcript, so the read proves no absence, and the
+// delivery stays owed, though the capture's witness would hand it over once more. Once the project
+// can be read again, the read on the clock finds the turn the delivery began and takes it: Claude
+// Code never reads the frame a second time.
+func TestARestartsReadFailsOnAProjectItCannotStat(t *testing.T) {
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
+	reply := `{"type":"assistant","uuid":"reply","parentUuid":"` + dispatchUUID + `","message":{"role":"assistant"}}` + "\n"
+	for _, row := range []struct {
+		name string
+		// searches is whether the row needs a user that permissions bind, which root is not.
+		searches bool
+		// hide leaves reply's transcript under config where a stat of its project directory fails,
+		// and answers what lets a read reach it again.
+		hide func(t *testing.T, config string) (repair func())
+	}{
+		{name: "a projects directory the read may not search", searches: true, hide: func(t *testing.T, config string) func() {
+			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), reply)
+			projects := filepath.Join(config, "projects")
+			if err := os.Chmod(projects, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			repair := func() {
+				if err := os.Chmod(projects, 0o700); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(repair)
+			return repair
+		}},
+		{name: "a project link that loops", hide: func(t *testing.T, config string) func() {
+			writeRestored(t, filepath.Join(config, "elsewhere", sessionID+".jsonl"), reply)
+			link := filepath.Join(config, "projects", "moved")
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("moved", link); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join("..", "elsewhere"), link); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.searches && os.Geteuid() == 0 {
+				t.Skip("root searches every directory")
+			}
+			seed, _ := earlierHandover(t, start, nil, nil)
+			clock := &stopClock{}
+			var repair func()
+			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) { repair = row.hide(t, config) }, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			inbox.refusedAs("send", codeTranscriptUnread)
+			if r.journalHolds(JournalOwed, dispatchUUID) == nil {
+				t.Fatal("the restart recorded no owed mark")
+			}
+			repair()
+			r.owedWait(1, rereadDelay)
+			clock.raise(rereadDelay)
+			r.logged("the restart takes attempt " + dispatchUUID + ": the restored transcript holds it or a turn it began")
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the frame was handed over %d times; the bridge logged:\n%s", n, r.log)
+			}
+		})
+	}
+}
+
+// The restart's read of the transcript runs apart from the loop, as the native transcript's does:
+// while it waits on a file that does not answer, here a subagent file that is a pipe with no
+// writer, a stop is answered, and once the read returns its decision applies, here the frame
+// handed over once more on the capture's witness. So does a read for an owed mark a failed read
+// at the restart left.
+func TestARestartsReadOfTheTranscriptHoldsBackNoStop(t *testing.T) {
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
+	pipe := func(t *testing.T, path string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, owed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the restart's read", true: "a read for an owed mark"}[owed], func(t *testing.T) {
+			seed, line := earlierHandover(t, start, nil, nil)
+			clock := &stopClock{}
+			var config string
+			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(dir string) {
+				config = dir
+				if owed {
+					// A directory where the transcript file goes fails every read of it.
+					if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				pipe(t, sidechainFile(config))
+			}, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			if owed {
+				inbox.writeLine(marked("send", dispatchUUID, sendScript))
+				inbox.refusedAs("send", codeTranscriptUnread)
+				r.owedWait(1, rereadDelay)
+				if err := os.RemoveAll(filepath.Join(config, "projects", "unreadable")); err != nil {
+					t.Fatal(err)
+				}
+				pipe(t, sidechainFile(config))
+				clock.raise(rereadDelay)
+			}
+			reading := r.transcriptRead(sidechainFile(config))
+			r.idleWatch()
+			r.requestStop("stop", "old").stopAnswer("stop", "nothing")
+			if !owed {
+				inbox.writeLine(marked("send", dispatchUUID, sendScript))
+				inbox.noAnswer()
+			}
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the frame was handed over %d times before the read returned", n)
+			}
+			finishTranscript(t, reading, "")
+			r.waitFor("the frame handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+			r.stepEnds()
+			if !owed {
+				r.takenOnceSynced(inbox, "send")
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+				t.Fatalf("Claude Code read %d frames of the Send, want the exact recorded line once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
 // A sidechain row's time is Claude Code's, cut to the millisecond, so a row written in the
 // handover's millisecond, whose time reads as earlier than the handover's, counts as written at
 // or after it; one a millisecond earlier does not, and one with a uuid and no time counts.
@@ -1063,6 +1205,68 @@ func TestARestartWaitsWhileTheClaudeCodeThatTookTheFrameLives(t *testing.T) {
 	}
 }
 
+// A handover that recorded no start of its Claude Code, as each does where the bridge could not
+// read that start, names no process the restart can tell from a later one of its pid: the restart
+// decides without waiting on it, and the next Send reaches Claude Code. The pid here is the
+// test's own, which runs.
+func TestARestartDecidesAHandoverThatRecordedNoStart(t *testing.T) {
+	seed, _ := earlierHandover(t, nil, nil, func(h *JournalRecord) { h.ClaudePID = os.Getpid() })
+	r := journalRig(t, &journalFiles{}, &stopClock{}, readAhead, seed, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("next", otherUUID, sendScript))
+	r.stepEnds()
+	r.takenOnceSynced(inbox, "next")
+	if n := r.writes(otherUUID); n != 1 {
+		t.Fatalf("Claude Code read %d frames of the next Send, want 1", n)
+	}
+	if r.journalHolds(JournalUndecided, dispatchUUID) == nil {
+		t.Fatalf("the restart recorded no decision of the earlier handover; the bridge logged:\n%s", r.log)
+	}
+	if n := r.writes(dispatchUUID); n != 0 {
+		t.Fatalf("the restart handed the earlier frame over %d times", n)
+	}
+}
+
+// A process is the one a start identity names while it runs with that start, and is gone once it
+// has exited and been reaped, whatever start a handover names.
+func TestAProcessIsKnownByItsPidAndStart(t *testing.T) {
+	t.Parallel()
+	process := exec.Command("sleep", "300")
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = process.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = process.Process.Kill()
+		<-exited
+	})
+	var cfg Config
+	pid := process.Process.Pid
+	start, err := cfg.processStart(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		start string
+		lives bool
+	}{{start, true}, {start + "1", false}} {
+		if lives, err := cfg.processLives(pid, row.start); err != nil || lives != row.lives {
+			t.Fatalf("processLives(%d, %q) of a process that runs with start %q = %v, %v; want %v", pid, row.start, start, lives, err, row.lives)
+		}
+	}
+	if err := process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-exited
+	if lives, err := cfg.processLives(pid, start); err != nil || lives {
+		t.Fatalf("processLives(%d, %q) of a reaped process = %v, %v; want gone", pid, start, lives, err)
+	}
+}
+
 // writeRestored writes rows as the transcript file path a restore left.
 func writeRestored(t *testing.T, path, rows string) {
 	t.Helper()
@@ -1109,88 +1313,6 @@ func TestARestartTakeWaitsForItsDecisionToBeDurable(t *testing.T) {
 	reconnected.noAnswer()
 	if n := r.writes(dispatchUUID); n != 0 {
 		t.Fatalf("the transcript-held frame was handed over %d times", n)
-	}
-}
-
-// Only /proc's positive answer ends the wait for an earlier Claude Code: no process with its pid,
-// or one of another identity. A read of /proc that fails otherwise, or a stat this bridge cannot
-// read, says nothing, and so does a handover with no recorded start of a pid that runs.
-func TestAProcessIsGoneOnlyOnProcsPositiveAnswer(t *testing.T) {
-	const pid = 4242
-	const boot = "11111111-2222-4333-8444-555555555555"
-	stat := []byte("4242 (claude (code)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 19 20\n")
-	denied := &fs.PathError{Op: "open", Path: "/proc", Err: fs.ErrPermission}
-	missing := &fs.PathError{Op: "open", Path: "/proc", Err: fs.ErrNotExist}
-	for _, row := range []struct {
-		name    string
-		bootErr error
-		stat    []byte
-		statErr error
-		start   string
-		lives   bool
-		unknown bool
-	}{
-		{name: "the same process", stat: stat, start: boot + ":777", lives: true},
-		{name: "no such process", statErr: missing, start: boot + ":777"},
-		{name: "a reused pid", stat: stat, start: boot + ":776"},
-		{name: "another boot", stat: stat, start: "00000000-0000-4000-8000-000000000000:777"},
-		{name: "boot id denied", bootErr: denied, stat: stat, start: boot + ":777", unknown: true},
-		{name: "boot id missing", bootErr: missing, stat: stat, start: boot + ":777", unknown: true},
-		{name: "stat denied", statErr: denied, start: boot + ":777", unknown: true},
-		{name: "malformed stat", stat: []byte("4242 (claude) S 1 2\n"), start: boot + ":777", unknown: true},
-		{name: "no recorded start", stat: stat, unknown: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			cfg := Config{readProc: func(path string) ([]byte, error) {
-				switch path {
-				case "/proc/sys/kernel/random/boot_id":
-					return []byte(boot + "\n"), row.bootErr
-				case "/proc/4242/stat":
-					return row.stat, row.statErr
-				}
-				t.Fatalf("read %s", path)
-				return nil, nil
-			}}
-			lives, err := cfg.processLives(pid, row.start)
-			if (err != nil) != row.unknown || lives != row.lives {
-				t.Fatalf("processLives = %v, %v; want lives %v, unknown %v", lives, err, row.lives, row.unknown)
-			}
-		})
-	}
-}
-
-// A restart whose read of the earlier Claude Code's identity fails waits, as for a live one, and
-// decides once /proc shows the process gone.
-func TestARestartWaitsWhileTheEarlierProcessIsUnknown(t *testing.T) {
-	const pid = 4242
-	var gone atomic.Bool
-	readProc := func(path string) ([]byte, error) {
-		if path != fmt.Sprintf("/proc/%d/stat", pid) {
-			return os.ReadFile(path)
-		}
-		if gone.Load() {
-			return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
-		}
-		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
-	}
-	seed, _ := earlierHandover(t, nil, nil, func(h *JournalRecord) {
-		h.ClaudePID, h.ClaudeStart = pid, "boot:1"
-	})
-	clock := &stopClock{}
-	files := &journalFiles{}
-	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
-		cfg.journalFile, cfg.readProc = files.open, readProc
-		seedJournal(t, *cfg, seed)
-	}, "-p", "--resume", sessionID)
-	inbox := r.dialInbox()
-	inbox.writeLine(marked("send", dispatchUUID, sendScript))
-	r.logged("still runs is unknown")
-	inbox.noAnswer()
-	gone.Store(true)
-	clock.raise(rereadDelay)
-	inbox.undecidedAnswer("send")
-	if n := r.writes(dispatchUUID); n != 0 {
-		t.Fatalf("the restart handed the frame over %d times", n)
 	}
 }
 

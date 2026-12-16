@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A restarted Claude Code bridge no longer waits for good on an earlier Claude Code whose start a
+  hand-over record does not name: it decides that hand-over as if that Claude Code had exited,
+  and then sends the next Send. Before, every Send with a native UUID waited for the bridge's
+  whole life on macOS and after a failed read of the process's start on Linux. On macOS the bridge
+  now records the start of the Claude Code it runs from sysctl `kern.proc.pid`.
+  The restart's read of the transcript fails where it cannot stat a project directory for any
+  reason but its absence, so the delivery stays owed instead of being decided as absent. That
+  read, and each read made again for an owed delivery, runs apart from the bridge's loop, so a
+  read that hangs no longer holds back a stop or Claude Code's output.
+time: 2026-12-16T06:00:00Z
+custom:
+  Issue: pr7226

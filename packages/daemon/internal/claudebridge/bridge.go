@@ -457,11 +457,13 @@ type bridge struct {
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
 	// recoverRetry the wait for an earlier Claude Code to end before they are, and after them the
 	// wait for the next read of the transcript while an owed mark waits (rereadOwed), the
-	// owedReads'th in a row.
-	attempts     map[JournalAttempt]*attemptState
-	recovered    bool
-	recoverRetry <-chan time.Time
-	owedReads    int
+	// owedReads'th in a row. recoveryReading is the read of the restored transcript under way apart
+	// from the loop (startRecoveryRead), nil where none is.
+	attempts        map[JournalAttempt]*attemptState
+	recovered       bool
+	recoverRetry    <-chan time.Time
+	recoveryReading <-chan recoveryReadEnd
+	owedReads       int
 	// receiptConns is each open receipts connection (receipts.go).
 	receiptConns map[*receiptsWatch]struct{}
 	// wrote is each uuid a line the bridge wrote to this Claude Code carried, its own or a row id
@@ -514,10 +516,11 @@ type bridge struct {
 // The loop never waits on a pipe's reader (output.go), and ending Claude Code is end's, so neither
 // waits on the other. A shim that stops reading holds back Claude Code's output and nothing else
 // (framesHighWater): the loop still takes the shim's input, Envoy's deliveries, Claude Code's exit
-// and its own end. Nor does it wait on the native transcript's read (readNative), which it takes
-// as one more input once the read ends. Once Claude Code has exited and its stdout is read, every
-// Envoy delivery still waiting for its answer is answered with an error, the inbox is removed, and
-// Run returns once the shim has read every frame queued for it.
+// and its own end. Nor does it wait on a read of the transcript, the native transcript's
+// (readNative) or the restart's (startRecoveryRead), each of which it takes as one more input once
+// the read ends. Once Claude Code has exited and its stdout is read, every Envoy delivery still
+// waiting for its answer is answered with an error, the inbox is removed, and Run returns once the
+// shim has read every frame queued for it.
 //
 // Told to stop (ctx), the bridge returns within Grace + drainTimeout + inboxFlushTimeout +
 // flushTimeout, 4.1 s, its inbox removed by Grace + drainTimeout + inboxFlushTimeout; after its
@@ -813,6 +816,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-b.recoverRetry:
 			b.recoverRetry = nil
 			b.recoverJournal()
+		case end := <-b.recoveryReading:
+			b.recoveryReadEnded(end)
 		case end := <-b.withdrawals:
 			b.cardReadEnded(end)
 		case end := <-b.replied:
