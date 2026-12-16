@@ -1329,8 +1329,6 @@ func (g *stepGen) history(t *workflow.Task) {
 			g.enter(t, target, true)
 			cur = target
 			t.Pass++
-			t.Rounds = t.Pass + r.Int64N(2)
-			t.ConflictRounds = r.Int64N(t.Rounds + 1)
 		}
 	}
 	climb(t.At)
@@ -2170,11 +2168,11 @@ var stepRules = []string{
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
-	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect post", "effect role_message",
+	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
 	"notice phase-finished", "notice pull-request-missing",
-	"notice review-stuck", "notice pr-blocked", "notice retro-held", "notice awaiting-children",
+	"notice review-stuck", "notice retro-held", "notice awaiting-children",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end", "moot backlog",
 	"open start", "close started", "moot project_pause", "agent available of a ready waiter",
 	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
@@ -2188,14 +2186,14 @@ var stepRules = []string{
 	"work point of no owed task",
 	"attestation evidence kept", "pass records its head", "task waits for attestation", "task done by its attestation",
 	"input returned with its failure",
-	"return carries the round's reason", "review round counted", "conflict round counted", "linked decisions cleared",
+	"return carries the round's reason", "linked decisions cleared",
 	"review step keeps its reviewed head", "review history filed",
 	"merger receipt kept", "merger repeat recorded by its receipt", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
 	"pull request event at the held completion's commit moves nothing in a lingering tree",
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
-	"retro held under a resting root with no steps", "review round counted on an input", "conflict round counted on an input",
+	"retro held under a resting root with no steps",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
 	"review step completed at a commit of more than 40 hex characters",
 	"reviewer's completion at the conflicting head, out of the workflow",
@@ -2429,19 +2427,6 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 					slices.ContainsFunc(before.Resting, func(root workflow.RestingRoot) bool { return len(root.Steps) == 0 }) {
 					seen["retro held under a resting root with no steps"] = true
 				}
-			}
-			input := e.Kind == workflow.EventReport && t.ID != e.Report.Task
-			if input && u.Rounds > t.Rounds {
-				seen["review round counted on an input"] = true
-			}
-			if input && u.ConflictRounds > t.ConflictRounds {
-				seen["conflict round counted on an input"] = true
-			}
-			if u.Rounds > t.Rounds {
-				seen["review round counted"] = true
-			}
-			if u.ConflictRounds > t.ConflictRounds {
-				seen["conflict round counted"] = true
 			}
 		}
 		if !reflect.DeepEqual(before.Evidence, after.Evidence) {
@@ -2902,9 +2887,6 @@ func stepCases() []stepCase {
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
-	capped := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Body: "fix it"}, reviewPull, true)
-	capped.Tasks[0].Rounds = 1
-
 	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
 		Number: 42, ConflictingHead: "h2"}, false)
 	conflicting.Owed = []workflow.Owed{{Effect: 1, Claim: genClaim(workflow.Reviewer), Task: "a", Place: 4, Role: workflow.Reviewer, Entry: 1}}
@@ -2997,6 +2979,19 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// R9's input "restart while an agent wait is held", which the fixed seeds reached only by
+			// chance and stopped reaching when the generator lost its round draws (INFRA-3570): the
+			// busy agent's wait, then a restart, which leaves the task waiting for its agent.
+			name: "restart_keeps_agent_wait", start: busy,
+			events: []workflow.Event{workflow.NewReport(200, testerPass), workflow.NewRestart(300)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				if states[1].Tasks[0].Wait != workflow.WaitAgent || len(states[1].AgentWaiters) == 0 {
+					t.Fatalf("after the restart task a is %+v with agent waiters %+v; want it still waiting for its agent",
+						states[1].Tasks[0], states[1].AgentWaiters)
+				}
+			},
+		},
+		{
 			name: "recorded_entry_sets_floor", start: highEntry, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "recorded entry", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
@@ -3034,19 +3029,19 @@ func stepCases() []stepCase {
 		},
 		{
 			// No task stops (NoStop, cc1283c4): the auditor's fail names no step and no step of the type
-			// implementation stands before it, so its step runs again itself, a counted return.
+			// implementation stands before it, so its step runs again itself.
 			name:   "n3_failed_report_runs_its_step_again",
 			start:  auditing,
 			events: []workflow.Event{workflow.NewReport(200, caseReport("auditor-fail", genAuditor, 1, workflow.VerdictFail, "audited", ""))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				task, end := states[0].Tasks[0], effects[0][len(effects[0])-1]
 				if task.State != workflow.TaskRunning || task.At != 1 || task.Pass != auditing.Tasks[0].Pass+1 ||
-					task.Rounds <= auditing.Tasks[0].Rounds || end.Kind != workflow.EffectEndStep ||
+					end.Kind != workflow.EffectEndStep ||
 					end.Step.Result != workflow.ResultFailed || end.Step.ReturnedTo != 1 ||
 					slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
 						return f.Kind == workflow.EffectOpen && f.Open.Kind != workflow.ObligationStep
 					}) {
-					t.Fatalf("the fail left task a %+v and answered %+v; want it running again at step 1, a round counted, "+
+					t.Fatalf("the fail left task a %+v and answered %+v; want it running again at step 1, "+
 						"its run ended failed returning to 1, and no obligation but a step opened", task, effects[0])
 				}
 			},
@@ -3084,10 +3079,10 @@ func stepCases() []stepCase {
 				wantKinds(t, "the round a linked pull request rejects", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
 					workflow.EffectNotice, workflow.EffectEndStep)
 				s, owed, ended := states[0], effects[0][0].Owe, effects[0][3].Step
-				if owed.Reason != "fix the linked one" || owed.Place != 2 || !owed.MovedBack || s.Tasks[0].Rounds != 1 ||
+				if owed.Reason != "fix the linked one" || owed.Place != 2 || !owed.MovedBack || s.Tasks[0].Pass != linkedRejects.Tasks[0].Pass+1 ||
 					ended.Result != workflow.ResultFailed || ended.ReturnedTo != 2 {
-					t.Fatalf("the rejected round owed %+v, ended %+v and counted %d rounds; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, one round",
-						owed, ended, s.Tasks[0].Rounds)
+					t.Fatalf("the rejected round owed %+v, ended %+v and left Pass %d; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, Pass raised by one",
+						owed, ended, s.Tasks[0].Pass)
 				}
 			},
 		},
@@ -3333,7 +3328,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 // fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
 // first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
 // shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
-var fuzzSeeds = []uint64{6535, 6532, 6536, 6533, 6560, 6585, 6537, 6544}
+var fuzzSeeds = []uint64{6534, 6532, 6533, 6539, 6563, 6555, 6540, 6544}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
 	requireLean(f)

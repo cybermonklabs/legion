@@ -259,7 +259,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried, "", stands == StepPhase && reviewFails(t), ended, worked)
+			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
 	case Reviewing:
 		st.settleRound(ti, row, before, at, carried, ended, worked)
@@ -324,17 +324,17 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 }
 
 // returnWork sends the work of the task at index ti back to the place returnPlace names, with
-// reason for its task, counting a review round where round says so or the step runs again itself,
-// telling the owner the step it left finished (ended), and ends that step's run failed, returning
-// to that place (worked). A task that attests inputs returns the inputs its failure failed instead
-// (returnAttested), its run ending failed, returning nowhere, where it was not already waiting for
-// attestation. That comes before returnPlace.
+// reason for its task, telling the owner the step it left finished (ended), and ends that step's run
+// failed, returning to that place (worked). A task that attests inputs returns the inputs its
+// failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
+// already waiting for attestation. That comes before returnPlace. The core counts no review round:
+// the record's counts are the engine's (Main's decision of 2026-12-16, INFRA-3570).
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach.
-func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.returnAttested(ti, carried, round) {
+	if st.returnAttested(ti, carried) {
 		if !waited {
 			worked.Result = ResultFailed
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
@@ -342,7 +342,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
-	target, again := returnPlace(t, returnTo)
+	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return
 	}
@@ -351,33 +351,24 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	// owing it at the place it just left.
 	t.Wait = ""
 	worked.Result, worked.ReturnedTo = ResultFailed, target
-	from := t.At
 	t.At, t.Pass = target, t.Pass+1
-	var tells []Effect
-	if round || again {
-		t, tells = countRound(st.s, t, st.s.PullRequest, from)
-	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.enter(t, true, carried, reason, ended)
-	for _, e := range tells {
-		st.emit(e)
-	}
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnPlace is the place a fail of t's step at its place returns the work to, and whether the
-// step runs again itself: returnTo, where the report names a step; else the first step before it of
-// the type implementation (returnTarget); else, where none stands before it, the step itself, a
-// return that counts a round. A failed fix with no step of that type before it so returns to
-// itself, as does a failed first step of a task.
-func returnPlace(t Task, returnTo int64) (int64, bool) {
+// returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the
+// report names a step; else the first step before it of the type implementation (returnTarget);
+// else, where none stands before it, the step itself, which runs again. A failed fix with no step of
+// that type before it so returns to itself, as does a failed first step of a task.
+func returnPlace(t Task, returnTo int64) int64 {
 	if returnTo > 0 {
-		return returnTo, false
+		return returnTo
 	}
 	if target := returnTarget(t); target != 0 {
-		return target, false
+		return target
 	}
-	return t.At, true
+	return t.At
 }
 
 // enter starts t's step at the place it stands at, where the move holds no start there (holdsStart):

@@ -260,7 +260,7 @@ func attestSequences() []sequence {
 		r.Key, r.Claim, r.Role, r.FailedTasks = "critic-fail", trClaim, trCritic, []string{"a"}
 		r.Body, r.Write, r.Record, r.Version = "", WriteNone, "", 0
 	})
-	criticReturned := func(start State, rounds, conflictRounds int64) State {
+	criticReturned := func(start State) State {
 		return with(start, func(s *State) {
 			s.Applied = []Applied{{Key: "critic-fail"}}
 			s.Rows = []Row{{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Commit: "c1", Verdict: VerdictFail, Summary: "tests fail",
@@ -270,7 +270,7 @@ func attestSequences() []sequence {
 				{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail},
 				{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass},
 			}
-			s.Tasks[0].State, s.Tasks[0].Pass, s.Tasks[0].Rounds, s.Tasks[0].ConflictRounds = TaskRunning, 1, rounds, conflictRounds
+			s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
 			s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitAttestation, "c1", bothInputs
 			s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2]}
 			s.Owed = []Owed{{Effect: 1, Claim: cImplA, Task: "a", Place: 1, Role: Implementer, Entry: 3}}
@@ -283,9 +283,6 @@ func attestSequences() []sequence {
 			Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}},
 		openStep(2, "LEG-7/a/1/implementer/3", 1),
 		stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),
-	}
-	aMergeForward := func(s *State) {
-		s.Tasks[0].PullState, s.Tasks[0].PullHead, s.Tasks[0].PullMergeForward = PullRequestOpen, "a1", MergeForward{Head: "a1", Base: "main"}
 	}
 
 	defaultWords := "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
@@ -490,10 +487,10 @@ func attestSequences() []sequence {
 			}}},
 		},
 		{
-			name:    "an attester of the type review that fails an input counts a review round on that input",
-			control: "a return of the inputs counts no review round",
+			name:    "an attester of the type review that fails an input returns that input to its implementation step",
+			control: "a review step's return of the inputs returns nothing, or returns the input that passed",
 			start:   criticizing,
-			steps:   []step{{NewReport(200, criticFails), criticReturned(criticizing, 1, 0), criticOwesA}},
+			steps:   []step{{NewReport(200, criticFails), criticReturned(criticizing), criticOwesA}},
 		},
 		{
 			name:    "an attested input returned to a busy agent keeps the failure and report on its waiting start",
@@ -505,7 +502,7 @@ func attestSequences() []sequence {
 			steps: []step{{NewReport(200, criticFails), with(criticReturned(with(criticizing, func(s *State) {
 				s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning,
 					Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplA, Implements: true}}})
-			}), 1, 0), func(s *State) {
+			})), func(s *State) {
 				s.Tasks[0].Wait = WaitAgent
 				s.Runs = slices.Delete(s.Runs, 1, 2)
 				s.Owed = nil
@@ -523,12 +520,6 @@ func attestSequences() []sequence {
 					Episode: 1, Owner: owner, WorkLimit: core.StartBound}},
 				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),
 			}}},
-		},
-		{
-			name:    "an attester of the type review that fails an input whose own pull request owes a merge forward of its head counts a conflict round on it",
-			control: "a review round on a returned input reads no merge forward of its own pull request",
-			start:   with(criticizing, aMergeForward),
-			steps:   []step{{NewReport(200, criticFails), criticReturned(with(criticizing, aMergeForward), 1, 1), criticOwesA}},
 		},
 		{
 			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers, writes its record on the reviewer's run and moves nothing",

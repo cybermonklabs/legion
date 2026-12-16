@@ -80,7 +80,7 @@ const (
 	HeadChecksRunning = "running"
 )
 
-// Plan step types the review round cap reads.
+// Plan step types the core reads.
 const (
 	TypePlanning       = "planning"
 	TypeImplementation = "implementation"
@@ -305,13 +305,6 @@ func nullOutlived(nulls int64, since, last, at core.Time) bool {
 	return nulls >= 2 && last-since >= nullMergeableFloor || at-since >= nullMergeableTellAfter
 }
 
-// openMergeForHead says whether pr's record holds an open, unwithdrawn ask to merge forward the
-// head pr stands at: a conflict round, which the round cap does not count.
-func openMergeForHead(pr PullRequest) bool {
-	mf := pr.MergeForward
-	return pr.State == PullRequestOpen && mf.Head != "" && mf.Head == pr.Head && mf.Landed == "" && !mf.Withdrawn
-}
-
 // reviewedConflictingHead says whether row, the reviewer's, completed at the head pr stands at in a
 // confirmed conflict with its base, with no decision.
 func reviewedConflictingHead(row Row, pr PullRequest) bool {
@@ -329,7 +322,7 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		if !st.rejectedAttestation(t, row) {
 			return
 		}
-		st.returnWork(ti, 0, carried, r.body, true, ended, worked)
+		st.returnWork(ti, 0, carried, r.body, ended, worked)
 	case roundApproved:
 		if !st.approveAttestation(t, row) {
 			return
@@ -518,25 +511,6 @@ func reviewerClaim(s State, t Task) string {
 	}
 	step, _ := stepAt(t, place)
 	return step.Claim
-}
-
-// reviewFails says whether a fail at t's place counts a review round: a step of the type review of
-// a task of the plan, not the architect's.
-func reviewFails(t Task) bool {
-	step, ok := stepAt(t, t.At)
-	return ok && t.ID != "" && step.Type == TypeReview && step.Role != Architect
-}
-
-// countRound is t counted one more review round, ended at place. A round with an open merge forward
-// of pr's head counts as a conflict round. The count moves nothing and tells nothing: the round cap
-// is the engine's (Engine.recordRound, internal/workflow/review.go), and the prompts carry what a
-// task that keeps coming back needs (Main's decision of 2026-12-16, INFRA-3570).
-func countRound(s State, t Task, pr PullRequest, place int64) (Task, []Effect) {
-	t.Rounds++
-	if openMergeForHead(pr) {
-		t.ConflictRounds++
-	}
-	return t, nil
 }
 
 // keepsOneCommit says whether a review step of role keeps one reviewed commit on its row rather than

@@ -242,12 +242,12 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
 			return "", err
 		}
-		if task.Pass != before.Pass || task.Rounds != before.Rounds || task.ConflictRounds != before.ConflictRounds {
+		if task.Pass != before.Pass {
 			counts, err := c.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID)
 			if err != nil {
 				return "", err
 			}
-			counts.Pass, counts.Rounds, counts.ConflictRounds = int(task.Pass), int(task.Rounds), int(task.ConflictRounds)
+			counts.Pass = int(task.Pass)
 			if err := c.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID, counts); err != nil {
 				return "", err
 			}

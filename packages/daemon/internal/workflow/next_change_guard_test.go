@@ -2,9 +2,12 @@ package workflow
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The guard of a next change is the engine's startChangeIfDue (next_change.go), and no rule of it is
@@ -113,4 +116,49 @@ func parkWaitRoot(t *testing.T, rig *waitRig) {
 	root := rig.issue(waitRoot)
 	root.Status, root.DispatchStatus = "backlog", "backlog"
 	seedIssue(t, rig.pool, root)
+}
+
+// A run still open an hour after the merge holds the next change: changeDue's hour, which starts
+// the change when the merger's completion never comes, no longer starts it while a run of the
+// issue is open (the parent's ruling of 2026-12-16 on INFRA-3570 row 6: no exception for any run).
+// The merge itself ends the merger's run, its completion still owed (MergerCompletionOwed), so
+// the run that stays open is the retro beside the merge: LEGION-208 runs to merging and merges,
+// and its merger never completes and its retro never reports. The read of a failed check an hour
+// and a minute after the merge starts no change. Its control: the retro's report then ends the
+// last open run, and the change starts at that end (changeAfterRunEnds), the merger's completion
+// still owed. Before the guard, the read past the hour started the change with the retro's run
+// open (c28 of TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro, as it stood).
+func TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne, Failing: []string{}})
+	r.runTo(t, key, phase.Merging)
+	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne, MergedAt: retroOpened})
+	issueStandsIn(t, r.pool, key, phase.Verifying)
+	if !issueRecord(t, r.pool, key).MergerCompletionOwed {
+		t.Fatalf("%s after the merge owes no merger's completion, want it owed", key)
+	}
+	open := openRunsNow(t, r.pool, key)
+	if len(open) != 1 || open[0].Role != claim.RoleImplementer {
+		t.Fatalf("the open runs of %s after the merge = %+v, want the retro beside the merge alone: the merge ends the merger's run", key, open)
+	}
+
+	r.at(time.Hour + time.Minute)
+	r.readChecks("read-the-fail:"+key, key, 1, failing("c-after", "merge-42"))
+	if root := issueRecord(t, r.pool, key); root.Generation != 1 || root.NextChange != 0 {
+		t.Fatalf("%s after the read past the hour stands at generation %d with next change %d; want the change held at generation 1 while the retro's run is open",
+			key, root.Generation, root.NextChange)
+	}
+
+	r.at(time.Hour + 2*time.Minute)
+	if result := r.report(t, key, 1); result.Refusal != nil {
+		t.Fatalf("the retro beside the merge's report was refused: %+v", result.Refusal)
+	}
+	if root := issueRecord(t, r.pool, key); root.Generation != 2 || root.NextChange != 2 {
+		t.Fatalf("%s after the retro's report stands at generation %d with next change %d; want the change started, generation 2",
+			key, root.Generation, root.NextChange)
+	}
 }

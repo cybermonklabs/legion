@@ -99,12 +99,11 @@ func retroOwed() []Effect {
 }
 
 // returned is s once the reviewer's report under key at 200 is taken and the work returns to the
-// implementer, one more pass and one more review round.
+// implementer, one more pass.
 func returned(s State, key string) State {
 	return with(completed(s, key, 200), func(s *State) {
 		s.Tasks[0].At = 2
 		s.Tasks[0].Pass++
-		s.Tasks[0].Rounds++
 		back := run(2, Implementer, cImplementer, 2)
 		back.MovedBack = true
 		s.Runs = putRun(s.Runs, back)
@@ -145,15 +144,6 @@ func told(s State, head, state string, finding StuckTold) State {
 
 func again(key string, at core.Time) Event {
 	return NewReport(at, keyed(reviewerReport(), key))
-}
-
-// typedLine is line with each step's type.
-func typedLine() []LineStep {
-	steps := line()
-	for i, typ := range []string{TypePlanning, TypeImplementation, TypeTesting, TypeReview} {
-		steps[i].Type = typ
-	}
-	return steps
 }
 
 // reviewStepTask is task d of LEG-7: its implementation, then a review step of the plan's auditor,
@@ -219,15 +209,6 @@ func reviewSequences() []sequence {
 	alreadyStuck := with(reviewing(ReviewDecision{}, pull(nil)), func(s *State) {
 		s.Rows[3] = reviewedRow("", "")
 		s.Rows[3].Completed = 150
-	})
-	capped := func(rounds, told int64) State {
-		return with(reviewing(ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix it"}, pull(nil)), func(s *State) {
-			s.Tasks[0].Line = typedLine()
-			s.Tasks[0].Rounds = rounds
-		})
-	}
-	conflictRound := with(capped(0, 0), func(s *State) {
-		s.PullRequest.MergeForward = MergeForward{Head: "h2", Base: "main"}
 	})
 	reviewFail := reviewStepTask(2)
 	testingWithLinks := with(atTesting(), func(s *State) {
@@ -512,23 +493,14 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a round with an open merge forward of the head counts as a conflict round and tells nobody",
-			control: "a conflict round is counted toward the cap",
-			start:   conflictRound,
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(returned(conflictRound, "reviewer"), func(s *State) { s.Tasks[0].ConflictRounds = 1 }),
-					append(implementerOwed("fix it"), reviewerEnd(4, ResultFailed, 2))},
-			},
-		},
-		{
-			name:    "the fail of a review step of the plan counts a review round",
-			control: "a review step's fail counts no round",
+			name:    "the fail of a review step of the plan returns the work to its implementation step",
+			control: "a review step's fail stops its task, or runs the review again",
 			start:   reviewFail,
 			steps: []step{
 				{NewReport(200, auditorOn("d", VerdictFail)), with(reviewFail, func(s *State) {
 					s.Applied = []Applied{{Key: "auditor-fail"}}
 					s.MovedAt = 200
-					s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1, 1
+					s.Tasks[0].At, s.Tasks[0].Pass = 1, 1
 					back := Run{Task: "d", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 2, MovedBack: true, Given: true}
 					s.Runs = []Run{s.Runs[0], back, s.Runs[1]}
 					s.Rows = []Row{{Task: "d", Place: 2, Role: "auditor", Claim: cAuditor, Commit: "h2", Verdict: VerdictFail, Summary: "audited", Completed: 200}}

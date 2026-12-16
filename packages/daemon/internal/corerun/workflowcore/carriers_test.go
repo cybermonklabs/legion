@@ -318,7 +318,7 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	r.carry("fields", func(s *workflow.State) {
 		s.Rows = append(s.Rows, reviewed)
 		t := &s.Tasks[0]
-		t.Pass, t.Rounds, t.ConflictRounds = 1, 2, 1
+		t.Pass = 1
 		t.PassedHead, t.JoinedHead, t.JoinedInputs = "h1", "h4", []workflow.Input{{Key: "b", Head: "h0"}}
 		t.Wait = workflow.WaitAttestation
 		s.Evidence = append(s.Evidence, evidence)
@@ -330,9 +330,9 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 		t.Errorf("the reviewer's row loads back as %+v, want %+v", row, reviewed)
 	}
 	task := s.Tasks[0]
-	if task.Pass != 1 || task.Rounds != 2 || task.ConflictRounds != 1 || task.PassedHead != "h1" || task.JoinedHead != "h4" ||
+	if task.Pass != 1 || task.PassedHead != "h1" || task.JoinedHead != "h4" ||
 		!reflect.DeepEqual(task.JoinedInputs, []workflow.Input{{Key: "b", Head: "h0"}}) || task.Wait != workflow.WaitAttestation {
-		t.Errorf("the task loads back as %+v, want its counts 1, 2, 1, heads h1 and h4, input b at h0 and the attestation wait", task)
+		t.Errorf("the task loads back as %+v, want its Pass 1, heads h1 and h4, input b at h0 and the attestation wait", task)
 	}
 	if !reflect.DeepEqual(s.Evidence, []workflow.Attestation{evidence}) || !reflect.DeepEqual(s.Told, []workflow.Told{told}) {
 		t.Errorf("the evidence %+v and the marks %+v load back, want %+v and %+v", s.Evidence, s.Told, evidence, told)

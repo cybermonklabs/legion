@@ -102,20 +102,21 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 // implementer's completion the issue stands at step with the role running and the role started
 // once. The role's fail returns the task to the first step of the type implementation before it,
 // whose task carries the role's report under its own name, not the tester's; the failed step's
-// record says failed, returned to 1; a failed step of the type review counts a review round. The
-// role's pass, of the task's last step, moves the task to its merge, starts the merger, gives the
-// implementer the retro beside the merge as a task of no phase, and tells the architect in a
-// phase-finished notice that names the role.
+// record says failed, returned to 1. The role's pass, of the task's last step, moves the task to
+// its merge, starts the merger, gives the implementer the retro beside the merge as a task of no
+// phase, and tells the architect in a phase-finished notice that names the role. Until Main's
+// decision of 2026-12-16 (INFRA-3570) this test also wanted a failed step of the type review to
+// count a review round in the record; the workflow core counts none now, and this path does not
+// reach the engine's own cap, so the round count is not asserted.
 func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		role   claim.Role
-		typ    string
-		rounds int
+		role claim.Role
+		typ  string
 	}{
-		{"checker", "testing", 0},
-		{"critic", "review", 1},
-		{"audit", "security", 0},
+		{"checker", "testing"},
+		{"critic", "review"},
+		{"audit", "security"},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -152,9 +153,6 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			}
 			if end := lastEndOfStep(t, pool, root.Key, 2); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
 				t.Fatalf("the end of step 2 = %+v, want failed, returned to 1", end)
-			}
-			if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Rounds != tc.rounds {
-				t.Fatalf("the task's rounds = %d, want %d", counts.Rounds, tc.rounds)
 			}
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "fixed", "impl-2")
