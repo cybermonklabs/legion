@@ -470,7 +470,7 @@ func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, 
 	}
 	if err != nil {
 		if sending != nil {
-			_ = sending.Close()
+			ghGiveBackAttempt(sending)
 		}
 		return ghKeyedAttempt{}, false, nil, err
 	}
@@ -507,8 +507,18 @@ func (k *ghKeyedWrite) done() {
 	if k == nil || k.sending == nil {
 		return
 	}
-	_ = k.sending.Close()
+	ghGiveBackAttempt(k.sending)
 	k.sending = nil
+}
+
+// ghGiveBackAttempt gives back the lock that file holds on an attempt (lockAttempt), and closes
+// file. A flock belongs to the open file, which a child forked at this moment shares until its
+// exec closes its copy of the descriptor (os.OpenFile opens it close-on-exec). So a close alone
+// would leave the attempt held until then, and a call that looked for the attempt then would pass
+// it over as one being sent (begin).
+func ghGiveBackAttempt(file *os.File) {
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	_ = file.Close()
 }
 
 // resending stamps the attempt as sent now, keeping its id and its first send: a run that looked
@@ -668,7 +678,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 					if err := os.Remove(held.Name()); err != nil && !os.IsNotExist(err) {
 						fmt.Fprintf(w.stderr, "legion gh: the lock of an attempt no call holds could not be removed: %v\n", err)
 					}
-					_ = held.Close()
+					ghGiveBackAttempt(held)
 				}
 				continue
 			}
