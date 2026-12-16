@@ -44,20 +44,25 @@ const (
 	// forcedAcked is how many of them the predecessor has acked when its write is held; the held
 	// write carries the ack of the one after them.
 	forcedAcked = 20
-	// forcedAckMargin is how far inside the consumers' ack wait (SessionConsumerAckWait, which the
-	// rig's session consumers keep) a row's read of what a consumer delivers ends. The late state a
-	// row forces can mark a message pending before the read begins, in the held write or at the
-	// restart, and the server delivers such a message again once its ack wait has passed since
-	// then: a read still running then would take the message the loss took and hide the loss. The
-	// margin covers that time before the read and the lag of the read's own timer.
-	forcedAckMargin = 10 * time.Second
-	// forcedWindow is how long, at most, a row reads what a consumer delivers, from the read's
-	// start: the wait for its first pull and the reads after it share it (delivered). It is the
-	// consumers' ack wait less forcedAckMargin, so no message the late state marked pending is
-	// delivered again within it: the window is part of what the rows prove, not a wait for a
-	// fact, and the shared wait's give-up would let it pass that ack wait. A read that has every
-	// message it waits for ends before it.
+	// forcedAckMargin is how much of the consumers' ack wait (SessionConsumerAckWait, which the
+	// rig's session consumers keep) the row's steps before its read may spend. A row marks a
+	// message pending before the read begins, in the held write or at the restart, and the server
+	// delivers such a message again once its ack wait has passed since then; the read must end
+	// before that, or it takes the message the loss took and hides the loss. Nothing holds those
+	// steps to a span, so the margin is most of the ack wait: it leaves the read the eight seconds
+	// it had before this constant named them, which every row's read has ended well inside.
+	forcedAckMargin = 52 * time.Second
+	// forcedWindow is how long a read goes on once its first pull has started (delivered): the
+	// consumers' ack wait less forcedAckMargin. The window is part of what the rows prove, not a
+	// wait for a fact, so it keeps a bound where the shared wait's give-up would let the read pass
+	// that ack wait. A read that has every message it waits for ends before the window does.
 	forcedWindow = SessionConsumerAckWait - forcedAckMargin
+	// forcedLed bounds a read's wait for its first pull to start, which waits for the consumer to
+	// be ready for a pull (awaitPullReady), before the window begins (delivered). It is no part of
+	// the ack wait above: a consumer nothing has pulled holds no message pending, and
+	// TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs keeps its consumer
+	// unled for a whole window and a second, so this wait must outlast that.
+	forcedLed = 60 * time.Second
 )
 
 // forcedTopology is where a row's stream lives (forcedorder.Topology).
@@ -244,20 +249,19 @@ func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 // reach the client's server before the new leader's pull subscription does) is started again, once
 // the consumer can be pulled on its connection again (forcedPull); a consumer that is really gone
 // starts no pull, and the comparison of what arrived reports its loss. A pull that ends any other
-// way fails t with its error, so that loss is reported where it happened. The first pull's start
-// and the reads after it share the one window: a pull starts only once the consumer can be pulled
+// way fails t with its error, so that loss is reported where it happened. The window begins once
+// the first pull has started, within forcedLed: a pull starts only once the consumer can be pulled
 // on its connection (forcedPull), and a registration can answer a consumer before it is led.
 func delivered(t *testing.T, until []uint64, pull func(context.Context) (*SessionPull, error)) []uint64 {
 	t.Helper()
-	end := time.Now().Add(forcedWindow)
-	ledCtx, cancelLed := context.WithDeadline(context.Background(), end)
+	ledCtx, cancelLed := context.WithTimeout(context.Background(), forcedLed)
 	p, err := pull(ledCtx)
 	cancelLed()
 	if err != nil {
-		t.Logf("the first pull did not start within %s: %v", forcedWindow, err)
+		t.Logf("the first pull did not start within %s: %v", forcedLed, err)
 		p = nil
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), end)
+	ctx, cancel := context.WithTimeout(context.Background(), forcedWindow)
 	defer cancel()
 	var seqs []uint64
 	complete := func() bool {
@@ -560,7 +564,7 @@ type heldSession struct {
 // forcedMessages, acks forcedAcked of them, and holds the write of its next ack on every host. Its
 // registration and its pull are made under the shared wait's context (testwait.Context), not under
 // a bound the code under them arms for a caller with no deadline, the fresh mode's five-second
-// selection store read among them, nor under forcedWindow, which forcedPull gives a context with
+// selection store read among them, nor under forcedLed, which forcedPull gives a context with
 // none: none of these steps is a row's subject, and a loaded runner can outlast either bound with
 // nothing wrong. A call that sent nothing because the session consumers' client read its connection
 // down (connForRequest), which a loaded runner can read for a connection that is up, is made again

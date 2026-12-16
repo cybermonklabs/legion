@@ -3124,20 +3124,19 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 // deleteAnsweredOnceBack is DeleteAnswered of sessionID under ctx, made again each time it answers
 // a loss that sent nothing and the connection is back (madeAgainOnceBack): the session consumers'
 // client reads its connection's status within ConnLockWait (connForRequest), and a loaded runner
-// can read a connection that is up as down, for a fresh cleanup's selection-store read too. A call
-// made again keeps what the calls before it answered: it answers the first floor other than 0 that
-// any call answered, whether any call was answered, and the last call's error, so a row that wants
-// 0 and false still fails on a call that answered either before a later one sent nothing.
-func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered bool, err error) {
+// can read a connection that is up as down, for a fresh cleanup's selection-store read too. It
+// answers the floor, the answered flag and the error of one invocation alone, the last, so a row
+// judges a single call's reply accounting. earlier reports whether any invocation before it, made
+// again for its unsent loss, still answered a floor other than 0 or a reply: such a call reached
+// the server, and a row that wants nothing answered fails on it too.
+func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered, earlier bool, err error) {
 	err = madeAgainOnceBack(ctx, func() error {
-		callFloor, callAnswered, callErr := consumers.DeleteAnswered(ctx, sessionID, listed)
-		if floor == 0 {
-			floor = callFloor
-		}
-		answered = answered || callAnswered
+		earlier = earlier || answered || floor != 0
+		var callErr error
+		floor, answered, callErr = consumers.DeleteAnswered(ctx, sessionID, listed)
 		return callErr
 	})
-	return floor, answered, err
+	return floor, answered, earlier, err
 }
 
 // DeleteAnswered reports only this cleanup's consumer replies, not an earlier reply on the
@@ -3152,15 +3151,15 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
 		_, consumers := sessionConsumersOnStream(t)
 		ctx := testwait.Context(t)
-		if floor, answered, err := deleteAnsweredOnceBack(ctx, consumers, "ses_missing_answer", nil); floor != 0 || !answered || err != nil {
+		if floor, answered, _, err := deleteAnsweredOnceBack(ctx, consumers, "ses_missing_answer", nil); floor != 0 || !answered || err != nil {
 			t.Fatalf("DeleteAnswered of a missing consumer = %d, %t, %v; want 0, true, nil", floor, answered, err)
 		}
 		if !consumers.ConsumerCallAnswered() {
 			t.Fatal("the real not-found reply did not set the permanent reply record")
 		}
 		for range 2 {
-			if floor, answered, err := deleteAnsweredOnceBack(ctx, consumers, "ses.no.consumer", nil); floor != 0 || answered || err != nil {
-				t.Fatalf("no-call DeleteAnswered after an earlier reply = %d, %t, %v; want 0, false, nil", floor, answered, err)
+			if floor, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, "ses.no.consumer", nil); floor != 0 || answered || earlier || err != nil {
+				t.Fatalf("no-call DeleteAnswered after an earlier reply = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, nil", floor, answered, earlier, err)
 			}
 		}
 	})
@@ -3181,7 +3180,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("read the listed consumer: %v", err)
 		}
-		if _, answered, err := deleteAnsweredOnceBack(ctx, consumers, sessionID, info); !answered || err != nil {
+		if _, answered, _, err := deleteAnsweredOnceBack(ctx, consumers, sessionID, info); !answered || err != nil {
 			t.Fatalf("DeleteAnswered from listed info = answered %t, %v; want true, nil", answered, err)
 		}
 		if err := madeAgainOnceBack(ctx, func() error {
@@ -3201,24 +3200,24 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("ensure the fresh consumer: %v", err)
 		}
-		if _, answered, err := deleteAnsweredOnceBack(ctx, consumers, sessionID, nil); !answered || err != nil {
+		if _, answered, _, err := deleteAnsweredOnceBack(ctx, consumers, sessionID, nil); !answered || err != nil {
 			t.Fatalf("DeleteAnswered through Names with a current consumer = answered %t, %v; want true, nil", answered, err)
 		}
 		if !consumers.ConsumerCallAnswered() {
 			t.Fatal("the answered fresh cleanup left no permanent reply record")
 		}
 		for _, key := range []string{sessionID, "ses_no_selection_record", "ses.no.consumer"} {
-			if floor, answered, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); floor != 0 || answered || err != nil {
-				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %d, %t, %v; want 0, false, nil", key, floor, answered, err)
+			if floor, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); floor != 0 || answered || earlier || err != nil {
+				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, nil", key, floor, answered, earlier, err)
 			}
 		}
 	})
 	t.Run("a real request the grant refuses", func(t *testing.T) {
 		conn, _ := grantedClient(t, clocktest.New(time.Now()))
 		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
-		floor, answered, err := deleteAnsweredOnceBack(testwait.Context(t), consumers, "ses_denied_delete", nil)
-		if floor != 0 || answered || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
-			t.Fatalf("denied DeleteAnswered = %d, %t, %v; want 0, false, ErrConsumerNotGranted wrapping ErrPublishDenied", floor, answered, err)
+		floor, answered, earlier, err := deleteAnsweredOnceBack(testwait.Context(t), consumers, "ses_denied_delete", nil)
+		if floor != 0 || answered || earlier || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("denied DeleteAnswered = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, ErrConsumerNotGranted wrapping ErrPublishDenied", floor, answered, earlier, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("the denied request set the permanent reply record")
@@ -3270,8 +3269,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 		for range 256 {
 			for _, key := range []string{"ses.no.consumer", "ses_concurrent_no_selection"} {
-				if floor, answered, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); floor != 0 || answered || err != nil {
-					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %d, %t, %v; want 0, false, nil", key, floor, answered, err)
+				if floor, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); floor != 0 || answered || earlier || err != nil {
+					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, nil", key, floor, answered, earlier, err)
 				}
 			}
 		}

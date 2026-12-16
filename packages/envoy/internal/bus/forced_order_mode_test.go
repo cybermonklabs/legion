@@ -54,17 +54,18 @@ func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 func forcedName(start SessionConsumerStart, _ string) string { return start.Name }
 
 // forcedPull pulls the consumer a call answered as start, for sessionID, once the consumer is ready
-// for a pull on the session consumers' connection (awaitPullReady), or answers ctx's end, or the
-// end of forcedWindow when ctx has no deadline: a pull of a row's read stays inside the consumers'
-// ack wait, as forcedWindow says why. A pull started while the session consumers' client reads its
-// connection down sends nothing and answers the loss at once (Pull), which a loaded runner can read
-// for a connection that is up (connForRequest), so it is started again once the connection is back
-// within ctx (madeAgainOnceBack).
+// for a pull on the session consumers' connection (awaitPullReady), or answers ctx's end, or
+// forcedLed's when ctx has no deadline: a consumer nothing has pulled holds no message pending, so
+// this wait is no part of the consumers' ack wait that forcedWindow keeps a read inside.
+// A pull started while the session consumers' client reads its connection down sends nothing and
+// answers the loss at once (Pull), which a loaded runner can read for a connection that is up
+// (connForRequest), so it is started again once the connection is back within ctx
+// (madeAgainOnceBack).
 func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
 	t.Helper()
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, forcedWindow)
+		ctx, cancel = context.WithTimeout(ctx, forcedLed)
 		defer cancel()
 	}
 	read := func(ctx context.Context) (*jetstream.ConsumerInfo, error) { return consumers.info(ctx, start.Name) }
