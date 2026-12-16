@@ -1381,7 +1381,7 @@ export async function recordReversePinStage(
       aliases,
       frozenCommit
     );
-    const drawn = await readDrawnConversation(page, thread, aliases);
+    const { drawn } = await readDrawnConversation(page, thread, aliases);
     const release = await inboxPane(page)
       .getByRole("status")
       .filter({ hasText: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
