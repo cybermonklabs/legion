@@ -202,7 +202,7 @@ const commentRow: MyReplyThreadRow = {
   version: 1,
 };
 
-test("a comment thread's turns, bodies, deleted line and composer: the list names what the application tags", async () => {
+test("a comment thread's turns, bodies, a link to a deleted post, deleted line and composer: the list names what the application tags", async () => {
   registry();
   spies.push(spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as IssueDetails));
   const queries = client();
@@ -210,7 +210,7 @@ test("a comment thread's turns, bodies, deleted line and composer: the list name
   queries.setQueryData(["comment", "comment-1"], {
     comment: comment(
       "comment-1",
-      "# The retry budget\n\nIt is **too small**.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```js\nconst n = 1;\n```"
+      "# The retry budget\n\nIt is **too small**, as dispatch://CORE-1/comment/comment-0 said.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```js\nconst n = 1;\n```"
     ),
     replies: [
       comment("comment-2", "Agreed, raise it.", {
@@ -226,6 +226,15 @@ test("a comment thread's turns, bodies, deleted line and composer: the list name
       }),
     ],
   });
+  // The root's reference reads the comment it names, which bob deleted.
+  queries.setQueryData(["comment", "comment-0"], {
+    comment: comment("comment-0", "", {
+      created_at: "2026-10-11T00:00:00Z",
+      deleted_at: "2026-10-11T01:00:00Z",
+      deleted_by: { id: "bob", kind: "user" },
+    }),
+    replies: [],
+  });
   await listsWhatTheApplicationTags(
     queries,
     <section data-inbox-thread="comment-1">
@@ -233,7 +242,12 @@ test("a comment thread's turns, bodies, deleted line and composer: the list name
     </section>,
     (result) => {
       expect(result.textContent).toContain("Agreed, raise it.");
-      expect(result.querySelector("[data-post-deleted]")).not.toBeNull();
+      expect(
+        result.querySelector(`[data-post-deleted][${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
+      ).not.toBeNull();
+      expect(result.querySelector("p a [data-post-deleted]")?.textContent).toContain(
+        "Deleted by bob"
+      );
       expect(
         result.querySelector(`[data-agent-name] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
       ).not.toBeNull();
@@ -263,17 +277,17 @@ function threadReads(reply: string): QueryClient {
   return queries;
 }
 
-for (const [outcome, event, drawn] of [
+for (const [outcome, fails, drawn] of [
   [
-    "loaded",
-    "load",
+    "as drawn before any load",
+    false,
     (result: HTMLElement) => {
       expect(result.querySelector("[data-dispatch-picture] img")).not.toBeNull();
     },
   ],
   [
     "failed, in its fallback box",
-    "error",
+    true,
     (result: HTMLElement) => {
       expect(result.querySelector("[data-dispatch-picture] img")).toBeNull();
       expect(
@@ -284,20 +298,6 @@ for (const [outcome, event, drawn] of [
 ] as const) {
   test(`a reply's Dispatch picture, ${outcome}: the list names what the application tags`, async () => {
     registry();
-    spies.push(
-      // The summary lists no document, so a fallback's link asks the names read, which finds
-      // nothing at the address.
-      spyOn(api, "getIssueSummary").mockResolvedValue({
-        documents: [],
-        key: "CORE-1",
-        project: "CORE",
-        status: "in_progress",
-        title: "Fix the thing",
-      }),
-      spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
-        targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
-      }))
-    );
     await drawPane(
       threadReads("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"),
       <section id="inbox-pane">
@@ -308,15 +308,31 @@ for (const [outcome, event, drawn] of [
         </InboxOpenPaintScope>
       </section>,
       async (result) => {
-        const image = await waitFor(() => {
-          const found = result.querySelector("[data-dispatch-picture] img");
-          if (found === null) throw new Error("the picture is not drawn yet");
-          return found;
-        });
-        // A load and a failure are the browser's own events, which no reader action stands for.
-        act(() => {
-          image.dispatchEvent(new Event(event));
-        });
+        if (fails) {
+          const image = await waitFor(() => {
+            const found = result.querySelector("[data-dispatch-picture] img");
+            if (found === null) throw new Error("the picture is not drawn yet");
+            return found;
+          });
+          spies.push(
+            // The summary lists no document, so the fallback's link asks the names read, which
+            // finds nothing at the address.
+            spyOn(api, "getIssueSummary").mockResolvedValue({
+              documents: [],
+              key: "CORE-1",
+              project: "CORE",
+              status: "in_progress",
+              title: "Fix the thing",
+            }),
+            spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+              targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+            }))
+          );
+          // A failed load is the browser's own event, which no reader action stands for.
+          act(() => {
+            image.dispatchEvent(new Event("error"));
+          });
+        }
         await listedAsTagged(result, drawn);
       }
     );
