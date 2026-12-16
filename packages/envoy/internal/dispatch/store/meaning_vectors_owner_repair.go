@@ -116,10 +116,12 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	}
 	var id int64
 	var kind, owner string
-	err = tx.QueryRow(ctx, `select id, kind, owner_id from public.meaning_vectors_owner_repairs
+	var overdue bool
+	err = tx.QueryRow(ctx, `select id, kind, owner_id, queued_at < clock_timestamp() - $3::double precision * interval '1 second'
+		from public.meaning_vectors_owner_repairs
 		where seen_at is not null and ($1::timestamptz is null or seen_at < $1::timestamptz)
 		  and id <> all(coalesce($2::bigint[], '{}'::bigint[]))
-		order by seen_at, id limit 1 for update skip locked`, oldest, skipped).Scan(&id, &kind, &owner)
+		order by seen_at, id limit 1 for update skip locked`, oldest, skipped, meaningVectorRepairFailingAfter.Seconds()).Scan(&id, &kind, &owner, &overdue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if oldest != nil {
 			if err := warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil); err != nil {
@@ -141,11 +143,11 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 		if isLockNotAvailable(err) {
 			return false, id, nil
 		}
-		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)
+		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)
 	}
 	var finished bool
 	if err := tx.QueryRow(ctx, `select public.meaning_vectors_owner_copied($1, $2)`, kind, owner).Scan(&finished); err != nil {
-		return false, 0, fmt.Errorf("read whether meaning vector owner %s/%s is copied: %w", kind, owner, err)
+		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)
 	}
 	step := `update public.meaning_vectors_owner_repairs set swept_at = clock_timestamp() where id = $1 and swept_at is null`
 	if finished {
@@ -158,6 +160,33 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 		return false, 0, fmt.Errorf("commit meaning vector owner repair: %w", err)
 	}
 	return true, 0, nil
+}
+
+// meaningVectorRepairFailingAfter is how long after its queueing a repair that still fails is
+// warned of: the stall warning's bound (warnStalledMeaningVectorRepair).
+const meaningVectorRepairFailingAfter = 10 * time.Minute
+
+const (
+	meaningVectorRepairFailedLine  = "dispatch: a meaning vector owner repair failed; the repairs after it go on, and it stays queued for a later pass"
+	meaningVectorRepairFailingLine = "dispatch: a meaning vector owner repair queued over 10 minutes ago still fails; a partition whose dirty rows wait on it stays out of search until it succeeds"
+)
+
+// skipFailedMeaningVectorRepair is repairOneMeaningVectorOwner's answer for a repair whose own work
+// failed with an error other than 55P03, such as 57014 from its statement bound: the repair stays
+// queued and is skipped for the rest of the pass, as a busy one is, so it does not hold the repairs
+// behind it, and the failure is logged, as a warning once the repair was queued longer than
+// meaningVectorRepairFailingAfter ago. A failure the pass's own deadline or cancellation caused
+// ends the pass instead.
+func skipFailedMeaningVectorRepair(ctx context.Context, id int64, kind, owner string, overdue bool, err error) (bool, int64, error) {
+	if ctx.Err() != nil {
+		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)
+	}
+	line, log := meaningVectorRepairFailedLine, slog.Info
+	if overdue {
+		line, log = meaningVectorRepairFailingLine, slog.Warn
+	}
+	log(line, "repair", id, "kind", kind, "owner", owner, "error", err)
+	return false, id, nil
 }
 
 func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time.Time, pid *int32, preparedGID *string) error {

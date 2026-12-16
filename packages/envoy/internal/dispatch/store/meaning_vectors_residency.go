@@ -177,12 +177,15 @@ func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningV
 // two processes' passes never VACUUM one partition at once.
 const meaningVectorCleanLock = 8556
 
-// meaningVectorCleanWait bounds how long CleanMeaningVectorPartition waits, before the partition's
-// VACUUM, for the transactions in flight when the dirty rows were read to end: the bound of a
-// search's statement, the longest snapshot ordinary traffic holds, so a search that began before
-// the read has ended by then. meaningVectorCleanPoll is how often it reads the cutoff meanwhile.
+// MeaningVectorCleanWait is the longest a pass lets CleanMeaningVectorPartition wait, before the
+// partition's VACUUM, for the transactions in flight when the dirty rows were read to end: the bound
+// of a search's statement, the longest snapshot ordinary traffic holds, so a search that began
+// before the read has ended by then. The cutoff is one horizon for the whole database, so a pass
+// waits this long at most once: after the first partition it finds held, the rest of that pass's
+// dirty partitions take no wait. meaningVectorCleanPoll is how often the clean reads the cutoff
+// meanwhile.
 const (
-	meaningVectorCleanWait = 15 * time.Second
+	MeaningVectorCleanWait = 15 * time.Second
 	meaningVectorCleanPoll = 500 * time.Millisecond
 )
 
@@ -230,13 +233,13 @@ type MeaningVectorClean struct {
 // Every transaction that committed before the read has an xid below the read's xmax.
 //
 // Before the partition it VACUUMs meaning_vectors_dirty, a few pages, whose cutoff is the same
-// horizon, again every meaningVectorCleanPoll for up to meaningVectorCleanWait while that cutoff is
-// short, so brief transactions that were in flight at the read can end; where it stays short it
-// answers MeaningVectorCleanHeld without the partition's VACUUM, a pass over its whole graph,
-// which could not remove the copies either. It runs on a connection of its own, which carries
-// VACUUM's report, and holds a session advisory lock on the partition, which closing the
-// connection releases.
-func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVectorIndex) (MeaningVectorClean, error) {
+// horizon, again every meaningVectorCleanPoll for up to wait while that cutoff is short, so brief
+// transactions that were in flight at the read can end; where it stays short it answers
+// MeaningVectorCleanHeld without the partition's VACUUM, a pass over its whole graph, which could
+// not remove the copies either. A wait of 0 reads the cutoff once. It runs on a connection of its
+// own, which carries VACUUM's report, and holds a session advisory lock on the partition, which
+// closing the connection releases.
+func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVectorIndex, wait time.Duration) (MeaningVectorClean, error) {
 	var mu sync.Mutex
 	var reports []string
 	config := s.Pool.Config().ConnConfig.Copy()
@@ -284,7 +287,7 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 	// The cutoff must be past every dirty row's xid and at or past the reading snapshot's xmax:
 	// a row deleted by transaction X is removable where X is below the cutoff.
 	need := max(index.DirtyThrough+1, index.SnapshotXmax)
-	deadline := time.Now().Add(meaningVectorCleanWait)
+	deadline := time.Now().Add(wait)
 	for {
 		cutoff, ok, err := vacuum("meaning_vectors_dirty", "verbose, skip_locked")
 		if err != nil {

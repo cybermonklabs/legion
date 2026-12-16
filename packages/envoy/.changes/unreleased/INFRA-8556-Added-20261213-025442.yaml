@@ -19,7 +19,10 @@ body: |-
   partition mark that partition too (migration 20261216053206), as the owner repair does; a move
   of an artifact that is no document queues its comments' and asks' repairs. An owner repair
   copies at most 100 windows a call and keeps its queue row until it copies
-  the rest, so a large owner's move finishes within the repair's statement bound. A project
+  the rest, so a large owner's move finishes within the repair's statement bound; a repair whose
+  work keeps failing is skipped and logged, and warned of after 10 minutes, so the repairs behind
+  it go on. A pass waits for the database's horizon at most once, however many partitions are
+  dirty. A project
   without a recorded clean graph keeps the meaning half it had before. The search
   shape gets the suffix +vectors when the arms ran. pg_prewarm is created where the login may
   (Cloud SQL's dispatch login); elsewhere a superuser creates it, or the arms stay off. Shared

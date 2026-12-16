@@ -1110,3 +1110,61 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		}
 	}
 }
+
+// TestAPassWaitsOnAHeldHorizonOnceAndStillReachesTheColdPartitionAfterIt holds a pass to waiting
+// for the database's horizon at most once (store.MeaningVectorCleanWait): four small dirty
+// partitions sort before VWOC, which is cold and clean, and another login's transaction took its xid
+// before the pass read them, so each of the four is held. The first takes the wait and the other
+// three read the cutoff once, so the pass, bounded at 40 s, ends well inside two waits and reads
+// VWOC. Waiting once for each dirty partition, 60 s, the pass would end at its bound before VWOC.
+// The control: once that transaction ends, the next pass cleans all four.
+func TestAPassWaitsOnAHeldHorizonOnceAndStillReachesTheColdPartitionAfterIt(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VWOC")
+	dirty := []string{"VDA", "VDB", "VDC", "VDD"}
+	for _, project := range dirty {
+		createInteractionIssue(t, w.handler, project, "Coil the line", "A small plan.")
+	}
+	processAllPending(t, w.database, w.embedder)
+	graphs(t, w.database)
+	ctx := context.Background()
+	seedExec(t, w.database, "mark the four small partitions dirty, and nothing else",
+		`delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty;
+		 insert into meaning_vectors_dirty (project_key) select unnest(array['VDA', 'VDB', 'VDC', 'VDD'])`)
+	read, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, index := range read {
+		if index.RepairsPending {
+			t.Fatalf("%s waits on a repair, so this reads nothing of the clean", index.Project)
+		}
+		order = append(order, index.Project)
+	}
+	if want := append(slices.Clone(dirty), "VWOC"); !slices.Equal(order, want) {
+		t.Fatalf("the pass reads the partitions in the order %v; want the four dirty ones before VWOC, %v", order, want)
+	}
+	inFlight := otherLoginSnapshot(t, w.database)
+	defer inFlight.Rollback(ctx)
+	var xid string
+	if err := inFlight.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+		t.Fatalf("take the other login's xid: %v", err)
+	}
+	started := time.Now()
+	w.residency.Prewarm(ctx, w.database, 40*time.Second)
+	took := time.Since(started)
+	if got := w.residency.Warm(); !slices.Equal(got, []string{"VWOC"}) {
+		t.Errorf("with the horizon held by xid %s the pass took %s and holds %v warm; want VWOC alone, read after the four held partitions", xid, took, got)
+	}
+	if took >= 2*store.MeaningVectorCleanWait {
+		t.Errorf("the pass took %s, two waits of %s or more: it waited for each held partition", took, store.MeaningVectorCleanWait)
+	}
+	if err := inFlight.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.residency.Prewarm(ctx, w.database, time.Minute)
+	if got, want := w.residency.Warm(), append(slices.Clone(dirty), "VWOC"); !slices.Equal(got, want) {
+		t.Fatalf("control: once the other login's transaction ended the next pass holds %v warm, want %v", got, want)
+	}
+}

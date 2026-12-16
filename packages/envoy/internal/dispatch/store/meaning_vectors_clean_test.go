@@ -135,7 +135,7 @@ func TestACleanAcceptsAPartitionOnlyOnceVacuumRemovedItsCopies(t *testing.T) {
 			if index.Resident || len(index.Dirty) != 1 || index.DirtyThrough == 0 {
 				t.Fatalf("after the delete LABL reads resident %t, dirty rows %v through xid %d; want one dirty row", index.Resident, index.Dirty, index.DirtyThrough)
 			}
-			clean, err := db.CleanMeaningVectorPartition(ctx, index)
+			clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
 			if err != nil || clean.Outcome != MeaningVectorCleanHeld || clean.Cutoff > index.DirtyThrough {
 				t.Fatalf("with %s's snapshot open the clean answered %+v, %v; want MeaningVectorCleanHeld with a cutoff no newer than xid %d", login, clean, err, index.DirtyThrough)
 			}
@@ -145,7 +145,7 @@ func TestACleanAcceptsAPartitionOnlyOnceVacuumRemovedItsCopies(t *testing.T) {
 			if err := old.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			clean, err = db.CleanMeaningVectorPartition(ctx, index)
+			clean, err = db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
 			if err != nil || clean.Outcome != MeaningVectorCleaned || clean.Cutoff <= index.DirtyThrough {
 				t.Fatalf("control: once the snapshot ended the clean answered %+v, %v; want MeaningVectorCleaned past xid %d", clean, err, index.DirtyThrough)
 			}
@@ -173,7 +173,7 @@ func TestACleanLeavesAPartitionAnotherProcessIsCleaning(t *testing.T) {
 	if _, err := other.Exec(ctx, `select pg_advisory_lock($1, $2::oid::int)`, meaningVectorCleanLock, int64(index.Graph.PartitionOID)); err != nil {
 		t.Fatalf("take the partition's clean lock: %v", err)
 	}
-	clean, err := db.CleanMeaningVectorPartition(ctx, index)
+	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
 	if err != nil || clean.Outcome != MeaningVectorCleanBusy {
 		t.Fatalf("with the partition's clean lock held elsewhere the clean answered %+v, %v; want MeaningVectorCleanBusy", clean, err)
 	}
@@ -183,7 +183,7 @@ func TestACleanLeavesAPartitionAnotherProcessIsCleaning(t *testing.T) {
 	if _, err := other.Exec(ctx, `select pg_advisory_unlock($1, $2::oid::int)`, meaningVectorCleanLock, int64(index.Graph.PartitionOID)); err != nil {
 		t.Fatal(err)
 	}
-	clean, err = db.CleanMeaningVectorPartition(ctx, index)
+	clean, err = db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
 	if err != nil || clean.Outcome != MeaningVectorCleaned {
 		t.Fatalf("control: once the lock was released the clean answered %+v, %v; want MeaningVectorCleaned", clean, err)
 	}
@@ -300,7 +300,7 @@ func cleanHeldThenCleaned(t *testing.T, db *Store, held pgx.Tx, seen func() int)
 	if index.RepairsPending {
 		t.Fatalf("LABL still waits on a repair: %+v", index)
 	}
-	clean, err := db.CleanMeaningVectorPartition(ctx, index)
+	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
 	if err != nil || clean.Outcome != MeaningVectorCleanHeld {
 		t.Errorf("with the other login's snapshot still seeing the deleted copy, LABL (dirty rows %v through xid %d) cleaned to %+v, %v with %d dead rows; want MeaningVectorCleanHeld",
 			index.Dirty, index.DirtyThrough, clean, err, deadRows(t, db))
@@ -308,7 +308,7 @@ func cleanHeldThenCleaned(t *testing.T, db *Store, held pgx.Tx, seen func() int)
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db))
+	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db), MeaningVectorCleanWait)
 	if err != nil || clean.Outcome != MeaningVectorCleaned || deadRows(t, db) != 0 {
 		t.Fatalf("control: once the snapshot ended the clean answered %+v, %v with %d dead rows", clean, err, deadRows(t, db))
 	}
@@ -470,7 +470,7 @@ func heldWhileThenCleaned(t *testing.T, db *Store, inFlight pgx.Tx, xids string)
 	if index.RepairsPending || len(index.Dirty) == 0 {
 		t.Fatalf("LABL reads %+v; want dirty rows and no repair pending", index)
 	}
-	clean, err := db.CleanMeaningVectorPartition(ctx, index)
+	clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
 	if err != nil || clean.Outcome != MeaningVectorCleanHeld {
 		t.Errorf("with a transaction in flight that took its xid between the hide's and the copy delete's (%s), LABL (dirty rows %v through xid %d, read at xmax %d) cleaned to %+v, %v with %d dead rows; want MeaningVectorCleanHeld",
 			xids, index.Dirty, index.DirtyThrough, index.SnapshotXmax, clean, err, deadRows(t, db))
@@ -478,7 +478,7 @@ func heldWhileThenCleaned(t *testing.T, db *Store, inFlight pgx.Tx, xids string)
 	if err := inFlight.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db))
+	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db), MeaningVectorCleanWait)
 	if err != nil || clean.Outcome != MeaningVectorCleaned || deadRows(t, db) != 0 {
 		t.Fatalf("control: once the transaction in flight ended the clean answered %+v, %v with %d dead rows", clean, err, deadRows(t, db))
 	}

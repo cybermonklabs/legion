@@ -146,3 +146,82 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 		})
 	}
 }
+
+// TestARepairThatKeepsFailingHoldsNoRepairBehindIt holds the repair worker to skipping a repair
+// whose own work fails with an error other than 55P03, as it skips a busy one: comment A's repair is
+// queued first and fails on every call (a trigger refuses A's copy, P0001), comment B's behind it
+// succeeds. One pass repairs B, keeps A queued, and logs A's failure; once A was queued more than
+// 10 minutes ago, its failure is logged as a warning. The control drops the trigger: the next pass
+// repairs A too. Before the change the worker returned A's error and B stayed queued.
+func TestARepairThatKeepsFailingHoldsNoRepairBehindIt(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the lines
+	// the worker logs for A.
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
+	const (
+		failing = "65656565-6565-4656-8656-656565656565"
+		behind  = "66666666-6666-4666-8666-666666666666"
+	)
+	for _, comment := range []string{failing, behind} {
+		exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
+	}
+	exec("take away the windows the comments' triggers owed", `delete from embeddings where kind = 'comment_block'`)
+	for _, comment := range []string{failing, behind} {
+		exec("embed the comment", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'model', now())`, comment)
+	}
+	exec("make the copies owed again", `delete from meaning_vectors where owner_id in ($1, $2)`, failing, behind)
+	exec("forget the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
+	exec("refuse A's copy on every call", `create function refuse_meaning_vector_copy() returns trigger language plpgsql as $$
+		begin
+		  if new.owner_id = '`+failing+`' then raise exception 'the copy of A is refused'; end if;
+		  return new;
+		end $$;
+		create trigger refuse_meaning_vector_copy before insert on meaning_vectors for each row execute function refuse_meaning_vector_copy()`)
+	exec("queue A's repair, then B's", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1), ('comment_block', 'comment/' || $2)`, failing, behind)
+	queued := func(comment string) bool {
+		t.Helper()
+		var n int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, comment).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n != 0
+	}
+	copied := func(comment string) bool {
+		t.Helper()
+		var n int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where owner_id = $1`, comment).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n != 0
+	}
+	logs := captureLogs(t)
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+		t.Errorf("the pass with A's repair failing answered %v; want B repaired past it", err)
+	}
+	if queued(behind) || !copied(behind) {
+		t.Errorf("after the pass B's repair is queued %t and B copied %t; want B repaired past A's failure", queued(behind), copied(behind))
+	}
+	if !queued(failing) || copied(failing) {
+		t.Errorf("after the pass A's repair is queued %t and A copied %t; want A still queued", queued(failing), copied(failing))
+	}
+	logged := logs.String()
+	if !strings.Contains(logged, meaningVectorRepairFailedLine) || !strings.Contains(logged, "comment/"+failing) || strings.Contains(logged, meaningVectorRepairFailingLine) {
+		t.Errorf("the pass logged %q; want A's failure logged, not yet as overdue", logged)
+	}
+	exec("queue A's repair 11 minutes ago", `update meaning_vectors_owner_repairs set queued_at = queued_at - interval '11 minutes' where owner_id = 'comment/' || $1`, failing)
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+		t.Fatal(err)
+	}
+	if logged := logs.String(); !strings.Contains(logged, meaningVectorRepairFailingLine) || !strings.Contains(logged, "level=WARN") {
+		t.Errorf("after A failed again, queued 11 minutes ago, the pass logged %q; want the overdue warning", logged)
+	}
+	exec("stop refusing A's copy", `drop trigger refuse_meaning_vector_copy on meaning_vectors; drop function refuse_meaning_vector_copy()`)
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+		t.Fatal(err)
+	}
+	if queued(failing) || !copied(failing) {
+		t.Fatalf("control: once A's copy was no longer refused, A's repair is queued %t and A copied %t; want it repaired", queued(failing), copied(failing))
+	}
+}

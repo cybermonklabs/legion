@@ -127,8 +127,12 @@ func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residen
 // since a pass last cleaned it, waits until each repair the transactions of its dirty rows queued
 // has swept the owner's copies, and the pass VACUUMs it first (store.CleanMeaningVectorPartition),
 // which removes the dead graph entries of the deleted copies; the pass accepts it only where that
-// VACUUM's removable cutoff is past every dirty row's transaction. It records the partition under
-// the epoch as soon as it is read, which
+// VACUUM's removable cutoff is past every dirty row's transaction and the xmax the rows were read
+// at. The cutoff is one horizon for the whole database, so the pass lets the clean wait for it
+// (store.MeaningVectorCleanWait) until the first partition it finds held, and the rest of that
+// pass's dirty partitions read it once and take no wait: one long transaction costs a pass one wait,
+// not one for each dirty partition, and the partitions after them are still read. It records the
+// partition under the epoch as soon as it is read, which
 // records nothing where a crash or a restart since the pass began replaced the epoch or a rebuild
 // replaced a file, deletes the dirty rows it read (store.ForgetMeaningVectorDirtyRows), and
 // publishes it. A partition the bound or a failure leaves unread stays out of search until a later
@@ -188,9 +192,13 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		"repairing", repairing, "bytes", bytes, "bound", bound.String())
 	var warmed, cleaned, left []string
 	var blocks, windows int64
+	wait := store.MeaningVectorCleanWait
 	for _, index := range todo {
 		if len(index.Dirty) > 0 {
-			clean, err := database.CleanMeaningVectorPartition(ctx, index)
+			clean, err := database.CleanMeaningVectorPartition(ctx, index, wait)
+			if err == nil && clean.Outcome == store.MeaningVectorCleanHeld {
+				wait = 0
+			}
 			if err != nil || clean.Outcome != store.MeaningVectorCleaned {
 				switch {
 				case err != nil && ctx.Err() == nil:
