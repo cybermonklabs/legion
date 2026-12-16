@@ -147,7 +147,8 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
 		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
 		// request (requestViewer) and read again from it below, for the document a block id is
-		// matched in, and by the document check (readsDocumentProjectOf); and whether a direct
+		// matched in, by the project check of a write to a private project (withinProjectScope)
+		// and by the document check (readsDocumentProjectOf); and whether a direct
 		// message's first line is listed among the candidates: a person reads any, and a bearer
 		// the conversations the session it names in ?session= is in, the claim the message
 		// routes already read. A route the decoder reads names the session it decoded

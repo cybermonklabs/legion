@@ -58,9 +58,13 @@ package api
 // one CI run of one project, so it writes that project's results and nothing of any other
 // project, private or not (routeDecl.ResultsScope). Each resolver reads the visibility of the target's
 // project in the statement that reads that project, and the check passes it to the test. A
-// target of a private project that the credential does not name gets the refusal of a target
-// that resolves to nothing: an object that the caller cannot see answers as one that does not
-// exist. A target that resolves to no project at all, or to nothing at all — no such row, or an
+// credential's list is not its person's limit, so a private project the credential names is
+// covered only where the caller also reads it now (projectScopeCovers): a token naming a private
+// project, held by a person its access list does not name, reads nothing of it and writes nothing
+// of it either. A target of a private project that the credential does not name, or that its
+// caller does not read, gets the refusal of a target that resolves to nothing: an object that the
+// caller cannot see answers as one that does not exist (withinSeenDocument states the rule for a
+// document). A target that resolves to no project at all, or to nothing at all — no such row, or an
 // id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver sends
 // Postgres the value the prefix layer resolved, the one the handler behind it sends too: an id
 // written as a unique prefix is the whole id by the time either reads it, and anything else is
@@ -73,10 +77,10 @@ package api
 //
 // Failing closed does not hide which ids exist, and does not claim to. A target of another
 // project that the credential covers reaches its handler. A target that resolves to nothing gets
-// this refusal, and so does an object of a private project that the credential does not name. So
-// a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
-// holds from an object it cannot see. Nothing is read out that way: no GET route is
-// project-scoped.
+// this refusal, and so does an object of a private project that the credential does not name or
+// its caller does not read. So a scoped caller can tell an object it may write from an id nobody
+// holds, but not an id nobody holds from an object it cannot see. Nothing is read out that way: no
+// GET route is project-scoped.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
@@ -128,11 +132,18 @@ func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool) {
 // (model.Actor.Project, set by brokerTokenActor from the token and never from a body). Such a
 // caller writes every project that access.CredentialCovers covers, not only the one it names.
 func (s *server) callerProject(r *http.Request) (string, bool) {
+	_, project, scoped := s.projectScopedCaller(r)
+	return project, scoped
+}
+
+// projectScopedCaller is callerProject with the caller whose credential names that project, as
+// optionalActor resolved it.
+func (s *server) projectScopedCaller(r *http.Request) (model.Actor, string, bool) {
 	actor, resolved := s.brokerCredentialActor(r)
 	if !resolved || actor.Project == nil || *actor.Project == "" {
-		return "", false
+		return model.Actor{}, "", false
 	}
-	return *actor.Project, true
+	return actor, *actor.Project, true
 }
 
 // callerSession is the session this request's credential proved, and whether it proved one at
@@ -439,12 +450,12 @@ func unaddressed(err error) bool {
 //
 // For a caller whose credential names no project, a covered route costs one header read and
 // calls the handler. For one that names a project, the check resolves the target's project and
-// that project's visibility. A target of a project that access.CredentialCovers covers reaches
-// the handler, whichever project the credential names. A results token's credential is read as
-// restricted there, so its one project narrows every project it reaches: it writes the results of
-// that project alone. A target that resolves to no project or to nothing is refused, so the check
-// fails closed, and an object of a private project that the credential does not name gets that
-// same refusal.
+// that project's visibility. A target of a project the caller's credential covers reaches the
+// handler, whichever project the credential names (projectScopeCovers). A results token's
+// credential is read as restricted there, so its one project narrows every project it reaches: it
+// writes the results of that project alone. A target that resolves to no project or to nothing is
+// refused, so the check fails closed, and an object of a private project that the credential does
+// not name, or that its caller does not read, gets that same refusal.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -465,7 +476,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
-			covers, scoped := s.callerProject(r)
+			caller, covers, scoped := s.projectScopedCaller(r)
 			if !scoped {
 				handler(w, r)
 				return
@@ -483,10 +494,15 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			}
 			// An object that belongs to no project, a row that is not there, or an id Postgres
 			// will not read: refusing these is what makes the check fail closed. An object of a
-			// private project that the credential does not name gets the same answer, so the
-			// caller cannot tell it from an id nobody holds. The check does not hide which ids
-			// exist, and it does not claim to (the file comment).
-			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
+			// private project that the credential does not name, or that its caller does not
+			// read, gets the same answer, so the caller cannot tell it from an id nobody holds.
+			// The check does not hide which ids exist, and it does not claim to (the file comment).
+			r, covered, err := s.projectScopeCovers(r, caller, credential, belongsTo, private)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !covered {
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
 			}
@@ -496,7 +512,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					s.writeHandlerError(w, r, err)
 					return
 				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+				if r, covered, err = s.projectScopeCovers(r, caller, credential, checkProject, checkPrivate); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if !covered {
 					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 					return
 				}
@@ -523,15 +543,40 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
+// projectScopeCovers answers whether a scoped write of r's caller, under credential, reaches a
+// target of project, which is private or not, and r carrying what it read. A target of no project
+// is covered by nothing. A project the credential covers (access.CredentialCovers) is covered when
+// it is public, and when it is private only where the caller also reads it now (requestViewer):
+// a list says which private projects a credential may reach and not which its person sees, so a
+// token naming a private project its person is not on answers as a target that does not exist, as
+// every read of the project answers it (withinSeenDocument). The caller's projects are read for a
+// covered private target alone, once a request, so the document check behind reads none again
+// (withRequestViewer).
+func (s *server) projectScopeCovers(r *http.Request, caller model.Actor, credential access.Credential, project string, private bool) (*http.Request, bool, error) {
+	if project == "" || !access.CredentialCovers(credential, project, private) {
+		return r, false, nil
+	}
+	if !private {
+		return r, true, nil
+	}
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return r, false, err
+	}
+	return r, viewerReads(viewer, project), nil
+}
+
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to
 // nothing, to a caller whose credential names the one project covers. It names that project and
 // nothing of the credential itself. It names no project of the target, since there is none to
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // before a handler runs, also for an object of a private project that the credential does not
-// name, retractCheckResult answers it for a check of such a project
-// (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
-// whose project turned private after withinProjectScope, so each answers as for a target that does
-// not exist. Each writes this one value through writeHandlerError, so the answers cannot drift.
+// name or its caller does not read, retractCheckResult answers it for a check of a project the
+// credential does not name (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks
+// answers it for a named issue whose project turned private after withinProjectScope, so each
+// answers as for a target that does not exist. Each writes this one value through
+// writeHandlerError, so the answers cannot drift.
 func outsideProjectScopeError(covers string) *apiError {
 	return errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)

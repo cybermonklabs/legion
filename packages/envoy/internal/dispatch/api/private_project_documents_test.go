@@ -392,29 +392,26 @@ func (rig *privateDocumentRig) deniedCallers(t *testing.T) []documentCaller {
 }
 
 // credentialCallers are the agent credentials that do not read the private project, each as its
-// write is sent: an agent's broker token that names another project; the deployment's shared
-// session token, its body naming a session as the writer and naming no writer at all; and the
-// unlisted person's person-scoped broker token, its session parameter naming a session other than
-// the one it proved, and its body's actor naming one. Each but the first reaches the removal's or
-// the restore's handler and is refused there before the handler reads a document (refuses): a
-// credential without the person scope by the removal's scope gate, 403 OAUTH_SCOPE_REQUIRED; the
-// shared token naming no writer by the restore's read of its writer (correctionActor), 400
-// ACTOR_KIND; and the person-scoped token by the removal's read of its person (actingPerson) and
-// the restore's read of its writer, 403 ACTOR_SESSION_MISMATCH.
+// write is sent: an agent's broker token that names another project; the unlisted person's broker
+// token that names the private project, whose list covers it and whose person does not read it;
+// the deployment's shared session token, its body naming a session as the writer and naming no
+// writer at all; and the unlisted person's person-scoped broker token, its session parameter naming
+// a session other than the one it proved, and its body's actor naming one. The project check
+// refuses both named tokens a project's write of the private project's document as a target that
+// resolves to nothing, 403 PROJECT_SCOPE (withinProjectScope), and the removal's scope gate
+// refuses them the removal before it (refuses). The others reach the removal's or the restore's
+// handler and are refused there before the handler reads a document (refuses): a credential
+// without the person scope by the removal's scope gate, 403 OAUTH_SCOPE_REQUIRED; the shared token
+// naming no writer by the restore's read of its writer (correctionActor), 400 ACTOR_KIND; and the
+// person-scoped token by the removal's read of its person (actingPerson) and the restore's read of
+// its writer, 403 ACTOR_SESSION_MISMATCH.
 func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller {
 	t.Helper()
 	const personScoped = "the unlisted person's person-scoped token"
 	held := personScopedTokenAnswer(rig.caller.jkt)
 	held.Person = unlistedPerson
 	rig.broker.Says(personScoped, held)
-	broker := func(token string) func(*http.Request) {
-		return func(r *http.Request) {
-			signed := rig.caller.caller.Signed(t, r.Method, testServerURL+r.URL.RequestURI(), token)
-			r.RemoteAddr = brokerTestAddress
-			r.Header.Set("Authorization", signed.Header.Get("Authorization"))
-			r.Header.Set("DPoP", signed.Header.Get("DPoP"))
-		}
-	}
+	broker := func(token string) func(*http.Request) { return rig.presenting(t, token) }
 	shared := func(r *http.Request) { r.Header.Set("Authorization", "Bearer agent-token") }
 	refusing := func(code apicode.Code, routes ...string) map[string]apicode.Code {
 		refuses := map[string]apicode.Code{}
@@ -430,6 +427,8 @@ func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller 
 	const anotherSession = "a-session-the-token-did-not-prove"
 	return []documentCaller{
 		{name: "by an agent's broker token that names another project", present: broker(scopedToken), refuses: refusing(apicode.OAuthScopeRequired, removals...)},
+		{name: "by the unlisted person's broker token that names the private project", present: broker(rig.namingTokenOf(unlistedPerson)),
+			refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{name: "by the deployment's shared session token naming its session", present: shared,
 			body: `{"actor":{"kind":"session","id":"abcdef0123456789"}}`, refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{name: "by the deployment's shared session token naming no writer", present: shared, refuses: namingNoWriter},
@@ -444,6 +443,11 @@ func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller 
 // carries where body is empty, its session parameter added where the caller names one, sent
 // through the whole server, under key as its Idempotency-Key where key is not empty.
 func (rig *privateDocumentRig) answer(caller documentCaller, method, target, body, key string) *httptest.ResponseRecorder {
+	return rig.answerOn(rig.handler, caller, method, target, body, key)
+}
+
+// answerOn is answer sent through handler.
+func (rig *privateDocumentRig) answerOn(handler http.Handler, caller documentCaller, method, target, body, key string) *httptest.ResponseRecorder {
 	if body == "" && method != http.MethodGet {
 		body = caller.body
 	}
@@ -461,7 +465,7 @@ func (rig *privateDocumentRig) answer(caller documentCaller, method, target, bod
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
 	response := httptest.NewRecorder()
-	rig.handler.ServeHTTP(response, request)
+	handler.ServeHTTP(response, request)
 	return response
 }
 
@@ -526,8 +530,7 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // for before it is read with that route's refusal of a missing target instead (hiddenAnswerFault),
 // a residual row security closes. A request with no credential is answered for the public
 // project's document as for a missing one too. A route whose path names the document by its id is
-// read with the id in each spelling
-// Postgres reads as that id (documentIDSpellings), so no spelling tells a private document from a
+// read with the id in each of documentIDSpellings, so no spelling tells a private document from a
 // missing one.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -946,8 +949,8 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 // prefix of a block id (8 hex digits and more, which the prefix layer looks up among the document's
 // blocks) on a private project's document answers the unlisted person exactly as the same block
 // prefix on a document that does not exist (answerDifferences), at each block read and at the
-// block's keep, sent with no body and with one, and with the document's id in each spelling
-// Postgres reads as that id, so the prefix layer's lookup of the document's blocks tells that
+// block's keep, sent with no body and with one, and with the document's id in each of
+// documentIDSpellings, so the prefix layer's lookup of the document's blocks tells that
 // person nothing of the document. A body the keep refuses before it reads the document, no body at
 // all, is refused for the hidden document exactly as for the missing one: the keep's handler reads
 // the hidden document as a missing one.

@@ -48,6 +48,90 @@ func (reads *projectReads) take() int64 {
 	return reads.count.Swap(0)
 }
 
+// presenting presents the broker token token on a request as the rig's caller holds it: under
+// DPoP, with a proof signed for the request's own method and URL, from the address the verifier
+// keys its bucket on.
+func (rig *privateDocumentRig) presenting(t *testing.T, token string) func(*http.Request) {
+	return func(r *http.Request) {
+		signed := rig.caller.caller.Signed(t, r.Method, testServerURL+r.URL.RequestURI(), token)
+		r.RemoteAddr = brokerTestAddress
+		r.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		r.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	}
+}
+
+// namingTokenOf is a broker token of the rig's caller that names the private project and acts for
+// person: the answer of a live token of the project scope named, whose list is that one project.
+func (rig *privateDocumentRig) namingTokenOf(person string) string {
+	token := person + "'s token naming the private project"
+	answer := liveNamedToken(rig.caller.jkt)
+	answer.Person, answer.Projects = person, []string{privateTestProject}
+	rig.broker.Says(token, answer)
+	return token
+}
+
+// TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads: a broker token that names the
+// private project, whose list so covers it (access.CredentialCovers), and that acts for the
+// unlisted person, whom the project's access list does not name, writes none of the project's
+// documents: the project check answers its write as a target that resolves to nothing
+// (withinProjectScope), 403 PROJECT_SCOPE, byte for byte as the same write to a document that does
+// not exist. The check reads the caller's projects for such a target alone and changes nothing
+// else, one row each: that token's write to the public project's document, its read of that
+// document, its read of the private project's document as a missing one, and the write to the
+// private project's document by the same token held by the person the list names and by the
+// owner. Each request reads what its caller reads of the projects once (projectReads): the project
+// check of a write to a private project and the document check behind it share that read
+// (withRequestViewer).
+func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
+	t.Parallel()
+	reads := &projectReads{}
+	rig := newPrivateDocumentRig(t, testServerOptions{tracer: reads})
+	counted := reads.counted(rig.handler)
+	holding := func(name, token string) documentCaller {
+		return documentCaller{name: name, present: rig.presenting(t, token)}
+	}
+	unlisted := holding("the unlisted person's token naming the private project", rig.namingTokenOf(unlistedPerson))
+	listed := holding("the listed person's token naming the private project", rig.namingTokenOf(listedPerson))
+	owner := holding("the owner's token naming the private project", namingToken)
+	const note = `{"body":"A note on the handbook."}`
+	comments := func(document string) string { return "/api/v1/artifacts/" + document + "/comments" }
+	read := func(document string) string { return "/api/v1/artifacts/" + document }
+	for _, row := range []struct {
+		name                 string
+		caller               documentCaller
+		method, target, body string
+		status               int
+		// missing is the same request for a document that does not exist, which the row's answer
+		// must be byte for byte, where the row's target is the private project's document hidden
+		// from its caller.
+		missing string
+	}{
+		{"writes the private project's document as a missing one", unlisted, http.MethodPost, comments(rig.private.document), note,
+			http.StatusForbidden, comments(missingDocument)},
+		{"writes the public project's document", unlisted, http.MethodPost, comments(rig.public.document), note, http.StatusCreated, ""},
+		{"reads the public project's document", unlisted, http.MethodGet, read(rig.public.document), "", http.StatusOK, ""},
+		{"reads the private project's document as a missing one", unlisted, http.MethodGet, read(rig.private.document), "",
+			http.StatusNotFound, read(missingDocument)},
+		{"writes the private project's document", listed, http.MethodPost, comments(rig.private.document), note, http.StatusCreated, ""},
+		{"writes the private project's document", owner, http.MethodPost, comments(rig.private.document), note, http.StatusCreated, ""},
+	} {
+		name := row.method + " " + row.target + ", " + row.caller.name + " " + row.name
+		reads.take()
+		answer := rig.answerOn(counted, row.caller, row.method, row.target, row.body, "")
+		if resolved := reads.take(); answer.Code != row.status || resolved != 1 {
+			t.Errorf("%s: answered %d %s and read the caller's projects %d times, want %d and once",
+				name, answer.Code, strings.TrimSpace(answer.Body.String()), resolved, row.status)
+		}
+		if row.missing == "" {
+			continue
+		}
+		missing := rig.answer(row.caller, row.method, row.missing, row.body, "")
+		if differences := answerDifferences(answer, missing, strings.NewReplacer(missingDocument, rig.private.document)); len(differences) > 0 {
+			t.Errorf("%s: %s", name, strings.Join(differences, "; "))
+		}
+	}
+}
+
 // TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce: a read of a document by a short id
 // reads what its caller reads of the projects (access.Resolve) once, for the prefix layer's lookup
 // and the document check both (withRequestViewer), as the read by the document's whole id does: the
