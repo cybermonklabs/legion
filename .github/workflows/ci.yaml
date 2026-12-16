@@ -5,27 +5,8 @@ name: CI
 # among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
-# What a run tests, and where, is the Bazel graph's. `targets` validates the run's route
-# (.github/scripts/ci-route.sh), finds the commit the change is measured against, the tests the
-# change reaches and each test's machine class, and splits each class across the legs of its test
-# job (.github/scripts/ci-targets/targets.py), which writes each job's leg numbers: as many as its
-# selection needs, at least one, so each test job builds its matrix from that output. Each leg
-# runs `bazel test` over its part (.github/scripts/ci-leg.sh), and ci-ok is the verdict over every
-# job. Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's
-# inputs), never a job's output; ci-route.test.sh holds those conditions to the routes ci-route.sh
-# admits. ALL, below, stands for
-#   github.event_name != 'workflow_dispatch'
-#   || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
-#   || (startsWith(github.ref, 'refs/heads/force-march/')
-#       && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
-#   || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
-#       && inputs.two-builds-previous == ''
-#       && (startsWith(github.ref, 'refs/heads/automation/merge-bot/')
-#           || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
-# which each job writes out in full: every run but a dispatch that names a job or a release.
-# The graph checks run exactly once per admitted route: last in test-arm64 leg 1 wherever that
-# job runs; otherwise in targets, on release and named non-arm64 routes. The latter placement
-# reads the validator's route step output, not another event selector, and changes no population.
+# What a run tests and where, and ALL, the event condition each job writes out in full:
+# why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
   pull_request:
@@ -165,6 +146,8 @@ jobs:
       - &held
         id: held
         name: Stop when the queue no longer holds this run's group
+        env: &held-env
+          GH_TOKEN: ${{ github.token }}
         run: .github/scripts/group-held.sh
       # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
       # leg, read from the selection's base.txt). A merge-bot staging dispatch's migration-base
@@ -289,6 +272,7 @@ jobs:
           persist-credentials: false
       - name: Stop when the queue no longer holds this run's group
         if: github.event_name != 'schedule'
+        env: *held-env
         run: .github/scripts/group-held.sh
 
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -643,6 +627,7 @@ jobs:
       - &held-test
         id: held-test
         name: Start no tests for a group the queue no longer holds
+        env: *held-env
         run: .github/scripts/group-held.sh
       - &ordinary
         name: Run this leg's ordinary bazel test
@@ -1026,8 +1011,7 @@ jobs:
       # why: .github/ci-notes/group-held.md#the-withheld-verdict
       - name: Withhold the verdict of a group the queue no longer holds
         if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+        env: *held-env
         run: .github/scripts/group-held.sh --withhold
       - name: Judge every job of this run
         if: always()

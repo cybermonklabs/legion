@@ -5,6 +5,27 @@ It does not choose jobs through outputs: each job reads the event and dispatch i
 A refusal fails `targets`, so jobs that need it cannot start and `ci-ok` fails.
 The validator exposes its already-written route as a step output for `targets`' own graph-check condition; no job admission condition reads it.
 
+## What a run tests, and where
+
+What a run tests, and where, is the Bazel graph's. `targets` validates the run's route (`.github/scripts/ci-route.sh`), finds the commit the change is measured against, the tests the change reaches and each test's machine class, and splits each class across the legs of its test job (`.github/scripts/ci-targets/targets.py`), which writes each job's leg numbers: as many as its selection needs, at least one, so each test job builds its matrix from that output.
+Each leg runs `bazel test` over its part (`.github/scripts/ci-leg.sh`), and ci-ok is the verdict over every job.
+Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's inputs), never a job's output; `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
+ALL stands for the condition below, which each job writes out in full: every run but a dispatch that names a job or a release.
+
+```
+github.event_name != 'workflow_dispatch'
+|| (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
+|| (startsWith(github.ref, 'refs/heads/force-march/')
+    && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+|| ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
+    && inputs.two-builds-previous == ''
+    && (startsWith(github.ref, 'refs/heads/automation/merge-bot/')
+        || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
+```
+
+The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
+The latter placement reads the validator's route step output, not another event selector, and changes no population.
+
 ## The intermediate job layout
 
 The workflow has nine job definitions. The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).

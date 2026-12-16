@@ -64,7 +64,19 @@ if [ -e "$work/gh-refuses" ]; then
   exit 1
 fi
 SH
-chmod +x "$work/bin/sleep" "$work/bin/gh"
+# The stand-in curl, for the compare of the run's head with the base: logs its arguments, answers
+# {"status": <$work/compare-status>} (diverged unless a case writes another), and fails as curl -f
+# does when $work/compare-refuses exists.
+cat > "$work/bin/curl" <<SH
+#!/usr/bin/env bash
+echo "curl \$*" >> "$work/curls"
+if [ -e "$work/compare-refuses" ]; then
+  echo "curl: (22) The requested URL returned error: 403" >&2
+  exit 22
+fi
+printf '{"status": "%s", "ahead_by": 1}\n' "\$(cat "$work/compare-status" 2>/dev/null || echo diverged)"
+SH
+chmod +x "$work/bin/sleep" "$work/bin/gh" "$work/bin/curl"
 
 # run_held <event> <ref> [args...]: group-held.sh as a step of that run, its output in out and its
 # exit in status. The variables after the case's own set the server and the repository.
@@ -75,13 +87,14 @@ run_held() {
   out=$(env -i PATH="$work/bin:$PATH" HOME="$HOME" GIT_CONFIG_NOSYSTEM=1 \
     GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" GITHUB_SHA="$head" GITHUB_RUN_ID=4242 \
     GITHUB_SERVER_URL="${SERVER_URL:-file://$server}" GITHUB_REPOSITORY="${REPOSITORY:-o/r}" \
+    GITHUB_API_URL=https://api.example.test GH_TOKEN=test-token \
     GROUP_HELD_WAIT_SECONDS=0 timeout 60 "$script_dir/group-held.sh" "$@" 2>&1)
   status=$?
   set -e
 }
 
 fresh() {
-  rm -f "$work/sleeps" "$work/calls" "$work/between" "$work/gh-refuses"
+  rm -f "$work/sleeps" "$work/calls" "$work/between" "$work/gh-refuses" "$work/curls" "$work/compare-status" "$work/compare-refuses"
   branch_at "$queue" absent
   branch_at "$train" absent
 }
@@ -116,6 +129,39 @@ check "it exits 1" "$(is "$status" 1)"
 check "the error names the branch absent at both reads and the head" \
   "$(contains "$out" "^::error::the merge queue no longer holds this run's group: $queue was absent, and 10 s later absent, where this run's head is $head")"
 check "it paused 10 s between the reads" "$(is "$(cat "$work/sleeps")" "sleep 10")"
+check "it compared the head with main once, with the token" \
+  "$(is "$(cat "$work/curls")" "curl -fsS --max-time 30 -H Authorization: Bearer test-token -H Accept: application/vnd.github+json https://api.example.test/repos/o/r/compare/$head...main?per_page=1")"
+
+echo "case: the group's branch is gone and main holds the run's head: the group merged, held"
+for answer in ahead identical; do
+  fresh
+  echo "$answer" > "$work/compare-status"
+  run_held merge_group "refs/heads/$queue"
+  check "compare answered $answer: it exits 0" "$(is "$status" 0)"
+  check "compare answered $answer: it says the group merged" "$(contains "$out" "is gone and main holds this run's head $head: the group merged, so this run goes on")"
+  check "compare answered $answer: no error" "$(is "$(contains "$out" '::error::')" false)"
+done
+
+echo "case: the group's branch is gone and main is behind the run's head: gone"
+fresh
+echo behind > "$work/compare-status"
+run_held merge_group "refs/heads/$queue"
+check "it exits 1" "$(is "$status" 1)"
+
+echo "case: the branch is gone and the compare fails: the run goes on"
+fresh
+touch "$work/compare-refuses"
+run_held merge_group "refs/heads/$queue"
+check "it exits 0" "$(is "$status" 0)"
+check "it warns that the compare failed" "$(contains "$out" "^::warning::group-held: the compare of $head with main failed (exit 22)")"
+check "it says the compare saw nothing" "$(contains "$out" 'the compare of .* saw nothing, so this run goes on')"
+
+echo "case: the branch is gone and the compare answers no status: the run goes on"
+fresh
+echo "" > "$work/compare-status"
+run_held merge_group "refs/heads/$queue"
+check "it exits 0" "$(is "$status" 0)"
+check "it warns UNKNOWN" "$(contains "$out" '^::warning::group-held: UNKNOWN: the compare of .* answered no status')"
 
 echo "case: the branch is at another commit at both reads: gone"
 fresh
@@ -183,7 +229,7 @@ echo "case: --withhold, every read fails: ci-ok fails UNKNOWN, after four reads,
 fresh
 REPOSITORY=o/missing run_held merge_group "refs/heads/$queue" --withhold
 check "it exits 1" "$(is "$status" 1)"
-check "it says UNKNOWN and posts no verdict" "$(contains "$out" '^::error::group-held: UNKNOWN: 4 reads of .* saw nothing, so ci-ok posts no verdict')"
+check "it says UNKNOWN and posts no verdict" "$(contains "$out" '^::error::group-held: UNKNOWN: 4 tries of the first read of .* saw nothing, so ci-ok posts no verdict')"
 check "four failed reads warned" "$(is "$(grep -c '^::warning::group-held: the first read of .*o/missing.git failed' <<<"$out")" 4)"
 check "it paused three times" "$(is "$(lines "$work/sleeps")" 3)"
 check "it made no gh call" "$(is "$(lines "$work/calls")" 0)"
@@ -205,6 +251,30 @@ branch_at "$queue" "$head"
 run_held merge_group "refs/heads/$queue" --withhold
 check "it exits 0" "$(is "$status" 0)"
 check "it made no gh call" "$(is "$(lines "$work/calls")" 0)"
+
+echo "case: --withhold, the branch gone and main holding the head: ci-ok judges, with no force-cancel"
+fresh
+echo ahead > "$work/compare-status"
+run_held merge_group "refs/heads/$queue" --withhold
+check "it exits 0" "$(is "$status" 0)"
+check "it says the group merged" "$(contains "$out" 'the group merged, so this run goes on')"
+check "it made no gh call" "$(is "$(lines "$work/calls")" 0)"
+
+echo "case: --withhold, the branch gone and every compare failing: ci-ok fails UNKNOWN, with no force-cancel"
+fresh
+touch "$work/compare-refuses"
+run_held merge_group "refs/heads/$queue" --withhold
+check "it exits 1" "$(is "$status" 1)"
+check "it says UNKNOWN and posts no verdict" "$(contains "$out" '^::error::group-held: UNKNOWN: 4 tries of the compare of .* saw nothing, so ci-ok posts no verdict')"
+check "it compared four times" "$(is "$(lines "$work/curls")" 4)"
+check "it made no gh call" "$(is "$(lines "$work/calls")" 0)"
+
+echo "case: the train's branch gone and main holding the head: held"
+fresh
+echo ahead > "$work/compare-status"
+run_held workflow_dispatch "refs/heads/$train"
+check "it exits 0" "$(is "$status" 0)"
+check "it compared with main" "$(contains "$(cat "$work/curls")" "compare/$head...main?per_page=1$")"
 
 echo "case: --withhold, gone: one force-cancel of this run, then a wait for GitHub to end the job"
 fresh
@@ -316,6 +386,13 @@ elif judge is None or withheld != judge - 1 or "always()" not in str(steps[withh
     faults.append("ci-ok does not run group-held.sh --withhold under always() right before it judges")
 if (ci_ok.get("permissions") or {}).get("actions") != "write":
     faults.append("ci-ok does not hold actions: write, which its force-cancel needs")
+# Each check passes the job's token to its compare of the run's head with the base: without it the
+# compare is unauthenticated, rate-limited per address, and a merged group's ci-ok fails UNKNOWN.
+for name, document in (("ci.yaml", ci), ("ci-job-envoy-go.yaml", envoy_go), ("ci-job-envoy-go-race-docs.yaml", race_docs)):
+    for job, body in document["jobs"].items():
+        for step in body.get("steps", []):
+            if (held(step) or held(step, withhold=True)) and (step.get("env") or {}).get("GH_TOKEN") != "${{ github.token }}":
+                faults.append(f"{name} {job}'s step '{step.get('name')}' passes no GH_TOKEN to its compare")
 print("\n".join(faults))
 PY
 }
@@ -405,5 +482,13 @@ mutate ci-job-envoy-go.yaml 'j = next(iter(d["jobs"].values())); j["steps"] = [x
 run_wiring
 check "both of its checks are named" "$(is "$out" "ci-job-envoy-go.yaml envoy-go-legs runs no group-held.sh right after its checkout
 ci-job-envoy-go.yaml envoy-go-legs runs no group-held.sh right before its step 'Unit test envoy Go package'")"
+
+echo "case: workflow: a check that passes no token is named (control)"
+copy
+mutate ci.yaml 's = d["jobs"]["test-x86_64"]["steps"]; i = next(i for i, x in enumerate(s) if x.get("id") == "held"); s[i] = {k: v for k, v in s[i].items() if k != "env"}'
+mutate ci-job-envoy-go-race-docs.yaml 'j = d["jobs"]["envoy-go-race-docs-legs"]; s = j["steps"] = list(j["steps"]); i = next(i for i, x in enumerate(s) if "group-held.sh" in str(x.get("run", ""))); s[i] = {k: v for k, v in s[i].items() if k != "env"}'
+run_wiring
+check "both faults are named" "$(is "$out" "ci.yaml test-x86_64's step 'Stop when the queue no longer holds this run's group' passes no GH_TOKEN to its compare
+ci-job-envoy-go-race-docs.yaml envoy-go-race-docs-legs's step 'Stop when the queue no longer holds this run's group' passes no GH_TOKEN to its compare")"
 
 summary "group-held.sh: the reads, the decision, --withhold, and the steps that run it"

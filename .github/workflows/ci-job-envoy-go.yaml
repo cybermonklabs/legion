@@ -75,6 +75,8 @@ jobs:
       # tests write no remote cache, so only a leg already inside them runs them to the end.
       # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
       - name: Stop when the queue no longer holds this run's group
+        env: &held-env
+          GH_TOKEN: ${{ github.token }}
         run: .github/scripts/group-held.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -142,6 +144,7 @@ jobs:
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       - name: Start no tests for a group the queue no longer holds
+        env: *held-env
         run: .github/scripts/group-held.sh
       # Native package membership and skip accounting stay together: database-skips.sh counts
       # every package assigned to this leg, and the anchored skip names the rows run elsewhere.

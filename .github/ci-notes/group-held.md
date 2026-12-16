@@ -9,9 +9,18 @@ on.
 Main's merge queue keeps a group's branch, `gh-readonly-queue/<base>/pr-<n>-<parent sha>`, at the
 group's head while it holds the group, and deletes the branch when the group leaves it: merged,
 replaced by a newer group of the same pull request, or removed (a failing check, a conflict, a
-person's dequeue). A run of a group the queue let go tests a tree that will not land. What its
+person's dequeue). A run of a group replaced or removed tests a tree that will not land. What its
 tests finish is still worth keeping: every leg writes each result it computes to the remote cache
 (R6), and the group the queue builds next, which holds most of the same pull requests, reads them.
+
+A merged group's run is never stopped, the approved rule of the cancel act this replaced: it tested
+the tree that landed, and its ci-ok is what the queue merged it on. With main's `HEADGREEN` grouping
+a later group's pass merges every group ahead of it, so a group can merge, and lose its branch,
+while its own run still runs. After two reads find the branch gone, one REST compare of the run's
+head with the base's tip (GitHub's compare, with the job's token under `contents: read`) counts
+the group merged when it answers `identical` or `ahead`: the base is the head, or holds it. A
+merged group's legs then run to their end and its ci-ok judges. The base is the queue branch's
+`<base>`, and `main` for the train.
 
 So such a run starts no new test work and keeps what it is doing:
 
@@ -33,10 +42,15 @@ and a named replacement dispatch on a `gh-readonly-queue/` branch, and the train
 `refs/heads/force-march/` ref), are held to the same rule over their branch.
 
 The check reads the branch twice, 10 seconds apart, and finds the group gone only when both reads
-were made, both list the remote's `HEAD`, and both show the branch absent or at another commit. A
-branch the queue deletes and makes again within seconds is not read as gone, and a read that fails
-or lists nothing never stops a job: failing a group the queue still holds would take it out of the
-queue.
+were made, both list the remote's `HEAD`, and both show the branch absent or at another commit,
+and the compare was made and shows the base does not hold the head. A branch the queue deletes and
+makes again within seconds is not read as gone.
+
+This changes an approved rule of the cancel act it replaced: there, a read GitHub still refused
+ended the job red, UNKNOWN. Now only ci-ok does that ([below](#the-withheld-verdict)). A test job
+whose read or compare saw nothing warns, naming it, and goes on: failing a group the queue still
+holds would fail its check and take it out of the queue, while a job that goes on costs runner
+minutes alone, and ci-ok still posts no verdict it cannot show the queue holds.
 
 An accepted exception: a group whose branch the queue never deletes runs to its end, though a newer
 group of the same pull request replaced it, because the check reads the branch and no other group.
@@ -62,6 +76,15 @@ merge-group runs, less the time it had run):
 | A graceful cancel | +8 | the drain's queue alone: its median is 1 s, its 90th percentile 2 s |
 | Finish the tests already running, start no other (this rule) | +86 for the Bazel legs, +5 for the envoy-go legs | every test the legs had started |
 
+What +86 counts: the rest of each Bazel leg already inside its tests at the cancel, the `always()`
+and post steps of each leg still in setup, and ci-ok. It leaves out the setup those legs still
+finish before the check before their tests stops them. Over the 18 removals, 249 legs were in
+setup at the cancel, 13.8 a removal. In the removed proof run 49878210746, the 17 legs that check
+stopped ran 27.1 runner-minutes after the deletion, 1.6 a leg, so about +22 a removal more, about
++108 in all. The 17 legs that finished their tests in that run ran 221.8 runner-minutes after the
+deletion; the run re-keys every test, so all of them executed, and that is an upper reading of
+the first part, not a typical one.
+
 The owner's direction, 2026-12-16T17:11Z: "Failing fast can also make things worse if it means you
 can't reuse the runs that would have finished. Fix test reuse, stop finding excuses not to do it."
 
@@ -71,8 +94,9 @@ ci-ok needs every other job, so when it starts every leg has ended. Right before
 `always()`, it runs `group-held.sh --withhold`. For a group the queue no longer holds, the step
 force-cancels the run: ci-ok's check run concludes `cancelled`, with no verdict, and the run
 concludes `cancelled`, as a let-go group's run did before. It holds `actions: write` for that call.
-A verdict needs a read that shows the branch at the run's head: a read that saw nothing is made
-again, up to four times 10 seconds apart, and if none sees, ci-ok fails UNKNOWN and posts no pass.
+A verdict needs a read that shows the branch at the run's head, or a compare that shows the base
+holds it (the group merged): a read or a compare that saw nothing is made again, up to four times
+10 seconds apart, and if none sees, ci-ok fails UNKNOWN and posts no pass.
 
 A job that starts always gets a check run, and a job's own exit can only end it `success` or
 `failure`; a skipped required check counts as passing, so a skipped ci-ok is no withheld verdict. A
