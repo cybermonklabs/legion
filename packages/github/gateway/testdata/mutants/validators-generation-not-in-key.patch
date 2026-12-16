@@ -1,0 +1,36 @@
+# validators-generation-not-in-key: a validator is found by its installation and request alone,
+# whatever token generation received it, so after a rotation the gateway sends a validator the new
+# token never received; GitHub answers that a charged 200, and the answer it replays may be one the
+# old token's permissions made.
+# must fail: TestAGenerationIsItsOwnKey
+# Applied with patch -p1 from a copy.
+--- a/packages/github/gateway/validators/validators.go
++++ b/packages/github/gateway/validators/validators.go
+@@ -68,7 +68,8 @@
+ // from Postgres, where the read marks it used. A miss with no error is a validator nobody stored;
+ // an error says the database could not be read.
+ func (s *Store) Get(ctx context.Context, installation, generation int64, k Key) (Entry, bool, error) {
+-	id := id{installation, generation, k}
++	// MUTANT: a validator is found by installation and request, whatever token generation got it.
++	id := id{installation, 0, k}
+ 	if e, ok := s.memory.get(id); ok {
+ 		return e, true, nil
+ 	}
+@@ -78,7 +79,7 @@
+ 	e := Entry{Installation: installation, Generation: generation, Key: k}
+ 	var header []byte
+ 	err := s.pool.QueryRow(ctx, `update gateway.validators set used_at = now()
+-		where installation_id = $1 and generation = $2 and key = $3
++		where installation_id = $1 and $2::bigint is not null and key = $3
+ 		returning coalesce(etag, ''), coalesce(last_modified, ''), status, header, coalesce(accepted, ''), coalesce(repository, ''), body`,
+ 		installation, generation, k[:]).Scan(&e.ETag, &e.LastModified, &e.Status, &header, &e.Accepted, &e.Repository, &e.Body)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+@@ -104,7 +105,7 @@
+ 		return false, fmt.Errorf("validators: a body of %d bytes is over the %d bytes kept", len(e.Body), MaxBody)
+ 	}
+ 	e.Header = e.Header.Clone()
+-	id := id{e.Installation, e.Generation, e.Key}
++	id := id{e.Installation, 0, e.Key}
+ 	if s.pool == nil {
+ 		s.memory.put(id, e)
+ 		return true, nil
