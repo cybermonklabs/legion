@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/liveprogram"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -49,12 +50,17 @@ const (
 func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 
 // guardKeep is what TestMain's guard keeps beyond fixtureenv's own test inputs: the inputs of a
-// gated live test, which a person or a measurement Job sets for that test alone and none of which
-// names a workspace, a remote or a credential. Each is a LEGION_ variable, which Guard would
-// otherwise take out before the test reads it, so the test would skip wherever it was asked to
-// run. The file whose test reads them registers them, as it registers its helpers in mainHelpers
-// (memoryguard_live_test.go).
+// live program (livePrograms), which a person or a measurement Job sets for that program alone and
+// none of which names a workspace, a remote or a credential. Each is a LEGION_ variable, which Guard
+// would otherwise take out before the program reads it. The file whose program reads them registers
+// them, as it registers its helpers in mainHelpers (memoryguard_live_test.go).
 var guardKeep []string
+
+// livePrograms are the measurement programs this test binary runs in place of its tests where
+// liveprogram.Env names one: the memory guard's live programs, which an operator runs as the first
+// process of a gVisor pod (docs/kubernetes, "Measuring it again"), and no test. The file whose
+// program it is registers it (memoryguard_live_test.go, under Linux).
+var livePrograms = map[string]func(*testing.T){}
 
 // TestMain takes out of the process every variable that could lead git or jj to a workspace,
 // remote or credential not the test's own (fixtureenv.Guard). The tests here run both, and the
@@ -65,7 +71,8 @@ var guardKeep []string
 // no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
 // work in, under the first pass's rule, which removes every lock no process it can see holds,
 // whatever its age (docs/testing.md, "A test that starts jj or git inherits no pod's
-// environment"). It keeps guardKeep, the gated live tests' own inputs.
+// environment"). It keeps guardKeep, the live programs' own inputs, and then runs the live program
+// liveprogram.Env names, where it names one, in place of the tests (liveprogram.Run).
 //
 // It takes out the two variables that name a session store as well, which Guard leaves: Guard
 // takes out the LEGION_, GIT_, JJ_, GH_ and GITHUB_ variables and not these. A start's
@@ -106,6 +113,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	liveprogram.Run(livePrograms)
 	os.Exit(m.Run())
 }
 

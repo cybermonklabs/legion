@@ -8,7 +8,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the test executables a rig_binaries
      collector (packages/daemon/rig_binaries.bzl) holds, which the skill-scenario rig runs with
-     its own -test.run selection, and without the tests tagged graph-audit, the graph
+     its own -test.run selection or an operator runs as a memory guard live program, and without
+     the tests tagged graph-audit, the graph
      audits that .github/scripts/graph-checks.sh runs itself exactly once per admitted route:
      last in test-arm64 leg 1 on pull_request, group, full and named test-arm64 dispatches, or in
      targets on release and other named dispatches. This placement changes no test population.
@@ -220,8 +221,8 @@ def one_line(text, limit=200):
 
 def population(universe):
     """The tests of universe (a list of labels, or None for //...), without generated inners and
-    without the rig's test executables (a rig_binaries collector's binaries), which the
-    skill-scenario rig runs with its own selection, so no leg runs them whole."""
+    without the test executables a rig_binaries collector holds, which the skill-scenario rig runs
+    with its own selection, or an operator as a live program, so no leg runs them whole."""
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)

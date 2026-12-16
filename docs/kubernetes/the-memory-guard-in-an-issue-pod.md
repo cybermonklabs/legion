@@ -13,6 +13,23 @@ with the guard off, the kernel stopped the sandbox when `AnonPages` was 95.5% to
 with the guard on at the defaults of that release, an act share of 85, each growing process — 64 MiB every 0.25 s, 256 MiB every 0.25 s, shared anonymous memory, a memfd written and never mapped, and a grower beside an unwritten 16 GiB memfd or with about 1 MiB of arguments — was ended when the reading was 85.0% to 90.0% of the limit, 8.8 to 14.7 ms after the guard's first reading at the mark, and the pod went on.
 The earlier runs of those Jobs, recorded in the same issue's `wc-gvisor` results, put the kernel's lowest kill point at 95.4% (the tester's run at `bde5a751`) and took up to 36.9 ms to decide (the implementer's 8 GiB run of shared anonymous memory at `d6f81bbf`).
 
+**Measuring it again.**
+The measurements on this page and in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod) come from the guard's live programs, which run the real guard on the memory of the gVisor pod they run in.
+They are programs an operator runs, not tests: each needs a gVisor pod with a memory limit to itself, so no CI job runs one.
+`bazel build //packages/daemon:memory_guard_live` writes two binaries to `bazel-bin/packages/daemon/memory_guard_live/`:
+`launcher.test`, which holds the `controller` and `issue` programs (`packages/daemon/internal/launcher/memoryguard_live_test.go`), and `memoryguard.test`, which holds the `guard` program (`packages/daemon/internal/memoryguard/live_test.go`).
+Each is its package's Go test binary, which runs the program that `LEGION_MEMORY_GUARD_LIVE` names in place of its tests.
+Copy the binary into a gVisor pod whose memory request equals its limit, and make it the container's command, so that it is the container's first process, PID 1:
+
+- `env LEGION_MEMORY_GUARD_LIVE=controller LEGION_CONTROLLER_LIVE_SCENARIO=grow /live/launcher.test` runs the controller pod's guard in the launcher's single-role form against one scenario: `grow`, `mapped`, `shared`, `pool`, `protpool`, `sharedpool`, `latepool` or `band` (`controllerLiveProgram`). It needs `python3` on `PATH`.
+- `env LEGION_MEMORY_GUARD_LIVE=issue TMPDIR=/live/tmp /live/launcher.test` runs an issue pod's guard in the launcher's roles-dir form, with a tester whose agent grows and a reviewer (`issueLiveProgram`). Its binary and its `TMPDIR`, where it lays out the roles' directories, must be outside every directory a role's namespace replaces with its own, such as `/tmp`, `/var/tmp` and `/dev/shm`; the program fails naming any it finds. `LEGION_ISSUE_LIVE_AGENT_KILLS=0` has its daemon end answer without `agentKills`, and `LEGION_ISSUE_LIVE_GROW_CAP_PERCENT` caps the agent's growth at that share of the limit.
+- `env LEGION_MEMORY_GUARD_LIVE=guard LEGION_MEMORY_GUARD_LIVE_GUARD=on LEGION_MEMORY_GUARD_LIVE_SCENARIO=v2-processes /live/memoryguard.test` runs the guard alone against a built-in scenario, `v2-processes` or `v7-after-stop` (`guardLiveProgram`). In place of a built-in scenario, `LEGION_MEMORY_GUARD_LIVE_RUN` gives a scenario of your own, run as `/bin/sh -c`, and `LEGION_MEMORY_GUARD_LIVE_EXPECT` is `ended` or `kept`, what the guard must do to it. `LEGION_MEMORY_GUARD_LIVE_GUARD=off` runs no guard: the negative control, which the kernel ends. `LEGION_MEMORY_GUARD_LIVE_SETTINGS` (the guard's settings as JSON), `_SECONDS` and `_CPU_SECONDS` (the time bounds), `_SPARED_BYTES` (the memory the program itself holds) and `_ISSUE_POD` (an issue pod's rules) set the rest.
+
+Each prints its lines to stdout, each starting `live: ` and ending with its time (`at=`), so a pod the kernel ends keeps every line written before the end: the start line with the limit, the mark and the settings; the guard's own lines, relayed; a sample of `AnonPages` and the cgroup's counter once a second; each kill; and a `live: check …` line for each check of a built-in or issue verdict.
+The last line is `live: verdict PASS …` or `live: verdict FAIL …` with the reason, and then the binary prints `PASS` or `FAIL` and exits 0 or 1.
+A run the kernel ends writes no verdict, which is what the guard off is expected to end in.
+A name that `LEGION_MEMORY_GUARD_LIVE` gives and the binary does not hold exits 2, naming the programs the binary holds.
+
 **Where it runs.**
 Only a launcher that is its container's first process, PID 1, runs the guard: the `legion launcher` of an issue pod's `roles` container ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
 Only that process sees every process of the container, and every process that no `role-init` holds is its own; the rules below rest on both.

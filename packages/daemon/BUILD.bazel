@@ -21,6 +21,21 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
+# The memory guard's live programs, which an operator runs as the first process of a gVisor pod
+# (docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "Measuring it again"):
+# `bazel build //packages/daemon:memory_guard_live` writes launcher.test, the `controller` and
+# `issue` programs, and memoryguard.test, the `guard` program, into
+# bazel-bin/packages/daemon/memory_guard_live/. They are programs, not tests: CI's selection leaves
+# out every test a rig_binaries collector holds.
+rig_binaries(
+    name = "memory_guard_live",
+    testonly = True,
+    binaries = {
+        "//packages/daemon/internal/launcher:memory_guard_live": "launcher.test",
+        "//packages/daemon/internal/memoryguard:memory_guard_live": "memoryguard.test",
+    },
+)
+
 # Job test-x86_64: the worker image's image target. It runs the build that the step "Build and
 # push" of .github/workflows/worker-image.yaml publishes, a workflow release.yaml calls and that
 # runs no Bazel: that step stays the image's published build, whose provenance, metadata and cache
@@ -376,6 +391,7 @@ filegroup(
         "//packages/daemon/internal/launcher/reviewclonereplay:all_files",
         "//packages/daemon/internal/leakguard:all_files",
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
+        "//packages/daemon/internal/liveprogram:all_files",
         "//packages/daemon/internal/lookpath:all_files",
         "//packages/daemon/internal/memoryguard:all_files",
         "//packages/daemon/internal/modeltoken:all_files",
@@ -516,6 +532,7 @@ filegroup(
         "//packages/daemon/internal/launcher/reviewclonereplay:context_files",
         "//packages/daemon/internal/leakguard:context_files",
         "//packages/daemon/internal/leakguard/leakguardtest:context_files",
+        "//packages/daemon/internal/liveprogram:context_files",
         "//packages/daemon/internal/lookpath:context_files",
         "//packages/daemon/internal/memoryguard:context_files",
         "//packages/daemon/internal/modeltoken:context_files",

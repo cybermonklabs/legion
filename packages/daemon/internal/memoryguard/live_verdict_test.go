@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the pure parts of TestMemoryGuardLiveSandbox's built-in scenarios: its readers of
-// the guard's lines and its verdicts of v2 and v7, which run in a builds Job and not in CI. Each
+// The tests of the pure parts of guardLiveProgram's built-in scenarios: its readers of the guard's
+// lines and its verdicts of v2 and v7, which an operator's run of the program checks and CI does not. Each
 // line here is written by the guard's own format (lines.go), so a reader that drifts from the
 // writer fails here. This file names what main's package lacks, and so stays out of the negative
 // controls, which copy live_test.go alone into main's package.
@@ -30,14 +30,14 @@ func TestLiveVerdictReadsTheGuardsOwnWords(t *testing.T) {
 		{liveTriggerBand, triggerBand}, {liveTriggerKill, triggerKill}, {liveRuleSinceStop, ruleSinceStop},
 	} {
 		if w.live != w.guard {
-			t.Errorf("the live test writes %q where the guard writes %q", w.live, w.guard)
+			t.Errorf("the live program writes %q where the guard writes %q", w.live, w.guard)
 		}
 	}
 	if liveBandEvery != bandScanEvery {
 		t.Errorf("liveBandEvery is %s, want the guard's bandScanEvery %s", liveBandEvery, bandScanEvery)
 	}
 	if !strings.HasPrefix(processesLine, liveProcessesPrefix+"trigger=") {
-		t.Errorf("the guard's processes line %q does not start with the live test's prefix %q", processesLine, liveProcessesPrefix)
+		t.Errorf("the guard's processes line %q does not start with the live program's prefix %q", processesLine, liveProcessesPrefix)
 	}
 }
 

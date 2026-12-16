@@ -107,9 +107,10 @@ labels and of the inner tests in their data).
 --from-graph: the head's list from its graph, in one query: `bazel query
 --output=streamed_jsonproto 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'`
 (each test target's srcs, data, args, tags, gotags and race), without the test executables a
-rig_binaries collector gives the skill-scenario rig, which runs them with its own selection and CI's
-selection leaves out. Each test but a wrapper's inner test (tagged ci-inner, which only its public
-test runs) and a service owner's internal tests (tagged ci-service-inner) is in the unit of its
+rig_binaries collector holds, which the skill-scenario rig runs with its own selection or an
+operator runs as a memory guard live program, and CI's selection leaves out. Each test but a
+wrapper's inner test (tagged ci-inner, which only its public test runs) and a service owner's
+internal tests (tagged ci-service-inner) is in the unit of its
 class: browser, x86_64 without browser, and arm64 the rest, each run by the test job of that class
 with no flags of its own.
 A target holds what it runs. A wrapper whose data holds an inner test that its args name
@@ -233,8 +234,9 @@ INNER = "ci-inner"
 # runner and shell inner are tagged SERVICE_INNER and run only under it.
 SERVICE_KINDS = {"service_test": 0, "timed_service_test": 2}
 SERVICE_INNER = "ci-service-inner"
-# Every test of the graph but the rig's test executables (packages/daemon/rig_binaries.bzl), which
-# the skill-scenario rig runs with its own -test.run selection and CI's selection leaves out.
+# Every test of the graph but the test executables a rig_binaries collector holds
+# (packages/daemon/rig_binaries.bzl), which the skill-scenario rig runs with its own -test.run
+# selection or an operator runs as a memory guard live program, and CI's selection leaves out.
 ALL_TESTS = 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")

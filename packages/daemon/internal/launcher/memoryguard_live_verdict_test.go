@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the pure parts of TestIssuePodMemoryGuardLiveSandbox, which runs in a builds Job
-// and not in CI: the daemon end's acknowledgement, each role's start, and the verdict.
+// The tests of the pure parts of issueLiveProgram, which an operator runs as the first process of a
+// gVisor pod and CI does not: the daemon end's acknowledgement, each role's start, and the verdict.
 // This file names what main's package lacks, and so stays out of the negative control, which copies
 // memoryguard_live_test.go alone into main's package.
 
@@ -23,10 +23,10 @@ import (
 func TestIssuePodLiveWordsAreTheHeadsOwn(t *testing.T) {
 	t.Parallel()
 	if issueLiveGuardAgentCause != string(shimwire.MemoryKillCauseGuardAgent) {
-		t.Errorf("the live test reads the cause %q, want the head's %q", issueLiveGuardAgentCause, shimwire.MemoryKillCauseGuardAgent)
+		t.Errorf("the live program reads the cause %q, want the head's %q", issueLiveGuardAgentCause, shimwire.MemoryKillCauseGuardAgent)
 	}
 	if got := defaultsAck().MemoryGuard.ActPercent; got != shimwire.MemoryGuardIssueActDefault {
-		t.Errorf("the live test's acknowledgement carries an act share of %d, want the issue pods' default %d", got, shimwire.MemoryGuardIssueActDefault)
+		t.Errorf("the live program's acknowledgement carries an act share of %d, want the issue pods' default %d", got, shimwire.MemoryGuardIssueActDefault)
 	}
 }
 

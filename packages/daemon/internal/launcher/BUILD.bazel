@@ -164,6 +164,7 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/liveprogram",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
@@ -217,4 +218,21 @@ go_test_part(
         "HOME",
         "LEGION_E2E_PG_DSN",
     ],
+)
+
+# The test binary as the memory guard's live programs, `controller` and `issue` (liveprogram.Env):
+# programs an operator runs as the first process of a gVisor pod, not tests (docs/kubernetes, "Measuring
+# it again"). //packages/daemon:memory_guard_live holds it, so CI's selection leaves it out, and its
+# own run is a no-op (-test.run=^$). A plain build with no deadline wrapper, so it is the Go test
+# binary itself, as a pod runs it.
+# keep
+go_test_part(
+    name = "memory_guard_live",
+    of = "launcher_test",
+    args = ["-test.run=^$$"],
+    data = [],
+    deadline = 0,
+    env_inherit = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
 )

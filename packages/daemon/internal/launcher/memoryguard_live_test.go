@@ -22,32 +22,34 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/liveprogram"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
 
-// The live test's environment. TestControllerPodMemoryGuardLiveSandbox runs only where
-// memoryGuardLiveEnv is 1, the switch of the issue pod's live test (internal/memoryguard's
-// TestMemoryGuardLiveSandbox), which the measurement Jobs of INFRA-3531 set and CI does not, and
-// controllerLiveScenarioEnv names its scenario. TestMain's guard would take both out of the test
-// process, as it takes every LEGION_ variable, so this file has it keep them (guardKeep).
+// The live programs' environment. The test binary runs the controller pod's live program
+// (controllerLiveProgram) in place of its tests where liveprogram.Env is `controller`, and the issue
+// pod's (issueLiveProgram) where it is `issue`: programs an operator runs as the first process of a
+// gVisor pod, as the measurement Jobs of INFRA-3531 ran them, and no test (docs/kubernetes, "Measuring
+// it again"). controllerLiveScenarioEnv names the controller program's scenario. TestMain's guard
+// would take these out of the process, as it takes every LEGION_ variable, so this file has it keep
+// them (guardKeep).
 //
-// controllerLiveEnv is the marker of the test's two helpers: the test binary run as the
-// controller's shim ("shim") and as its agent ("agent"). Each takes the arguments of the process
+// controllerLiveEnv is the marker of the controller program's two helpers: the test binary run as
+// the controller's shim ("shim") and as its agent ("agent"). Each takes the arguments of the process
 // it stands for, with which no test can be re-entered, so TestMain runs them itself
 // (mainHelpers). The others carry what the agent needs: the directory it writes its pids and its
 // command's wait status in, its executable, the bytes it holds, and its command's argv as JSON.
 //
-// controllerLiveSizesEnv set to 1 has the test log the sum of each process's smaps `Anonymous:`
+// controllerLiveSizesEnv set to 1 has the program log the sum of each process's smaps `Anonymous:`
 // lines, which leaves out what the guard's own size adds (controllerLiveProcSizes), at each of the
 // guard's readings at or above the band's start (logSizes), as the traced scenarios always do: a
 // Job that runs a probe of its own in place of a scenario sets it. startGeneration starts the log,
 // except in the band scenario, which logs none whatever it says; finish stops it at its end, or
-// the test's cleanup where finish never ran.
+// the program's cleanup where finish never ran.
 const (
-	memoryGuardLiveEnv        = "LEGION_MEMORY_GUARD_LIVE"
 	controllerLiveScenarioEnv = "LEGION_CONTROLLER_LIVE_SCENARIO"
 	controllerLiveEnv         = "LEGION_CONTROLLER_LIVE_TEST"
 	controllerLiveDirEnv      = "LEGION_CONTROLLER_LIVE_DIR"
@@ -58,20 +60,21 @@ const (
 )
 
 func init() {
+	livePrograms["controller"] = controllerLiveProgram
+	livePrograms["issue"] = issueLiveProgram
 	mainHelpers[controllerLiveEnv] = controllerLiveHelper
 	mainHelpers[issueLiveEnv] = issueLiveHelper
-	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv)
+	guardKeep = append(guardKeep, liveprogram.Env, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv)
 }
 
-// The environment of TestIssuePodMemoryGuardLiveSandbox, which runs where memoryGuardLiveEnv is 1,
-// as the controller pod's live test does. issueLiveAgentKillsEnv set to 0 has the daemon end answer
-// each hello without agentKills, the head's own control; empty or 1 answers with it.
-// issueLiveGrowCapEnv caps the tester's agent's growth at that share of the limit, in percent,
-// where it then holds, so a run whose guard ends no agent writes its verdict; empty, the agent
-// grows until something ends it. TestMain's guard would take both out of the test process, so init
-// has it keep them (guardKeep).
+// The environment of issueLiveProgram, which runs where liveprogram.Env is `issue`.
+// issueLiveAgentKillsEnv set to 0 has the daemon end answer each hello without agentKills, the
+// head's own control; empty or 1 answers with it. issueLiveGrowCapEnv caps the tester's agent's
+// growth at that share of the limit, in percent, where it then holds, so a run whose guard ends no
+// agent writes its verdict; empty, the agent grows until something ends it. TestMain's guard would
+// take both out of the process, so init has it keep them (guardKeep).
 //
-// issueLiveEnv marks the test's two helpers, the test binary run as a role's shim ("shim") and as
+// issueLiveEnv marks the issue program's two helpers, the test binary run as a role's shim ("shim") and as
 // its agent ("agent"), which TestMain runs (mainHelpers). Role-init, the test binary re-entered
 // (useRoleLayout), which the launcher starts with the generation's environment, must not carry it,
 // or TestMain would run role-init as the shim; so the start's argv sets it for the shim alone,
@@ -144,7 +147,7 @@ const (
 	// scenario holds the reading: the middle of the band.
 	controllerLiveBandBelowMark = 5
 	// controllerLiveBandWindow is how long the band scenario measures the guard: a minute, as
-	// TestMemoryGuardLiveSandbox measures its own CPU time by default.
+	// internal/memoryguard's guard program measures its own CPU time by default.
 	controllerLiveBandWindow = time.Minute
 	// controllerLiveBandHold is how long the band's holder holds once it has said it holds: the
 	// window, and ten seconds for the test to start the window after the holder's word and to end
@@ -401,21 +404,22 @@ print("probe: done", flush=True)
 	controllerLiveLateGo      = "late-go"
 )
 
-// TestControllerPodMemoryGuardLiveSandbox runs the controller pod's memory guard for real, in the
-// launcher that is this container's first process, on the container's own /proc and memory
-// cgroup, against one scenario (controllerLiveScenarioEnv). INFRA-3531's Jobs run it in gVisor
-// pods of 4 GiB and 8 GiB, whose script builds the test binary with `go test -c` and execs it, so
-// the binary is PID 1 and containerInit holds of it as it holds of a deployed launcher: nothing
-// here fakes the guard's /proc, cgroup, clock, kill or classifier.
+// controllerLiveProgram is the controller pod's live program, which TestMain runs in place of the
+// tests where liveprogram.Env is `controller` (liveprogram.Run). It runs the controller pod's memory
+// guard for real, in the launcher that is this container's first process, on the container's own
+// /proc and memory cgroup, against one scenario (controllerLiveScenarioEnv). INFRA-3531's Jobs ran
+// it in gVisor pods of 4 GiB and 8 GiB, executing the test binary as the container's command, so the
+// binary is PID 1 and containerInit holds of it as it holds of a deployed launcher: nothing here
+// fakes the guard's /proc, cgroup, clock, kill or classifier.
 //
-// The test runs launcher.Run's single-role form against a daemon end of its own on a TCP
+// The program runs launcher.Run's single-role form against a daemon end of its own on a TCP
 // listener, which answers the hello with the controller pod's default settings
 // (memoryguard.ControllerDefaults), reads the launcher's state, and starts one generation: the
 // test binary run as `worker-shim`, the shim, whose child is the agent, the test binary copied to
 // a path of its own and run as Oh My Pi is. The agent holds a quarter of the limit in anonymous
 // memory, every page written, and starts the scenario's command as its own child, as Oh My Pi
 // starts a command it runs, and waits on it. The daemon end reads every launcher_memory_kill frame
-// the launcher sends. The guard the launcher builds also hands the test each reading it takes and
+// the launcher sends. The guard the launcher builds also hands the program each reading it takes and
 // each kill, on its own loop (controllerLiveWatch): every scenario prints the time from the
 // guard's first reading at or above the mark to its first kill, or that none came, and one that
 // kills passes only where that time is within two intervals, the settings' Interval twice, and
@@ -442,7 +446,7 @@ print("probe: done", flush=True)
 // limit, protected as Oh My Pi is. In `sharedpool` a python3 parent writes a block of 3/8 of the
 // limit and forks three children that only sleep, then starts the growers, beside the agent's
 // usual quarter. In `latepool` such a block holds the pod's AnonPages at about 83% of the limit,
-// in the band and below the mark, and once the test has read that it holds there, six fresh
+// in the band and below the mark, and once the program has read that it holds there, six fresh
 // growers start, whose first reads come at or near the mark. Each passes where all of these hold,
 // and fails naming the first that does not (awaitTraced): every grower the probe started exited
 // within controllerLivePoolBound, a grower still alive there failing the run by its pid, so the pod
@@ -479,9 +483,9 @@ print("probe: done", flush=True)
 //
 // `band` is a python3 that allocates until the pod's AnonPages is 5% of the limit below the mark,
 // in the middle of the band where the guard reads the sizes of what it may end at each reading,
-// and holds it there with nothing growing. The test measures a minute of it: the test process's
-// CPU time over the minute, as TestMemoryGuardLiveSandbox measures its own, which is the guard's
-// with the launcher's and the idle rest of the test process (its own readings are held for the
+// and holds it there with nothing growing. The program measures a minute of it: the test binary's
+// CPU time over the minute, as internal/memoryguard's guard program measures its own, which is the
+// guard's with the launcher's and the idle rest of the process (its own readings are held for the
 // minute), the same per reading of the guard's, and the longest time between two of the guard's
 // readings in a row in the band. It passes where every reading of the minute was in the band, the
 // guard ended nothing, and the holder exited 0 on its own.
@@ -490,34 +494,29 @@ print("probe: done", flush=True)
 // (`at=`), so a pod the kernel ends keeps every line written before the end: the launcher's own
 // lines (the guard's `launcher: memory guard: …` among them) and its generation's output,
 // relayed; each frame the daemon end reads but the generation's states; AnonPages and the
-// cgroup's counter once a second from the test's own readings, which it takes every 100 ms; for
+// cgroup's counter once a second from the program's own readings, which it takes every 100 ms; for
 // `grow`, the reading at the kill and the time AnonPages took to fall below it from the kill; for
 // `shared` and the tester's four, each kill; for the tester's four, the guard's trace as it goes
 // (`live: trace …`, printTrace): each of the guard's readings at or above the band's start, each
 // kill marked first of its rise or after a kill of it, each killed process's exit with the time to
 // it from the kill (`live: trace exit pid=… after=…`), and at the end the longest of those times
 // beside the settings' wait, the kills by kind (`live: kinds …`) and the run's highest readings of
-// the guard's and of the test's own (`live: highest …`); for `latepool`, the AnonPages its block
+// the guard's and of the program's own (`live: highest …`); for `latepool`, the AnonPages its block
 // holds the pod at (`live: late held …`); for the tester's four, and for `grow`, `mapped` and
 // `shared` where LEGION_CONTROLLER_LIVE_SIZES=1, the sum of each process's smaps `Anonymous:`
 // lines at each of the guard's readings at or above the band's start, and at the end how many
 // readings it logged and how many it dropped (`live: sizes …`, logSizes); for `band`, its measure
 // (`live: band …`); and for each, the time from the mark to the first kill (`live: mark_to_kill
-// …`). The last is `live: verdict PASS <reason>` or `live: verdict FAIL <reason>`. Once
-// LEGION_MEMORY_GUARD_LIVE=1 the test fails, and never skips, where it is not PID 1, finds no
-// python3, or cannot read the cgroup's files or meminfo.
-func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
-	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
-	// container's first process.
-	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
-	}
+// …`). The last is `live: verdict PASS <reason>` or `live: verdict FAIL <reason>`, and the test
+// binary then prints PASS or FAIL and exits 0 or 1. The program fails where it is not PID 1, finds
+// no python3, or cannot read the cgroup's files or meminfo.
+func controllerLiveProgram(t *testing.T) {
 	out := &controllerLiveLog{}
 	judged := false
-	// A helper's t.Fatal ends the test before run returns; its verdict line is still written.
+	// A helper's t.Fatal ends the program before run returns; its verdict line is still written.
 	defer func() {
 		if !judged {
-			out.printf("verdict FAIL the test stopped before its verdict: the test's own failure above says why")
+			out.printf("verdict FAIL the program stopped before its verdict: its own failure above says why")
 		}
 	}()
 	r := &controllerLiveRun{t: t, out: out}
@@ -530,7 +529,7 @@ func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
 	out.printf("verdict PASS %s", pass)
 }
 
-// controllerLiveRun is one run of the live test, its steps in the order run takes them.
+// controllerLiveRun is one run of the controller program, its steps in the order run takes them.
 type controllerLiveRun struct {
 	t   *testing.T
 	out *controllerLiveLog
@@ -642,7 +641,7 @@ func (r *controllerLiveRun) prepare() string {
 	case err != nil:
 		return err.Error()
 	case limit == 0 || limit >= controllerLiveNoLimit:
-		return fmt.Sprintf("the container's limit reads %d: the live test needs a memory limit", limit)
+		return fmt.Sprintf("the container's limit reads %d: the live program needs a memory limit", limit)
 	}
 	counter, err := controllerLiveCount("memory.usage_in_bytes")
 	if err != nil {
@@ -1246,7 +1245,7 @@ func (r *controllerLiveRun) awaitLateHold() string {
 // awaitBand waits for the holder's word that it holds the pod's AnonPages in the band, measures
 // the guard over controllerLiveBandWindow from there, and waits for the holder's exit. It prints
 // the measure, `live: band cpu=… per_tick=… longest_gap=… ticks=…`: the CPU time the test process
-// used over the window, read as TestMemoryGuardLiveSandbox reads its own (getrusage of the whole
+// used over the window, read as internal/memoryguard's guard program reads its own (getrusage of the whole
 // process: the guard's loop and its hourly scans, with the rest of the launcher and the idle rest
 // of the test, which one process cannot tell apart; the test's own readings are held for the
 // window, since one read of the cgroup's counter costs about 18 ms under gVisor), that time over
@@ -2075,7 +2074,7 @@ func controllerLiveLeadingUint(field []byte) (uint64, bool) {
 }
 
 // controllerLiveCPU is the user and system CPU time the test process has used so far, every
-// thread of it, as TestMemoryGuardLiveSandbox's liveCPU reads its own.
+// thread of it, as internal/memoryguard's guard program (liveCPU) reads its own.
 func controllerLiveCPU() (user, sys time.Duration, err error) {
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
@@ -2129,7 +2128,7 @@ func controllerLivePIDOf(names map[int]string, name string) int {
 	return found
 }
 
-// controllerLiveLog writes the live test's lines to stdout, each whole line in one write and none
+// controllerLiveLog writes the live programs' lines to stdout, each whole line in one write and none
 // buffered, so a pod the kernel ends keeps every line written before the end. A line starts
 // `live: ` and ends with its time.
 type controllerLiveLog struct{ mu sync.Mutex }
@@ -2725,7 +2724,7 @@ func (s *controllerLiveSampler) fallAfter(at time.Time, reading uint64) (control
 	return controllerLiveSample{}, false
 }
 
-// controllerLiveHelper is the part of TestControllerPodMemoryGuardLiveSandbox that
+// controllerLiveHelper is the part of controllerLiveProgram that
 // controllerLiveEnv names, which TestMain runs in the test binary's place.
 func controllerLiveHelper() {
 	part := os.Getenv(controllerLiveEnv)
@@ -2812,7 +2811,7 @@ func controllerLiveWrite(path, content string) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// issueLiveRoles are the issue pod's two roles in TestIssuePodMemoryGuardLiveSandbox, in the
+// issueLiveRoles are the issue pod's two roles in issueLiveProgram, in the
 // launcher's --role order, and issueLiveGrower the one whose agent grows.
 var issueLiveRoles = []string{"tester", "reviewer"}
 
@@ -2850,16 +2849,17 @@ const (
 	issueLiveSandbox = "legion-legion-legion-208"
 )
 
-// TestIssuePodMemoryGuardLiveSandbox runs an issue pod's memory guard for real, in the launcher
-// that is this container's first process, on the container's own /proc and memory cgroup. A
-// builds Job runs it under gVisor at 8 GiB: its script builds the test binary with `go test -c`,
-// outside every directory a role's namespace covers with its own, and execs it, so the binary is
-// PID 1 and containerInit holds of it as it holds of a deployed launcher. Its negative control runs
-// the head's file in main's package, which is why the file names nothing main's package lacks: the
+// issueLiveProgram is the issue pod's live program, which TestMain runs in place of the tests where
+// liveprogram.Env is `issue` (liveprogram.Run). It runs an issue pod's memory guard for real, in the
+// launcher that is this container's first process, on the container's own /proc and memory cgroup.
+// A builds Job ran it under gVisor at 8 GiB, with the test binary outside every directory a role's
+// namespace covers with its own as the container's command, so the binary is PID 1 and
+// containerInit holds of it as it holds of a deployed launcher. Its negative control runs the head's
+// file in main's package, which is why the file names nothing main's package lacks: the
 // acknowledgement's agentKills is written into the frame's JSON by its name (issueLiveAck), and the
 // new cause and rule by their text.
 //
-// The test runs launcher.Run's roles-dir form, an issue pod's, with two roles, tester and
+// The program runs launcher.Run's roles-dir form, an issue pod's, with two roles, tester and
 // reviewer, against a daemon end of its own on a TCP listener. Each role-init is the test binary
 // re-entered (useRoleLayout), in namespaces of the role's own, as the package's role tests run it.
 // The daemon end answers each role's hello with the issue pods' default settings (defaultsAck) and
@@ -2879,24 +2879,20 @@ const (
 // verdict.
 //
 // Every line goes straight to stdout, one write each, starts `live: ` and ends with its time, as
-// TestControllerPodMemoryGuardLiveSandbox's do: the launcher's own (the guard's among them), each
-// role's generation's, each frame the daemon end reads but the generations' running states, a
-// sample of AnonPages and the counter once a second, each check of the verdict (`live: check …`),
-// and last `live: verdict PASS checks=…` or `live: verdict FAIL …`. Once LEGION_MEMORY_GUARD_LIVE=1
-// the test fails, and never skips, where it is not PID 1, its binary is under a directory a role's
-// namespace covers, or role-init cannot make a role's namespaces here.
-func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
-	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
-	// container's first process, and it changes the process's working directory (t.Chdir).
-	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
-	}
+// controllerLiveProgram's do: the launcher's own (the guard's among them), each role's generation's,
+// each frame the daemon end reads but the generations' running states, a sample of AnonPages and the
+// counter once a second, each check of the verdict (`live: check …`), and last `live: verdict PASS
+// checks=…` or `live: verdict FAIL …`, and the test binary then prints PASS or FAIL and exits 0 or
+// 1. The program fails where it is not PID 1, its binary is under a directory a role's namespace
+// covers, or role-init cannot make a role's namespaces here. It changes the process's working
+// directory (t.Chdir).
+func issueLiveProgram(t *testing.T) {
 	out := &controllerLiveLog{}
 	judged := false
-	// A helper's t.Fatal ends the test before run returns; its verdict line is still written.
+	// A helper's t.Fatal ends the program before run returns; its verdict line is still written.
 	defer func() {
 		if !judged {
-			out.printf("verdict FAIL the test stopped before its verdict: the test's own failure above says why")
+			out.printf("verdict FAIL the program stopped before its verdict: its own failure above says why")
 		}
 	}()
 	r := &issueLiveRun{t: t, out: out}
@@ -2909,7 +2905,7 @@ func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	out.printf("verdict PASS %s", pass)
 }
 
-// issueLiveRun is one run of TestIssuePodMemoryGuardLiveSandbox, its steps in the order run takes
+// issueLiveRun is one run of issueLiveProgram, its steps in the order run takes
 // them.
 type issueLiveRun struct {
 	t   *testing.T
@@ -3043,7 +3039,7 @@ func (r *issueLiveRun) prepare() string {
 	case err != nil:
 		return err.Error()
 	case limit == 0 || limit >= controllerLiveNoLimit:
-		return fmt.Sprintf("the container's limit reads %d: the live test needs a memory limit", limit)
+		return fmt.Sprintf("the container's limit reads %d: the live program needs a memory limit", limit)
 	}
 	counter, err := controllerLiveCount("memory.usage_in_bytes")
 	if err != nil {
@@ -3491,7 +3487,7 @@ func (r *issueLiveRun) finish() {
 		controllerLivePercent(counter.counter, r.limit))
 }
 
-// issueLiveFacts is what the verdict of TestIssuePodMemoryGuardLiveSandbox reads (issueLiveJudge):
+// issueLiveFacts is what the verdict of issueLiveProgram reads (issueLiveJudge):
 // whether the daemon end answered with agentKills; the tester's and the reviewer's agents' pids; the
 // rule of the guard's first ended line of each pid it ended; the reports each role's connection
 // read; which agents live at the verdict; whether the guard gave a rise up with nothing to end, and
@@ -3592,7 +3588,7 @@ func issueLiveReports(kills []shimwire.LauncherMemoryKill) string {
 	return strings.Join(words, " ")
 }
 
-// issueLiveHelper is the part of TestIssuePodMemoryGuardLiveSandbox that issueLiveEnv names, which
+// issueLiveHelper is the part of issueLiveProgram that issueLiveEnv names, which
 // TestMain runs in the test binary's place.
 func issueLiveHelper() {
 	part := os.Getenv(issueLiveEnv)

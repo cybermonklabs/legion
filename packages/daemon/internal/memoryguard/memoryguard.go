@@ -554,7 +554,7 @@ type Config struct {
 	IssuePod bool
 	// Observe, when set, is called with each reading the guard takes, on its loop and before it
 	// acts on the reading: the time its Clock read as it took the reading, AnonPages and the
-	// limit, in bytes. It is a measurement seam for the live tests, which time the guard's
+	// limit, in bytes. It is a measurement seam for the live programs, which time the guard's
 	// decisions and the gaps between its readings by the guard's own readings; production leaves
 	// it nil. It must not block, since the guard's next reading waits for it.
 	Observe func(now time.Time, reading, limit uint64)

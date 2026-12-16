@@ -24,16 +24,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/liveprogram"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/termsafe"
 )
 
-// The live test's environment. TestMemoryGuardLiveSandbox runs only where liveEnv is 1, which the
-// measurement Jobs of INFRA-3557 and the builds Jobs of the built-in scenarios set and CI does not.
-// liveHolderEnv is the test's own: it makes the copy of the test binary the test starts a holder
-// (holdMemory), the one holder of a scenario liveRunEnv names and a built-in scenario's grower.
+// The live program's environment. The test binary runs the guard's live program (guardLiveProgram)
+// in place of its tests where liveprogram.Env is `guard`: a program an operator runs in a gVisor pod,
+// as the measurement Jobs of INFRA-3557 and the builds Jobs of the built-in scenarios ran it, and no
+// test (docs/kubernetes, "Measuring it again"). liveHolderEnv is the program's own: it makes the copy
+// of the test binary the program starts a holder (holdMemory), the one holder of a scenario
+// liveRunEnv names and a built-in scenario's grower.
 const (
-	liveEnv = "LEGION_MEMORY_GUARD_LIVE"
 	// liveGuardEnv is `on`, the guard at its defaults or at liveSettingsEnv's, or `off`, no guard
 	// at all: the negative control, which the kernel is expected to end.
 	liveGuardEnv = "LEGION_MEMORY_GUARD_LIVE_GUARD"
@@ -183,30 +185,35 @@ while True:
     time.sleep(3600)
 `
 
-// TestMemoryGuardLiveSandbox runs the real guard, with the pidfd kill and the wall clock, on this
-// machine's own /proc and memory cgroup, against one scenario: liveRunEnv's, or a built-in one
-// (liveScenarioEnv). INFRA-3557's Jobs run it in gVisor pods of each size, and its lines are the
-// record the act share's default is set from; builds Jobs run the built-in scenarios at a pull
-// request's head and, as their negative controls, in main's package with this file copied in,
-// which is why the file names nothing main's package lacks (liveSetBool, liveIssueActDefault). In a
-// scenario of liveRunEnv's the guard has no classifier, so it protects the test process alone, as
-// the launcher protects itself; a built-in scenario's classifier protects the test process too, and
-// gives it and the scenario's processes a role (classify).
+// TestMain runs a holder (holdMemory) in a copy of the test binary the guard's live program started
+// as one, and the live program liveprogram.Env names, where it names one, in place of the tests
+// (liveprogram.Run). Otherwise it runs the tests.
+func TestMain(m *testing.M) {
+	if os.Getenv(liveHolderEnv) == "1" {
+		holdMemory()
+	}
+	liveprogram.Run(map[string]func(*testing.T){"guard": guardLiveProgram})
+	os.Exit(m.Run())
+}
+
+// guardLiveProgram is the guard's live program. It runs the real guard, with the pidfd kill and the
+// wall clock, on this machine's own /proc and memory cgroup, against one scenario: liveRunEnv's, or
+// a built-in one (liveScenarioEnv). INFRA-3557's Jobs ran it in gVisor pods of each size, and its
+// lines are the record the act share's default is set from; builds Jobs ran the built-in scenarios
+// at a pull request's head and, as their negative controls, in main's package with this file copied
+// in, which is why the file names nothing main's package lacks (liveSetBool, liveIssueActDefault). In
+// a scenario of liveRunEnv's the guard has no classifier, so it protects the test binary's process
+// alone, as the launcher protects itself; a built-in scenario's classifier protects that process
+// too, and gives it and the scenario's processes a role (classify).
 //
 // Every line goes straight to stdout, one write each and none buffered, starts `live: ` and ends
 // with its time (`at=`), so a pod the kernel ends keeps every line written before the end. The
 // last line is `live: verdict PASS` or `live: verdict FAIL reason=…`, except in a run the kernel
-// ends, which is what the guard off is expected to end in. A built-in scenario prints each check of
-// its verdict on a `live: check` line before it, and its verdict line names them: `live: verdict
-// PASS checks=…`, or `live: verdict FAIL reason=failed checks: …`, each failed check with what it
-// read, then the ones that passed.
-func TestMemoryGuardLiveSandbox(t *testing.T) {
-	if os.Getenv(liveHolderEnv) == "1" {
-		holdMemory()
-	}
-	if os.Getenv(liveEnv) != "1" {
-		t.Skip("the live test runs only where " + liveEnv + "=1: it drives the guard on this machine's own memory")
-	}
+// ends, which is what the guard off is expected to end in; the test binary then prints PASS or FAIL
+// and exits 0 or 1. A built-in scenario prints each check of its verdict on a `live: check` line
+// before it, and its verdict line names them: `live: verdict PASS checks=…`, or `live: verdict FAIL
+// reason=failed checks: …`, each failed check with what it read, then the ones that passed.
+func guardLiveProgram(t *testing.T) {
 	out := &liveLog{}
 	r := &liveRun{t: t, out: out}
 	if reason := r.run(); reason != "" {
@@ -386,7 +393,7 @@ func liveSeconds(name string, fallback int) (time.Duration, error) {
 	return time.Duration(n) * time.Second, nil
 }
 
-// liveLog writes the live test's lines to stdout, each whole line in one write and none buffered,
+// liveLog writes the live program's lines to stdout, each whole line in one write and none buffered,
 // so a pod the kernel ends keeps every line written before the end. A line starts `live: ` and
 // ends with its time.
 type liveLog struct{ mu sync.Mutex }
@@ -413,7 +420,7 @@ func liveMS(d time.Duration) string {
 	return strconv.FormatFloat(float64(d)/float64(time.Millisecond), 'f', 1, 64)
 }
 
-// liveRun is one run of the live test, its steps in the order run takes them.
+// liveRun is one run of the live program, its steps in the order run takes them.
 type liveRun struct {
 	t   *testing.T
 	out *liveLog
@@ -519,7 +526,7 @@ func (r *liveRun) printStart() string {
 	case err != nil:
 		return err.Error()
 	case limit == 0 || limit >= noLimit:
-		return fmt.Sprintf("the container's limit reads %d: the live test needs a memory limit", limit)
+		return fmt.Sprintf("the container's limit reads %d: the live program needs a memory limit", limit)
 	}
 	r.limit = limit
 	if r.cfg.scenario == liveV7Scenario {
@@ -575,7 +582,7 @@ func (r *liveRun) holdSpared() string {
 func (r *liveRun) startHelpers() string {
 	ready := make(chan struct{})
 	var once sync.Once
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryGuardLiveSandbox$")
+	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), liveHolderEnv+"=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	holder, err := startLiveChild(r.out, "holder", cmd, func(line string) {
@@ -910,7 +917,7 @@ func (r *liveRun) teardown() {
 	}
 }
 
-// liveChild is a process the live test started, its output relayed as the test's own lines and
+// liveChild is a process the live program started, its output relayed as the program's own lines and
 // its exit watched on a goroutine of its own.
 type liveChild struct {
 	cmd *exec.Cmd
@@ -1457,7 +1464,7 @@ func (r *liveRun) startHeld(kind string, n int) (*liveChild, <-chan struct{}, er
 // beside it (runScenario), so the waits for the guard's kill read its end as they read a liveRunEnv
 // scenario's, and takes its pid as the scenario's for the classifier.
 func (r *liveRun) startGrower() string {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryGuardLiveSandbox$")
+	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), liveHolderEnv+"=1", liveHolderBytesEnv+"=0", liveHolderGrowEnv+"=1")
 	onLine := r.heldLines("grower", cmd, true, func() {})
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}

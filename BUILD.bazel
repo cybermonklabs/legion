@@ -651,6 +651,7 @@ filegroup(
         "//packages/daemon/internal/launcher/reviewclonereplay:all_files",
         "//packages/daemon/internal/leakguard:all_files",
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
+        "//packages/daemon/internal/liveprogram:all_files",
         "//packages/daemon/internal/lookpath:all_files",
         "//packages/daemon/internal/memoryguard:all_files",
         "//packages/daemon/internal/modeltoken:all_files",

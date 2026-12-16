@@ -1,7 +1,10 @@
-"""Collect the skill-scenario rig's Go test executables with the e2e tag."""
+"""Collect Go test executables that run as programs, not as tests: the skill-scenario rig's, with the
+e2e tag, and the memory guard's live programs. CI's selection leaves out every test a collector
+holds (.github/scripts/ci-targets/targets.py)."""
 
-# The scripts a wrapped Go test's public executable runs (bazel/go/defs.bzl): the rig calls each
-# executable with test flags, which a wrapper reads as its own arguments, so a wrapper is refused.
+# The scripts a wrapped Go test's public executable runs (bazel/go/defs.bzl): each collected
+# executable is called with test flags or as a pod's command, which a wrapper reads as its own
+# arguments, so a wrapper is refused.
 _WRAPPERS = ["bazel/sh/deadline.sh", "bazel/go/wrapper.sh"]
 
 def _rig_binaries_impl(ctx):
