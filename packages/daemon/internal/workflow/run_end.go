@@ -480,6 +480,32 @@ func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row 
 	return e.endOpenRun(ctx, tx, runs, row, &issue, ranPlan)
 }
 
+// endStoppedRun ends the open run of step, the step s's task stands in, with the end the stop
+// named for it (nameEnd), where the record holds one open. The stop of a task is the one end of a
+// run of the loaded issue the workflow core cannot find: the core keeps no stopped state, so it
+// reads a task the record holds stopped as held (workflowcore's line.go), and a held task stands in
+// its step still, which its end rule keeps open (the core's runOver and stepStanding). The engine's
+// own rule holds that run over (runOver, whose standingStep reads a stopped task's plan hold), and
+// its stop writes the end here, as it writes every end of a run. The route the agents slice deletes
+// takes this with it.
+func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	open, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return err
+	}
+	for _, row := range open {
+		if row.Ref.Generation() != s.issue.Generation || row.Ref.Place() != step.place {
+			continue
+		}
+		return e.endOpenRun(ctx, tx, runs, row, &s.issue, s.plan)
+	}
+	return nil
+}
+
 // endOpenRun ends row, an open run that is over, with the end the fact named for it or stopped
 // (factRuns.endOf): of the step its run's own walk names at its place (endStep), else, where no step
 // of that walk holds its place, as a run on no step of its walk (endOffWalk). now is its issue as it
