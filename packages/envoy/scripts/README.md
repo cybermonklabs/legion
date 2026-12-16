@@ -2039,7 +2039,7 @@ no network, so the remote cache keeps both and a run fetches or builds only when
 script or the tools change. The fetch is an action, not a repository rule, for the reason
 `go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
 holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
-the cache.
+the cache. `//packages/envoy/scripts:dispatch_previous_release`,
 `:dispatch_first_rollout_release` and `:dispatch_retry_rollback_release` are the three releases.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
