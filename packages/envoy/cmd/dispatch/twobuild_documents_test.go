@@ -2024,26 +2024,19 @@ func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, re
 			builds.previousName(), builds.currentName(), answer)
 		return
 	}
-	var uploaded struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-		Version struct {
-			Number int `json:"number"`
-		} `json:"version"`
-	}
-	if err := json.Unmarshal(answer.body, &uploaded); err != nil || uploaded.Artifact.ID == "" {
+	id, version, err := uploadedDocument(answer.body)
+	if err != nil || id == "" {
 		t.Errorf("read the %s's upload under the name of the document the %s removed: %v: %s",
 			builds.previousName(), builds.currentName(), err, answer.body)
 		return
 	}
-	if uploaded.Artifact.ID == removedID || uploaded.Version.Number != 1 {
+	if id == removedID || version != 1 {
 		t.Errorf("the %s stored the upload under the name of the document the %s removed as version %d of %s, want version 1 of a new document, not of the removed %s",
-			builds.previousName(), builds.currentName(), uploaded.Version.Number, uploaded.Artifact.ID, removedID)
+			builds.previousName(), builds.currentName(), version, id, removedID)
 		return
 	}
 	for _, reader := range []*dispatchProcess{builds.previous(), builds.current()} {
-		if text := reader.documentText(t, uploaded.Artifact.ID); !strings.Contains(text, words) {
+		if text := reader.documentText(t, id); !strings.Contains(text, words) {
 			t.Errorf("the %s reads the document the %s uploaded under the removed document's name as %q, want it to hold %q",
 				builds.buildName(reader), builds.previousName(), text, words)
 		}
@@ -2062,6 +2055,17 @@ func documentUpload(t *testing.T, name, markdown string) string {
 func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
 	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
+	id, version, err := uploadedDocument(uploaded)
+	if err != nil || id == "" || version == 0 {
+		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)
+	}
+	return id, version
+}
+
+// uploadedDocument reads an upload's answer: the id of the document it wrote and the number of the
+// version it wrote, each zero where the answer names none, and the error of a body that is not
+// JSON of that shape.
+func uploadedDocument(body []byte) (id string, version int, err error) {
 	var answer struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -2070,8 +2074,8 @@ func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, mark
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	if err := json.Unmarshal(uploaded, &answer); err != nil || answer.Artifact.ID == "" || answer.Version.Number == 0 {
-		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)
+	if err = json.Unmarshal(body, &answer); err != nil {
+		return "", 0, err
 	}
-	return answer.Artifact.ID, answer.Version.Number
+	return answer.Artifact.ID, answer.Version.Number, nil
 }
