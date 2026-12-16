@@ -242,6 +242,7 @@ A record names entry IDs, forms, families, cases, commits and digests, and no pr
 
 `--artifacts /work/evidence` stores each shard's evidence directory as `gs://<bucket>/out/legion/<run>/artifacts.tar.gz`, and the shard's log names that archive's SHA-256.
 REMOTE's `--input` reads only objects under `in/`, so copy each shard's archive to `gs://<bucket>/in/<prefix>/<shard>.tar.gz` and read each copy's generation with `gcloud storage objects describe`.
+A shard whose pod is killed before its command ends stores no archive, and keeps only the progress [A killed run's progress](#a-killed-runs-progress) names.
 
 The union builds nothing and needs no database.
 `IDENTIFIER_REFUSALS_UNION=<dir>` reads every record under `<dir>` and inside each `*.tar.gz` there, and runs `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`.
@@ -285,6 +286,40 @@ The union prints every compared field with its one value (`same in every shard: 
 A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each family by name and each R4 case by name and P row.
 For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
 
+## A killed run's progress
+
+`--artifacts` packs the evidence directory only after the command ends, so a Job whose pod is killed before then, as one killed for memory is, keeps none of it.
+So where `RT_STORE` is set, as `--artifacts` and `--store-key` set it, the wrapper stores the run's progress while the test runs: 60 s after the test starts, and 60 s after each store ends, each of these files that grew since its last store is put as one more piece, holding the bytes it gained.
+
+- `manifest.json`, the run's manifest, once.
+
+- `go-test.log`, the test's output so far: each case's `=== RUN` line, its `--- PASS` or `--- FAIL` line and comparison failures, the `mem:` lines and the `case ... finished in` lines.
+
+- `difference-inventory/differences.jsonl` and `difference-inventory/cases.jsonl`, the difference inventory's records so far, where the run has an inventory.
+
+Each is a file the evidence directory keeps unprotected under the same name, which the union's evidence scan holds to no protected value.
+The private stores are not stored: `private-answers/`, `private-protected-tokens.json` and the inventory's `private-request-effects-*.json`.
+The shard commands above give `--artifacts`, so every shard stores its progress; a run without `RT_STORE`, such as a local run, stores nothing.
+
+A piece is named `progress/<start>[-<shard>]/<file>/<first byte>-<byte after the last>`, relative to the run's store key, `gs://<bucket>/out/legion/scored/<key>/`.
+`<start>` is the UTC time the test started (`20261216T101500Z`), the shard's name follows it where the run has one, and each byte offset has 12 digits.
+The key is the run's id, the `run <run>` that ends the launcher's `job <namespace>/<job>: ...` line, unless `--store-key` gives one; each run stores under a directory of its own, since one key can serve more than one run.
+The pieces of one file, in name order, join end to start into the file's first bytes: a put that fails is put again at the next store with the same bytes and name, so no two pieces overlap.
+A kill loses at most what the files gained in the last 60 s, a 1 s poll and the time a store takes, and what a store under way was putting.
+The store ends with the test, within its 1 s poll and after a store under way, and stores nothing after it, since the packed evidence then holds the whole run.
+[`lib/dispatch-identifier-refusals-progress.test.ts`](../lib/dispatch-identifier-refusals-progress.test.ts) holds the wrapper's own store functions to that over a stand-in `RT_STORE`; `test:e2e-lib` runs it, and alone it is `bun test --timeout 200000 scripts/e2e/lib/dispatch-identifier-refusals-progress.test.ts` from the repository root.
+
+To list a killed run's pieces and join its log, from a machine that can read the bucket:
+
+```sh
+gcloud storage ls 'gs://<bucket>/out/legion/scored/<key>/progress/**'
+for piece in $(gcloud storage ls 'gs://<bucket>/out/legion/scored/<key>/progress/<start>-<shard>/go-test.log/*' | LC_ALL=C sort); do
+  gcloud storage cat "$piece"
+done >go-test.log
+```
+
+A command of `legion-remote-test.sh` given `--store-key <key>` reads the same names relative to the key: `"$RT_STORE" list progress/` names them, and `"$RT_STORE" get <name> <file>` fetches one.
+
 ## Inputs and verdict contract
 
 - `LEGION_TEST_PG_DSN` — required loopback PostgreSQL server checked through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh).
@@ -326,6 +361,9 @@ For the removed-builder control, run every shard and the union: each record hold
 
 - `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)), the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)) and, where the watchdog ended the run, its `goroutines-<unix seconds>.txt` ([Storage a case compares](#storage-a-case-compares)).
   Complete mode and a shard require it; the wrapper sets `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` to `<evidence>/private-answers` whenever it is set, and refuses that directory where it already holds files.
+
+- `RT_STORE` — the store command `legion-remote-test.sh` gives a run with `--artifacts` or `--store-key`; the wrapper only reads it.
+  Where it is set, the run stores its progress while the test runs ([A killed run's progress](#a-killed-runs-progress)); where it is unset, nothing is stored.
 
 - `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` — the private answer store's directory, which only the wrapper sets; it refuses a value its caller sets.
 
