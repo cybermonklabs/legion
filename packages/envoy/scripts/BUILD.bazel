@@ -286,8 +286,11 @@ harness_test(
 # about 2.5 times their dev-box reading (4.4 s against 1.8 s, 1.36 s against 0.52 s), so the
 # slowest row's CI time is about 8.5 s, and 20 s is more than twice it. Rows with a guard of
 # their own keep it.
+# The whole file takes about 320 s in one bun process on 8 CPUs, past Bazel's moderate 300 s, so
+# the target is long.
 bun_test(
     name = "bun_test",
+    timeout = "long",
     srcs = ["short-transactions.test.ts"],
     bun_args = [
         "--timeout=20000",
