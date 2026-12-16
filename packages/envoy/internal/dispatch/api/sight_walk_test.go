@@ -445,9 +445,7 @@ func (f *sightFixture) controlReadsHidden(route apiRoute, call sightCall, index 
 //     EMPTY's values (asEmpty), which a count does; a call that names no row of either project, the
 //     same call at both, reads HIDDEN when the control's answer differs from sightOutsider's. A row
 //     that does none of these is blind and fails, since a walk that read nothing of HIDDEN there
-//     could not have seen a leak of it. A sightUntilPrivate row is not held to reading HIDDEN: the
-//     walk checks no full member's answer there for a leak, so reading HIDDEN would prove nothing
-//     of it;
+//     could not have seen a leak of it;
 //   - each write of a sightFiltered row that hiddenWrites holds, which the gate passes to every
 //     caller, is sent once every read has been (holdHiddenWrites).
 //
