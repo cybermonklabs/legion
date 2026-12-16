@@ -678,7 +678,7 @@ const sourceRows = [
     "pi-queued",
     "second-frame-recovery-with-stop",
     pi,
-    "withdrawn from Oh My Pi's queue by #7258's mechanism alone, named once in the Stop's answer",
+    "withdrawn from Oh My Pi's queue by the Stop alone, named once in the Stop's answer",
     ["Pi extensions/envoy.ts (`withdrawForStop`)"],
     [
       {
@@ -1117,7 +1117,7 @@ const sourceRows = [
     "pi-queued",
     "stale-recovery-after-stop",
     pi,
-    "nothing handed: #7258's Stop records the withdrawal (`withdrawHanded`), and the handoff reads it under the owner",
+    "nothing handed: the Stop records the withdrawal (`withdrawHanded`), and the handoff reads it under the owner",
     ["Pi finishStopWithdrawal", "handDelivery"],
     [
       {
@@ -3338,9 +3338,10 @@ const effects: Record<OrderEvent, string> = {
 type OrderCellKey = {
   [State in keyof typeof modelStateEvents]: `${State}/${(typeof modelStateEvents)[State][number]}`;
 }[keyof typeof modelStateEvents];
-/** The outcomes of the cells that check the findings the retry was added for, in place of their
- *  event's own effect. A key names an `/order` cell, so a misspelt one is a type error, and the
- *  check below `ORDER_ATTEMPT_CELLS` throws for one that reaches it anyway. */
+/** The outcomes of the cells where a retried or withdrawn attempt meets another attempt of its
+ *  message, in place of their event's own effect. A key names an `/order` cell, so a misspelt one
+ *  is a type error, and the check below `ORDER_ATTEMPT_CELLS` throws for one that reaches it
+ *  anyway. */
 const orderCellOutcomes: Readonly<Partial<Record<OrderCellKey, string>>> = {
   "retried-restored-older/stop":
     "Withdraw the restored attempt 1 and name it with its attempt (`withdrawn_attempts`), attempt 2 too only where this process withdrew it: Dispatch withdraws exactly the named attempts (`recordWithdrawals`), so attempt 1 reads Not run and attempt 2 keeps its turn, its write or its card.",
@@ -3393,7 +3394,7 @@ export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelS
       };
     })
 );
-// A finding's outcome whose key names no `/order` cell would check nothing.
+// An outcome whose key names no `/order` cell would check nothing.
 for (const key of Object.keys(orderCellOutcomes)) {
   if (!ORDER_ATTEMPT_CELLS.some((cell) => cell.key === `${key}/order`))
     throw new Error(`orderCellOutcomes names ${key}, which is no /order cell`);

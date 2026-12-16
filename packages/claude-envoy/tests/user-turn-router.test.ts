@@ -2552,9 +2552,9 @@ test("a Send whose accept never reached Dispatch before the process died still r
   // POST. A process that dies in between (or an accept that fails before reaching Dispatch)
   // leaves a reservation Dispatch never accepted. The listener redelivers the frame after the
   // resume, and Dispatch answers its recover with 409 RECOVER_NO_ACCEPTANCE (the session has no
-  // acceptance of this attempt, message_delivery.go) on every try. R2: a Send the session
-  // did not take before the stop still reaches it after the resume, once (a turn or a card), and
-  // is never deferred without end.
+  // acceptance of this attempt, message_delivery.go) on every try. A Send the session did not
+  // take before the stop still reaches it after the resume, once (a turn or a card), and is never
+  // deferred without end.
   const requests: string[] = []
   const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
   const client = {

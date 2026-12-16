@@ -1110,8 +1110,9 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(resumed.modCalls).toEqual([])
         expect(resumed.sideTurns).toEqual([])
         expect(resumed.writes).toEqual([])
-        // R3 recovers every missing reply, never the command. Codex answers every remote command
-        // with its one refusal; Claude distinguishes a queued command from a result lost after start.
+        // A restart posts every missing reply and never runs the command. Codex answers every
+        // remote command with its one refusal; Claude distinguishes a queued command from a result
+        // lost after start.
         expect(resumed.replies).toEqual(
           savedStatus === "answered"
             ? []

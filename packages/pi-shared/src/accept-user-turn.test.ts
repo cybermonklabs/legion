@@ -1979,8 +1979,7 @@ test("a handled attempt an earlier release accepted that Dispatch holds no answe
 
 // Any other answer settled the attempt with something the person has read: another session's
 // moved reply, this session's real reply, a reply the thread does not show, its error reply that
-// gave a reason, a withdrawal, a failure. The frame keeps its card, as every frame of a handled
-// attempt did before.
+// gave a reason, a withdrawal, a failure. The frame keeps its card.
 test("a handled attempt answered by anything but this session's moved-Send reply keeps its card", async () => {
   const rows: { readonly attempt: Record<string, unknown>; readonly replies?: object[] }[] = [
     {
@@ -2029,9 +2028,9 @@ test("a handled attempt Dispatch holds no legacy acceptance of keeps its card an
   }
 });
 
-// This release saves a reservation of each attempt it handles, then retires or settles it, or
-// records one it refuses before any accept: a frame of such an attempt keeps its card, as before
-// the S2 case, and Dispatch is asked nothing, even where Dispatch would show that case.
+// A host saves a reservation of each attempt it handles, then retires or settles it, or records
+// one it refuses before any accept: a frame of such an attempt keeps its card, and Dispatch is
+// asked nothing, even where Dispatch holds this session's acceptance of it with no write receipt.
 test("a handled attempt no release before write receipts handled keeps its card and asks Dispatch nothing", async () => {
   const asked: string[] = [];
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
