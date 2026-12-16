@@ -138,8 +138,9 @@ func sendWorkflowJobs(t *testing.T, client *http.Client, url string, bodies [][]
 // loadFailures is why phase, run for d, is no evidence that the lane takes its rate, one line each,
 // or none: it sent nothing; it sent fewer deliveries than its schedule held; its achieved rate fell
 // more than loadRateTolerance below the requested one; a delivery was answered other than 200; or
-// an answer took GitHub's githubAnswerWait or longer, at which GitHub counts the delivery failed.
-func loadFailures(phase loadPhase, d time.Duration) []string {
+// an answer took answerWait or longer, which the run sets to githubAnswerWait, at which GitHub
+// counts the delivery failed.
+func loadFailures(phase loadPhase, d, answerWait time.Duration) []string {
 	var failures []string
 	achieved := float64(phase.sent) / d.Seconds()
 	switch {
@@ -156,12 +157,12 @@ func loadFailures(phase loadPhase, d time.Duration) []string {
 	}
 	late := 0
 	for _, wait := range phase.waits {
-		if wait >= githubAnswerWait {
+		if wait >= answerWait {
 			late++
 		}
 	}
 	if late > 0 {
-		failures = append(failures, fmt.Sprintf("%d answers took %s or longer, when GitHub counts a delivery failed", late, githubAnswerWait))
+		failures = append(failures, fmt.Sprintf("%d answers took %s or longer, when GitHub counts a delivery failed", late, answerWait))
 	}
 	return failures
 }
@@ -195,9 +196,10 @@ func loadStandIn(t *testing.T, first, each time.Duration) string {
 // The load run's own checks fail a phase that is no evidence of its rate, each against a stand-in
 // listener: a phase too short to hold one arrival sends nothing; one slot and a stand-in that takes
 // 100 ms an answer send fewer deliveries than 50 a second schedules; 1.9 a second over one second
-// schedules one, an achieved 1 a second; and a stand-in that takes 11 s over one answer reaches
-// GitHub's 10 s, which the client's own 10 s bound turns into an unanswered delivery. A fast
-// stand-in at 50 a second passes, so the checks are not failing every phase.
+// schedules one, an achieved 1 a second; and, with the answer wait at 100 ms in place of GitHub's
+// 10 s so the row takes milliseconds, a stand-in that takes 200 ms over one answer reaches it,
+// which the client's own bound at that wait turns into an unanswered delivery. A fast stand-in at
+// 50 a second passes, so the checks are not failing every phase.
 func TestTheLoadChecksFailAPhaseThatIsNoEvidenceOfItsRate(t *testing.T) {
 	t.Parallel()
 	bodies := [][]byte{[]byte(`{}`)}
@@ -207,20 +209,21 @@ func TestTheLoadChecksFailAPhaseThatIsNoEvidenceOfItsRate(t *testing.T) {
 		d           time.Duration
 		slots       int
 		first, each time.Duration
+		answerWait  time.Duration
 		want        string
 	}{
-		{"control: a fast stand-in at 50 a second", 50, 300 * time.Millisecond, 64, 0, 0, ""},
-		{"empty load", 1, 500 * time.Millisecond, 64, 0, 0, "sent nothing of 0 scheduled"},
-		{"under the rate: one slot, 100 ms an answer", 50, 300 * time.Millisecond, 1, 100 * time.Millisecond, 100 * time.Millisecond, "of 15 scheduled, "},
-		{"under the rate by rounding", 1.9, time.Second, 64, 0, 0, "achieved 1.00 a second, below 1.90"},
-		{"one answer in 11 s", 20, 500 * time.Millisecond, 64, 11 * time.Second, 0, "answers took 10s or longer"},
+		{"control: a fast stand-in at 50 a second", 50, 300 * time.Millisecond, 64, 0, 0, githubAnswerWait, ""},
+		{"empty load", 1, 500 * time.Millisecond, 64, 0, 0, githubAnswerWait, "sent nothing of 0 scheduled"},
+		{"under the rate: one slot, 100 ms an answer", 50, 300 * time.Millisecond, 1, 100 * time.Millisecond, 100 * time.Millisecond, githubAnswerWait, "of 15 scheduled, "},
+		{"under the rate by rounding", 1.9, time.Second, 64, 0, 0, githubAnswerWait, "achieved 1.00 a second, below 1.90"},
+		{"one answer past the answer wait", 20, 500 * time.Millisecond, 64, 200 * time.Millisecond, 0, 100 * time.Millisecond, "answers took 100ms or longer"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			url := loadStandIn(t, row.first, row.each)
-			client := &http.Client{Timeout: githubAnswerWait}
+			client := &http.Client{Timeout: row.answerWait}
 			phase := sendWorkflowJobs(t, client, url, bodies, row.rate, row.d, row.slots)
-			failures := strings.Join(loadFailures(phase, row.d), "; ")
+			failures := strings.Join(loadFailures(phase, row.d, row.answerWait), "; ")
 			if row.want == "" && failures != "" {
 				t.Fatalf("a healthy phase failed: %s", failures)
 			}
@@ -309,7 +312,7 @@ func TestTheCILaneTakesRecordedWorkflowJobsAtOneAndTenTimesTodaysRate(t *testing
 		t.Logf("%gx: %d of %d scheduled deliveries sent in %s (%.1f a second, target %.1f), %d missed; answers %v; answer time p50 %s, p99 %s, max %s; the CI stream stored %d messages, %d bytes (%d in all); pushes answered %v; heap in use %d MiB",
 			times, phase.sent, phase.scheduled, phase.took.Round(time.Millisecond), float64(phase.sent)/d.Seconds(), rate, phase.missed, phase.answered,
 			quantile(phase.waits, 0.5), quantile(phase.waits, 0.99), quantile(phase.waits, 1), stored, after.State.Bytes-before.State.Bytes, after.State.Bytes, pushed, memory.HeapInuse>>20)
-		for _, failure := range loadFailures(phase, d) {
+		for _, failure := range loadFailures(phase, d, githubAnswerWait) {
 			t.Errorf("%gx: %s", times, failure)
 		}
 		if stored != uint64(phase.sent) {

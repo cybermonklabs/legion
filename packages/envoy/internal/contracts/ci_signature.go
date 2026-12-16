@@ -172,35 +172,34 @@ func VerifyCIMessage(keys CIVerifyKeys, subject string, header map[string][]stri
 	refuse := func(format string, args ...any) (CIVerified, error) {
 		return CIVerified{}, fmt.Errorf("%w on %s: %s", ErrCIMessageRefused, subject, fmt.Sprintf(format, args...))
 	}
-	values := map[string]string{}
 	for _, name := range []string{CISignatureHeader, CIKeyIDHeader, CISignedAtHeader, CIDeliveryHeader, CIEventHeader} {
 		got := header[name]
 		if len(got) != 1 || !ciHeaderValue(got[0]) {
 			return refuse("header %s is missing, repeated or malformed", name)
 		}
-		values[name] = got[0]
 	}
 	event, err := ciSubjectEvent(subject)
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if values[CIEventHeader] != event {
-		return refuse("the event %q is not the subject's %q", values[CIEventHeader], event)
+	if signedEvent := header[CIEventHeader][0]; signedEvent != event {
+		return refuse("the event %q is not the subject's %q", signedEvent, event)
 	}
-	keyID := values[CIKeyIDHeader]
+	keyID := header[CIKeyIDHeader][0]
 	key, ok := keys.keys[keyID]
 	if !ok {
 		return refuse("the key id %q is not a trusted key", keyID)
 	}
-	at, err := strconv.ParseInt(values[CISignedAtHeader], 10, 64)
+	signedAt := header[CISignedAtHeader][0]
+	at, err := strconv.ParseInt(signedAt, 10, 64)
 	if err != nil {
-		return refuse("the signing time %q is not Unix milliseconds", values[CISignedAtHeader])
+		return refuse("the signing time %q is not Unix milliseconds", signedAt)
 	}
-	signature, err := base64.RawURLEncoding.DecodeString(values[CISignatureHeader])
+	signature, err := base64.RawURLEncoding.DecodeString(header[CISignatureHeader][0])
 	if err != nil || len(signature) != ed25519.SignatureSize {
 		return refuse("the signature is not an Ed25519 signature as base64url with no padding")
 	}
-	delivery := values[CIDeliveryHeader]
+	delivery := header[CIDeliveryHeader][0]
 	if !ed25519.Verify(key, ciSigningInput(keyID, subject, event, delivery, at, data), signature) {
 		return refuse("the signature does not match the subject, the headers and the data")
 	}

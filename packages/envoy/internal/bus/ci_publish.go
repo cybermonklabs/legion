@@ -100,28 +100,28 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	for name, value := range signature {
 		header.Set(name, value)
 	}
-	ack, err := c.publishCICopy(ctx, item, data, header, c.ciSigner.MessageID(item.Topic, item.SourceEventID))
+	ack, err := c.publishCICopy(ctx, item.Topic, data, header, c.ciSigner.MessageID(item.Topic, item.SourceEventID))
 	if err != nil || !ack.Duplicate {
 		return ack, err
 	}
-	if own, err := c.heldCopyIsOwn(ctx, item, ack.Sequence); err != nil || own {
+	if own, err := c.heldCopyIsOwn(ctx, item.Topic, item.SourceEventID, ack.Sequence); err != nil || own {
 		return ack, err
 	}
 	held := ack.Sequence
-	ack, err = c.publishCICopy(ctx, item, data, header, c.ciSigner.MessageID(item.Topic, item.SourceEventID+"@"+strconv.FormatUint(held, 10)))
+	ack, err = c.publishCICopy(ctx, item.Topic, data, header, c.ciSigner.MessageID(item.Topic, item.SourceEventID+"@"+strconv.FormatUint(held, 10)))
 	if err != nil || !ack.Duplicate {
 		return ack, err
 	}
-	if own, err := c.heldCopyIsOwn(ctx, item, ack.Sequence); err != nil || own {
+	if own, err := c.heldCopyIsOwn(ctx, item.Topic, item.SourceEventID, ack.Sequence); err != nil || own {
 		return ack, err
 	}
 	return StoredAck{}, fmt.Errorf("%w: the records at %d and %d under the delivery's ids are not this client's copies", ErrCINotStored, held, ack.Sequence)
 }
 
-// publishCICopy is PublishCI's one publish of data, signed in header, under id, with its
-// acknowledgement checked to name CIEventsStream at a sequence.
-func (c *Client) publishCICopy(ctx context.Context, item contracts.Envelope, data []byte, header nats.Header, id string) (StoredAck, error) {
-	ack, err := c.publishStoredData(ctx, item.Topic, data, id, header)
+// publishCICopy is PublishCI's one publish of data on subject, signed in header, under id, with
+// its acknowledgement checked to name CIEventsStream at a sequence.
+func (c *Client) publishCICopy(ctx context.Context, subject string, data []byte, header nats.Header, id string) (StoredAck, error) {
+	ack, err := c.publishStoredData(ctx, subject, data, id, header)
 	if err != nil {
 		return StoredAck{}, ciRefusal(err)
 	}
@@ -132,12 +132,14 @@ func (c *Client) publishCICopy(ctx context.Context, item contracts.Envelope, dat
 }
 
 // heldCopyIsOwn reads the record CIEventsStream holds at seq and reports whether it is the client's
-// own signed copy of item's delivery on item's topic. A read that fails wraps ErrCINotStored. The
-// read is Bounded with no conn, as a legacy JetStream read is: its subscribe, publish and flush
-// take nats.go's connection lock before they look at ctx, which a stalled write can hold past the
+// own signed copy of delivery on subject. A read that fails wraps ErrCINotStored. The read is
+// Bounded with no conn, as a legacy JetStream read is: its subscribe, publish and flush take
+// nats.go's connection lock before they look at ctx, which a stalled write can hold past the
 // call's bound.
-func (c *Client) heldCopyIsOwn(ctx context.Context, item contracts.Envelope, seq uint64) (bool, error) {
-	request, err := json.Marshal(map[string]uint64{"seq": seq})
+func (c *Client) heldCopyIsOwn(ctx context.Context, subject, delivery string, seq uint64) (bool, error) {
+	request, err := json.Marshal(struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq})
 	if err != nil {
 		return false, err
 	}
@@ -163,7 +165,7 @@ func (c *Client) heldCopyIsOwn(ctx context.Context, item contracts.Envelope, seq
 		}
 	}
 	verified, err := c.ciSigner.Verify(answer.Message.Subject, header, answer.Message.Data)
-	return err == nil && answer.Message.Subject == item.Topic && verified.Delivery == item.SourceEventID, nil
+	return err == nil && answer.Message.Subject == subject && verified.Delivery == delivery, nil
 }
 
 // ciRefusal names the server's answer to a CI-lane publish. nats-server answers both a full

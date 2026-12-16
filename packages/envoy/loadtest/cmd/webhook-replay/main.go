@@ -27,7 +27,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -43,6 +42,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/verify"
 )
@@ -294,7 +295,7 @@ func (r *replay) send(ctx context.Context, name string, deliveries []delivery, r
 		again := redeliverEvery > 0 && (n+1)%redeliverEvery == 0
 		r.inflight.Go(func() {
 			defer func() { <-r.slots }()
-			id := newDeliveryID()
+			id := uuid.NewString()
 			r.keep(r.post(d, id))
 			if again {
 				r.keep(r.post(d, id))
@@ -352,15 +353,6 @@ func (r *replay) post(d delivery, id string) answer {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 	return answer{event: d.event, status: resp.StatusCode, took: took}
-}
-
-// newDeliveryID is a random UUID, the form of GitHub's X-GitHub-Delivery.
-func newDeliveryID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // report prints the answers by event and status with their answer times, then each failed send,

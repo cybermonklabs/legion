@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/loadtest/cmd/webhook-replay",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/verify"],
+    deps = [
+        "//packages/envoy/internal/verify",
+        "@com_github_google_uuid//:uuid",
+    ],
 )
 
 go_binary(
