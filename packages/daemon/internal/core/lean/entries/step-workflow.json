@@ -1829,9 +1829,9 @@
       "test": "TestLean_Acc_PullRequestSilent_silent_differs"
     },
     {
-      "name": "AccCoreWf.PullRequestMootsOther.moot_ok",
+      "name": "AccCoreWf.PullRequestMootsOther.moot_refused",
       "module": "Cores.Acceptance.Workflow.PullRequestMootsOther",
-      "test": "TestLean_Acc_PullRequestMootsOther_moot_ok"
+      "test": "TestLean_Acc_PullRequestMootsOther_moot_refused"
     },
     {
       "name": "AccCoreWf.PullRequestMootsOther.paired",

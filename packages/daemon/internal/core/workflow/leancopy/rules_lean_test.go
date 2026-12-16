@@ -79,7 +79,7 @@ func TestLean_Acc_SettleRunEndNotOver_settle_passes_rejects(t *testing.T) {
 
 var r3AcceptanceWorkflowPullRequestMootsOther = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.PullRequestMootsOther",
 	"AccCoreWf.PullRequestMootsOther.differs",
-	"AccCoreWf.PullRequestMootsOther.moot_ok",
+	"AccCoreWf.PullRequestMootsOther.moot_refused",
 	"AccCoreWf.PullRequestMootsOther.paired",
 	"AccCoreWf.PullRequestMootsOther.refutes")
 
@@ -87,8 +87,8 @@ func TestLean_Acc_PullRequestMootsOther_differs(t *testing.T) {
 	r3AcceptanceWorkflowPullRequestMootsOther.Check(t, "AccCoreWf.PullRequestMootsOther.differs")
 }
 
-func TestLean_Acc_PullRequestMootsOther_moot_ok(t *testing.T) {
-	r3AcceptanceWorkflowPullRequestMootsOther.Check(t, "AccCoreWf.PullRequestMootsOther.moot_ok")
+func TestLean_Acc_PullRequestMootsOther_moot_refused(t *testing.T) {
+	r3AcceptanceWorkflowPullRequestMootsOther.Check(t, "AccCoreWf.PullRequestMootsOther.moot_refused")
 }
 
 func TestLean_Acc_PullRequestMootsOther_paired(t *testing.T) {
