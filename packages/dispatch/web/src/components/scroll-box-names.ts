@@ -27,6 +27,13 @@ export const KEPT_SCROLLER = "data-kept-scroller";
  *  none. The mark goes where the scroller is kept, is given back, or its watcher ends. */
 export const PARKED_SCROLLER = "data-parked-scroller";
 
+/** The mark of a scroller whose `aria-label` and `role` a watcher wrote, so they are not its own.
+ *  A copy of the scroller carries them with the mark: an Inbox open's renewal moves a code block's
+ *  words into a shallow copy of it, and the highlighter colours a deep one. A watcher takes a
+ *  marked scroller it did not name as having no name or role of its own. */
+const NAMED_SCROLLER = "data-named-scroller";
+const NONE_OF_ITS_OWN = { label: null, role: null } as const;
+
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Firefox makes
  *  such an element a Tab stop of its own once its content runs past its box (and Chromium/WebKit
  *  do so while no control inside it is in the tab order). */
@@ -204,9 +211,11 @@ export function observeScrollers(
 
   const giveBack = (scroller: HTMLElement): void => {
     if (manageTabOrder) scroller.removeAttribute(KEPT_SCROLLER);
-    const before = named.get(scroller);
+    const before =
+      named.get(scroller) ?? (scroller.hasAttribute(NAMED_SCROLLER) ? NONE_OF_ITS_OWN : undefined);
     if (before === undefined) return;
     named.delete(scroller);
+    scroller.removeAttribute(NAMED_SCROLLER);
     for (const [attribute, value] of [
       ["aria-label", before.label],
       ["role", before.role],
@@ -275,10 +284,13 @@ export function observeScrollers(
         continue;
       }
       if (!named.has(scroller)) {
-        named.set(scroller, {
-          label: scroller.getAttribute("aria-label"),
-          role: scroller.getAttribute("role"),
-        });
+        named.set(
+          scroller,
+          scroller.hasAttribute(NAMED_SCROLLER)
+            ? NONE_OF_ITS_OWN
+            : { label: scroller.getAttribute("aria-label"), role: scroller.getAttribute("role") }
+        );
+        scroller.setAttribute(NAMED_SCROLLER, "");
       }
       if (manageTabOrder) {
         if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;

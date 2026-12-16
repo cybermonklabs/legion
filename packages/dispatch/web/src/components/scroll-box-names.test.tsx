@@ -14,6 +14,7 @@ import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
+import { claimInboxOpenRenewal, renewInboxOpenContent } from "../lib/inbox-open-paint";
 import { PARKED_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
@@ -124,6 +125,51 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
     }
     expect(sizes.live()).toBe(0);
   } finally {
+    restore();
+    sizes.restore();
+  }
+});
+
+test("a code block an Inbox open's renewal copies, names and all, carries none of those names once it fits", async () => {
+  const sizes = installResizeObserver();
+  let restore = overflowing("[data-code]");
+  const release = claimInboxOpenRenewal();
+  try {
+    const view = render(<NamedBox />);
+    try {
+      await act(async () => {});
+      const box = view.container.firstElementChild;
+      if (!(box instanceof HTMLElement)) throw new Error("box missing");
+      expect(readScroller(box.querySelector("[data-code]")).label).toBe(SCROLLER_LABELS.code);
+      // The renewal moves the block's words into a shallow copy of it, which keeps its attributes.
+      const renewed = Promise.withResolvers<HTMLElement | undefined>();
+      renewInboxOpenContent({
+        current: () => true,
+        done: renewed.resolve,
+        identifier: "inbox-open:thread:body",
+        portalHosts: [],
+        renewed: () => {},
+        root: box,
+      });
+      const fresh = await act(() => renewed.promise);
+      expect([fresh?.matches("[data-code]"), fresh?.getAttribute("aria-label")]).toEqual([
+        true,
+        SCROLLER_LABELS.code,
+      ]);
+      restore();
+      restore = () => {};
+      sizes.resize(box);
+      expect(readScroller(fresh ?? null)).toEqual({
+        kept: false,
+        label: null,
+        role: null,
+        tabIndex: null,
+      });
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    release();
     restore();
     sizes.restore();
   }

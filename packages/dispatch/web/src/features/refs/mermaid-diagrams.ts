@@ -347,15 +347,18 @@ export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | und
  * already made it with the parse (`markdown-parse.worker.ts`). Otherwise the check runs here
  * only when the body ends in a mermaid block. It uses `reparse` with the same engine and
  * soft-break policy that produced `parsed`. A block whose source is cached draws now; every
- * other one draws when the worker answers, in the order the bodies were painted. Returns the
- * cancel for those late draws, which runs each block's own cancel.
+ * other one draws when the worker answers, in the order the bodies were painted, in place of the
+ * block on the page then, though a renewal for an Inbox open moved its code into a fresh block
+ * meanwhile. `moved` is told each block it moved into its diagram's figure. Returns the cancel for
+ * those late draws, which runs each block's own cancel.
  */
 export function drawMermaidDiagrams(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   markdown: string,
   reparse: Reparse,
-  openFence?: boolean
+  openFence?: boolean,
+  moved?: (source: HTMLPreElement) => void
 ): () => void {
   const blocks = mermaidCodeBlocks(element);
   if (blocks.length > 0 && (openFence ?? endsInOpenMermaidFence(parsed, markdown, reparse))) {
@@ -364,8 +367,16 @@ export function drawMermaidDiagrams(
   const cancels: (() => void)[] = [];
   for (const pre of blocks) {
     if (drawnBlocks.has(pre)) continue;
+    const code = pre.firstElementChild;
     cancels.push(
-      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
+      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => {
+        // A renewal moves the code into its fresh block rather than copying it.
+        const live = code?.parentElement ?? pre;
+        if ("unavailable" in drawn || !(live instanceof HTMLPreElement) || !element.contains(live))
+          return;
+        drawBlock(live, drawn, key);
+        moved?.(live);
+      })
     );
   }
   return () => {

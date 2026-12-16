@@ -391,29 +391,29 @@ const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
  *  as the element was: the last release removes that tag too, and a later open of the same result
  *  never counts a target that already painted under an earlier open. The element it took over
  *  loses its tag: one still on the page, as a tight list item around a snippet is, no longer draws
- *  those words, so Chromium would make no entry for it while the open waited on it. Words handed
- *  back to an element of the body `returnedIn`, as a withdrawn snippet hands them back to its
- *  paragraph, take no tag there: that element may hold a paint the watch took under the tag before
- *  it gave the words up, and Chromium makes one entry for a box. While the open waits, that body is
- *  renewed instead, which hands the words to a fresh element; a body that left the open's scope,
- *  and so dropped its tag, takes none. */
-export function continueInboxOpenTarget(
-  element: HTMLElement,
-  next: HTMLElement,
-  returnedIn?: Element
-): void {
+ *  those words, so Chromium would make no entry for it while the open waited on it. */
+export function continueInboxOpenTarget(element: HTMLElement, next: HTMLElement): void {
   if (!tagged.delete(element)) return;
   const identifier = element.getAttribute("elementtiming");
   element.removeAttribute("elementtiming");
-  if (returnedIn !== undefined) {
-    if (identifier !== null) renewInboxOpenBodies([returnedIn]);
-    return;
-  }
   if (identifier !== null) next.setAttribute("elementtiming", identifier);
   tagged.add(next);
   holders.set(next, holders.get(element) ?? element);
   // A frame painted before `next` took the words says nothing of its paint.
   renewedAt.set(next, performance.now());
+}
+
+/** A tagged element of the body `body` whose words no paint of it can stand for any more loses its
+ *  tag: a Mermaid block's source, moved into the figure of its diagram, which no renewal times;
+ *  and the words a withdrawn snippet hands back to its paragraph, which may hold a paint the watch
+ *  took under the tag before it gave them up, where Chromium makes one entry for a box. While the
+ *  open waits, `body` is renewed instead, which hands its words to a fresh element; a body that
+ *  left the open's scope, and so dropped its tag, takes none. */
+export function withdrawInboxOpenTarget(element: HTMLElement, body: Element): void {
+  if (!tagged.delete(element)) return;
+  const identifier = element.getAttribute("elementtiming");
+  element.removeAttribute("elementtiming");
+  if (identifier !== null) renewInboxOpenBodies([body]);
 }
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {

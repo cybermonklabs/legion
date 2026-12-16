@@ -21,6 +21,7 @@ import {
   continueInboxOpenTarget,
   inboxOpenWaits,
   renewInboxOpenContent,
+  withdrawInboxOpenTarget,
 } from "../../lib/inbox-open-paint";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
@@ -905,7 +906,8 @@ export function useRenderedMarkdown(
         setAnchors(drawn);
         const bindDrawing = (): void => {
           const continued = (source: HTMLElement, next: HTMLElement, returned?: boolean): void => {
-            continueInboxOpenTarget(source, next, returned === true ? element : undefined);
+            if (returned === true) withdrawInboxOpenTarget(source, element);
+            else continueInboxOpenTarget(source, next);
             // What now draws the words is what leaving the scope, or a newer target, untags.
             if (completedTarget.current === source) completedTarget.current = next;
           };
@@ -918,7 +920,8 @@ export function useRenderedMarkdown(
             parsed,
             markdown,
             (source) => engine.parse(source, softBreaks, rawHtml),
-            openFence
+            openFence,
+            (source) => withdrawInboxOpenTarget(source, element)
           );
           if (cellLines.current === undefined && element.querySelector("table") !== null) {
             cellLines.current = { element, stop: drawCellLineWidths(element) };
