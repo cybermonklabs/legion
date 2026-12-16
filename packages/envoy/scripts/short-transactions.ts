@@ -119,6 +119,12 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   recovery-barrier [--kind failover|restart] --action prepare|snapshot|release|admit|restore
                    --state FILE --out FILE [--database-env NAME --app-database-env NAME --data DIR]
             failover (the default) takes snapshot and release; restart takes admit
+  role-timer --action set|mark --database-env NAME --role ROLE --record FILE --window NAME
+            [--timeout-ms N] [--app-dsn-env NAME] [--at start|end]
+            set makes the role's transaction_timeout (N ms), idle timeout and trace settings in
+            the database; mark reads them at a window's start (with the census) or end
+  timer-inventory --repo DIR --commit SHA --out FILE
+  spans-wait --log FILE --limit-s N
   manifest  --out FILE [--fingerprint yes] -- KEY:TYPE=VALUE...
             TYPE is s (string), n (number), b (true or false), lines (a file's lines), json (a
             file's JSON) or json-member (FILE:MEMBER, one member of a file's JSON object); a
@@ -178,6 +184,9 @@ function main(argv: string[]): Promise<number> {
     "diagnostic-summary": runDiagnosticSummary,
     "meaning-summary": runMeaningSummary,
     "page-cache": runPageCache,
+    "role-timer": runRoleTimer,
+    "timer-inventory": runTimerInventory,
+    "spans-wait": runSpansWait,
     "postgres-record": runPostgresRecord,
     "recovery-barrier": runRecoveryBarrier,
     manifest: runManifest,
@@ -3403,6 +3412,8 @@ export interface RecoverySnapshot {
     buffers?: number;
   }[];
   prewarms: unknown[];
+  /** The failover window's role setting, made before the release (Verification v30 rule (6)). */
+  role_timer?: RoleTimerMade;
 }
 
 /** Restore exact bytes before any reload can open the barrier, including when PG is stopped. */
@@ -3768,6 +3779,26 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
     if (action === "admit") writeFileSync(out, canonical(await admitClients(sql, state)));
     if (releases) {
       const record = readJSON<RecoverySnapshot | RestartAdmission>(out);
+      // The failover window's transaction_timeout (Verification v30 rule (6)), made by the
+      // barrier's own session while every client is still refused, so every Dispatch login of the
+      // window takes it.
+      if (kind === "failover") {
+        const named: { database: string }[] = await sql`select current_database() as database`;
+        const statements = roleTimerStatements(
+          state.app.user,
+          named[0]?.database ?? "",
+          ROLE_TIMER.failover_transaction_timeout_ms
+        );
+        await sql.begin(async (tx) => {
+          for (const statement of statements) await tx.unsafe(statement);
+        });
+        (record as RecoverySnapshot).role_timer = {
+          window: "failover",
+          at_us: await serverClockUs(sql),
+          transaction_timeout_ms: ROLE_TIMER.failover_transaction_timeout_ms,
+          settings: await roleSettingsOf(sql, state.app.user),
+        };
+      }
       record.client_release_us = nowMicros();
       writeFileSync(out, canonical(record));
       restoreRecoveryFiles(state);
@@ -12088,6 +12119,8 @@ interface LockWaitsFile {
    * COPY_RULE_APPLICATIONS, so the phase admits none.
    */
   measured_server?: MeasuredNats;
+  /** The evidence setting's waiver for a base whose source lacks it (evidenceWaiver), or null. */
+  evidence_waiver?: EvidenceWaiver | null;
   /**
    * Base-absent sites a base phase recorded and did not drive (Site.baseAbsent), each with its
    * baseline at main's tip where the site has one (Site.mainBaseline).
@@ -14472,6 +14505,8 @@ async function runLockWaits(flags: Flags): Promise<number> {
     "--phase-limit-s",
     "--diagnostic",
     "--witness-sites",
+    "--server-repo",
+    "--server-commit",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -14486,6 +14521,27 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const listenerIdentity = optional(flags, "--listener-token-file");
   const arm = optional(flags, "--arm") ?? "head";
   if (arm !== "base" && arm !== "head") throw new InputError("--arm must be base or head");
+  const serverRepo = optional(flags, "--server-repo");
+  const serverCommit = optional(flags, "--server-commit");
+  if ((serverRepo === undefined) !== (serverCommit === undefined))
+    throw new InputError("--server-repo and --server-commit go together");
+  let waiver: EvidenceWaiver | null = null;
+  if (serverRepo !== undefined && serverCommit !== undefined) {
+    const commit = hex(serverCommit, "--server-commit", 40);
+    const health = await call(url, "GET", "/healthz", bearer);
+    const served = stringMember(parseJSON(health.text), "commit") ?? "";
+    if (served !== commit)
+      throw new InputError(
+        `the measured server reports commit ${served === "" ? "none" : served}, not --server-commit ${commit}`
+      );
+    waiver = evidenceWaiver(arm, commit, readGitSource(serverRepo, commit, EVIDENCE_SETTING_PATHS));
+    console.log(
+      waiver === null
+        ? `evidence setting: checked on every second boot of ${commit} (${arm} arm)`
+        : `evidence setting: waived: ${waiver.why}`
+    );
+  }
+  setEvidenceWaiver(waiver);
   // The whole phase's bound, checked before each site and raced against the site in flight: a
   // site a node's storage or a held lock keeps past it ends the phase with a named failure, and
   // every site already driven keeps its record. The default is four hours; a bound hit is a
@@ -14585,6 +14641,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       capture: installed,
       schedule,
     });
+    file.evidence_waiver = waiver;
     const phase: Phase = {
       url,
       bearer,
@@ -18371,7 +18428,7 @@ export function bootServer(
       // on its evidence lines.
       const log = `${process.env.ST_BOOT_WORK ?? ""}/logs/${name}.log`;
       const evidence = transactionEvidence([{ name: log, text: readIfPresent(log) ?? "" }]);
-      if (other === undefined && !evidence.accepted)
+      if (other === undefined && !evidence.accepted && EVIDENCE_WAIVER === null)
         return failed(
           `the second boot listened without taking DISPATCH_TRANSACTION_EVIDENCE_AFTER=${EVIDENCE_AFTER_MS}ms (${log} logs threshold ${evidence.boots[0]?.threshold_ms ?? "none"})`
         );
@@ -19585,9 +19642,10 @@ interface BoundedShutdown {
 }
 
 /**
- * A line of PostgreSQL's log under the recipe's log_line_prefix ('%m [%p] %u@%d %a xid=%x '), or
- * under a read witness's (WITNESS_LOG_PREFIX), which adds the statement's virtual transaction and
- * the backend's session, and, under the search-exclusion case's (SEARCH_CASE_LOG), the query id.
+ * A line of PostgreSQL's log under the recipe's log_line_prefix (postgres-start's, which is
+ * WITNESS_LOG_PREFIX: the line's virtual transaction and the backend's session follow its xid), or
+ * under an older run's ('%m [%p] %u@%d %a xid=%x '), and, under the search-exclusion case's
+ * (SEARCH_CASE_LOG), the query id.
  */
 interface StatementLogEntry {
   at_ms: number;
@@ -19917,7 +19975,8 @@ async function openStatementLog(
 }
 
 /**
- * The log_line_prefix a read witness's statement log is written under: postgres-start's, then the
+ * The log_line_prefix of every line PostgreSQL logs in a run (postgres-start's timer log block) and
+ * of a read witness's statement log: the time, backend, user, database and application, then the
  * statement's virtual transaction (%v) and the backend's session (%c, its start in hexadecimal
  * seconds and its pid in hexadecimal), which bind a line to one transaction of one backend.
  */
@@ -33996,7 +34055,8 @@ function requestSpan(
  * auto_explain wrote of each statement of database past its 5 s threshold, for the backends
  * pids: the end the line's time names, its length, and the shared buffers of its top plan node,
  * hit and read, with the time its reads took. The log's line prefix is postgres-start's
- * (`%m [%p] %u@%d %a xid=%x `), and a plan's lines follow its header, each indented by a tab.
+ * (WITNESS_LOG_PREFIX, or an older run's `%m [%p] %u@%d %a xid=%x `), and a plan's lines follow its
+ * header, each indented by a tab.
  */
 async function readPlans(path: string, database: string, pids: Set<number>): Promise<PlanRead[]> {
   const plans: PlanRead[] = [];
@@ -34984,6 +35044,1462 @@ function evidencePaths(dir: string): Map<string, string> {
   return new Map(serverLogs(dir).flatMap(({ text }) => [...evidencePathsOf(text)]));
 }
 
+// --- length by the database's own timer (Verification v30, c-short-transactions rules (1)-(6)) ---
+
+/**
+ * The defaults a run gives the role the Dispatch servers log in as, in the run's database (rule
+ * (1)), after the first boot's migrations and background index builds and before the measured
+ * boot; the failover window's transaction_timeout (rule (6)) is set inside the recovery barrier.
+ * trace_notify at log_min_messages debug1 has PostgreSQL log the start and the end of each
+ * transaction it runs on a listening backend for an incoming NOTIFY, which no span records (rule
+ * (5)); the base and the head both run with it.
+ */
+export const ROLE_TIMER = {
+  transaction_timeout_ms: 5_000,
+  idle_ms: 4_900,
+  failover_transaction_timeout_ms: 2_500,
+} as const;
+
+/** DISPATCH_TRANSACTION_SPANS_AFTER on every Dispatch process of a run, in milliseconds. */
+export const SPANS_AFTER_MS = 1_000;
+
+/** roleSettings is what pg_db_role_setting holds for the role once a run has set it. */
+export function roleSettings(transactionMs: number): string[] {
+  return [
+    `transaction_timeout=${transactionMs}ms`,
+    `idle_in_transaction_session_timeout=${ROLE_TIMER.idle_ms}ms`,
+    "trace_notify=on",
+    "log_min_messages=debug1",
+  ];
+}
+
+function quoteIdent(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+/** roleTimerStatements are the ALTER ROLE statements that make roleSettings(transactionMs). */
+export function roleTimerStatements(
+  role: string,
+  database: string,
+  transactionMs: number
+): string[] {
+  return roleSettings(transactionMs).map((setting) => {
+    const [name, value] = setting.split("=") as [string, string];
+    return `alter role ${quoteIdent(role)} in database ${quoteIdent(database)} set ${name} = '${value}'`;
+  });
+}
+
+/** A backend of the run's database as pg_stat_activity listed it at a window's start. */
+export interface CensusBackend {
+  pid: number;
+  backend_start_us: number;
+  user: string;
+  application: string;
+  backend_type: string;
+}
+
+/** One making of the role's defaults: when it committed, for which window, and what it left. */
+export interface RoleTimerMade {
+  window: string;
+  at_us: number;
+  transaction_timeout_ms: number;
+  settings: string[];
+}
+
+/** A read of the role's defaults at a window's start or end, with the census at its start. */
+export interface RoleTimerMark {
+  window: string;
+  at: "start" | "end";
+  at_us: number;
+  settings: string[];
+  census: CensusBackend[] | null;
+}
+
+/**
+ * RoleTimerRecord is role-timer.json: the role and database, each making of the defaults, each
+ * window mark, and each way Dispatch's own connection string sets either timeout at startup.
+ */
+export interface RoleTimerRecord {
+  role: string;
+  database: string;
+  made: RoleTimerMade[];
+  marks: RoleTimerMark[];
+  dsn_problems: string[];
+}
+
+/**
+ * dsnTimerProblems names each startup option of Dispatch's connection string, a URL or libpq's
+ * keyword form as the launcher builds it, that sets either timeout.
+ */
+export function dsnTimerProblems(conninfo: string): string[] {
+  let pairs: [string, string][];
+  if (/^postgres(?:ql)?:\/\//.test(conninfo)) {
+    try {
+      pairs = [...new URL(conninfo).searchParams];
+    } catch {
+      return ["Dispatch's connection string cannot be read, so its startup options are not known"];
+    }
+  } else {
+    pairs = [...conninfo.matchAll(/([a-z_]+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|([^\s']+))/g)].map(
+      (match) => [match[1] ?? "", match[2] ?? match[3] ?? ""]
+    );
+  }
+  const problems: string[] = [];
+  for (const [key, value] of pairs) {
+    if (["transaction_timeout", "idle_in_transaction_session_timeout"].includes(key))
+      problems.push(`Dispatch's connection string sets ${key} at startup`);
+    if (key === "options" && /transaction_timeout|idle_in_transaction_session_timeout/.test(value))
+      problems.push("Dispatch's connection string's options set a timeout at startup");
+  }
+  return problems;
+}
+
+async function roleSettingsOf(sql: SQL, role: string): Promise<string[]> {
+  const rows: { settings: string[] | null }[] = await sql`
+    select s.setconfig as settings from pg_db_role_setting s
+      join pg_roles r on r.oid = s.setrole join pg_database d on d.oid = s.setdatabase
+     where r.rolname = ${role} and d.datname = current_database()`;
+  return rows[0]?.settings ?? [];
+}
+
+async function serverClockUs(sql: SQL): Promise<number> {
+  const rows: { at_us: number }[] = await sql`
+    select (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us`;
+  const at = rows[0]?.at_us;
+  if (at === undefined) throw new Error("the server answered no clock");
+  return at;
+}
+
+/**
+ * runRoleTimer makes the role's defaults (--action set: one transaction of roleTimerStatements,
+ * then the server's clock, read after its commit, as the time a later login takes them) or marks
+ * a window's start or end (--action mark: the defaults as they stand and, at a start, the census
+ * of every backend of the run's database), appending each to --record.
+ */
+async function runRoleTimer(flags: Flags): Promise<number> {
+  refuseUnknown(flags, [
+    "--action",
+    "--database-env",
+    "--role",
+    "--record",
+    "--window",
+    "--at",
+    "--timeout-ms",
+    "--app-dsn-env",
+  ]);
+  const action = required(flags, "--action");
+  if (action !== "set" && action !== "mark")
+    throw new InputError("role-timer --action takes set or mark");
+  const role = required(flags, "--role");
+  const window = required(flags, "--window");
+  const recordPath = required(flags, "--record");
+  const sql = connect(parseConninfo(secretFrom(flags, "--database-env")));
+  try {
+    const named: { database: string }[] = await sql`select current_database() as database`;
+    const database = named[0]?.database ?? "";
+    const text = readIfPresent(recordPath);
+    const record: RoleTimerRecord =
+      text === undefined
+        ? {
+            role,
+            database,
+            made: [],
+            marks: [],
+            dsn_problems: flags.has("--app-dsn-env")
+              ? dsnTimerProblems(secretFrom(flags, "--app-dsn-env"))
+              : [],
+          }
+        : (JSON.parse(text) as RoleTimerRecord);
+    if (record.role !== role || record.database !== database)
+      throw new InputError(`${recordPath} is the record of ${record.role} in ${record.database}`);
+    if (action === "set") {
+      const timeoutMs = Number(required(flags, "--timeout-ms"));
+      if (!Number.isInteger(timeoutMs) || timeoutMs <= ROLE_TIMER.idle_ms / 2)
+        throw new InputError("--timeout-ms takes a whole number of milliseconds");
+      await sql.begin(async (tx) => {
+        for (const statement of roleTimerStatements(role, database, timeoutMs))
+          await tx.unsafe(statement);
+      });
+      record.made.push({
+        window,
+        at_us: await serverClockUs(sql),
+        transaction_timeout_ms: timeoutMs,
+        settings: await roleSettingsOf(sql, role),
+      });
+    } else {
+      const at = required(flags, "--at");
+      if (at !== "start" && at !== "end") throw new InputError("--at takes start or end");
+      const atUs = await serverClockUs(sql);
+      const census: CensusBackend[] | null =
+        at === "start"
+          ? await sql`
+              select pid, (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
+                coalesce(usename, '') as user, coalesce(application_name, '') as application,
+                coalesce(backend_type, '') as backend_type
+              from pg_stat_activity
+              where datname = current_database() and pid <> pg_backend_pid()
+              order by pid`
+          : null;
+      record.marks.push({
+        window,
+        at,
+        at_us: atUs,
+        settings: await roleSettingsOf(sql, role),
+        census: census === null ? null : [...census],
+      });
+    }
+    writeFileSync(recordPath, canonical(record));
+    console.log(
+      `role-timer ${action} ${window}: ${await roleSettingsOf(sql, role).then((s) => s.join(", "))}`
+    );
+  } finally {
+    await sql.close();
+  }
+  return 0;
+}
+
+/**
+ * A line of PostgreSQL's log under the timer's log_line_prefix (postgres-start's,
+ * WITNESS_LOG_PREFIX): its time, backend, user, database, session and message. %c names the
+ * backend's start in whole seconds and its pid, which with the pid tells one backend from a later
+ * one that takes its pid.
+ */
+const TIMER_LOG_LINE =
+  /^(?<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(?<pid>\d+)\] (?<user>\S*)@(?<db>\S*) (?<app>.*?) ?xid=\d+ vxid=\S* session=(?<start>[0-9a-f]+)\.(?<spid>[0-9a-f]+) (?:qid=-?\d+ )?(?<level>[A-Z0-9]+):\s+(?<text>.*)$/;
+
+/** One backend of PostgreSQL's log: its login and, where it logged one, its disconnection. */
+export interface PgBackend {
+  pid: number;
+  session_start_s: number;
+  user: string;
+  database: string;
+  application: string;
+  authorized_ms: number | null;
+  /** Its disconnection line, written after its transaction's abort released its locks. */
+  ended_ms: number | null;
+}
+
+/** A 25P04 or 25P03 PostgreSQL logged: the FATAL line, and the statement it logged with it. */
+export interface PgCut {
+  pid: number;
+  session_start_s: number;
+  user: string;
+  at_ms: number;
+  code: "25P04" | "25P03";
+  statement: string | null;
+  line: string;
+}
+
+/** A transaction for an incoming NOTIFY, from trace_notify's start line to its done line. */
+export interface PgNotify {
+  pid: number;
+  session_start_s: number;
+  user: string;
+  started_ms: number;
+  done_ms: number | null;
+}
+
+export interface PgTimerLog {
+  backends: Map<string, PgBackend>;
+  cuts: PgCut[];
+  notifies: PgNotify[];
+  /** log_lock_waits' lines, kept as data. */
+  lock_waits: { at_ms: number; pid: number; user: string; line: string }[];
+}
+
+export function pgBackendKey(pid: number, sessionStartS: number): string {
+  return `${pid}.${sessionStartS}`;
+}
+
+const CUT_MESSAGES: Record<string, PgCut["code"]> = {
+  "terminating connection due to transaction timeout": "25P04",
+  "terminating connection due to idle-in-transaction timeout": "25P03",
+};
+
+/** timerLog reads PostgreSQL's log for each backend's life, its cuts, NOTIFY work and lock waits. */
+export function timerLog(log: string): PgTimerLog {
+  type Entry = {
+    at_ms: number;
+    pid: number;
+    session_start_s: number;
+    user: string;
+    database: string;
+    level: string;
+    text: string;
+    line: string;
+  };
+  const entries: Entry[] = [];
+  for (const line of log.split("\n")) {
+    const match = TIMER_LOG_LINE.exec(line);
+    const fields = match?.groups;
+    if (fields === undefined) {
+      const last = entries.at(-1);
+      if (last !== undefined && line.trim() !== "")
+        last.text = last.text === "" ? line.trim() : `${last.text} ${line.trim()}`;
+      continue;
+    }
+    if (Number.parseInt(fields.spid ?? "", 16) !== Number(fields.pid)) continue;
+    entries.push({
+      at_ms: Date.parse(`${(fields.at ?? "").replace(" ", "T")}Z`),
+      pid: Number(fields.pid),
+      session_start_s: Number.parseInt(fields.start ?? "", 16),
+      user: fields.user ?? "",
+      database: fields.db ?? "",
+      level: fields.level ?? "",
+      text: (fields.text ?? "").trim(),
+      line,
+    });
+  }
+  const backends = new Map<string, PgBackend>();
+  const backendOf = (entry: Entry): PgBackend => {
+    const key = pgBackendKey(entry.pid, entry.session_start_s);
+    let found = backends.get(key);
+    if (found === undefined) {
+      found = {
+        pid: entry.pid,
+        session_start_s: entry.session_start_s,
+        user: "",
+        database: "",
+        application: "",
+        authorized_ms: null,
+        ended_ms: null,
+      };
+      backends.set(key, found);
+    }
+    return found;
+  };
+  const cuts: PgCut[] = [];
+  const notifies: PgNotify[] = [];
+  const open = new Map<string, PgNotify>();
+  const lockWaits: PgTimerLog["lock_waits"] = [];
+  entries.forEach((entry, index) => {
+    const backend = backendOf(entry);
+    const authorized =
+      /^connection authorized: user=(\S+) database=(\S+)(?: application_name=(.*))?$/.exec(
+        entry.text
+      );
+    if (entry.level === "LOG" && authorized !== null) {
+      backend.user = authorized[1] ?? "";
+      backend.database = authorized[2] ?? "";
+      backend.application = authorized[3] ?? "";
+      backend.authorized_ms = entry.at_ms;
+      return;
+    }
+    if (entry.level === "LOG" && entry.text.startsWith("disconnection: ")) {
+      backend.ended_ms = entry.at_ms;
+      if (backend.user === "") backend.user = entry.user;
+      return;
+    }
+    const code = CUT_MESSAGES[entry.text];
+    if (entry.level === "FATAL" && code !== undefined) {
+      // PostgreSQL writes a cut's DETAIL, CONTEXT and HINT (a lock wait's "while updating tuple")
+      // between its FATAL and its STATEMENT, each under the same backend's prefix.
+      let after = index + 1;
+      while (
+        entries[after]?.pid === entry.pid &&
+        ["DETAIL", "CONTEXT", "HINT"].includes(entries[after]?.level ?? "")
+      )
+        after++;
+      const next = entries[after];
+      cuts.push({
+        pid: entry.pid,
+        session_start_s: entry.session_start_s,
+        user: entry.user,
+        at_ms: entry.at_ms,
+        code,
+        statement:
+          next !== undefined && next.level === "STATEMENT" && next.pid === entry.pid
+            ? next.text
+            : null,
+        line: entry.line,
+      });
+      return;
+    }
+    const key = pgBackendKey(entry.pid, entry.session_start_s);
+    if (entry.level === "DEBUG" && entry.text === "ProcessIncomingNotify") {
+      const notify: PgNotify = {
+        pid: entry.pid,
+        session_start_s: entry.session_start_s,
+        user: entry.user,
+        started_ms: entry.at_ms,
+        done_ms: null,
+      };
+      notifies.push(notify);
+      open.set(key, notify);
+      return;
+    }
+    if (entry.level === "DEBUG" && entry.text === "ProcessIncomingNotify: done") {
+      const notify = open.get(key);
+      if (notify !== undefined) notify.done_ms = entry.at_ms;
+      open.delete(key);
+      return;
+    }
+    if (entry.level === "LOG" && /^process \d+ (still waiting for|acquired) /.test(entry.text))
+      lockWaits.push({ at_ms: entry.at_ms, pid: entry.pid, user: entry.user, line: entry.line });
+  });
+  return { backends, cuts, notifies, lock_waits: lockWaits };
+}
+
+/** The message of a span's open record and of its end record (the span contract's records). */
+export const SPAN_OPEN_MESSAGE = "dispatch: transaction span open";
+export const SPAN_END_MESSAGE = "dispatch: transaction span ended";
+/** longtx.StoppedMessage, which names each span that wrote an open record and no end record. */
+const OBSERVER_STOPPED_MESSAGE = "dispatch: transaction observer stopped";
+
+/** How a span ended: a ReadyForQuery 'I' (commit, rollback, unknown), or no reply. */
+export type SpanEnd = "commit" | "rollback" | "unknown" | "closed" | "transport_error";
+
+/** One span of a Dispatch process's transaction watch, from its open and end records. */
+export interface SpanRecord {
+  log: string;
+  span: string;
+  process: string;
+  exempt: boolean;
+  pid: number;
+  /** Null on the connect-time read's own spans, whose backend its pid and login line tell. */
+  backend_start_us: number | null;
+  application: string;
+  start_us: number;
+  initiating: string;
+  end: { at_us: number; length_us: number; kind: SpanEnd; error: string | null } | null;
+}
+
+/** A process's stop record: when, and the spans it names open. */
+export interface SpanStop {
+  log: string;
+  process: string;
+  at_us: number;
+  open: string[];
+}
+
+/**
+ * spanRecords reads every span record and stop record of the given server logs. A record that
+ * lacks its span's identity, backend, start or (at its end) its length and kind is a problem.
+ */
+export function spanRecords(logs: { name: string; text: string }[]): {
+  spans: SpanRecord[];
+  stops: SpanStop[];
+  problems: string[];
+} {
+  const spans = new Map<string, SpanRecord>();
+  const stops: SpanStop[] = [];
+  const problems: string[] = [];
+  const ends = new Set<SpanEnd>(["commit", "rollback", "unknown", "closed", "transport_error"]);
+  for (const { name, text } of logs) {
+    for (const line of text.split("\n")) {
+      const msg = slogField(line, "msg");
+      if (msg === OBSERVER_STOPPED_MESSAGE) {
+        const ids = slogField(line, "open_span_ids") ?? "";
+        stops.push({
+          log: name,
+          process: slogField(line, "process") ?? "",
+          at_us: rfc3339Micros(slogField(line, "time") ?? ""),
+          open: ids === "" ? [] : ids.split("; "),
+        });
+        continue;
+      }
+      if (msg !== SPAN_OPEN_MESSAGE && msg !== SPAN_END_MESSAGE) continue;
+      const span = slogField(line, "span") ?? "";
+      const pid = Number(slogField(line, "pid"));
+      // The read of backend_start at connect is itself watched, and its own span records carry
+      // an empty backend_start: such a span's backend is told by its pid and its login line.
+      const backendText = slogField(line, "backend_start") ?? "";
+      const backendStart = backendText === "" ? null : rfc3339Micros(backendText);
+      const start = rfc3339Micros(slogField(line, "span_start") ?? "");
+      if (
+        span === "" ||
+        !Number.isInteger(pid) ||
+        (backendStart !== null && Number.isNaN(backendStart)) ||
+        Number.isNaN(start)
+      ) {
+        problems.push(
+          `${name}: a span record names no span, backend or start: ${line.slice(0, 300)}`
+        );
+        continue;
+      }
+      const record = spans.get(span) ?? {
+        log: name,
+        span,
+        process: slogField(line, "process") ?? "",
+        exempt: slogField(line, "exempt") === "true",
+        pid,
+        backend_start_us: backendStart,
+        application: slogField(line, "application") ?? "",
+        start_us: start,
+        initiating: slogField(line, "initiating_path") ?? "",
+        end: null,
+      };
+      spans.set(span, record);
+      if (msg === SPAN_END_MESSAGE) {
+        const kind = slogField(line, "end") as SpanEnd;
+        const length = Number(slogField(line, "length_us"));
+        const at = rfc3339Micros(slogField(line, "span_end") ?? "");
+        if (!ends.has(kind) || !Number.isFinite(length) || Number.isNaN(at)) {
+          problems.push(`${name}: span ${span}'s end record names no end, length or time`);
+          continue;
+        }
+        record.end = { at_us: at, length_us: length, kind, error: slogField(line, "error") };
+      }
+    }
+  }
+  return { spans: [...spans.values()], stops, problems };
+}
+
+/** spansBoots is each boot's spans_after_ms, from the startup line of its evidence threshold. */
+export function spansBoots(
+  logs: { name: string; text: string }[]
+): { log: string; spans_after_ms: number | null }[] {
+  return logs
+    .filter(({ text }) => text.includes('msg="dispatch: listening"'))
+    .map(({ name, text }) => {
+      const line = text.split("\n").find((entry) => entry.includes(EVIDENCE_THRESHOLD_MESSAGE));
+      const value = line === undefined ? null : slogField(line, "spans_after_ms");
+      const ms = value === null ? Number.NaN : Number(value);
+      return { log: name, spans_after_ms: Number.isFinite(ms) ? ms : null };
+    });
+}
+
+/**
+ * A site of Dispatch's code with a transaction timer of its own (rule (2)): the function its
+ * spans' opening path names, the file of its bounds statement, the lines it logs when a bound
+ * ends its transaction (each with the SQLSTATE as code), and the line of the committed work that
+ * shows its retry, with the attribute both lines share; null where the site logs none.
+ */
+export interface SiteTimer {
+  id: string;
+  frames: string[];
+  file: string;
+  refusals: string[];
+  retried: { message: string; key: string | null } | null;
+}
+
+/**
+ * TASK_PROGRESS_COMMITTED_LINE is the INFO line task progress writes when a batch commits (keys
+ * written, issues, retry, after, page): after a cut by its own timer, it shows the batch retried.
+ */
+export const TASK_PROGRESS_COMMITTED_LINE = "dispatch: issue task progress batch committed";
+
+export const SITE_TIMERS: SiteTimer[] = [
+  {
+    id: "attach",
+    frames: ["store.Store.attachMeaningVectorPartition"],
+    file: "packages/envoy/internal/dispatch/store/meaning_vectors_partitions.go",
+    refusals: ["dispatch: a meaning vector partition attach passed its bound and rolled back"],
+    retried: { message: "dispatch: a meaning vector partition was attached", key: "project" },
+  },
+  {
+    id: "repair",
+    frames: ["store.repairMeaningVectorOwnerBatch"],
+    file: "packages/envoy/internal/dispatch/store/meaning_vectors_owner_repair.go",
+    refusals: ["dispatch: a meaning vector owner repair batch passed its bound and rolled back"],
+    retried: { message: "dispatch: meaning vector owner repair batch committed", key: "owner" },
+  },
+  {
+    id: "task-progress",
+    frames: ["docs.Service.runTaskProgressTransaction"],
+    file: "packages/envoy/internal/dispatch/docs/task_progress.go",
+    refusals: [
+      "dispatch: reconcile issue task progress; the batch wrote nothing and is retried smaller",
+    ],
+    retried: { message: TASK_PROGRESS_COMMITTED_LINE, key: null },
+  },
+  {
+    id: "project-key-fill",
+    frames: ["store.Store.fillEmbeddingProjectKeysBatch"],
+    file: "packages/envoy/internal/dispatch/store/embedding_project_key_fill.go",
+    refusals: [
+      "dispatch: the embeddings project_key fill batch passed its bound; halving the batch",
+      "dispatch: the embeddings project_key fill batch of one row passed its bound; trying it again",
+    ],
+    retried: { message: "dispatch: the embeddings project_key fill is labelling", key: null },
+  },
+];
+
+/** One SET or set_config of either timeout in the tested commit's code. */
+export interface TimeoutSet {
+  file: string;
+  line: number;
+  setting: "transaction_timeout" | "idle_in_transaction_session_timeout";
+  zero: boolean;
+  offset: number;
+}
+
+/**
+ * TimerInventory is rules (2) and (5) read from the tested commit's code: every set of either
+ * timeout, each positive transaction_timeout with no 0 set just before it in the same statement,
+ * each 0 that no positive value follows (an excluded path or a test fixture), each startup
+ * parameter of either timeout, each connection that defaults to QueryExecModeExec (whose batches
+ * pgx writes past the watch), and for each SITE_TIMERS file whether its bounds statement sets
+ * transaction_timeout after 0 and sets its own idle_in_transaction_session_timeout.
+ */
+export interface TimerInventory {
+  commit: string;
+  sets: TimeoutSet[];
+  positive_without_zero: string[];
+  keeps_zero: string[];
+  startup_options: string[];
+  exec_batch_configs: string[];
+  sites: Record<string, { zero_first: boolean; idle: boolean }>;
+}
+
+/** How far apart, in characters, two sets of one statement stand at most. */
+const SAME_STATEMENT_CHARS = 400;
+
+/** The directories of Dispatch's code a run's inventory reads, test files left out. */
+export const TIMER_INVENTORY_PATHS = [
+  "packages/envoy/internal/dispatch",
+  "packages/envoy/internal/pgmigrate",
+  "packages/envoy/cmd/dispatch",
+];
+
+export function timerInventory(commit: string, files: Map<string, string>): TimerInventory {
+  const sets: TimeoutSet[] = [];
+  const startup: string[] = [];
+  const exec: string[] = [];
+  const lineOf = (text: string, offset: number) => text.slice(0, offset).split("\n").length;
+  for (const [file, raw] of [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    // A Go comment can name a setting in prose; it is blanked, keeping every offset and line.
+    const text = raw.replace(/(^|[ \t])\/\/[^\n]*/g, (comment) => " ".repeat(comment.length));
+    for (const match of text.matchAll(
+      /set\s+(?:local\s+|session\s+)?(transaction_timeout|idle_in_transaction_session_timeout)\s*(?:=|to)\s*([^;,"`\n)]*)|set_config\(\s*'(transaction_timeout|idle_in_transaction_session_timeout)'\s*,\s*([^,)]*)/gi
+    )) {
+      const setting = (match[1] ?? match[3] ?? "").toLowerCase() as TimeoutSet["setting"];
+      const value = (match[2] ?? match[4] ?? "").trim();
+      sets.push({
+        file,
+        line: lineOf(text, match.index ?? 0),
+        setting,
+        zero: /^'?0'?$/.test(value),
+        offset: match.index ?? 0,
+      });
+    }
+    for (const match of text.matchAll(
+      /RuntimeParams\[\s*"(transaction_timeout|idle_in_transaction_session_timeout)"\s*\]/g
+    ))
+      startup.push(`${file}:${lineOf(text, match.index ?? 0)} (${match[1]})`);
+    for (const match of text.matchAll(/DefaultQueryExecMode\s*=\s*pgx\.QueryExecModeExec\b/g))
+      exec.push(`${file}:${lineOf(text, match.index ?? 0)}`);
+  }
+  const transaction = sets.filter((set) => set.setting === "transaction_timeout");
+  const zeroBefore = (set: TimeoutSet) => {
+    const before = transaction
+      .filter((other) => other.file === set.file && other.offset < set.offset)
+      .at(-1);
+    return before?.zero === true && set.offset - before.offset <= SAME_STATEMENT_CHARS;
+  };
+  const positiveAfter = (set: TimeoutSet) =>
+    transaction.some(
+      (other) =>
+        other.file === set.file &&
+        !other.zero &&
+        other.offset > set.offset &&
+        other.offset - set.offset <= SAME_STATEMENT_CHARS
+    );
+  const sites: TimerInventory["sites"] = {};
+  for (const site of SITE_TIMERS) {
+    const positive = transaction.filter((set) => set.file === site.file && !set.zero);
+    sites[site.id] = {
+      zero_first: positive.length > 0 && positive.every(zeroBefore),
+      idle: positive.some((set) =>
+        sets.some(
+          (other) =>
+            other.file === set.file &&
+            other.setting === "idle_in_transaction_session_timeout" &&
+            Math.abs(other.offset - set.offset) <= SAME_STATEMENT_CHARS
+        )
+      ),
+    };
+  }
+  return {
+    commit,
+    sets,
+    positive_without_zero: transaction
+      .filter((set) => !set.zero && !zeroBefore(set))
+      .map((set) => `${set.file}:${set.line}`),
+    keeps_zero: transaction
+      .filter((set) => set.zero && !positiveAfter(set))
+      .map((set) => `${set.file}:${set.line}`),
+    startup_options: startup,
+    exec_batch_configs: exec,
+    sites,
+  };
+}
+
+/**
+ * readGitSource reads every Go file but tests under roots at commit of repo, through git alone (no
+ * checkout), keyed by path.
+ */
+export function readGitSource(repo: string, commit: string, roots: string[]): Map<string, string> {
+  const listed = Bun.spawnSync(
+    ["git", "-C", repo, "ls-tree", "-r", "--name-only", commit, "--", ...roots],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  if (listed.exitCode !== 0)
+    throw new Error(`git ls-tree ${commit} failed: ${listed.stderr.toString().trim()}`);
+  const paths = listed.stdout
+    .toString()
+    .split("\n")
+    .filter((path) => path.endsWith(".go") && !path.endsWith("_test.go"));
+  const batch = Bun.spawnSync(["git", "-C", repo, "cat-file", "--batch"], {
+    stdin: new TextEncoder().encode(paths.map((path) => `${commit}:${path}\n`).join("")),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (batch.exitCode !== 0)
+    throw new Error(`git cat-file failed: ${batch.stderr.toString().trim()}`);
+  const bytes = batch.stdout;
+  const files = new Map<string, string>();
+  let at = 0;
+  for (const path of paths) {
+    const newline = bytes.indexOf(10, at);
+    const header = new TextDecoder().decode(bytes.subarray(at, newline));
+    const size = Number(/^\S+ blob (\d+)$/.exec(header)?.[1]);
+    if (!Number.isInteger(size)) throw new Error(`git cat-file answered ${header} for ${path}`);
+    files.set(path, new TextDecoder().decode(bytes.subarray(newline + 1, newline + 1 + size)));
+    at = newline + 1 + size + 1;
+  }
+  return files;
+}
+
+/** Where the server reads DISPATCH_TRANSACTION_EVIDENCE_AFTER at its boot. */
+export const EVIDENCE_SETTING_PATHS = ["packages/envoy/cmd/dispatch"];
+
+/** Why a base arm's second boots are not held to the evidence setting, and at which commit. */
+export interface EvidenceWaiver {
+  commit: string;
+  why: string;
+}
+
+/**
+ * evidenceWaiver is the waiver of the evidence setting's check (bootServer) for a base arm whose
+ * server's own source, cmd/dispatch at its commit (sourceFiles, readGitSource), never reads
+ * DISPATCH_TRANSACTION_EVIDENCE_AFTER: such a server cannot log the setting, and its long
+ * transactions are shown instead by the 25P04s PostgreSQL logs under the role setting, each tied
+ * by its backend and logged statement. A head arm, or a base whose source has the setting, keeps
+ * the check: null.
+ */
+export function evidenceWaiver(
+  arm: "base" | "head",
+  commit: string,
+  sourceFiles: Map<string, string>
+): EvidenceWaiver | null {
+  const inSource = [...sourceFiles.values()].some((text) =>
+    text.includes("DISPATCH_TRANSACTION_EVIDENCE_AFTER")
+  );
+  return arm === "base" && sourceFiles.size > 0 && !inSource
+    ? {
+        commit,
+        why: `the base's source (${EVIDENCE_SETTING_PATHS.join(", ")} at ${commit}, ${sourceFiles.size} files) never reads DISPATCH_TRANSACTION_EVIDENCE_AFTER, so its boots cannot log the setting; its long transactions are judged by PostgreSQL's 25P04s, each tied by backend and logged statement`,
+      }
+    : null;
+}
+
+/**
+ * The evidence waiver of this process's lock-wait phase (runLockWaits, from --server-repo and
+ * --server-commit), which every second boot of the server under test reads; null keeps the check.
+ */
+let EVIDENCE_WAIVER: EvidenceWaiver | null = null;
+
+/** setEvidenceWaiver sets the waiver every later second boot of this process reads. */
+export function setEvidenceWaiver(waiver: EvidenceWaiver | null): void {
+  EVIDENCE_WAIVER = waiver;
+}
+
+/**
+ * runTimerInventory reads every Go file but tests under TIMER_INVENTORY_PATHS at --commit of
+ * --repo (readGitSource), and writes its TimerInventory.
+ */
+async function runTimerInventory(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--repo", "--commit", "--out"]);
+  const commit = required(flags, "--commit");
+  const files = readGitSource(required(flags, "--repo"), commit, TIMER_INVENTORY_PATHS);
+  const inventory = timerInventory(commit, files);
+  writeFileSync(required(flags, "--out"), canonical(inventory));
+  console.log(
+    `timer inventory of ${commit}: ${inventory.sets.length} sets in ${files.size} files; ${inventory.positive_without_zero.length} positive without 0, ${inventory.startup_options.length} startup options, ${inventory.exec_batch_configs.length} QueryExecModeExec connections`
+  );
+  return 0;
+}
+
+/**
+ * A window the timer judges: its span, its limit and whether a transaction at the limit counts
+ * (the failover window's "2.5 s or more"), and its check's set: c-short-transactions' R1 cause
+ * paths and moved lock waits, or c-cold-index's every transaction but the search by meaning.
+ */
+export interface TimerWindow {
+  name: string;
+  from_us: number;
+  to_us: number;
+  limit_ms: number;
+  at_limit: boolean;
+  set: "r1-moved" | "every";
+}
+
+/** One transaction a window lists: its source, identity, path and the bound the run shows. */
+export interface TimerEntry {
+  what: "span" | "cut" | "notify" | "unwatched";
+  key: string;
+  pid: number | null;
+  path: string;
+  start_us: number | null;
+  bound_ms: number | null;
+  how: string;
+}
+
+/**
+ * The v30 tie of a cut to a site's own shorter timer: the site its span's path names, each
+ * condition the tie lacks (reasons), the site's refusal line that names the cut's code, the
+ * line of its later committed work, and the cut's whole-lifetime bound.
+ */
+export interface CutTie {
+  site: string | null;
+  tied: boolean;
+  reasons: string[];
+  refusal: string | null;
+  retried: string | null;
+}
+
+export interface CutReport {
+  line: string;
+  at_ms: number;
+  code: PgCut["code"];
+  pid: number;
+  session_start_s: number;
+  span: string | null;
+  path: string;
+  statement: string | null;
+  bound_ms: number | null;
+  tie: CutTie;
+}
+
+export interface TimerWindowVerdict {
+  window: string;
+  from_us: number;
+  to_us: number;
+  limit_ms: number;
+  set: TimerWindow["set"];
+  /** False where the window is no evidence for its set, with each reason in no_evidence. */
+  evidence: boolean;
+  no_evidence: string[];
+  failures: string[];
+  unproven: string[];
+  census: TimerEntry[];
+  apart: TimerEntry[];
+  cuts: CutReport[];
+  notifies: { count: number; unbounded: number; longest_ms: number | null };
+  lock_waits: string[];
+  spans: number;
+  /** At the base: each 25P04 that shows a transaction over 5 s (none at the head). */
+  base_evidence: CutReport[];
+  longest: TimerEntry | null;
+}
+
+export interface TimerInput {
+  arm: "head" | "base";
+  windows: TimerWindow[];
+  serverLogs: { name: string; text: string }[];
+  pgLog: string;
+  role: RoleTimerRecord | null;
+  /** The failover window's making inside the recovery barrier, where the run has one. */
+  barrierMade: RoleTimerMade | null;
+  inventory: TimerInventory | null;
+}
+
+export interface TimerJudgement {
+  arm: "head" | "base";
+  role: string | null;
+  /** What fails the run whatever its windows hold: the setting, the roles, the code, the boots. */
+  problems: string[];
+  windows: TimerWindowVerdict[];
+}
+
+/** Whether an application_name is one of the recipe's own sessions (connect, st_psql). */
+function recipeApplication(application: string): boolean {
+  return application.startsWith("short-transactions") || application === "psql";
+}
+
+/** Whether an application_name is one Dispatch's code names its connections by. */
+function dispatchApplication(application: string): boolean {
+  return (
+    /^(dispatch-|envoy-dispatch)/.test(application) || /^[\w.-]+:[\w.-]+:\d+$/.test(application)
+  );
+}
+
+/** The recipe session that must log in as the Dispatch role: prime's, whose statement keys its pg_stat_statements entry by that role. */
+const ROLE_RECIPE_SESSIONS = ["short-transactions-prime"];
+
+/** spanPath is the path a span's opening path names: a target's first, else a census path's. */
+function spanPath(initiating: string): number {
+  const functions = r3Functions(initiating);
+  const named = PATHS.flatMap((def, index) => (framesName(def, functions) ? [index] : []));
+  return named.find((index) => PATHS[index]?.role !== "census") ?? named[0] ?? OTHER_PATH;
+}
+
+function siteOf(initiating: string): SiteTimer | undefined {
+  const functions = r3Functions(initiating);
+  return SITE_TIMERS.find((site) =>
+    site.frames.some((frame) => functions.some((fn) => fn === frame))
+  );
+}
+
+/** timerJudgement judges each window by the spans, PostgreSQL's log and the role's record. */
+export function timerJudgement(input: TimerInput): TimerJudgement {
+  const problems: string[] = [];
+  const role = input.role?.role ?? null;
+  const pg = timerLog(input.pgLog);
+  const { spans, stops, problems: spanProblems } = spanRecords(input.serverLogs);
+  if (input.role === null)
+    problems.push("role-timer.json is missing: the run shows no role setting");
+  problems.push(...(input.role?.dsn_problems ?? []));
+  if (input.inventory === null) {
+    problems.push(
+      "timer-inventory.json is missing: the run shows no inventory of the code's timers"
+    );
+  } else {
+    for (const site of input.inventory.positive_without_zero)
+      problems.push(`${site} sets a positive transaction_timeout without first setting 0`);
+    for (const option of input.inventory.startup_options)
+      problems.push(`${option}: a Dispatch startup option sets a timeout`);
+  }
+  if (input.arm === "head") {
+    problems.push(...spanProblems);
+    const boots = spansBoots(input.serverLogs);
+    if (boots.length === 0) problems.push("no boot of the run logged its span setting");
+    for (const boot of boots)
+      if (boot.spans_after_ms !== SPANS_AFTER_MS)
+        problems.push(
+          `${boot.log} booted with spans_after_ms ${boot.spans_after_ms ?? "unset"}, not ${SPANS_AFTER_MS}: its spans are not the run's`
+        );
+  }
+  // Every login of the run's database the census or the log saw: Dispatch's code as the role, the
+  // recipe's holders and samplers as another.
+  const logins = [
+    ...(input.role?.marks ?? []).flatMap((mark) =>
+      (mark.census ?? []).map((one) => ({ ...one, where: `the census at ${mark.window}'s start` }))
+    ),
+    ...[...pg.backends.values()]
+      .filter(
+        (one) =>
+          one.authorized_ms !== null && (role === null || one.database === input.role?.database)
+      )
+      .map((one) => ({
+        pid: one.pid,
+        user: one.user,
+        application: one.application,
+        where: "PostgreSQL's log",
+      })),
+  ];
+  const misused = new Set<string>();
+  for (const login of logins) {
+    if (role === null) break;
+    const issue =
+      login.user !== role && dispatchApplication(login.application)
+        ? `a drive of Dispatch's code (${login.application}, pid ${login.pid}) logged in as ${login.user}, not ${role}`
+        : login.user === role &&
+            recipeApplication(login.application) &&
+            !ROLE_RECIPE_SESSIONS.includes(login.application)
+          ? `the recipe's session ${login.application} (pid ${login.pid}) logged in as ${role}, the Dispatch role`
+          : null;
+    if (issue !== null && !misused.has(issue)) {
+      misused.add(issue);
+      problems.push(`${issue} (${login.where})`);
+    }
+  }
+  const windows = input.windows.map((window) => judgeTimerWindow(window, input, pg, spans, stops));
+  return { arm: input.arm, role, problems, windows };
+}
+
+function judgeTimerWindow(
+  window: TimerWindow,
+  input: TimerInput,
+  pg: PgTimerLog,
+  spans: SpanRecord[],
+  stops: SpanStop[]
+): TimerWindowVerdict {
+  const role = input.role?.role ?? null;
+  const noEvidence: string[] = [];
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const census: TimerEntry[] = [];
+  const apart: TimerEntry[] = [];
+  const baseEvidence: CutReport[] = [];
+  const limitUs = window.limit_ms * 1000;
+  const over = (boundUs: number) => (window.at_limit ? boundUs >= limitUs : boundUs > limitUs);
+  const inWindow = (from: number, to: number | null) =>
+    from < window.to_us && (to === null || to > window.from_us);
+  const failover = window.limit_ms !== ROLE_TIMER.transaction_timeout_ms;
+
+  // The role setting in force through the window: made before its start, read at its start and
+  // end, and every backend of the role at its start logged in after the making.
+  const made = [
+    ...(input.role?.made ?? []),
+    ...(input.barrierMade === null ? [] : [input.barrierMade]),
+  ]
+    .filter((one) => one.at_us <= window.from_us || one.window === window.name)
+    .sort((a, b) => a.at_us - b.at_us)
+    .at(-1);
+  const expected = roleSettings(window.limit_ms);
+  const settingIssues: string[] = [];
+  const holds = (settings: string[]) => expected.every((one) => settings.includes(one));
+  if (made === undefined) {
+    settingIssues.push(`no making of the role's defaults precedes ${window.name}`);
+  } else if (made.transaction_timeout_ms !== window.limit_ms || !holds(made.settings)) {
+    settingIssues.push(
+      `${window.name} ran under the role's ${made.settings.join(", ") || "no defaults"}, not ${expected.join(", ")}`
+    );
+  }
+  const marks = input.role?.marks.filter((mark) => mark.window === window.name) ?? [];
+  const start =
+    marks.find((mark) => mark.at === "start") ??
+    (input.barrierMade !== null && input.barrierMade.window === window.name
+      ? {
+          window: window.name,
+          at: "start" as const,
+          at_us: input.barrierMade.at_us,
+          settings: input.barrierMade.settings,
+          census: [],
+        }
+      : undefined);
+  const end = marks.find((mark) => mark.at === "end");
+  for (const [name, mark] of [
+    ["start", start],
+    ["end", end],
+  ] as const) {
+    if (mark === undefined)
+      settingIssues.push(`the role's defaults were not read at ${window.name}'s ${name}`);
+    else if (!holds(mark.settings))
+      settingIssues.push(
+        `at ${window.name}'s ${name} the role held ${mark.settings.join(", ") || "no defaults"}, not ${expected.join(", ")}`
+      );
+  }
+  for (const backend of start?.census ?? []) {
+    if (backend.user === role && made !== undefined && backend.backend_start_us <= made.at_us)
+      settingIssues.push(
+        `backend ${backend.pid} of ${role} (${backend.application}) serving at ${window.name}'s start logged in at ${isoOf(backend.backend_start_us)}, before the role setting at ${isoOf(made.at_us)}`
+      );
+  }
+  if (failover) noEvidence.push(...settingIssues.map((issue) => `no failover evidence: ${issue}`));
+  else failures.push(...settingIssues);
+
+  const inSet = (path: number, initiating: string) =>
+    initiatingSearch(initiating) === null &&
+    (window.set === "every" || PATHS[path]?.role !== "census");
+  const place = (entry: TimerEntry, set: boolean) => {
+    if (entry.bound_ms === null) {
+      if (set) unproven.push(`${entry.key} (${entry.path}): ${entry.how}`);
+      else census.push(entry);
+    } else if (over(entry.bound_ms * 1000)) {
+      if (set)
+        failures.push(
+          `${entry.key} (${entry.path}) was open ${entry.bound_ms} ms by ${entry.how}, ${window.at_limit ? "at or past" : "past"} the window's ${window.limit_ms} ms`
+        );
+      else census.push(entry);
+    }
+  };
+  // A span's backend: by its pid and start where its records name the start, else by its pid and
+  // the latest login PostgreSQL logged for that pid at or before the span began.
+  const backendOfSpan = (span: SpanRecord): PgBackend | undefined => {
+    const named = span.backend_start_us;
+    if (named !== null)
+      return pg.backends.get(pgBackendKey(span.pid, Math.floor(named / 1_000_000)));
+    return [...pg.backends.values()]
+      .filter(
+        (one) =>
+          one.pid === span.pid &&
+          one.authorized_ms !== null &&
+          one.authorized_ms * 1000 <= span.start_us + 1000
+      )
+      .sort((a, b) => (b.authorized_ms ?? 0) - (a.authorized_ms ?? 0))[0];
+  };
+  // A backend's end as PostgreSQL logged it, after its locks were released; the log's
+  // milliseconds are truncated, so the end is taken a millisecond later.
+  const endOf = (span: SpanRecord): number | null => {
+    const ended = backendOfSpan(span)?.ended_ms ?? null;
+    return ended === null || (ended + 1) * 1000 < span.start_us ? null : (ended + 1) * 1000;
+  };
+  const stoppedOpen = new Set(stops.flatMap((stop) => stop.open));
+  let counted = 0;
+  let longest: TimerEntry | null = null;
+  for (const span of spans) {
+    if (!inWindow(span.start_us, span.end?.at_us ?? null)) continue;
+    counted++;
+    const path = spanPath(span.initiating);
+    let boundUs: number | null = null;
+    let how: string;
+    if (span.end === null) {
+      how = stoppedOpen.has(span.span)
+        ? "its process's stop record names it open"
+        : "no end record follows its open record";
+    } else if (["commit", "rollback", "unknown"].includes(span.end.kind)) {
+      boundUs = span.end.length_us;
+      how = `its span, ended by the server's reply (${span.end.kind})`;
+    } else {
+      const ended = endOf(span);
+      boundUs = ended === null ? null : ended - span.start_us;
+      how =
+        ended === null
+          ? `its span ended ${span.end.kind} and PostgreSQL's log shows no end of backend ${span.pid}`
+          : `its span's start to backend ${span.pid}'s disconnection in PostgreSQL's log (span ended ${span.end.kind})`;
+    }
+    const entry: TimerEntry = {
+      what: "span",
+      key: span.span,
+      pid: span.pid,
+      path: pathID(path),
+      start_us: span.start_us,
+      bound_ms: boundUs === null ? null : Math.ceil(boundUs / 1000),
+      how,
+    };
+    if (entry.bound_ms !== null && (longest === null || entry.bound_ms > (longest.bound_ms ?? 0)))
+      longest = entry;
+    if (initiatingSearch(span.initiating) !== null || span.exempt) {
+      apart.push({ ...entry, how: `${span.exempt ? "exempt" : "the search by meaning"}: ${how}` });
+      continue;
+    }
+    place(entry, inSet(path, span.initiating));
+  }
+
+  // Each transaction PostgreSQL ran for an incoming NOTIFY on a backend of the role: from its
+  // trace_notify start line to its done line, both on the server's clock.
+  let notifyCount = 0;
+  let unbounded = 0;
+  let notifyLongest: number | null = null;
+  for (const notify of pg.notifies) {
+    if (
+      notify.user !== role ||
+      !inWindow(notify.started_ms * 1000, notify.done_ms === null ? null : notify.done_ms * 1000)
+    )
+      continue;
+    notifyCount++;
+    const bound = notify.done_ms === null ? null : notify.done_ms + 1 - notify.started_ms;
+    if (bound === null) unbounded++;
+    else notifyLongest = Math.max(notifyLongest ?? 0, bound);
+    place(
+      {
+        what: "notify",
+        key: `notify ${pgBackendKey(notify.pid, notify.session_start_s)} at ${isoOf(notify.started_ms * 1000)}`,
+        pid: notify.pid,
+        path: "postgres-notify",
+        start_us: notify.started_ms * 1000,
+        bound_ms: bound,
+        how:
+          bound === null
+            ? "trace_notify logged its start and no done line"
+            : "trace_notify's start and done lines",
+      },
+      window.set === "every"
+    );
+  }
+  for (const config of input.inventory?.exec_batch_configs ?? [])
+    place(
+      {
+        what: "unwatched",
+        key: `QueryExecModeExec batches of ${config}`,
+        pid: null,
+        path: "unwatched-exec-batch",
+        start_us: null,
+        bound_ms: null,
+        how: "pgx writes them past the watch, and no record of the database ends them",
+      },
+      window.set === "every"
+    );
+
+  // Every cut on a backend of the role in the window (rule (4) and its no-evidence rule).
+  const cuts: CutReport[] = [];
+  const usedRefusals = new Set<string>();
+  for (const cut of pg.cuts) {
+    if (cut.user !== role || !inWindow(cut.at_ms * 1000, cut.at_ms * 1000 + 1)) continue;
+    const span = spans.find(
+      (one) =>
+        one.pid === cut.pid &&
+        backendOfSpan(one)?.session_start_s === cut.session_start_s &&
+        one.start_us <= (cut.at_ms + 1) * 1000 &&
+        (one.end === null || one.end.at_us >= cut.at_ms * 1000)
+    );
+    const path =
+      span === undefined
+        ? cut.statement === null
+          ? OTHER_PATH
+          : classify(cut.statement)
+        : spanPath(span.initiating);
+    const ended = span === undefined ? null : endOf(span);
+    const boundMs =
+      span === undefined || ended === null ? null : Math.ceil((ended - span.start_us) / 1000);
+    const tie = siteTie(cut, span, boundMs, window, input, usedRefusals);
+    cuts.push({
+      line: cut.line,
+      at_ms: cut.at_ms,
+      code: cut.code,
+      pid: cut.pid,
+      session_start_s: cut.session_start_s,
+      span: span?.span ?? null,
+      path: pathID(path),
+      statement: cut.statement,
+      bound_ms: boundMs,
+      tie,
+    });
+    if (tie.refusal !== null) usedRefusals.add(tie.refusal);
+    if (input.arm === "base") {
+      // At the base a 25P04 under the role's transaction_timeout (5 s, or 2.5 s in the failover
+      // window), on a path whose site starts no shorter timer of its own, shows a transaction open
+      // that long; a span never does, bounding it only from above.
+      if (
+        cut.code === "25P04" &&
+        (tie.site === null || input.inventory?.sites[tie.site]?.zero_first !== true)
+      )
+        baseEvidence.push(cuts[cuts.length - 1] as CutReport);
+      continue;
+    }
+    if (!tie.tied)
+      noEvidence.push(
+        `a ${cut.code} on backend ${cut.pid} of ${role} at ${isoOf(cut.at_ms * 1000)} (${span === undefined ? "no span" : `span ${span.span}`}, path ${pathID(path)}): ${cut.line}; the run must go again`
+      );
+    const set = span === undefined ? window.set === "every" : inSet(path, span.initiating);
+    if (span !== undefined && initiatingSearch(span.initiating) !== null) continue;
+    if (!set) {
+      census.push({
+        what: "cut",
+        key: `${cut.code} on backend ${cut.pid}`,
+        pid: cut.pid,
+        path: pathID(path),
+        start_us: span?.start_us ?? null,
+        bound_ms: boundMs,
+        how: tie.tied ? `the ${tie.site} site's own timer` : "a cut no site's own timer explains",
+      });
+    } else if (!tie.tied) {
+      failures.push(
+        `${cut.code} on backend ${cut.pid} (path ${pathID(path)}) at ${isoOf(cut.at_ms * 1000)}: ${tie.reasons.join("; ")}`
+      );
+    } else if (tie.retried === null) {
+      unproven.push(
+        `${cut.code} on backend ${cut.pid} by the ${tie.site} site's own timer (path ${pathID(path)}): no line of the site's committed work follows its refusal, so its retry is not shown`
+      );
+    }
+  }
+  return {
+    window: window.name,
+    from_us: window.from_us,
+    to_us: window.to_us,
+    limit_ms: window.limit_ms,
+    set: window.set,
+    evidence: noEvidence.length === 0,
+    no_evidence: noEvidence,
+    failures,
+    unproven,
+    census,
+    apart,
+    cuts,
+    notifies: { count: notifyCount, unbounded, longest_ms: notifyLongest },
+    lock_waits: pg.lock_waits
+      .filter((wait) => wait.user === role && inWindow(wait.at_ms * 1000, wait.at_ms * 1000 + 1))
+      .map((wait) => wait.line),
+    spans: counted,
+    base_evidence: baseEvidence,
+    longest,
+  };
+}
+
+/**
+ * siteTie ties a cut to a site's own shorter timer by v30's rule: the cut's span names the site's
+ * path; a 25P04 follows the site's own transaction_timeout set after 0, and a 25P03 the site's
+ * own idle_in_transaction_session_timeout; the site's refusal line names the cut's code, in the
+ * span's own log at or after the cut; and the whole lifetime, from the span's start to the
+ * backend's disconnection, is under the window's limit. A tied cut keeps its window evidence;
+ * its retry is the site's next line of committed work after the refusal.
+ */
+function siteTie(
+  cut: PgCut,
+  span: SpanRecord | undefined,
+  boundMs: number | null,
+  window: TimerWindow,
+  input: TimerInput,
+  used: Set<string>
+): CutTie {
+  const site = span === undefined ? undefined : siteOf(span.initiating);
+  if (span === undefined || site === undefined)
+    return {
+      site: null,
+      tied: false,
+      reasons: [
+        span === undefined
+          ? "no span of its backend holds it"
+          : "its span's path names no site with a timer of its own",
+      ],
+      refusal: null,
+      retried: null,
+    };
+  const reasons: string[] = [];
+  const facts = input.inventory?.sites[site.id];
+  if (cut.code === "25P04" && facts?.zero_first !== true)
+    reasons.push(`the ${site.id} site does not set its own transaction_timeout after 0`);
+  if (cut.code === "25P03" && facts?.idle !== true)
+    reasons.push(
+      `the ${site.id} site sets no idle_in_transaction_session_timeout of its own, so a 25P03 there is the role's`
+    );
+  if (boundMs === null) reasons.push("PostgreSQL's log shows no end of its backend");
+  else if (window.at_limit ? boundMs >= window.limit_ms : boundMs > window.limit_ms)
+    reasons.push(`its whole lifetime is bounded at ${boundMs} ms, not under ${window.limit_ms} ms`);
+  const lines = (input.serverLogs.find((log) => log.name === span.log)?.text ?? "").split("\n");
+  const refusalIndex = lines.findIndex((line) => {
+    const msg = slogField(line, "msg");
+    const at = rfc3339Micros(slogField(line, "time") ?? "");
+    return (
+      msg !== null &&
+      !used.has(line) &&
+      site.refusals.includes(msg) &&
+      slogField(line, "code") === cut.code &&
+      at >= cut.at_ms * 1000 &&
+      at <= cut.at_ms * 1000 + SITE_REFUSAL_AFTER_US
+    );
+  });
+  const refusal = refusalIndex < 0 ? null : (lines[refusalIndex] ?? null);
+  if (refusal === null)
+    reasons.push(
+      `no ${site.id} refusal line naming code ${cut.code} follows the cut in ${span.log}`
+    );
+  const shared = site.retried?.key ?? null;
+  const retried =
+    refusal === null || site.retried === null
+      ? null
+      : (lines
+          .slice(refusalIndex + 1)
+          .find(
+            (line) =>
+              slogField(line, "msg") === site.retried?.message &&
+              (shared === null || slogField(line, shared) === slogField(refusal, shared))
+          ) ?? null);
+  return { site: site.id, tied: reasons.length === 0, reasons, refusal, retried };
+}
+
+/** How long after a cut its site's refusal line may come: the client reads the cut at its next use. */
+const SITE_REFUSAL_AFTER_US = 10_000_000;
+
+/**
+ * runSpansWait waits, for at most --limit-s, until every span the server log names open has its
+ * end record: a span still open at a window's end counts until it ends, and the run waits for it
+ * (Verification v30 rule (3)). It exits 1 naming each span still open at the limit.
+ */
+async function runSpansWait(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--log", "--limit-s"]);
+  const log = required(flags, "--log");
+  const limitS = Number(required(flags, "--limit-s"));
+  if (!Number.isFinite(limitS) || limitS <= 0)
+    throw new InputError("--limit-s takes a positive number of seconds");
+  const by = performance.now() + limitS * 1000;
+  for (;;) {
+    const { spans } = spanRecords([{ name: log, text: readIfPresent(log) ?? "" }]);
+    const open = spans.filter((span) => span.end === null).map((span) => span.span);
+    if (open.length === 0) {
+      console.log(`every span of ${log} has ended`);
+      return 0;
+    }
+    if (performance.now() >= by) {
+      console.log(
+        `${open.length} spans of ${log} still open after ${limitS} s: ${open.join("; ")}`
+      );
+      return 1;
+    }
+    await Bun.sleep(500);
+  }
+}
+
+/**
+ * timerWindowsOf is a run's windows: a drive's cold phase (c-cold-index's set) and its measured
+ * window (c-short-transactions'), or a cold case's cold phase and its window from the new
+ * postmaster's start, which c-cold-index decides on, under 2.5 s after a failover.
+ */
+export function timerWindowsOf(
+  run: Pick<
+    Run,
+    | "window_start_us"
+    | "load_start_us"
+    | "load_end_us"
+    | "lock_waits_end_us"
+    | "tail_s"
+    | "cold_case"
+  >
+): TimerWindow[] {
+  const end = windowEndUs(run);
+  const limit = ROLE_TIMER.transaction_timeout_ms;
+  const cold = run.cold_case;
+  if (cold === undefined)
+    return [
+      {
+        name: "cold",
+        from_us: run.window_start_us,
+        to_us: run.load_start_us,
+        limit_ms: limit,
+        at_limit: false,
+        set: "every",
+      },
+      {
+        name: "measured",
+        from_us: run.load_start_us,
+        to_us: end,
+        limit_ms: limit,
+        at_limit: false,
+        set: "r1-moved",
+      },
+    ];
+  const failover = cold.case === "failover";
+  return [
+    {
+      name: "cold",
+      from_us: run.window_start_us,
+      to_us: cold.postmaster_start_us,
+      limit_ms: limit,
+      at_limit: false,
+      set: "every",
+    },
+    {
+      name: cold.case,
+      from_us: cold.postmaster_start_us,
+      to_us: end,
+      limit_ms: failover ? ROLE_TIMER.failover_transaction_timeout_ms : limit,
+      at_limit: failover,
+      set: "every",
+    },
+  ];
+}
+
+/** readTimerInput reads what a run directory holds for timerJudgement. */
+export function readTimerInput(dir: string, run: Run, arm: TimerInput["arm"]): TimerInput {
+  const json = <T>(name: string) =>
+    parseJSON(readIfPresent(`${dir}/${name}`) ?? "null") as T | null;
+  const snapshot =
+    run.cold_case?.recovery_snapshot === undefined
+      ? null
+      : json<RecoverySnapshot>(run.cold_case.recovery_snapshot);
+  // A cold case keeps PostgreSQL's log of the start before the event apart; where the collector
+  // wrote on in the same file, the later copy holds the earlier whole.
+  const before = readIfPresent(`${dir}/logs/postgresql-before.log`) ?? "";
+  const after = readIfPresent(`${dir}/logs/postgresql.log`) ?? "";
+  return {
+    arm,
+    windows: timerWindowsOf(run),
+    serverLogs: serverLogs(dir),
+    pgLog: before === "" || after.startsWith(before) ? after : `${before}\n${after}`,
+    role: json<RoleTimerRecord>("role-timer.json"),
+    barrierMade: snapshot?.role_timer ?? null,
+    inventory: json<TimerInventory>("timer-inventory.json"),
+  };
+}
+
+/** baseCutsOf is each base 25P04 on a backend the wait's drives saw wait on its holder. */
+function baseCutsOf(wait: WaitReport, timer: TimerJudgement): CutReport[] {
+  const waiters = wait.phase === null ? [] : allWaitDrives(wait.phase).flatMap(intendedWaiters);
+  return timer.windows
+    .flatMap((window) => window.base_evidence)
+    .filter((cut) =>
+      waiters.some(
+        (waiter) =>
+          waiter.pid === cut.pid &&
+          Math.floor(waiter.backend_start_us / 1_000_000) === cut.session_start_s &&
+          cut.at_ms * 1000 >= waiter.first_us
+      )
+    );
+}
+
 async function runAnalyze(flags: Flags): Promise<number> {
   // The catalog is the run's own: no flag puts another file in its place (readMeaningCatalog).
   if (flags.has("--meaning-catalog")) {
@@ -35024,6 +36540,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
         : `a cold case's control build is judged with --expect control, not ${expect}`
     );
   }
+  // The length proof by the database's own timer (Verification v30): the role setting, the spans,
+  // PostgreSQL's log of every cut and backend end, and the code's timers, judged per window. A
+  // base and a control are failing controls, whose 25P04s are their evidence of a transaction
+  // over 5 s; a head and a run judged against nothing are judged for their pass.
+  const timer = timerJudgement(
+    readTimerInput(
+      dir,
+      run,
+      expect === "baseline" || expect === "reverted" || expect === "control" ? "base" : "head"
+    )
+  );
   // Production's pair of reads of the embedding commit, which each window's time per block read
   // is compared with, and the base run a head run is compared with, each as the caller names it.
   const productionPath = optional(flags, "--production-io");
@@ -35649,12 +37176,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
   }
+  // The samples are no proof of length or coverage (the database's timer is): what they did not
+  // cover is noted for the record and fails nothing.
   if (coldCase !== null) {
-    if (!outageCrossed) {
-      evidenceFailures.push(
-        "no sample follows PostgreSQL's new start, so the cold case's window after it is not sampled"
-      );
-    }
+    if (!outageCrossed) notes.push("no sample follows PostgreSQL's new start");
     if (outageErrors > 0) {
       notes.push(
         `the sampler failed ${outageErrors} times while PostgreSQL was stopped, before its first sample after the start`
@@ -35689,16 +37214,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
     sampler_errors: sampleErrors,
     cpu: clockTicksPerSecond === null ? "unknown" : `${clockTicksPerSecond} ticks a second`,
   };
-  if (firstUs === null || firstUs > windowStart) {
-    evidenceFailures.push("the samples begin after the window starts");
-  }
-  if (lastUs === null || lastUs < windowEnd) {
-    evidenceFailures.push("the samples end before the window ends");
-  } else if (!gapAfterJudged) {
-    evidenceFailures.push(
-      "fewer than two samples follow the window's end, so a transaction open at its end has no bound"
-    );
-  }
+  if (firstUs === null || firstUs > windowStart)
+    notes.push("the samples begin after the window starts");
+  if (lastUs === null || lastUs < windowEnd) notes.push("the samples end before the window ends");
   const clockSamples = await readSamplerTiming(`${dir}/clock-samples.ndjson.gz`);
   const nodePauses = judgeNodePauses({
     windowStart,
@@ -35721,9 +37239,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
           },
   });
   evidenceFailures.push(...nodePauses.failures);
-  if (sampleErrors > 0) {
-    evidenceFailures.push(`the sampler failed ${sampleErrors} times inside the window`);
-  }
+  if (sampleErrors > 0) notes.push(`the sampler failed ${sampleErrors} times inside the window`);
 
   // The two loads: each its length, and what each kind got. The measured window's is the one the
   // head is decided on; the cold phase's runs the same kinds at the same rates first.
@@ -35863,7 +37379,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
     "in the cold phase, ",
     r3Outage
   );
-  const r3Problems = r3.problems;
   // Every long transaction R3 confirmed in either span, the measured window's last: one open
   // across the boundary is in both.
   const r3ByKey = new Map([...r3Cold.byKey, ...r3.byKey]);
@@ -37383,10 +38898,20 @@ async function runAnalyze(flags: Flags): Promise<number> {
           );
         })
         .map(([, confirmed]) => `R3 confirmed: ${confirmed.Tx}, ${confirmed.AgeMs} ms`),
+      // A 25P04 under the role's transaction_timeout of the window after the start, on the
+      // embedding commit's statement, shows it open that long (timerJudgement's base_evidence).
+      ...timer.windows
+        .filter((window) => window.window !== "cold")
+        .flatMap((window) => window.base_evidence)
+        .filter((cut) => cut.path === "embedding-commit")
+        .map(
+          (cut) =>
+            `cut at the role's limit: backend ${cut.pid} at ${isoOf(cut.at_ms * 1000)}, ${JSON.stringify(cut.statement ?? "")}`
+        ),
     ];
     if (expect === "control" && coldLong.length === 0) {
       failures.push(
-        "the control did not reproduce the cold long transaction: no embedding commit after PostgreSQL's start was seen open past 5 s or confirmed long by R3"
+        "the control did not reproduce the cold long transaction: no embedding commit after PostgreSQL's start was seen open past 5 s, confirmed long by R3 or cut at the role's limit"
       );
     }
     // A restart's admission: when its session connected and when the release came, each from
@@ -37536,24 +39061,43 @@ async function runAnalyze(flags: Flags): Promise<number> {
         "the base ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and each moved wait's base control is its own drive of the base on a fresh database, under the same samplers and node-pause rule, which this run does not hold"
       );
     }
+    // The base runs under the same role setting as the head, which its 25P04s are evidence by.
+    failures.push(
+      ...timer.problems.map((problem) => `the database's timer: ${problem}`),
+      ...timer.windows.flatMap((window) =>
+        window.failures.map((failure) => `${window.window}: ${failure}`)
+      )
+    );
+    // Beside what the samples and R3 saw, a 25P04 under the role's 5 s on a path whose site starts
+    // no shorter timer of its own shows a transaction of that path over 5 s (timerJudgement's
+    // base_evidence): tied by its backend and the statement PostgreSQL logged with it. A span
+    // over 5 s shows nothing at the base.
+    const timerCuts = timer.windows.flatMap((window) =>
+      window.base_evidence.map((cut) => ({ ...cut, window: window.window }))
+    );
     for (const [index, def] of PATHS.entries()) {
       if (def.role !== "r1") continue;
       const over = long.filter((judgement) => judgement.path === index);
       const confirmed = over.filter((judgement) => r3ByKey.has(txKey(judgement.tx)));
+      const cut = timerCuts.filter((one) => one.path === def.id);
       const longest = paths[index]?.longest ?? null;
       const commit = historicalFixes.get(def.id);
       if (commit !== undefined) {
-        if (over.length > 0) {
+        if (over.length > 0 || cut.length > 0) {
           failures.push(
-            `R1 group ${def.id} has ${over.length} transactions open past 5 s here, so ${commit}, which --historical-fixes names, did not remove its cause before this build`
+            `R1 group ${def.id} has ${over.length} transactions open past 5 s and ${cut.length} cut at the role's 5 s here, so ${commit}, which --historical-fixes names, did not remove its cause before this build`
           );
         } else {
           notes.push(
             `R1 group ${def.id} is accepted through ${commit}, the commit that removed its cause: its control is this base with that commit's change reverted, driven the same way`
           );
         }
+      } else if (confirmed.length === 0 && cut[0] !== undefined) {
+        notes.push(
+          `R1 group ${def.id} reproduces by the database's timer: ${cut.length} 25P04 under the role's 5 s in ${[...new Set(cut.map((one) => one.window))].join(" and ")}, the first on backend ${cut[0].pid} at ${isoOf(cut[0].at_ms * 1000)} in ${JSON.stringify(cut[0].statement ?? "")}`
+        );
       } else if (longest === null) {
-        failures.push(`R1 group ${def.id} was not seen in any sample`);
+        failures.push(`R1 group ${def.id} was not seen in any sample nor cut at the role's 5 s`);
       } else if (over.length === 0) {
         failures.push(
           `R1 group ${def.id}: no transaction of it held one vxid across more than 5 s of samples in either phase; its longest was open at least ${longest.open_at_least_ms} ms`
@@ -37578,7 +39122,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
     for (const wait of waits) {
       if (!wait.driven) {
         failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
-      } else if (wait.base_bound !== null && wait.sampled_over_5s === 0 && wait.r3_over_5s === 0) {
+      } else if (
+        wait.base_bound !== null &&
+        wait.sampled_over_5s === 0 &&
+        wait.r3_over_5s === 0 &&
+        baseCutsOf(wait, timer).length === 0
+      ) {
         // A wait the base bounds itself (Site.baseBound) whose drive, its holder past 5 s, shows no
         // waiting transaction past 5 s, in the samples or in R3: its control is that the waiting
         // request stood in the protected transaction. A bound on the client does not end the
@@ -37588,9 +39137,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
             `moved wait ${wait.id}, which the base bounds at ${wait.base_bound.bound_ms} ms (${wait.base_bound.bound}): its contention drive shows no waiting request in the same virtualtransaction as the same call's protected writes (${describePairs(wait.contention)})`
           );
         }
-      } else if (wait.confirmed_long === 0) {
+      } else if (wait.confirmed_long === 0 && baseCutsOf(wait, timer).length === 0) {
         failures.push(
-          `moved wait ${wait.id}: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (${wait.sampled_over_5s} seen past 5 s, ${wait.r3_confirmed} confirmed by R3)`
+          `moved wait ${wait.id}: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (${wait.sampled_over_5s} seen past 5 s, ${wait.r3_confirmed} confirmed by R3), and none was cut at the role's 5 s`
         );
       } else if (wait.lock === "cursor" && wait.contention?.verdict !== "waited") {
         // The no-wait drive at the base shows the pass asking for the held row and waiting.
@@ -37614,11 +39163,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // The failing control of an R1 group accepted through the commit that removed its cause
     // (--historical-fixes): the base with that commit's change reverted, driven the same way. Each
     // group named there must reproduce here, a transaction of it seen open past 5 s in the samples
-    // and confirmed long by R3, in either phase, with R3's observation complete and the load span
-    // under production's cache pressure, as the base's own run must; the head, driven the
-    // same way, then shows it no longer does. Groups it does not name and the moved waits are the
-    // base run's to reproduce, not this one's.
-    failures.push(...r3Cold.problems, ...r3Problems);
+    // and confirmed long by R3, or cut at the role's 5 s, in either phase, with R3's observation
+    // whole but for its coverage records, the role setting holding and the load span under
+    // production's cache pressure, as the base's own run must; the head, driven the same way, then
+    // shows it no longer does. Groups it does not name and the moved waits are the base run's to
+    // reproduce, not this one's.
+    failures.push(
+      ...r3Cold.problemsBeyondCoverage,
+      ...r3.problemsBeyondCoverage,
+      ...timer.problems.map((problem) => `the database's timer: ${problem}`),
+      ...timer.windows.flatMap((window) =>
+        window.failures.map((failure) => `${window.window}: ${failure}`)
+      )
+    );
     if (spanShare.read_share !== null && spanShare.read_share < PRESSURE_READ_SHARE_FLOOR) {
       failures.push(
         `the load span read ${spanShare.read_share.toFixed(3)} of ${PRESSURE_INDEX}'s ${spanShare.accesses} block accesses from outside the buffer cache, below the base's floor of ${PRESSURE_READ_SHARE_FLOOR}, so it is no run under production's cache pressure`
@@ -37631,9 +39188,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
         (judgement) => judgement.path === index && r3ByKey.has(txKey(judgement.tx))
       );
       const top = confirmed[0];
-      if (top === undefined) {
+      const cut = timer.windows
+        .flatMap((window) => window.base_evidence)
+        .find((one) => one.path === def.id);
+      if (top === undefined && cut !== undefined) {
+        notes.push(
+          `R1 group ${def.id} reproduces with ${commit} reverted by the database's timer: a 25P04 under the role's 5 s on backend ${cut.pid} at ${isoOf(cut.at_ms * 1000)} in ${JSON.stringify(cut.statement ?? "")}`
+        );
+      } else if (top === undefined) {
         failures.push(
-          `R1 group ${def.id} does not reproduce with ${commit} reverted: no transaction of it was both seen open past 5 s and confirmed long by R3 (its longest was open at least ${paths[index]?.longest?.open_at_least_ms ?? 0} ms), so ${commit} is not shown to have removed its cause`
+          `R1 group ${def.id} does not reproduce with ${commit} reverted: no transaction of it was both seen open past 5 s and confirmed long by R3 (its longest was open at least ${paths[index]?.longest?.open_at_least_ms ?? 0} ms), nor cut at the role's 5 s, so ${commit} is not shown to have removed its cause`
         );
       } else {
         notes.push(
@@ -37661,92 +39225,66 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     // A backlog the record cannot prove drained proves the head no more than one that did not.
     if (coldCase === null) failures.push(...refusalBacklog.failures, ...refusalBacklog.unproven);
+    // The length proof by the database's own timer (timerJudgement): the role setting, each
+    // window's spans, cuts and unwatched transactions, and the code's timers. The window a run
+    // decides on, a drive's measured window or a cold case's window after the start, fails on each
+    // transaction of its set over its limit or with no bound; a window with a cut no site's own
+    // timer explains is no evidence, and the run goes again. The cold phase's long or unbounded
+    // transactions are the cold inventory's.
+    failures.push(...timer.problems.map((problem) => `the database's timer: ${problem}`));
+    for (const window of timer.windows) {
+      failures.push(
+        ...window.no_evidence.map((reason) => `${window.window}: no evidence: ${reason}`)
+      );
+      if (window.window === "cold") continue;
+      failures.push(
+        ...window.failures.map((failure) => `${window.window}: ${failure}`),
+        ...window.unproven.map((entry) => `${window.window}: unproven: ${entry}`)
+      );
+    }
+    // What the samples observe stays evidence of a long transaction beside the timer: an age seen
+    // past the limit, and a node pause's lifetime upper bound past it (c-cause-named's rule, which
+    // c-cold-index's failover margin names too). A bound the samples infer alone proves nothing.
     if (coldCase?.case === "failover") {
       for (const judgement of judged) {
         if (judgement.phase !== "measured") continue;
         const { tx } = judgement;
         const observedAge = tx.maxObservedAgeUs === undefined ? null : tx.maxObservedAgeUs / 1000;
-        const lifetimeBound =
-          judgement.upperUs === null
-            ? null
-            : Math.max(
-                judgement.upperUs / 1000,
-                marginPauseBounds.get(txKey(tx))?.lifetime_upper_bound_ms ?? 0
-              );
+        const pauseBound = marginPauseBounds.get(txKey(tx))?.lifetime_upper_bound_ms ?? null;
         if (
           (observedAge !== null && observedAge >= 2500) ||
-          lifetimeBound === null ||
-          lifetimeBound >= 2500
+          (pauseBound !== null && pauseBound >= 2500)
         )
           transactionLine(
             failures,
-            `emulated failover margin: ${pathID(judgement.path)} pid ${tx.pid}, vxid ${tx.vxid}: observed age ${observedAge ?? "unknown"} ms, lifetime upper bound ${lifetimeBound ?? "unknown"} ms; every overlapping server transaction must stay strictly below 2500 ms from the new postmaster's start`,
+            `emulated failover margin: ${pathID(judgement.path)} pid ${tx.pid}, vxid ${tx.vxid}: observed age ${observedAge ?? "unknown"} ms, node-pause lifetime upper bound ${pauseBound ?? "none"} ms; every server transaction from the new postmaster's start must stay strictly below 2500 ms`,
             meaningTransaction(judgement)
           );
       }
     }
-    // The head keeps every transaction of an R1 group and of a moved wait in the measured window
-    // within 5 s, in the samples and in R3's records, with R3's observation of that window
-    // complete; each of them is driven there; and a transaction of that window whose sightings
-    // disagree, or a row there that names none, is evidence that cannot be judged on any path. A
-    // census path's long transaction fails nothing, and the cold phase's long transactions are
-    // the cold inventory's. A cold case's window after the start decides on every path: each of
-    // its transactions past 5 s, or that cannot be judged against 5 s, census paths among them,
-    // is unresolved, so none is passed as the census's.
     const decides = (judgement: Judged) => coldCase !== null || target(judgement);
     const targetLines: string[] = [];
-    const evidenceLines: string[] = [];
     for (const judgement of judged) {
-      if (
-        judgement.phase !== "measured" ||
-        (judgement.verdict === "5 s or less" && !pauseBounds.has(txKey(judgement.tx)))
-      )
-        continue;
-      const { tx, verdict, why, lowerUs, upperUs } = judgement;
+      if (judgement.phase !== "measured" || !decides(judgement)) continue;
+      const { tx, verdict, lowerUs } = judgement;
       const name = `a ${pathID(judgement.path)} transaction (pid ${tx.pid}, vxid ${tx.vxid}, first seen ${isoOf(tx.firstSeenUs)})`;
       const pauseBound = pauseBounds.get(txKey(tx));
-      if (tx.gaps > 0) {
-        transactionLine(
-          evidenceLines,
-          `${name} cannot be judged against 5 s: ${why}`,
-          meaningTransaction(judgement)
-        );
-      } else if (decides(judgement) && pauseBound !== undefined) {
+      if (pauseBound !== undefined) {
         transactionLine(
           targetLines,
           `${name} has lifetime upper bound ${pauseBound.lifetime_upper_bound_ms} ms across the node pause ending at ${pauseBound.pause}; this counts as open more than 5 s at the head, not as an observed age`,
           meaningTransaction(judgement)
         );
-      } else if (decides(judgement) && verdict === "over 5 s") {
+      } else if (verdict === "over 5 s") {
         transactionLine(
           ioWaitAlone(judgement) ? ioWaitLines : targetLines,
           `${name} was open at least ${lowerUs / 1000} ms${ioWaitAlone(judgement) ? `, waiting on I/O at each of its ${judgement.activity.rows} samples` : ""}`,
           meaningTransaction(judgement)
         );
-      } else if (decides(judgement)) {
-        transactionLine(
-          targetLines,
-          `${name} cannot be judged against 5 s: ${why}; open at least ${lowerUs / 1000} ms, at most ${upperUs === null ? "unknown" : `${upperUs / 1000} ms`}`,
-          meaningTransaction(judgement)
-        );
       }
     }
-    listFailures(targetLines, "transactions of an R1 group or a moved wait past 5 s or not judged");
-    listFailures(evidenceLines, "transactions whose sightings disagree");
-    listFailures(
-      suspects
-        .filter((row) => row.atUs >= measuredStart)
-        .map(
-          (row) =>
-            `pid ${row.pid} reported at ${isoOf(row.atUs)} a transaction ${
-              row.vxid === ""
-                ? `open since ${isoOf(row.xactStartUs ?? row.atUs)} with no vxid`
-                : `with vxid ${row.vxid} and no backend_start`
-            }, which no sighting bounds`
-        ),
-      "rows that name no transaction"
-    );
-    failures.push(...r3Problems);
+    listFailures(targetLines, "transactions of an R1 group or a moved wait seen open past 5 s");
+    failures.push(...r3.problemsBeyondCoverage);
     const r3TargetLines: string[] = [];
     for (const [key, confirmed] of r3.byKey) {
       const judgement = judgedByKey.get(key);
@@ -37962,29 +39500,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
   if (expect === "control") {
-    // A control's reproduction counts only on whole evidence of the window after the start: the
-    // samples (their gaps, transactions whose sightings disagree, rows naming none), R3's complete
-    // observation, a valid pair of statement reads beside production's pair. The reproduction
-    // itself stays recorded in cold_case.reproduced whatever the evidence; a missing or invalid
-    // piece of it makes the control's verdict nonpassing with its reason among the failures.
-    listFailures(
-      [...long, ...indeterminate]
-        .filter((judgement) => judgement.phase === "measured" && judgement.tx.gaps > 0)
-        .map(
-          (judgement) =>
-            `a ${pathID(judgement.path)} transaction (pid ${judgement.tx.pid}, vxid ${judgement.tx.vxid}, first seen ${isoOf(judgement.tx.firstSeenUs)}) cannot be judged against 5 s: ${judgement.why}`
-        ),
-      "transactions whose sightings disagree"
+    // A control's reproduction counts only under the role setting, with R3's observation whole but
+    // for its coverage records and a valid pair of statement reads beside production's pair. The
+    // reproduction itself stays recorded in cold_case.reproduced whatever the evidence; a missing
+    // or invalid piece of it makes the control's verdict nonpassing with its reason among the
+    // failures.
+    failures.push(
+      ...timer.problems.map((problem) => `the database's timer: ${problem}`),
+      ...timer.windows.flatMap((window) => [
+        ...window.failures.map((failure) => `${window.window}: ${failure}`),
+        ...window.no_evidence.map((reason) => `${window.window}: ${reason}`),
+      ]),
+      ...r3.problemsBeyondCoverage
     );
-    listFailures(
-      suspects
-        .filter((row) => row.atUs >= measuredStart)
-        .map(
-          (row) => `pid ${row.pid} reported at ${isoOf(row.atUs)} a transaction no sighting bounds`
-        ),
-      "rows that name no transaction"
-    );
-    failures.push(...r3Problems);
     if (productionPair === null) {
       failures.push(
         "no --production-io: the window's time per block read stands beside no production pair"
@@ -38229,6 +39757,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
     meaning_search: meaningSearch,
     failures,
     notes,
+    // The length proof (Verification v30): each window's setting, spans, cuts, NOTIFY work, lock
+    // waits and unwatched transactions; the samples below are the samplers' account, no proof.
+    length_by_timer: timer,
     samples: coverage,
     v12,
     sampling_rule: "Verification v20",
@@ -38314,6 +39845,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
       transactions: coldInventory,
       r3_unmatched: coldUnmatched,
       unknown: coldUnknown,
+      // The cold phase's transactions over 5 s or with no bound, by the database's timer.
+      by_timer: timer.windows.find((window) => window.window === "cold") ?? null,
     },
     pressure,
     postgres_container: postgresContainer,

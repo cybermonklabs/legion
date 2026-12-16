@@ -78,6 +78,7 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    --loadgen-binary PATH --out DIR
                                    ([--lock-waits drives] --natsd-binary PATH
                                     --listener-binary PATH --oidc-issuer-binary PATH
+                                    --fixture-buckets-binary PATH
                                     [--lock-wait-limit S] [--site-times FILE]
                                     [--diagnostic --witness-sites ID,...] |
                                     --lock-waits none [--diagnostic [--meaning-only]])
@@ -646,17 +647,19 @@ wait "$baseline_boot_pid" || true
 BOOT
 }
 
-# st_start_listener NATSD LISTENER ISSUER: starts, for the lock-wait phase alone, a NATS server with
-# JetStream on a store of this run's own and an Envoy listener on it, as scripts/e2e's own runs
-# start them (envoy-session-delivery.sh): natsd binds a port the kernel chooses on a loopback
-# address it claims for itself, never 127.0.0.1 on Linux (internal/testnats/cmd/natsd), and names
-# both in its log, so the listener and the load dial the address that line names; the listener
-# adopts a loopback socket held-port.py passes to it, with no gap in which another process can take
-# its port. Each inherits no caller's credentials.
+# st_start_listener NATSD LISTENER ISSUER BUCKETS: starts, for the lock-wait phase alone, a NATS
+# server with JetStream on a store of this run's own and an Envoy listener on it, as
+# scripts/e2e's own runs start them (envoy-session-delivery.sh): natsd binds a port the kernel
+# chooses on a loopback address it claims for itself, never 127.0.0.1 on Linux
+# (internal/testnats/cmd/natsd), and names both in its log, so the listener and the load dial the
+# address that line names; the listener adopts a loopback socket held-port.py passes to it, with
+# no gap in which another process can take its port. Each inherits no caller's credentials. No
+# listener creates a bucket it copies, so BUCKETS (internal/testnats/cmd/fixturebuckets) makes them
+# on natsd before the listener starts.
 # It sets st_listener_url once the listener reports itself healthy. Only the auxiliary server
 # boots against it; the measured server keeps the refused port 1 throughout the load.
 st_start_listener() {
-  local natsd=$1 listener=$2 oidc_issuer=$3 waited=0 line nats_address port issuer_url=""
+  local natsd=$1 listener=$2 oidc_issuer=$3 buckets=$4 waited=0 line nats_address port issuer_url=""
   # The same local issuer, audience and principal as scripts/e2e/lib/dispatch-identity.sh.
   # It rotates the token file for the whole phase, including an hourly sweep's wait.
   local audience=envoy-listener-e2e principal=system:serviceaccount:e2e:dispatch
@@ -687,6 +690,9 @@ st_start_listener() {
     sleep 0.2
     waited=$((waited + 1))
   done
+  env -i PATH="$PATH" HOME=/nonexistent "$buckets" -url "nats://$nats_address" \
+    >"$st_out/logs/fixture-buckets.log" 2>&1 ||
+    st_die "the listener's buckets could not be made: $(tail -n 5 "$st_out/logs/fixture-buckets.log")"
   env -i PATH="$PATH" HOME="$st_work/listener-home" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_OIDC_ISSUER="$issuer_url" ENVOY_OIDC_AUDIENCE="$audience" ENVOY_DISPATCH_PRINCIPAL="$principal" \
     ENVOY_MACHINE_ID=short-transactions NATS_URLS="nats://$nats_address" \
@@ -847,7 +853,8 @@ DISPATCH_AZURE_EMBED_KEY_FILE=$st_work/stub-key
 DISPATCH_AZURE_EMBED_DEPLOYMENT=$st_deployment
 DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=$st_tokens_per_minute
 SSL_CERT_FILE=$st_work/stub-embed.pem
-DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms"
+DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms
+DISPATCH_TRANSACTION_SPANS_AFTER=1s"
 }
 
 # st_reboot NAME: starts the same server again, on the same database with the same bearer and
@@ -1029,6 +1036,41 @@ st_storage_gate() {
 st_evidence_boot() {
   bun "$st_ts" transaction-evidence --log "$baseline_log" >>"$st_out/logs/transaction-evidence.log" 2>&1 ||
     st_refuse "the server of $baseline_log did not take the transaction evidence setting: $(tail -n 1 "$st_out/logs/transaction-evidence.log")"
+}
+
+# st_timer_mark WINDOW start|end: reads the Dispatch role's defaults at a window's start, with the
+# census of every backend of the run's database, or at its end, into role-timer.json
+# (short-transactions.ts role-timer --action mark), inside st_drive, whose locals it reads. A read
+# that fails leaves the mark missing, which the analysis fails the run on.
+st_timer_mark() {
+  ST_TIMER_DATABASE="$admin_conninfo" bun "$st_ts" role-timer --action mark --database-env ST_TIMER_DATABASE \
+    --role "$st_app_role" --window "$1" --at "$2" --record "$st_out/role-timer.json" \
+    >>"$st_out/logs/role-timer.log" 2>&1 ||
+    st_log "the role's defaults were not read at $1's $2 (logs/role-timer.log): the analysis fails the run on it"
+}
+
+# st_timer_setup: the length proof by the database's own timer (Verification v30,
+# short-transactions.ts timerJudgement), inside st_drive, whose locals it reads: the inventory of
+# the tested commit's timers, read from the repository, and the Dispatch role's defaults in the
+# run's database, made after the first boot's migrations and background builds and before the
+# measured boot, so every Dispatch login of the window takes them. Dispatch's own connection
+# string is read for startup options of either.
+st_timer_setup() {
+  bun "$st_ts" timer-inventory --repo "$baseline_workspace" --commit "$commit" \
+    --out "$st_out/timer-inventory.json" >"$st_out/logs/timer-inventory.log" 2>&1 ||
+    st_log "the inventory of $commit's timers could not be read (logs/timer-inventory.log): the analysis fails the run on it"
+  ST_TIMER_DATABASE="$admin_conninfo" ST_TIMER_APP="$st_conninfo" bun "$st_ts" role-timer --action set \
+    --database-env ST_TIMER_DATABASE --app-dsn-env ST_TIMER_APP --role "$st_app_role" --window cold \
+    --timeout-ms 5000 --record "$st_out/role-timer.json" >>"$st_out/logs/role-timer.log" 2>&1 ||
+    st_die "the Dispatch role's timeouts could not be set (logs/role-timer.log)"
+}
+
+# st_spans_wait: a span still open at the window's end counts until it ends, so the measured
+# server serves until each span its log names open has its end record, for at most 60 s
+# (short-transactions.ts spans-wait); one still open then is unproven in the analysis.
+st_spans_wait() {
+  bun "$st_ts" spans-wait --log "$baseline_log" --limit-s 60 >>"$st_out/logs/spans-wait.log" 2>&1 ||
+    st_log "$(tail -n 1 "$st_out/logs/spans-wait.log")"
 }
 
 # st_index_ratio CONNINFO: as the administrative role, on the run's copy CONNINFO names, refuses
@@ -1285,12 +1327,25 @@ log_directory = '$dir/log'
 log_filename = 'postgresql-%Y%m%dT%H%M%S.log'
 log_rotation_age = 0
 log_rotation_size = 0
-log_line_prefix = '%m [%p] %u@%d %a xid=%x '
 log_min_duration_statement = 1000
-log_lock_waits = on
-deadlock_timeout = '1s'
 log_checkpoints = on
 log_autovacuum_min_duration = 1000
+CONF
+  fi
+  # The length proof's log (Verification v30, short-transactions.ts timerLog): each line names its
+  # user, backend, virtual transaction and session (%c, the backend's start and pid), every login
+  # and disconnection is logged, the disconnection after the backend's locks were released, and
+  # every lock wait past 100 ms, so a 25P04 or 25P03 is tied to its backend and a backend's end is
+  # read from the log. A cluster restored from an archive takes the block at its first start here.
+  if ! grep -qx '# short-transactions.sh timer log' "$dir/data/postgresql.conf"; then
+    cat >>"$dir/data/postgresql.conf" <<'CONF' || st_die "could not write the timer's log settings"
+
+# short-transactions.sh timer log
+log_line_prefix = '%m [%p] %u@%d %a xid=%x vxid=%v session=%c '
+log_connections = on
+log_disconnections = on
+log_lock_waits = on
+deadlock_timeout = '100ms'
 CONF
   fi
   local settings="-c maintenance_work_mem=$ST_MAINTENANCE_WORK_MEM $ST_IO_SETTINGS -c track_commit_timestamp=$commit_timestamps"
@@ -1995,7 +2050,7 @@ st_drive() {
   local production_io="" match_manifest=""
   local meaning_catalog_command="" meaning_catalog_test="" meaning_catalog_test_sha256=""
   local server_binary_sha256=""
-  local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
+  local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer="" buckets=""
   local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites="" meaning_only=""
   local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit=""
   local stub_loadgen="" stub_loadgen_commit=""
@@ -2011,6 +2066,7 @@ st_drive() {
       --natsd-binary) natsd=${2:-}; st_value "$1" "$natsd"; shift 2 ;;
       --listener-binary) listener=${2:-}; st_value "$1" "$listener"; shift 2 ;;
       --oidc-issuer-binary) oidc_issuer=${2:-}; st_value "$1" "$oidc_issuer"; shift 2 ;;
+      --fixture-buckets-binary) buckets=${2:-}; st_value "$1" "$buckets"; shift 2 ;;
       --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
       --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
       --production-io) production_io=${2:-}; st_value "$1" "$production_io"; shift 2 ;;
@@ -2062,11 +2118,11 @@ st_drive() {
     [[ -n "$r3" ]] || st_refuse "cold-case needs --r3-reader"
     lock_waits=none
   elif [[ "$lock_waits" == drives ]]; then
-    [[ -n "$natsd" && -n "$listener" && -n "$oidc_issuer" ]] ||
-      st_refuse "drive needs --natsd-binary, --listener-binary and --oidc-issuer-binary"
+    [[ -n "$natsd" && -n "$listener" && -n "$oidc_issuer" && -n "$buckets" ]] ||
+      st_refuse "drive needs --natsd-binary, --listener-binary, --oidc-issuer-binary and --fixture-buckets-binary"
   else
-    [[ -z "$natsd" && -z "$listener" && -z "$oidc_issuer" && -z "$lock_wait_limit_given" ]] ||
-      st_refuse "--lock-waits none runs no lock-wait phase and takes no --natsd-binary, --listener-binary, --oidc-issuer-binary or --lock-wait-limit"
+    [[ -z "$natsd" && -z "$listener" && -z "$oidc_issuer" && -z "$buckets" && -z "$lock_wait_limit_given" ]] ||
+      st_refuse "--lock-waits none runs no lock-wait phase and takes no --natsd-binary, --listener-binary, --oidc-issuer-binary, --fixture-buckets-binary or --lock-wait-limit"
   fi
   # A diagnostic drive counts for no check: it times the sites it names, each alone, under the load.
   [[ -z "$witness_sites" || -n "$diagnostic" ]] || st_refuse "--witness-sites needs --diagnostic"
@@ -2105,6 +2161,7 @@ st_drive() {
   [[ -z "$natsd" ]] || st_executable --natsd-binary "$natsd"
   [[ -z "$listener" ]] || st_executable --listener-binary "$listener"
   [[ -z "$oidc_issuer" ]] || st_executable --oidc-issuer-binary "$oidc_issuer"
+  [[ -z "$buckets" ]] || st_executable --fixture-buckets-binary "$buckets"
   [[ -z "$r3" ]] || st_executable --r3-reader "$r3"
   [[ -z "$main_binary" ]] || st_executable --main-server-binary "$main_binary"
   [[ -z "$main_commit" ]] || st_commit --main-server-commit "$main_commit"
@@ -2361,6 +2418,7 @@ SQL
   st_meaning_catalog_generation "$meaning_catalog_command" "$meaning_catalog_test" \
     "$meaning_catalog_test_sha256" "${!st_admin_env}" "$admin_conninfo" "$st_conninfo" "$commit" \
     "$server_binary_sha256"
+  st_timer_setup
   # A drive's write capture (short-transactions.ts installWriteCapture) is made now, with no
   # Dispatch process running: making a trigger while the load writes would queue that table's
   # writers behind it, and the lock-wait phase runs inside the measured load. A drive with no
@@ -2376,8 +2434,11 @@ SQL
     return
   fi
 
+  # The samplers and the lock-wait phase's holders log in as the administrative role, never as the
+  # Dispatch role: its role default of transaction_timeout (role-timer) would cut a holder past 5 s,
+  # and a backend of the Dispatch role is Dispatch's code alone (Verification v30 rule (1)).
   st_log "sampling pg_stat_activity of $database every ${interval_ms} ms"
-  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" sample --database-env ST_SAMPLE_DATABASE \
+  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" sample --database-env ST_SAMPLE_DATABASE \
     --interval-ms "$interval_ms" --out "$st_out/samples.ndjson.gz" --ready "$st_work/sampler.ready" \
     >"$st_out/logs/sampler.log" 2>&1 &
   st_sampler_pid=$!
@@ -2389,7 +2450,7 @@ SQL
     waited=$((waited + 1))
   done
   # The clock and lock readers have their own processes, connections and schedules.
-  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" clock-sample --database-env ST_SAMPLE_DATABASE \
+  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" clock-sample --database-env ST_SAMPLE_DATABASE \
     --interval-ms "$interval_ms" --out "$st_out/clock-samples.ndjson.gz" --ready "$st_work/clock-sampler.ready" \
     >"$st_out/logs/clock-sampler.log" 2>&1 &
   st_clock_pid=$!
@@ -2401,7 +2462,7 @@ SQL
     sleep 0.2
     waited=$((waited + 1))
   done
-  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" lock-sample --database-env ST_SAMPLE_DATABASE \
+  ST_SAMPLE_DATABASE="$admin_conninfo" bun "$st_ts" lock-sample --database-env ST_SAMPLE_DATABASE \
     --interval-ms "$interval_ms" --out "$st_out/lock-samples.ndjson.gz" --ready "$st_work/lock-sampler.ready" \
     >"$st_out/logs/lock-sampler.log" 2>&1 &
   st_lock_sampler_pid=$!
@@ -2688,6 +2749,7 @@ st_drive_window() {
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again, starting its recount and object pass (log measured.log)"
   st_log_names["measured"]=measured.log
+  st_timer_mark cold start
   st_reboot measured
   st_evidence_boot
   st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
@@ -2701,6 +2763,8 @@ st_drive_window() {
   # judges the load span (short-transactions.ts storage-gate), or the drive stops here. A cold phase
   # that proves no speed leaves it to the load span's first five minutes below.
   st_storage_gate statements-cold-start.json statements-measured-start.json storage-gate.json read-again
+  st_timer_mark cold end
+  st_timer_mark measured start
   # The measured window: the load runs ${duration_s} s, the load span, at the inputs' rates and
   # concurrency, from the start it writes to its --ready file. A drive with its lock-wait phase
   # (--lock-waits drives) then runs the phase under the same load, which goes on at the same rates
@@ -2760,14 +2824,14 @@ st_drive_window() {
     # than the drive, so the run's evidence is kept whole.
     st_write_boot_script "$st_work/second-boot.sh"
     st_log "the lock-wait phase's NATS server and Envoy listener start (logs/natsd.log, logs/listener.log)"
-    st_start_listener "$natsd" "$listener" "$oidc_issuer"
+    st_start_listener "$natsd" "$listener" "$oidc_issuer" "$buckets"
     lock_start_us="$(st_now_us)"
     # Each site's start and end line, with its time, goes to the Job's own output as well as the
     # phase's log, and --lock-wait-limit bounds the whole phase (st_lock_wait_phase).
     st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log), within $lock_wait_limit s"
     local lock_arm=head
     [[ "$expect" != baseline ]] || lock_arm=base
-    ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
+    ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$admin_conninfo" ST_LOCK_STATS="$stats_conninfo" \
       ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
       ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
       ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
@@ -2810,6 +2874,8 @@ st_drive_window() {
   fi
   sleep "$st_tail_s"
   st_statements "$stats_conninfo" "$database" "$st_out/statements.json"
+  st_spans_wait
+  st_timer_mark measured end
   sleep "$st_settle_s"
   st_stop_samplers
   if [[ -n "$diagnostic" ]]; then
@@ -3012,7 +3078,7 @@ st_meaning_only() {
   post_window_start_us="$(st_now_us)"
   st_write_boot_script "$st_work/second-boot.sh"
   st_log "the meaning-only lock-wait sites: $st_meaning_only_sites (logs/lock-waits.log, lock-waits.json), within $sites_s s"
-  ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
+  ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$admin_conninfo" ST_LOCK_STATS="$stats_conninfo" \
     ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
     ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
     ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
@@ -3174,6 +3240,7 @@ st_cold_window() {
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again (log measured.log)"
   st_log_names["measured"]=measured.log
+  st_timer_mark cold start
   st_reboot measured
   st_evidence_boot
   st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
@@ -3262,6 +3329,7 @@ SQL
       st_die "the restart's admission barrier could not be prepared: $(tail -n 5 "$st_out/logs/restart-admission.log")"
   fi
   st_log "PostgreSQL stops (pg_ctl stop -m $mode) under the load"
+  st_timer_mark cold end
   stop_us="$(st_now_us)"
   st_pg ctl "$st_case_pgbin" -D "$case_data" -m "$mode" -w -t 600 stop >"$st_out/logs/pg-stop.log" 2>&1 ||
     st_die "PostgreSQL did not stop: $(tail -n 5 "$st_out/logs/pg-stop.log")"
@@ -3296,6 +3364,7 @@ SQL
       st_die "could not read the restart's client release"
     postmaster_start_us="$(st_admin_psql -tAc 'select (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint')" ||
       st_die "could not read PostgreSQL's start time"
+    st_timer_mark restart start
   fi
   # Restart retains its no-row prime, whose planning can read index metadata.
   # Failover preserves the actual isolated pre-prime counter row and performs no prime:
@@ -3389,6 +3458,8 @@ SQL
   { read -r load_start_us; read -r load_end_us; } <<<"$load_keys"
   sleep "$st_tail_s"
   st_statements "$stats_conninfo" "$database" "$st_out/statements.json"
+  st_spans_wait
+  st_timer_mark "$st_case" end
   sleep "$st_settle_s"
   st_stop_samplers
   baseline_stop_server
@@ -3437,7 +3508,7 @@ st_cold_case() {
       --dir) st_case_dir=${2:-}; st_value "$1" "$st_case_dir"; shift 2 ;;
       --event-at-s) st_event_at=${2:-}; st_value "$1" "$st_event_at"; shift 2 ;;
       --reconnect-limit) st_reconnect_limit=${2:-}; st_value "$1" "$st_reconnect_limit"; shift 2 ;;
-      --natsd-binary | --listener-binary | --oidc-issuer-binary | --lock-waits)
+      --natsd-binary | --listener-binary | --oidc-issuer-binary | --fixture-buckets-binary | --lock-waits)
         st_refuse "cold-case runs no lock-wait phase and takes no $1" ;;
       *) args+=("$1"); shift ;;
     esac

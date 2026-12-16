@@ -5920,7 +5920,14 @@ Each boot of a drive must take `DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms` befo
 first boot and the measured boot are checked as they listen (`transaction-evidence --log`), and
 the drive refuses at once; a second boot that listens without its `dispatch: transaction evidence
 threshold` line fails its site. Main's boot for the comment-list timing is no boot of the server
-under test, and main logs no such line. The second boots that run under the test hooks, the
+under test, and main logs no such line. One exception: `lock-waits --arm base --server-repo DIR
+--server-commit SHA` reads the base's own `packages/envoy/cmd/dispatch` at that commit through git,
+and where no file of it reads `DISPATCH_TRANSACTION_EVIDENCE_AFTER` (a control at a main that
+predates the setting), the phase waives the check for its second boots and records why in
+`lock-waits.json` (`evidence_waiver`); its long transactions are then judged by the 25P04s
+PostgreSQL logs under the role setting, each tied by backend and logged statement. The measured
+server must report that commit at `/healthz`. A head arm, or a base whose source reads the
+setting, keeps the check. The second boots that run under the test hooks, the
 auxiliary and intake servers among them, hold the decisions step
 (`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`), whose boot pass read four tables to their end for 70 to
 300 s a boot under the load; `lock-waits.json` names each of them (`decisions_step_held`). Each
@@ -5997,10 +6004,13 @@ binaries, built before the recipe starts:
   in `packages/envoy`), both from one commit, the tooling commit. Both arms use the same two
   binaries: a drive refuses a `loadgen` whose sha256 is not the fixture's.
 - `natsd` (`go build -o natsd ./internal/testnats/cmd/natsd`), the Envoy listener
-  (`go build -o envoy-listener ./cmd/listener`) and `dev-oidc-issuer`
-  (`go build -o dev-oidc-issuer ./cmd/dev-oidc-issuer`), built once from the tooling checkout.
-  Both arms use those same binaries, passed as `--natsd-binary`, `--listener-binary` and
-  `--oidc-issuer-binary`. Their sha256 values are part of `inputs.json`.
+  (`go build -o envoy-listener ./cmd/listener`), `dev-oidc-issuer`
+  (`go build -o dev-oidc-issuer ./cmd/dev-oidc-issuer`) and `fixturebuckets`
+  (`go build -o fixturebuckets ./internal/testnats/cmd/fixturebuckets`), built once from the
+  tooling checkout. Both arms use those same binaries, passed as `--natsd-binary`,
+  `--listener-binary`, `--oidc-issuer-binary` and `--fixture-buckets-binary`. The first three's
+  sha256 values are part of `inputs.json`; `fixturebuckets` only makes, on the lock-wait phase's
+  own NATS server, the buckets a listener copies and never creates, before the listener starts.
 
 ### The commands, in order
 
@@ -6039,6 +6049,7 @@ $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$F
   --database st_base_waits --server-commit "$BASE" --server-binary "$BIN/dispatch-base-r3" \
   --loadgen-binary "$BIN/loadgen" --natsd-binary "$BIN/natsd" \
   --listener-binary "$BIN/envoy-listener" --oidc-issuer-binary "$BIN/dev-oidc-issuer" \
+  --fixture-buckets-binary "$BIN/fixturebuckets" \
   --match-run "$OUT/base" --expect baseline \
   --r3-reader "$BIN/dispatch-head" --production-io "$PRODUCTION_IO" --out "$OUT/base-waits"
 # The head runs the lock-wait phase after its load span, under the same load, so its measured
@@ -6047,7 +6058,7 @@ $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$O
   --database st_head --server-commit "$HEAD" --server-binary "$BIN/dispatch-head" \
   --loadgen-binary "$BIN/loadgen" --natsd-binary "$BIN/natsd" \
   --listener-binary "$BIN/envoy-listener" --match-run "$OUT/base" --expect head \
-  --oidc-issuer-binary "$BIN/dev-oidc-issuer" \
+  --oidc-issuer-binary "$BIN/dev-oidc-issuer" --fixture-buckets-binary "$BIN/fixturebuckets" \
   --r3-reader "$BIN/dispatch-head" --production-io "$PRODUCTION_IO" --out "$OUT/head" \
   [--meaning-catalog-test "$BIN/api-head.test"] [--fill-limit 3600]
 
@@ -6066,12 +6077,14 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$SCRATCH/pg"
 Each DSN is named by its variable and never given on a command line. Both must name a loopback
 server: the recipe reads them with `scripts/e2e/lib/loopback-dsn.sh`, the repository's guard, and
 refuses any other. The administrative role creates and drops the recipe's databases and installs
-the extensions; the application role owns them, and the server, the seed and the sampler connect
-as it. The recipe refuses a database named `postgres`, `template0`, `template1` or the
-administrative DSN's own, writes no row into a DSN's own database, and creates every database it
-writes; a fixture or a run whose database exists already is refused, not reused. Making a
-database owned by the application role needs a superuser or a member of that role, as
-`postgres-start`'s `postgres` is.
+the extensions; the application role owns them, and the server and the seed connect as it. The
+samplers and the lock-wait phase's holders connect as the administrative role, so that every
+backend of the application role in a window is Dispatch's code, under the role's own timeouts
+(the length proof, under "The analysis"). The recipe refuses a database named `postgres`,
+`template0`, `template1` or the administrative DSN's own, writes no row into a DSN's own database,
+and creates every database it writes; a fixture or a run whose database exists already is refused,
+not reused. Making a database owned by the application role needs a superuser or a member of that
+role, as `postgres-start`'s `postgres` is.
 
 `postgres-start` runs `initdb` once in `--dir` and starts the server on `127.0.0.1:<port>` with
 trust authentication on loopback. The settings it writes are the ones the recipe reads, and a
@@ -6208,7 +6221,8 @@ $S postgres-start --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg" --port 5543
 export ST_ADMIN_DSN="$(cat "$RUN/pg/admin.dsn")" ST_APP_DSN="$(cat "$RUN/pg/app.dsn")"
 $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$RUN/pg/fixture" \
   --loadgen-binary "$RUN/pg/bin/loadgen" --natsd-binary "$BIN/natsd" \
-  --listener-binary "$BIN/envoy-listener" --oidc-issuer-binary "$BIN/dev-oidc-issuer" --database st_base_loaded ...
+  --listener-binary "$BIN/envoy-listener" --oidc-issuer-binary "$BIN/dev-oidc-issuer" \
+  --fixture-buckets-binary "$BIN/fixturebuckets" --database st_base_loaded ...
 $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
 ```
 
@@ -8015,8 +8029,59 @@ activity lifetime upper bound.
 `analyze --run <dir> --expect baseline|head|none [--production-io FILE] [--compared-run DIR]`
 writes `analysis.json` and `analysis.md`:
 
-- **The evidence (Verification v20).** Activity samples must be of version 4, begin before the
-  window and end after its tail, with at least two samples past it and no sampler error.
+- **The length proof (Verification v30).** The database's own timer proves each transaction's
+  length, in place of the samplers, the coverage records and R3's coverage verdict
+  (`length_by_timer` in `analysis.json`; the cold phase's in `cold_phase.by_timer`).
+  - The setting. After the first boot's migrations and background index builds, `role-timer
+    --action set` gives the Dispatch role in the run's database `transaction_timeout` 5000 ms,
+    `idle_in_transaction_session_timeout` 4900 ms, `trace_notify` on and `log_min_messages` debug1
+    (`role-timer.json`). `role-timer --action mark` reads them at each window's start, with a
+    census of every backend of the database, and at its end. The failover's barrier sets
+    `transaction_timeout` to 2500 ms before it admits any client (`recovery-snapshot.json`'s
+    `role_timer`). Every Dispatch process boots with `DISPATCH_TRANSACTION_SPANS_AFTER=1s`. The
+    samplers and the lock-wait holders log in as the administrative role. The measured server
+    serves until each open span has ended (`spans-wait`, at most 60 s). `timer-inventory` reads
+    the tested commit's code for every set of either timeout (`timer-inventory.json`).
+  - PostgreSQL's log. Each line names its user, backend, virtual transaction and session. Every
+    login, every disconnection and every lock wait past 100 ms is logged (`deadlock_timeout` 100
+    ms). The lock-wait lines are kept as data.
+  - The windows. A drive's cold phase and measured window; a cold case's cold phase and its window
+    from the new postmaster's start, whose limit is 2.5 s after a failover. In the measured window
+    the R1 groups and the moved lock waits fail; every other transaction over the limit or with no
+    bound is listed for the census. In the cold phase and in a cold case's window after the start,
+    every transaction but the search by meaning is judged; the cold phase's go to the cold
+    inventory. The search by meaning's spans and exempt spans (`exempt=true`: the migration
+    runner's and the index builds') are listed apart, with their bounds.
+  - Spans. A span that ended in the server's reply (`commit`, `rollback`, `unknown`) is bounded by
+    its length. One that ended `closed` or `transport_error` counts from its start to its backend's
+    disconnection line, which PostgreSQL writes after the backend's locks are released. With no
+    such line, or with no end record, or named open by a stop record, a span is unproven.
+  - Cuts. A 25P04 or 25P03 on a backend of the Dispatch role makes its window no evidence, and the
+    run goes again, unless it is a site's own cut (`SITE_TIMERS`: the attach, the owner repair,
+    task progress and the project-key fill). A site's own cut is a 25P04 after the site set its
+    own `transaction_timeout` after 0, or a 25P03 where the site sets its own idle timeout (the
+    owner repair sets none). It must be on the site's path, the site's refusal line must name its
+    code, and its whole lifetime, from the span's start to the backend's disconnection, must be
+    under the limit. Such a cut on a path of the set also needs the site's next line of committed
+    work, which shows its retry.
+  - Paths the watch does not see. PostgreSQL's own transaction for each incoming NOTIFY is
+    bounded by `trace_notify`'s start and done lines. A connection that defaults to
+    `QueryExecModeExec`, whose batches pgx writes past the watch, leaves its window unproven. The
+    migration runner's statements and the reads at connect have spans of their own. Concurrent
+    index builds stay apart, as the spec's non-goal.
+  - The run fails where the role setting does not hold at a window's start or end, where a backend
+    of the role at a window's start logged in before the setting, where a drive of Dispatch's code
+    logs in as another role, or where a recipe session logs in as the Dispatch role. The one
+    exception is prime, which keys its statistics entry by that role. It also fails where a boot
+    did not take the span setting, and where the tested commit sets a positive
+    `transaction_timeout` without a 0 just before it, or sets either timeout as a startup option.
+    A failover window under another role setting is no failover evidence.
+  - At the base, a 25P04 under the role's timeout, on a path whose site starts no shorter timer of
+    its own, shows a transaction of that path open that long, beside the samples' observed ages.
+    A span shows nothing there, since it bounds a transaction only from above.
+- **The evidence (Verification v20).** Activity samples must be of version 4. Where they begin
+  after the window, end before its tail or meet a sampler error, the analysis notes it and fails
+  nothing, since the samples prove no length.
   Activity and clock answers cover the whole window. Lock answers cover every drive, from before
   the holder takes the lock until the same invocation's protected writes commit.
   All three sampler processes participate in node-pause proof; contention samplers join while their
