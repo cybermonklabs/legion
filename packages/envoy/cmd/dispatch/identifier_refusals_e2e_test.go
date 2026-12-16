@@ -3987,7 +3987,9 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // (identifierSettleBudget). It waits for no pass of the suggestion outcome sweep, whose writes would
 // land in the window a settle closes: a window's hold keeps every pass out (openWindow). It adds to
 // waits, where waits is not nil, how long it held for each kind of work it found busy
-// (identifierSettleWaits). A ctx that ends first fails it naming what was still busy.
+// (identifierSettleWaits), and as compaction_alone how long a document compaction was the only work
+// it held for, the time compactions added to it. A ctx that ends first fails it naming what was
+// still busy.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -4310,6 +4312,9 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		if waits != nil {
 			for kind := range kinds {
 				waits[kind] += now.Sub(budget.polled)
+			}
+			if identifierCompactionAlone(kinds) {
+				waits["compaction_alone"] += now.Sub(budget.polled)
 			}
 		}
 		if budget.spent(now, deadline, kinds) {
@@ -5201,27 +5206,37 @@ func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 // compactionsDue is what a settle reads of each document of the stack that holds rows after its
-// first (identifierCompactionDoc), against the database's clock, which the queue reads row ages by
-// (docs' checkCompaction), and over the rows at or below each document's head, which a compaction
-// folds under: how long until it is due (identifierCompactionDueIn), and which of those rows were
-// created at or after serving, when the stack's serving process registered (servingSince), and so
-// are that process's writes.
+// first (identifierCompactionDoc), against the database's clock, which the queue and the tail rule
+// read row ages by (docs' checkCompaction and foldPointSQL), and over the rows at or below each
+// document's head, which a compaction folds under: how long until it is due
+// (identifierCompactionDueIn); which of those rows were created at or after serving, when the stack's
+// serving process registered (servingSince), and so are that process's writes, its newest write of
+// the document the one that left its room resident; and how many rows were created a tail before
+// that newest write plus identifierRoomIdleTimeout, the earliest moment its room's eviction
+// compacts it (identifierNextCompaction).
 func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.Time) (map[string]identifierCompactionDoc, error) {
 	rows, err := s.Pool.Query(ctx, `
-		SELECT artifact_id::text, array_agg(age ORDER BY age_rank) FILTER (WHERE age_rank <= $1),
-			extract(epoch FROM now() - min(created_at) FILTER (WHERE created_at >= $2))::float8,
-			max(created_at) FILTER (WHERE created_at >= $2)
+		SELECT artifact_id::text, array_agg(age ORDER BY age_rank) FILTER (WHERE later AND age_rank <= $1),
+			extract(epoch FROM now() - min(created_at) FILTER (WHERE later AND created_at >= $2))::float8,
+			max(created_at) FILTER (WHERE created_at >= $2),
+			extract(epoch FROM now() - max(created_at) FILTER (WHERE created_at >= $2))::float8,
+			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $3))
 		FROM (
-			SELECT u.artifact_id, u.created_at, extract(epoch FROM now() - u.created_at)::float8 AS age,
-				row_number() OVER (PARTITION BY u.artifact_id ORDER BY u.created_at, u.version) AS age_rank
-			FROM doc_updates u
-			WHERE u.version > (SELECT min(f.version) FROM doc_updates f WHERE f.artifact_id = u.artifact_id)
-				AND u.version <= coalesce(
+			SELECT artifact_id, created_at, later, extract(epoch FROM now() - created_at)::float8 AS age,
+				row_number() OVER (PARTITION BY artifact_id, later ORDER BY created_at, version) AS age_rank,
+				max(created_at) FILTER (WHERE created_at >= $2) OVER (PARTITION BY artifact_id) AS written_last
+			FROM (
+				SELECT u.artifact_id, u.version, u.created_at,
+					u.version > (SELECT min(f.version) FROM doc_updates f WHERE f.artifact_id = u.artifact_id) AS later
+				FROM doc_updates u
+				WHERE u.version <= coalesce(
 					(SELECT c.ceiling FROM doc_checkpoints c WHERE c.artifact_id = u.artifact_id),
 					(SELECT max(m.version) FROM doc_updates m WHERE m.artifact_id = u.artifact_id),
 					0)
-		) later
-		GROUP BY artifact_id`, identifierCompactMinRows, serving)
+			) stored
+		) ranked
+		GROUP BY artifact_id
+		HAVING bool_or(later)`, identifierCompactMinRows, serving, (identifierRoomIdleTimeout - identifierCompactTail).Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -5230,9 +5245,10 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 	for rows.Next() {
 		var artifact string
 		var seconds []float64
-		var firstWritten *float64
+		var firstWritten, lastWrittenAgo *float64
 		var lastWritten *time.Time
-		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten); err != nil {
+		var evictionRows int64
+		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten, &lastWrittenAgo, &evictionRows); err != nil {
 			return nil, err
 		}
 		ages := make([]time.Duration, len(seconds))
@@ -5244,8 +5260,10 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.T
 			continue
 		}
 		doc := identifierCompactionDoc{DueIn: dueIn}
-		if firstWritten != nil && lastWritten != nil {
-			doc.Written, doc.FirstWritten, doc.LastWritten = true, time.Duration(*firstWritten*float64(time.Second)), *lastWritten
+		if firstWritten != nil && lastWritten != nil && lastWrittenAgo != nil {
+			doc.Written, doc.FirstWritten = true, time.Duration(*firstWritten*float64(time.Second))
+			doc.LastWritten, doc.LastWrittenAgo = *lastWritten, time.Duration(*lastWrittenAgo*float64(time.Second))
+			doc.EvictionFolds = evictionRows >= 2
 		}
 		docs[artifact] = doc
 	}
@@ -5364,6 +5382,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
 		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req), cmp.Or(req.WindowBound, identifierWindowSpanBound))
 		at = phases.since("capture-settle", at)
+		phases.note("capture-settle", capture.waits.String())
 		if capture.readied {
 			s.logSuggestionDrain(t, "inventory before request", capture.owed, capture.owedErr)
 		}
@@ -7911,6 +7930,9 @@ type identifierInventoryEffectCapture struct {
 	// partitions is what the capture's settle did to give every project its meaning vector
 	// partition before the window (settlePartitions).
 	partitions identifierPartitionSettle
+	// waits is how long the capture's settle held for each kind of work (identifierSettleWaits),
+	// which its send-phases line notes beside capture-settle.
+	waits identifierSettleWaits
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
@@ -7936,7 +7958,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		t.Errorf("%s quiesce (inventory before request): %v", s.Role, err)
 		return identifierInventoryEffectCapture{t: t, partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
 	}
-	capture := identifierInventoryEffectCapture{t: t, partitions: partitions, bound: bound}
+	capture := identifierInventoryEffectCapture{t: t, partitions: partitions, bound: bound, waits: identifierSettleWaits{}}
 	stage := "before-hold"
 	nested := s.windowOpenOnDatabase()
 	readyLead := identifierSettleReadyLead(nested, bound)
@@ -7945,7 +7967,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		settle: func(label string) error {
 			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
 			defer cancel()
-			if err := s.quiesceResult(ctx, label, true, readyLead, nil); err != nil {
+			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits); err != nil {
 				stage = "before-quiesce"
 				return err
 			}

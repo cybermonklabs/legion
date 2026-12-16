@@ -3151,6 +3151,25 @@ const (
 	// backoff growing to a minute (docs' defaultCompactionTiming, compaction_queue.go:46); a settle
 	// fails one still owed past it (identifierCompactionWait).
 	identifierCompactionGrace = time.Minute
+	// identifierCompactionSlack is how far apart two reads may put one compaction's due moment: each
+	// adds the database's offset to the harness's clock at its own read, so the two differ by the
+	// read's latency. A due moment later than the one first read by more than this is a later
+	// compaction: the first has folded the rows it was due for.
+	identifierCompactionSlack = time.Second
+)
+
+// The eviction of a document's room, which compacts it (identifierNextCompaction): ygo's idle
+// sweeper evicts a room idle for identifierRoomIdleTimeout (docs' roomIdleTimeout, service.go:68,
+// set as Server.RoomIdleTimeout at :1310-1313 at B b8d58194 and H, :1259-1262 at W 6cece6d2), and
+// sweeps every half of it, at most identifierRoomIdleSweep (idleSweepIntervalDur and
+// defaultIdleSweepCap, provider/websocket/idle_sweep.go:9-11 and :36-48 of cybermonklabs/ygo
+// v1.55.1-legion.17, the fork W, B and H all build), so a room goes between the two after it
+// turned idle (sweepIdleRooms, idle_sweep.go:140). A room turns idle when an Apply on it returns
+// with no peer in it (service.go:1297-1302 at B and H, :1246-1251 at W), as each server-side write
+// does.
+const (
+	identifierRoomIdleTimeout = time.Minute
+	identifierRoomIdleSweep   = 30 * time.Second
 )
 
 // identifierCompactionDueIn is how long until Dispatch's compaction queue is due to compact a
@@ -3172,50 +3191,83 @@ func identifierCompactionDueIn(ages []time.Duration) (dueIn time.Duration, ok bo
 // identifierCompactionDoc is what a settle reads of one document with rows after its first, at or
 // below its head, on the database's clock (compactionsDue): how long until docs' due rule makes it
 // due (identifierCompactionDueIn); whether the stack's serving Dispatch process wrote one of those
-// rows since it registered, how long ago it wrote the oldest of them and when it wrote the newest;
-// and whether that process has logged since then that a compaction found the rows do not fold
-// (identifierUnfoldableRooms).
+// rows since it registered, how long ago it wrote the oldest of them, and when and how long ago it
+// wrote its newest row of the document; whether two of the document's rows were created a tail
+// before that newest write plus identifierRoomIdleTimeout, so the eviction of its room folds them
+// (EvictionFolds); and whether that process has logged since its newest write that a compaction
+// found the rows do not fold (identifierUnfoldableRooms).
 type identifierCompactionDoc struct {
-	DueIn        time.Duration
-	Written      bool
-	FirstWritten time.Duration
-	LastWritten  time.Time
-	Unfoldable   bool
+	DueIn          time.Duration
+	Written        bool
+	FirstWritten   time.Duration
+	LastWritten    time.Time
+	LastWrittenAgo time.Duration
+	EvictionFolds  bool
+	Unfoldable     bool
 }
 
-// identifierCompactionCompactsIn is how long until the serving process's compaction queue compacts
-// doc, by docs' rule at W 6cece6d2, B b8d58194 and H; ok is false where it never will, and only the
-// hourly sweep can (compaction_sweep.go:3-6). The queue holds only a room its own process noted:
-// each append it commits whose head is past 1 notes the room (noteStoredUpdates,
-// compaction_queue.go:69-74; room_appends.go:197 at B and H, :166 at W; ledger.go:1450 and :1455 at
-// B and H, :1282 and :1287 at W; service.go:2351 at B and H, :2300 at W). A restart or a Shutdown
-// drops every room (compaction_queue.go:449-455), so a row an earlier process wrote, before the
-// serving one registered, notes nothing for it. A Quiesce drops them too (:469-489), but only the
-// test hook artifacts.quiesce calls it (api/test_hooks_fanout.go:487-488 at B and H, :488-489 at
-// W), which no case calls. The queue checks a noted room first identifierCompactTail after the note
-// (firstCheck, compaction_queue.go:46 and :308) and again as it comes due (:426), so it compacts
-// the room once both have passed. A room whose rows do not fold leaves the queue
-// (compactUnfoldable, compaction.go:159, ends the step at compaction_queue.go:194-195 and :214-215,
-// and settle drops it at :410) until a later append notes it again. A load notes the room too
-// (persistence.go:204 at B and H, :197 at W), which no table records, so a room only a load noted
-// is not counted, and its compaction inside a window fails the window by name
+// identifierNextCompaction is the next compaction the serving process makes of doc, by docs' rules
+// at W 6cece6d2, B b8d58194 and H: how long until it lands at the latest (in), how much sooner it
+// may land (early), and ok false where that process makes none, which leaves it to the hourly sweep
+// (compaction_sweep.go:3-6).
+//
+// Its compaction queue holds only a room its own process noted: each append it commits whose head
+// is past 1 notes the room (noteStoredUpdates, compaction_queue.go:69-74; room_appends.go:197 at B
+// and H, :166 at W; ledger.go:1450 and :1455 at B and H, :1282 and :1287 at W; service.go:2351 at B
+// and H, :2300 at W). A restart or a Shutdown drops every room (compaction_queue.go:449-455), so a
+// row an earlier process wrote, before the serving one registered, notes nothing for it. A Quiesce
+// drops them too (:469-489), but only the test hook artifacts.quiesce calls it
+// (api/test_hooks_fanout.go:487-488 at B and H, :488-489 at W), which no case calls. The queue
+// checks a noted room first identifierCompactTail after the note (firstCheck, compaction_queue.go:46
+// and :308) and again as it comes due (:426), so it compacts the room once both have passed. A load
+// notes the room too (persistence.go:204 at B and H, :197 at W), which no table records, so a room
+// only a load noted is not counted, and its compaction inside a window fails the window by name
 // (identifierCompactionLandings).
-func identifierCompactionCompactsIn(doc identifierCompactionDoc) (in time.Duration, ok bool) {
+//
+// The eviction of the room its last write left resident compacts it too: the room's persistence
+// worker exits (evictIdleRoom closes persistStop, idle_sweep.go:183-255; the strict path's exit,
+// provider/websocket/persistence.go:694-704, Dispatch disabling coalescing at service.go:1270 at B
+// and H, :1219 at W) and calls the adapter's Compact (maybeCompact, persistence.go:545-558;
+// servicePersistenceAdapter.Compact, websocket.go:491-499 at B and H, :448-456 at W), which folds
+// under the tail rule every row older than identifierCompactTail then (compactRoom with tailRule,
+// compaction.go:23 and :40-52) without waiting for the room's lock. Server.CompactEvery
+// (service.go:1281 at B and H, :1230 at W) compacts only on ygo's coalescing path, which Dispatch
+// disables. That compaction lands identifierRoomIdleTimeout to that plus identifierRoomIdleSweep
+// after the last write, and writes only where two rows are a tail old by the earliest of those
+// moments (EvictionFolds); it is the next one where it may come before the queue's. Past its latest
+// moment plus identifierCompactionGrace the room has gone, and only the queue is left.
+//
+// A room whose rows do not fold is compacted by neither (compactUnfoldable, compaction.go:159; the
+// queue's step ends at compaction_queue.go:194-195 and :214-215, and settle drops the room at :410)
+// until a later append notes it again.
+func identifierNextCompaction(doc identifierCompactionDoc) (in, early time.Duration, ok bool) {
 	if !doc.Written || doc.Unfoldable {
-		return 0, false
+		return 0, 0, false
 	}
-	return max(doc.DueIn, identifierCompactTail-doc.FirstWritten), true
+	in = max(doc.DueIn, identifierCompactTail-doc.FirstWritten)
+	evicted := identifierRoomIdleTimeout + identifierRoomIdleSweep - doc.LastWrittenAgo
+	if doc.EvictionFolds && evicted+identifierCompactionGrace+identifierCompactionSlack >= 0 && evicted-identifierRoomIdleSweep < in {
+		return evicted, identifierRoomIdleSweep, true
+	}
+	return in, 0, true
+}
+
+// identifierCompactionCompactsIn is how long until the serving process's next compaction of doc
+// lands at the latest (identifierNextCompaction), or ok false where that process makes none.
+func identifierCompactionCompactsIn(doc identifierCompactionDoc) (in time.Duration, ok bool) {
+	in, _, ok = identifierNextCompaction(doc)
+	return in, ok
 }
 
 // identifierCompactionOwed reports whether a settle with lead starts waiting for doc's compaction:
-// one the serving process compacts within the lead (identifierCompactionCompactsIn). A compaction
-// rewrites the document's doc_updates rows, so one inside a window fails its case
+// one the serving process makes that may land within the lead (identifierNextCompaction). A
+// compaction rewrites the document's doc_updates rows, so one inside a window fails its case
 // (identifierCompactionLandings). One overdue by more than identifierCompactionGrace when the
 // settle first reads it is owed too, and fails the settle at once by its own bound
 // (identifierCompactionWait).
 func identifierCompactionOwed(doc identifierCompactionDoc, lead time.Duration) bool {
-	in, ok := identifierCompactionCompactsIn(doc)
-	return ok && in <= lead
+	in, early, ok := identifierNextCompaction(doc)
+	return ok && in-early <= lead
 }
 
 // TestIdentifierCompactionSettleWaitsOutADueCompaction holds the settle's compaction decision to
@@ -3225,7 +3277,9 @@ func identifierCompactionOwed(doc identifierCompactionDoc, lead time.Duration) b
 // one with no row after its first are not. One whose rows an earlier process wrote, which only the
 // sweep compacts, is not owed however overdue, nor is one the serving process found does not fold.
 // Where the serving process wrote its first row after older ones, the queue's first check, the tail
-// after that write, is when it compacts.
+// after that write, is when it compacts. A document it wrote again 50s ago, whose room's eviction
+// folds two rows, is owed, since that eviction may come 10s from now; written again 20s ago, or with
+// nothing for the eviction to fold, or 3m ago, its room gone, it is not.
 func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
 	t.Parallel()
 	const lead = 20 * time.Second
@@ -3237,6 +3291,11 @@ func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
 	byEarlier := func(ages []time.Duration) identifierCompactionDoc {
 		dueIn, _ := identifierCompactionDueIn(ages)
 		return identifierCompactionDoc{DueIn: dueIn}
+	}
+	writtenAgain := func(ago time.Duration, folds bool) identifierCompactionDoc {
+		doc := written([]time.Duration{10 * time.Minute, ago}, 10*time.Minute)
+		doc.LastWrittenAgo, doc.EvictionFolds = ago, folds
+		return doc
 	}
 	unfoldable := written(rows(1, 20*time.Minute), 20*time.Minute)
 	unfoldable.Unfoldable = true
@@ -3256,6 +3315,10 @@ func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
 		{"rows that do not fold, due 5m ago", unfoldable, false},
 		{"an earlier process's row due 5m ago and a row written 1m50s ago", written([]time.Duration{20 * time.Minute, time.Minute + 50*time.Second}, time.Minute+50*time.Second), true},
 		{"an earlier process's row due 5m ago and a row written 30s ago", written([]time.Duration{20 * time.Minute, 30 * time.Second}, 30*time.Second), false},
+		{"written again 50s ago, its room's eviction folding two rows", writtenAgain(50*time.Second, true), true},
+		{"written again 20s ago, its room's eviction folding two rows", writtenAgain(20*time.Second, true), false},
+		{"written again 50s ago, its room's eviction folding nothing", writtenAgain(50*time.Second, false), false},
+		{"written again 3m ago, its room gone", writtenAgain(3*time.Minute, true), false},
 		{"no row after the first", identifierCompactionDoc{}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
