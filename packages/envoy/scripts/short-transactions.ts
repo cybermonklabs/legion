@@ -13430,11 +13430,12 @@ export function contentionVerdict(
   }
   // A turned try (Site.tries) never waits at the head: no request of its writer may wait while the
   // holder holds, it reached the hold by its own refusal, and its work is done after the release.
-  // A request the samples saw ungranted whose own transaction the statement log shows refused
-  // (55P03) within MEANING_TRY_ANSWER_MS of a proven start is the try's 1 ms lock_timeout backstop
-  // at work, a refusal, not a wait (boundedRefusals); one refused that soon after its first logged
-  // message only may have waited, and leaves the site unproven. At the base the same writer waits,
-  // its moved wait.
+  // A request the samples saw ungranted, inside the span of its refused statement (55P03), whose
+  // own lines run from its first parse, bind or execute to its error within MEANING_TRY_ANSWER_MS,
+  // is the try's 1 ms lock_timeout backstop at work, a refusal, not a wait (boundedRefusals); one
+  // whose statement's lines show no start, refused that soon after its transaction's first logged
+  // message only, may have waited, and leaves the site unproven. At the base the same writer
+  // waits, its moved wait.
   const turned = SITES.find((site) => site.id === record.id);
   if (turned?.tries !== undefined && record.arm !== "base") {
     const released = record.marks.find((mark) => mark.what === "released");
@@ -13451,7 +13452,7 @@ export function contentionVerdict(
     const unprovedRefusals = bounded.filter((refusal) => !refusal.proven);
     if (asked.length === 0 && unprovedRefusals.length > 0)
       problems.push(
-        `${unprovedRefusals.length} requests the samples saw ungranted were refused within ${MEANING_TRY_ANSWER_MS} ms of their transactions' first logged messages, but nothing proves those transactions' starts, so they may have waited`
+        `${unprovedRefusals.length} requests the samples saw ungranted were refused within ${MEANING_TRY_ANSWER_MS} ms of their transactions' first logged messages, with no logged span of the refused statement and nothing proving those transactions' starts, so they may have waited`
       );
     if (asked.length === 0 && record.reached?.how !== "refused try" && bounded.length === 0)
       problems.push(
@@ -25169,7 +25170,12 @@ export interface ServerTransaction {
   last_ms: number;
   outcome: "committed" | "rolled back" | "unknown";
   statements: { text: string; params: string | null; at_ms: number; ended_ms: number | null }[];
-  errors: { at_ms: number; text: string }[];
+  /**
+   * Each ERROR line of the transaction: when, its message, and when the statement it ended began
+   * by that statement's own lines (statement_ms, refusedStatementStart; null where they do not
+   * show it).
+   */
+  errors: { at_ms: number; text: string; statement_ms: number | null }[];
   /**
    * Each statement's plan, nested ones included. own_pages marks a nested plan that no top plan's
    * nodes hold: a DO block's (whose DO statement has no plan) or an AFTER trigger's
@@ -25222,6 +25228,36 @@ const DO_BLOCK_FUNCTION = "inline_code_block";
  * with its duration: the line comes at the message's end, so its start is the line less that.
  */
 const MESSAGE_DURATION = /^duration: ([\d.]+) ms (?:parse|bind|execute(?: fetch from)?) [^:]*: /;
+
+/**
+ * refusedStatementStart is when the statement an ERROR line ended began, by its own lines: the run
+ * of its parse, bind and execute lines (or its simple query's line) just before the error in its
+ * transaction, each naming the text the error's STATEMENT line names, its earliest start (a
+ * completion line less the duration it logs, an execute's or a simple query's own line); null
+ * where no STATEMENT line follows the error or no such line precedes it. The error ends the
+ * statement's wait, so the two bound that wait whatever the transaction's start.
+ */
+function refusedStatementStart(
+  entries: StatementLogEntry[],
+  indices: number[],
+  position: number
+): number | null {
+  const errorIndex = indices[position] ?? -1;
+  const error = entries[errorIndex];
+  const named = entries.slice(errorIndex + 1).find((other) => other.pid === error?.pid);
+  if (error === undefined || named?.level !== "STATEMENT") return null;
+  let start: number | null = null;
+  for (let at = position - 1; at >= 0; at--) {
+    const entry = entries[indices[at] ?? -1];
+    if (entry === undefined || entry.level === "ERROR") break;
+    if (entry.level !== "LOG") continue;
+    const message = MESSAGE_DURATION.exec(entry.text);
+    const text = message === null ? loggedStatement(entry) : entry.text.slice(message[0].length);
+    if (text !== named.text) break;
+    start = message === null ? entry.at_ms : entry.at_ms - Number(message[1]);
+  }
+  return start;
+}
 
 /** serverTransactions reads every transaction of a statement log as the database ran it. */
 export function serverTransactions(log: string): ServerTransaction[] {
@@ -25286,9 +25322,18 @@ export function serverTransactions(log: string): ServerTransaction[] {
             },
           ]
     );
-    const errors = own
-      .filter((entry) => entry.level === "ERROR")
-      .map((entry) => ({ at_ms: entry.at_ms, text: entry.text }));
+    const errors = indices.flatMap((index, position) => {
+      const entry = entries[index] as StatementLogEntry;
+      return entry.level === "ERROR"
+        ? [
+            {
+              at_ms: entry.at_ms,
+              text: entry.text,
+              statement_ms: refusedStatementStart(entries, indices, position),
+            },
+          ]
+        : [];
+    });
     const lastIndex = indices[indices.length - 1] ?? 0;
     const after = entries
       .slice(lastIndex + 1)
@@ -25409,8 +25454,11 @@ export function sizeUtility(
 }
 
 /**
- * BoundedRefusal is a sampled ungranted request whose own transaction ended refused, by its
- * length to that refusal (RefusedAfter: proven only where the activity sampler proves its start).
+ * BoundedRefusal is a sampled ungranted request whose own transaction ended refused within the
+ * backstop's bound (length_ms), and whether that is proven: where the refused statement's own
+ * lines show its start, its length is that statement's span to its error, proven where the
+ * sampler's sighting of the request falls inside it; where they do not, its length runs from the
+ * transaction's start (refusedAfterMs), proven only where the activity sampler proves that start.
  */
 export interface BoundedRefusal {
   pid: number;
@@ -25424,23 +25472,44 @@ export interface BoundedRefusal {
 /**
  * boundedRefusals is each request of requests whose own transaction (its pid, its backend's start
  * and its virtual transaction) the statement log shows refused (REFUSAL_ERROR) within
- * MEANING_TRY_ANSWER_MS of its start (refusedAfterMs): a 1 ms lock_timeout backstop a sample caught
- * before it fired, which refused, as a try does, where its start is proven; where it is not, the
- * refusal came that soon after its first logged message only, which proves nothing.
+ * MEANING_TRY_ANSWER_MS: a 1 ms lock_timeout backstop a sample caught before it fired, which
+ * refused, as a try does. The backstop bounds the refused statement's own wait, not its
+ * transaction's age, so where that statement's lines show its start (statement_ms) its span to
+ * the error is the length, and the request is a bounded refusal, proven, whatever the
+ * transaction's start, where that span is within the bound and the sampler saw the request
+ * waiting inside it (its first and last sightings between the statement's start and its error,
+ * whose millisecond line may round the error down); one sighted outside it waited in another
+ * statement and is none. Where the statement's lines do not show its start, the transaction's
+ * (refusedAfterMs) times it, and proves it only where the activity sampler proves that start.
  */
 export function boundedRefusals(
   log: string,
-  requests: Pick<ContentionRequest, "pid" | "backend_start_us" | "vxid">[]
+  requests: Pick<ContentionRequest, "pid" | "backend_start_us" | "vxid" | "first_us" | "last_us">[]
 ): BoundedRefusal[] {
   const transactions = serverTransactions(log);
-  return requests.flatMap((request) => {
+  return requests.flatMap((request): BoundedRefusal[] => {
     if (request.backend_start_us === null) return [];
     const key = `${request.pid}@${Math.floor(request.backend_start_us / 1_000_000)}#${request.vxid}`;
     const tx = transactions.find((one) => one.key === key);
     const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
+    if (tx === undefined || refusal === undefined) return [];
+    const named = {
+      pid: request.pid,
+      backend_start_us: request.backend_start_us,
+      vxid: request.vxid,
+    };
+    if (refusal.statement_ms !== null) {
+      const spanMs = refusal.at_ms - refusal.statement_ms;
+      const sighted =
+        request.first_us >= refusal.statement_ms * 1000 &&
+        request.last_us < (refusal.at_ms + 1) * 1000;
+      return spanMs <= MEANING_TRY_ANSWER_MS && sighted
+        ? [{ ...named, length_ms: spanMs, proven: true, error: refusal.text }]
+        : [];
+    }
     const after = refusedAfterMs(tx);
-    return refusal !== undefined && after !== null && after.ms <= MEANING_TRY_ANSWER_MS
-      ? [{ ...request, length_ms: after.ms, proven: after.proven, error: refusal.text }]
+    return after !== null && after.ms <= MEANING_TRY_ANSWER_MS
+      ? [{ ...named, length_ms: after.ms, proven: after.proven, error: refusal.text }]
       : [];
   });
 }

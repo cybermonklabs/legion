@@ -18642,7 +18642,7 @@ test("R13 cold: the server's fill batch is read from its own transaction, its si
         ...batch,
         outcome: "rolled back",
         ended_ms: 1003,
-        errors: [{ at_ms: 1003, text: refusedText }],
+        errors: [{ at_ms: 1003, text: refusedText, statement_ms: null }],
       },
       "issue"
     )
@@ -18652,7 +18652,9 @@ test("R13 cold: the server's fill batch is read from its own transaction, its si
       {
         ...batch,
         outcome: "rolled back",
-        errors: [{ at_ms: 4500, text: "canceling statement due to statement timeout" }],
+        errors: [
+          { at_ms: 4500, text: "canceling statement due to statement timeout", statement_ms: null },
+        ],
       },
       "issue"
     )
@@ -18729,11 +18731,12 @@ test("R13 14: a sampled request whose own transaction the statement log shows re
     witnessLine("11.000", 43, "10/3", "LOG", "execute s1: with v as (select 1)"),
     witnessLine("11.200", 43, "10/4", "LOG", "statement: select 1"),
   ].join("\n");
+  const seen = (s: number) => ({ first_us: logAt(s) * 1000, last_us: logAt(s) * 1000 });
   const requests = [
-    { pid: 41, backend_start_us: start, vxid: "8/3" },
-    { pid: 42, backend_start_us: start, vxid: "9/3" },
-    { pid: 43, backend_start_us: start, vxid: "10/3" },
-    { pid: 41, backend_start_us: null, vxid: "8/3" },
+    { pid: 41, backend_start_us: start, vxid: "8/3", ...seen(7.0005) },
+    { pid: 42, backend_start_us: start, vxid: "9/3", ...seen(10) },
+    { pid: 43, backend_start_us: start, vxid: "10/3", ...seen(11.1) },
+    { pid: 41, backend_start_us: null, vxid: "8/3", ...seen(7.0005) },
   ];
   expect(boundedRefusals(log, requests)).toEqual([
     {
@@ -18741,7 +18744,7 @@ test("R13 14: a sampled request whose own transaction the statement log shows re
       backend_start_us: start,
       vxid: "8/3",
       length_ms: 1,
-      proven: false,
+      proven: true,
       error: "canceling statement due to lock timeout",
     },
   ]);
@@ -18909,7 +18912,7 @@ test("R14 3: a server transaction with no xid, or ended in an error, ends only a
     ended_ms: 6000,
     outcome: "rolled back",
     statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: null }],
-    errors: [{ at_ms: 1002, text: "canceling statement due to lock timeout" }],
+    errors: [{ at_ms: 1002, text: "canceling statement due to lock timeout", statement_ms: null }],
   });
   expect(refusedAfterMs(refusal)).toEqual({ ms: 2, proven: false });
   expect(refusedAfterMs(serverTx())).toBeNull();
@@ -21737,7 +21740,7 @@ test("R20 1: a transaction the activity sampler does not cover gives no bound fr
     ended_ms: 7020,
     last_ms: 7010,
     outcome: "rolled back",
-    errors: [{ at_ms: 7010, text: "canceling statement due to lock timeout" }],
+    errors: [{ at_ms: 7010, text: "canceling statement due to lock timeout", statement_ms: null }],
   });
   // Sighted open from 1 s, with two gaps in its life: the sampler does not cover it.
   const gaps = [
@@ -21810,7 +21813,7 @@ test("R20 1: a transaction the activity sampler does not cover gives no bound fr
     error: "canceling statement due to lock timeout",
   };
   const unprovedProblem =
-    "1 requests the samples saw ungranted were refused within 1000 ms of their transactions' first logged messages, but nothing proves those transactions' starts, so they may have waited";
+    "1 requests the samples saw ungranted were refused within 1000 ms of their transactions' first logged messages, with no logged span of the refused statement and nothing proving those transactions' starts, so they may have waited";
   turned.bounded_refusals = [{ ...backstop, proven: false }];
   expect(contentionVerdict(turned).problems).toContain(unprovedProblem);
   turned.bounded_refusals = [{ ...backstop, proven: true }];
@@ -21913,4 +21916,63 @@ test("R20 5: the server's default-partition holds are gone, so the recipe neithe
   expect(readFileSync(join(import.meta.dir, "..", "loadtest", "README.md"), "utf8")).not.toContain(
     "meaning-attach-wait"
   );
+});
+
+test("R20b: a lock-wait backstop is bounded by its refused statement's own span, from its first parse, bind or execute line to its error, with the sampler's sighting inside it, whatever the transaction's start; a statement with no logged span stays unproven", () => {
+  const start = 0x6b1f90b1 * 1_000_000;
+  const text = "with w as (select 2)";
+  // An old transaction, begun at 1 s, whose refused statement ran from 7.0015 s to 7.005 s.
+  const old = (pid: number, vxid: string, errorAt: string, named = true) => [
+    witnessLine("01.000", pid, vxid, "LOG", "statement: begin"),
+    witnessLine("01.000", pid, vxid, "LOG", "duration: 0.010 ms"),
+    witnessLine("07.002", pid, vxid, "LOG", `duration: 0.500 ms parse s2: ${text}`),
+    witnessLine("07.003", pid, vxid, "LOG", `duration: 0.400 ms bind s2: ${text}`),
+    witnessLine("07.003", pid, vxid, "DETAIL", "parameters: $1 = '1'"),
+    witnessLine("07.003", pid, vxid, "LOG", `execute s2: ${text}`),
+    witnessLine(errorAt, pid, vxid, "ERROR", "canceling statement due to lock timeout"),
+    ...(named ? [witnessLine(errorAt, pid, vxid, "STATEMENT", text)] : []),
+  ];
+  const log = [
+    ...old(44, "11/3", "07.005"),
+    ...old(45, "12/3", "08.500"),
+    ...old(46, "13/3", "07.005", false),
+    witnessLine("09.000", 47, "14/3", "LOG", `execute s2: ${text}`),
+    witnessLine("09.001", 47, "14/3", "ERROR", "canceling statement due to lock timeout"),
+  ].join("\n");
+  const [refused] = serverTransactions(log)
+    .filter((tx) => tx.pid === 44)
+    .flatMap((tx) => tx.errors);
+  expect(refused?.statement_ms).toBe(logAt(7.002) - 0.5);
+  const seen = (pid: number, vxid: string, s: number) => ({
+    pid,
+    backend_start_us: start,
+    vxid,
+    first_us: logAt(s) * 1000,
+    last_us: logAt(s) * 1000,
+  });
+  // The undo control: round 20 timed every backstop from its transaction's start, which no
+  // sampler proved in the lock-wait phase, so none was ever a bounded refusal.
+  expect(boundedRefusals(log, [seen(44, "11/3", 7.004)])).toEqual([
+    {
+      pid: 44,
+      backend_start_us: start,
+      vxid: "11/3",
+      length_ms: logAt(7.005) - (logAt(7.002) - 0.5),
+      proven: true,
+      error: "canceling statement due to lock timeout",
+    },
+  ]);
+  // Sighted waiting before the statement began, or after its error: it waited in another
+  // statement, so no refusal.
+  expect(boundedRefusals(log, [seen(44, "11/3", 5)])).toEqual([]);
+  expect(boundedRefusals(log, [seen(44, "11/3", 7.5)])).toEqual([]);
+  // A statement whose own span is past the bound waited.
+  expect(boundedRefusals(log, [seen(45, "12/3", 7.5)])).toEqual([]);
+  // No STATEMENT line names the refused statement: its transaction's age times it, past the bound.
+  expect(boundedRefusals(log, [seen(46, "13/3", 7.004)])).toEqual([]);
+  // A short transaction with no STATEMENT line: refused 1 ms after its first logged message,
+  // whose start nothing proves, so unproven.
+  expect(boundedRefusals(log, [seen(47, "14/3", 9.0005)])).toMatchObject([
+    { pid: 47, length_ms: 1, proven: false },
+  ]);
 });

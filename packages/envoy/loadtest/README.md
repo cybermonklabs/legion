@@ -5665,9 +5665,13 @@ is exempt only where its upper end came within the bound from a proven start. A 
 wait ends at its error line, which the try drives time it by, from a proven start only: a
 transaction the sampler did not cover is timed from its first logged message, a lower bound that
 can show it late and never in time, so a refusal that looks in time from it leaves the case
-unproven. The lock-wait phase's sampled backstops are told the same way: a request refused within
-1 s of its transaction's first logged message alone, whose start nothing proves, leaves its turned
-site unproven rather than passed. Before a measured operation
+unproven. The lock-wait phase's sampled backstops bound the refused statement's own wait, not its
+transaction's age: a request the sampler saw waiting inside its refused statement's own span (from
+that statement's first parse, bind or execute line, a completion line less the duration it logs,
+to its error line, the statement named by the error's STATEMENT line) is a bounded refusal where
+that span is within 1 s, whatever its transaction's start; one sighted outside the span waited
+in another statement; and one whose statement's lines show no start is timed from its
+transaction's, which leaves its turned site unproven unless the sampler proves it. Before a measured operation
 the case makes the cache cold: it evicts every shared buffer (`pg_buffercache_evict_all`), drops
 the database's files from the page cache in PostgreSQL's own container (`postgres-act page-cache
 --running true`), and right after, before the case starts, reads each target's buffers left and
