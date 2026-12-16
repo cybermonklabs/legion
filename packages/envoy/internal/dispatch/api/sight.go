@@ -441,6 +441,15 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 // gate's own 404 (sightNotFound). No idempotency key is claimed, the route decodes no body, and no
 // header or word of the route's own answer tells the two apart. (The outer drain still reads what
 // is left of the body while the answer is written, alike for both.)
+// heldBySight reports whether the sight gate holds the document a route's path names: a sightPath
+// route whose row is the one the document check reads (documentPathOf). There the gate is that
+// document's one rule, the document check mounts nothing (withinSeenDocument), and the gate
+// answers a hidden document as the route answers a missing one (missingDocumentAnswer).
+func heldBySight(route apiRoute) bool {
+	of := documentPathOf(route)
+	return route.Sight == sightPath && of != projectPathNone && route.ProjectOf == of
+}
+
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
@@ -482,6 +491,18 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		notFound, noun := sightNotFound(route)
 		bearerOnly := route.Auth == authBearer
 		projectWrite := route.Method != http.MethodGet && route.Scope == scopeProject
+		// A path that names a document (heldBySight) is answered as the route answers a document
+		// that does not exist, from the caller's own spelling of the path (missingDocumentAnswer),
+		// with the Vary its answers carry (varyOnAsks); one nobody holds goes on to the handler,
+		// which answers it that way itself. So a hidden document and a missing one get one
+		// answer, whatever form the route's own refusal of a missing one takes.
+		var missingDocument http.HandlerFunc
+		if heldBySight(route) {
+			missingDocument = s.missingDocumentAnswer(route, route.ProjectOf)
+			if route.VariesOnAsks {
+				missingDocument = varyOnAsks(missingDocument)
+			}
+		}
 		return func(w http.ResponseWriter, r *http.Request) {
 			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
 				// The route refuses a browser whatever row its path names, so the gate answers
@@ -504,6 +525,10 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if missingDocument != nil && !found {
+				next(w, r)
+				return
+			}
 			if !found || !sees {
 				// A row the caller does not see and a row nobody holds, under any spelling of
 				// its value the database does not read as a row the caller sees, get one answer:
@@ -514,6 +539,10 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 						s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 						return
 					}
+				}
+				if missingDocument != nil {
+					missingDocument(w, r)
+					return
 				}
 				writeError(w, r, notFound, noun+" not found")
 				return

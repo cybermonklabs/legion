@@ -173,9 +173,11 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		if blockID != "" {
 			// A block id is unique within its document alone, so it is matched among the
 			// blocks of the document the {id} names, read under the id the step above left
-			// there. An {id} that is no document's, or a document the caller does not see,
-			// names no blocks to match among, and the route answers for that {id} rather than
-			// for its block.
+			// there. An {id} that is no document's, or a document the caller does not see
+			// (documentRefKey holds it to access.DocumentClause, the one rule of a document's
+			// sight), names no blocks to match among, and the route answers for that {id} rather
+			// than for its block, so the lookup tells such a caller nothing of the document's
+			// blocks.
 			document, err := s.documentRefKey(r.Context(), r.PathValue("id"), viewer.Sees)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
