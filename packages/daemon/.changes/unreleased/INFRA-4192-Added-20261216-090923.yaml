@@ -6,7 +6,9 @@ body: |-
   when it completes, the merger's text asks the reviewer for no approval, and no review of the
   review App decides a review round or answers a stuck one; the stuck notices say so. This
   release refuses `comment` at load, naming the key, until the reviewer's completion carries its
-  verdict.
+  verdict. Under both words the reviewer's text names its decision as the verdict `approve` or
+  `changes`; under `approve` it submits `APPROVE` for `approve` and `REQUEST_CHANGES` for
+  `changes`, as before.
 time: 2026-12-16T09:09:23Z
 custom:
-    Issue: review-on-github
+    Issue: INFRA-4192
