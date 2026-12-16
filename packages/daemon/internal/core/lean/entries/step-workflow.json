@@ -49,6 +49,7 @@
       "Cores.Acceptance.Workflow.OtherEventOfKind",
       "Cores.Workflow.StartHandedOff",
       "Cores.Workflow.StartOneDecider",
+      "Cores.Workflow.StartAgentExclusive",
       "Cores.Workflow.Faults.StartAlwaysWaits",
       "Cores.Workflow.Faults.StartWhileBusy"
     ],
@@ -4491,6 +4492,36 @@
       "name": "Workflow.owed_start_not_checked_again",
       "module": "Cores.Workflow.StartOneDecider",
       "test": "TestLean_owed_start_not_checked_again"
+    },
+    {
+      "name": "Workflow.handoff_decides_one_live_start",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_handoff_decides_one_live_start"
+    },
+    {
+      "name": "Workflow.handoff_keeps_one_live_start",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_handoff_keeps_one_live_start"
+    },
+    {
+      "name": "Workflow.oneLiveStart_of",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_oneLiveStart_of"
+    },
+    {
+      "name": "Workflow.SnapshotFault.snapshot_with_y_holds",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_SnapshotFault_snapshot_with_y_holds"
+    },
+    {
+      "name": "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_SnapshotFault_snapshot_with_y_by_theorem"
+    },
+    {
+      "name": "Workflow.SnapshotFault.snapshot_without_y_breaks",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_SnapshotFault_snapshot_without_y_breaks"
     }
   ],
   "faults": [

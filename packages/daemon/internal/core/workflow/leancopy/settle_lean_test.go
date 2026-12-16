@@ -83,6 +83,28 @@ func TestLean_owed_start_not_checked_again(t *testing.T) {
 	startOneDecider.Check(t, "Workflow.owed_start_not_checked_again")
 }
 
+var startAgentExclusive = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentExclusive",
+	"Workflow.handoff_decides_one_live_start", "Workflow.handoff_keeps_one_live_start", "Workflow.oneLiveStart_of",
+	"Workflow.SnapshotFault.snapshot_with_y_holds", "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
+	"Workflow.SnapshotFault.snapshot_without_y_breaks")
+
+func TestLean_handoff_decides_one_live_start(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.handoff_decides_one_live_start")
+}
+func TestLean_handoff_keeps_one_live_start(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.handoff_keeps_one_live_start")
+}
+func TestLean_oneLiveStart_of(t *testing.T) { startAgentExclusive.Check(t, "Workflow.oneLiveStart_of") }
+func TestLean_SnapshotFault_snapshot_with_y_holds(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_with_y_holds")
+}
+func TestLean_SnapshotFault_snapshot_with_y_by_theorem(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_with_y_by_theorem")
+}
+func TestLean_SnapshotFault_snapshot_without_y_breaks(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_without_y_breaks")
+}
+
 var startAlwaysWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartAlwaysWaits",
 	"Workflow.Faults.StartAlwaysWaits.fires", "Workflow.Faults.StartAlwaysWaits.control",
 	"Workflow.Faults.StartAlwaysWaits.refutes")
