@@ -3,6 +3,8 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -123,4 +125,55 @@ func TestAHeldSendPublishesNothingOnceItsCallerShutTheGate(t *testing.T) {
 	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
 		t.Fatalf("%d message(s) reached the subject of a send whose caller was told nothing was sent", reached)
 	}
+}
+
+// A request whose caller holds a lock across it and cancels it before its publish answers that
+// cancel as the window's end before the publish, as the same request with no lock held answers it
+// (publishConfirmed's window check): the answer carries context.Canceled and
+// ErrWindowEndedBeforePublish, and names no reconnect and no loss. A listener's handover reads a
+// cancel that names a reconnect as a read the bus left unanswered, and reports at Error the
+// shutdown it should keep quiet (cmd/listener's
+// TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled).
+//
+// The row holds the held send's sender before its publish (beforeConfirmedPublish), cancels the
+// request's context, and reads the caller's answer while the sender is still held, so the caller's
+// own wait is what answers.
+//
+// On the commit before this fix the caller named the end a wait for a reconnecting connection
+// (reconnectWaitEnded), so the answer matched ErrReconnecting, and the row fails there. That answer
+// came only when the caller's wait read the cancel before the sender's window check did, which is
+// why the listener's row failed in one CI run of two on the same commit.
+func TestALockHeldRequestCancelledBeforeItsPublishAnswersTheWindowsEnd(t *testing.T) {
+	t.Parallel()
+	client, _ := proxiedClient(t)
+	conn := client.Connection()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	begins := func(requestCtx context.Context) {
+		if requestCtx.Value(rowCallKey{}) == nil {
+			return
+		}
+		close(entered)
+		<-release
+	}
+	client.beforeConfirmedPublish.Store(&begins)
+	t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
+
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), rowCallKey{}, true))
+	defer cancel()
+	answer := make(chan error, 1)
+	go func() {
+		_, err := client.RequestCore(WithLockHeld(ctx), fmt.Sprintf("held-send.cancelled.%d", time.Now().UnixNano()), conn.NewInbox(), nil)
+		answer <- err
+	}()
+	testwait.Receive(t, "the held send's publish to begin", entered)
+	cancel()
+	err := testwait.Receive(t, "the cancelled request's answer while its sender is held", answer)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrWindowEndedBeforePublish) ||
+		errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("a request made under its caller's lock and cancelled before its publish answered %v, want the window's end before the publish carrying context.Canceled, naming no reconnect and no loss", err)
+	}
+	letGo()
 }
