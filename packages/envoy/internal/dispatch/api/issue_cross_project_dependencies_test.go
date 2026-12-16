@@ -851,6 +851,13 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 				t.Fatalf("the gate's refusal took near_copy_checks from %d rows to %d, want one more", checksBefore, after)
 			}
 
+			if field == "parent" {
+				// The scoped caller's session takes its own issue in as the other project's issue's
+				// architect, since an agent session that holds no person scope moves work only into its
+				// own tree (refuseReparentGiveAway).
+				requireTaken(t, "publish the scoped caller's session as "+approved+"'s architect", putRoleHoldersAs(t, rig.handler, approved,
+					map[string]any{"holders": []issueRoleHolder{architectOf(brokerTestSession)}, "actor": daemonSessionOf("ALPHA")}), http.StatusOK)
+			}
 			set := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{field: value}))
 			if set.Code != http.StatusOK {
 				t.Fatalf("a scoped PATCH that sets %s %v: status=%d body=%s, want 200", field, want, set.Code, set.Body.String())
