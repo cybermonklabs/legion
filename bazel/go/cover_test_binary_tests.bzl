@@ -4,6 +4,10 @@ the target configuration, as rules_go's own cgo actions do."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 
+# Bazel's pin, which every test target holds (graph_inputs.py's pin-inputs), so a change of Bazel's
+# version reaches these tests as it reaches every other.
+_PINS = {"data": attr.label_list(default = [Label("//:bazel_pins")], allow_files = True)}
+
 def _action(env, mnemonic = "GoCoverTestBinary"):
     """The target's one action with mnemonic, or None after a failed assertion."""
     actions = [a for a in analysistest.target_actions(env) if a.mnemonic == mnemonic]
@@ -27,7 +31,7 @@ def _toolchain_test_impl(ctx):
 
 cover_test_binary_toolchain_test = analysistest.make(
     _toolchain_test_impl,
-    attrs = {"marker": attr.label(allow_single_file = True, mandatory = True)},
+    attrs = {"marker": attr.label(allow_single_file = True, mandatory = True)} | _PINS,
     config_settings = {
         "//command_line_option:extra_toolchains": [str(Label("//bazel/go/testdata/cover:fake_cc_toolchain"))],
     },
@@ -48,6 +52,7 @@ def _flags_test_impl(ctx):
 
 cover_test_binary_flags_test = analysistest.make(
     _flags_test_impl,
+    attrs = _PINS,
     config_settings = {
         "//command_line_option:copt": ["-DCOVER_TEST_BINARY_COPT"],
         "//command_line_option:linkopt": ["-Wl,--cover-test-binary-linkopt"],
@@ -66,6 +71,7 @@ def _relative_toolchain_test_impl(ctx):
 
 cover_test_binary_relative_toolchain_test = analysistest.make(
     _relative_toolchain_test_impl,
+    attrs = _PINS,
     config_settings = {
         "//command_line_option:extra_toolchains": [str(Label("//bazel/go/testdata/cover:relative_cc_toolchain"))],
     },
@@ -87,6 +93,7 @@ def _relative_options_test_impl(ctx):
 
 cover_test_binary_relative_options_test = analysistest.make(
     _relative_options_test_impl,
+    attrs = _PINS,
     config_settings = {
         "//command_line_option:copt": ["-isystem", "external/sysroot/include", "-Iexternal/inc", "--sysroot=external/sysroot", "-I/abs/inc"],
     },
@@ -101,6 +108,7 @@ def _tags_test_impl(ctx):
 
 cover_test_binary_tags_test = analysistest.make(
     _tags_test_impl,
+    attrs = _PINS,
     config_settings = {
         # The canonical label: skylib resolves a plain @rules_go string in its own repository.
         str(Label("@rules_go//go/config:tags")): ["cover_test_binary_tag"],
@@ -118,6 +126,7 @@ def _race_test_impl(ctx):
 
 cover_test_binary_race_test = analysistest.make(
     _race_test_impl,
+    attrs = _PINS,
     config_settings = {
         str(Label("@rules_go//go/config:race")): True,
     },
