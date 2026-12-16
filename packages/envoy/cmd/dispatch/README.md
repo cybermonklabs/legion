@@ -6164,6 +6164,16 @@ A pair decides who sees a session, so only an act a credential proved places one
   It logs `dispatch: filled session_projects from the stored session acts` with the `pairs` it recorded, and every later boot logs `dispatch: session_projects is filled already; the fill wrote nothing`.
   A try that fails is logged at WARN and made again a minute later.
 
+A held read of the event log, an issue's feed or a document's feed asks which sessions its page names the caller does not see, in one statement over the page (`access.HiddenSessions`).
+For an open viewer of a deployment that holds a private project, that statement reads the named sessions' pairs in one range of `session_projects_session_c`, an index of each pair's session in byte order with its project in the entry (`session_projects ((session_id collate "C")) include (project_key)`), over the ids sorted in byte order (`api`'s `sortedNames`), and reads them as one value, so the planner counts the list the same for any page.
+Byte order costs less per comparison than the database's collation, which is deterministic, so both hold the same ids equal: over 600 ids the range took 0.22 ms through this index against 0.34 ms through `session_projects_pair` (`access.TestHiddenSessionsAreWhatSessionClauseFails` holds the answers equal to `access.SessionClause`'s, and `access.TestHiddenSessionsOfAnOpenViewerReadTheCIndexAlone` holds the read to that index alone).
+Migration `20261216121238_session_projects_session_c` builds the index `concurrently`, outside the runner's transaction.
+The build takes `SHARE UPDATE EXCLUSIVE` on `session_projects`, which no read or write of it waits on (`TestTheSessionCIndexBuildHoldsOffNoWriteOfSessionProjects` holds the build to waiting for an open write of `session_projects` and holding off no new one), and a failed build leaves an INVALID index of its name, which the runner drops and builds again on its next attempt or boot.
+Production's `session_projects` was not measured; its size is estimated from the seed: `cmd/dispatch-seed` at `--scale 1` holds 1,342,000 events, whose session acts name 40,539 distinct (session, project) pairs, and production held 1,307,926 events on 2026-11-27 (the copy of production's events that "What a read at a cut costs" times), so about 39,500 pairs then, and fewer since only a proven act places one.
+On a c4d-highcpu-32 machine the concurrent build took 21 ms over the seed's 40,539 pairs (an index of 2.3 MB), 154 ms over ten times that (23 MB) and 1.7 s over a hundred times that (228 MB, 4,053,900 pairs) (run `measure-e2csess3-7`): its reads of the table take seconds at most, and its waits for older transactions add the longest of those to the time it holds `SHARE UPDATE EXCLUSIVE`, which holds off only an autovacuum, an `ANALYZE` or other DDL on `session_projects`.
+`session_projects_pair` stays: the session rule function (`session_clause_visible`) and every other read of a session's pairs compare under the database's collation, which the new index cannot serve.
+The release before names no index, so the new one changes none of its answers, only which index may serve them; each insert of a pair, by either release, writes one more index entry.
+
 ### Migration guardrails
 
 Dispatch has no pre-deploy migration census.

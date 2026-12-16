@@ -5,11 +5,12 @@ body: |-
   judges the sessions those names hold in one statement over the whole page, written for the
   caller's kind (`access.HiddenSessions`): none for the server's viewer or an open viewer of a
   deployment that holds no private project; for an open viewer of one that does, a statement that
-  reads only the named sessions' `session_projects` rows, by their ids, into two hashes the list is
-  tested against; and for any other viewer `access.HiddenSessionsStatement`, which folds each
-  session's rows by session and reads the fill marker and the listener record once. The session
-  rule function ran those reads again for every session. Their answers are the rule's:
-  `access.TestHiddenSessionsAreWhatSessionClauseFails` compares both statements with
+  reads only the named sessions' `session_projects` rows, in one range of the new index
+  `session_projects_session_c` (each pair's session in byte order, migration `20261216121238`, built
+  concurrently), folded by session; and for any other viewer `access.HiddenSessionsStatement`,
+  which folds each session's rows by session and reads the fill marker and the listener record
+  once. The session rule function ran those reads again for every session. Their answers are the
+  rule's: `access.TestHiddenSessionsAreWhatSessionClauseFails` compares both statements with
   `access.SessionClause` for every session of the seed and every shape of viewer. Each other kind a
   page names - an issue, an ask, a document, a role, a person, a project, a message - is its own
   statement, sent in one batch and only for a kind the page names, where one statement held every
