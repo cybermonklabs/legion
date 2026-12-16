@@ -475,7 +475,7 @@ func spreadBlockBound(key string, aloneTotal, mainTotal int64) (int64, string, b
 }
 
 // measuredBlockBound holds the three measured exceptions to their absolute block counts. The owner
-// accepted them as the measured numbers (INFRA-8885). recordedNames and RecentClaimIssues are
+// accepted them as the measured numbers. recordedNames and RecentClaimIssues are
 // measured at main b1706c03: main's eight new claims columns (migrations 20261210175931,
 // 20261211074433 and 20261211130303) widen every seeded row, so the ten-times heap holds 20,143
 // pages where it held 17,625, and both reads grew with it (from 18,840 and 19,760).
