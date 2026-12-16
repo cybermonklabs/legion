@@ -1566,9 +1566,20 @@ func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 		documentClock: stack.documentClock,
 	})
 	stack.rig.served.resultsClock = p.clock.now
+	// A row's GitHub answers a page 502 or 500 on purpose: the read asks again at once rather than
+	// after githubPageBackoff's seconds, whose waits delivery's own tests hold (askGitHubPage).
+	stack.rig.served.deps.Attributor.WithPageWaits(noPageWaits{})
 	stack.rig.broker.Says(parityWriterToken, p.writing)
 	stack.rig.broker.Says(parityReadOnlyToken, p.narrowed)
 	return stack
+}
+
+// noPageWaits is a page read's clock that does not wait between its tries: a wait ends at once,
+// or with its context's error where the context has ended.
+type noPageWaits struct{}
+
+func (noPageWaits) Sleep(ctx context.Context, _ time.Duration) error {
+	return ctx.Err()
 }
 
 // each runs step on the writer's stack and then on the read-only stack, and keeps it among the

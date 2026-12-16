@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -695,8 +696,9 @@ func resolvedCandidatesQuery() string {
 // it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
 // (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
-// none by default, and approvalCheck the window's approval check (WithApprovalCheck), none by
-// default.
+// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
+// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
+// real clock by default.
 type Attributor struct {
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
@@ -709,6 +711,7 @@ type Attributor struct {
 	windowQuery        string
 	headsRead          headsStatement
 	mergeInRead        headsStatement
+	waits              pageClock
 }
 
 // NewAttributor is an Attributor with its statements built.
@@ -733,6 +736,25 @@ func NewAttributor() *Attributor {
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
 	return a
+}
+
+// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
+// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
+// on waits rather than on the real clock. Only a test gives it one, a clock that does not wait, so
+// a results read whose GitHub answers 502 spends its tries rather than their seconds; the waits
+// themselves are held by delivery's own tests (askGitHubPage). It answers a.
+func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
+	a.waits = waits
+	return a
+}
+
+// pageWaits is the clock a's own reads wait on between a page's tries: WithPageWaits', or the real
+// clock.
+func (a *Attributor) pageWaits() pageClock {
+	if a.waits != nil {
+		return a.waits
+	}
+	return clock.Real()
 }
 
 // WithApprovalCheck gives a the merge window's approval check: the boot's
