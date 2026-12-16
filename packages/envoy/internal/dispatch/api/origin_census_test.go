@@ -21,8 +21,9 @@ type grammarKind int
 
 const (
 	// originConstructor names a text's origin: pmdoc.InputText, ServerText, FlatText, RenderedText
-	// or StoredText, called or passed as the origin of a text a row may hold, or api's
-	// unstampedText.
+	// or StoredText, or a function or method of the module whose results hold a pmdoc.Text, in any
+	// container or type of the module that holds one (grammarModule), called or passed as the origin
+	// of a text a row may hold.
 	originConstructor grammarKind = iota
 	// blockAskReference registers a copy of a block ask's text: askCopy with the askRef it passes,
 	// or chosenLabels for an answer's labels.
@@ -47,12 +48,31 @@ var (
 	grammarAskReferences = map[string]bool{"askCopy": true, "chosenLabels": true}
 )
 
-// dispatchSourcePrefix is what the path of every source under internal/dispatch starts with among
-// the module's parsed sources (moduleSources); the census keys a file by the rest of its path.
-const dispatchSourcePrefix = moduleRoot + "/internal/dispatch/"
+// grammarModulePath is the envoy module's path (packages/envoy/go.mod), which the import of each of
+// its packages starts with.
+const grammarModulePath = "github.com/sjawhar/envoy"
 
-// grammarSite is one call the census scan finds: what it does with a grammar, the file under
-// internal/dispatch and the function it stands in, and the call as go/printer writes it.
+// grammarSourcePrefix is what the path of every source of the module starts with among its parsed
+// sources (moduleSources); the census keys a file by the rest of its path, its path in
+// packages/envoy.
+const grammarSourcePrefix = moduleRoot + "/"
+
+// grammarPmdocDir is package pmdoc's directory, and grammarAPIDir package api's, whose askCopy and
+// chosenLabels are the block-ask references the census holds.
+const (
+	grammarPmdocDir = "internal/dispatch/pmdoc"
+	grammarAPIDir   = "internal/dispatch/api"
+)
+
+// grammarCensusOutOfScope is every package the census does not read, by its directory in
+// packages/envoy, with why; it reads every other non-test Go file of the module.
+var grammarCensusOutOfScope = map[string]string{
+	grammarPmdocDir: "package pmdoc defines the origins and the grammars the census holds every other package to, " +
+		"so its own uses of them are their definitions",
+}
+
+// grammarSite is one call the census scan finds: what it does with a grammar, the file in
+// packages/envoy and the function it stands in, and the call as go/printer writes it.
 type grammarSite struct {
 	kind     grammarKind
 	file     string
@@ -66,11 +86,12 @@ func (site grammarSite) finding() string {
 	at := fmt.Sprintf("`%s` in `%s` (`%s`)", site.call, site.function, site.file)
 	switch site.kind {
 	case originConstructor:
-		return at + " is not on the grammar census. Decide which origin its text was written in: " +
-			"request input a request sent with no stamp (InputText), unstamped text the server or a catalogue " +
-			"writes itself (ServerText), the flat text of a document's block or a copy of it (FlatText), " +
-			"renderer-written text in the grammar its render names (RenderedText), or a stored version's text " +
-			"under its stamp (StoredText); then add the call to grammarCensus with why."
+		return at + " is not on the grammar census. Decide which origin its text was written in - for a call of " +
+			"a function that returns a pmdoc.Text, which origin the arguments it is called with choose: request " +
+			"input a request sent with no stamp (InputText), unstamped text the server or a catalogue writes " +
+			"itself (ServerText), the flat text of a document's block or a copy of it (FlatText), renderer-written " +
+			"text in the grammar its render names (RenderedText), or a stored version's text under its stamp " +
+			"(StoredText); then add the call to grammarCensus with why."
 	case blockAskReference:
 		return at + " copies a block ask's text and is not on the grammar census. Decide which text of which " +
 			"ask it copies: the question (askQuestionPart), with block where the caller already read the ask as " +
@@ -114,17 +135,26 @@ func grammarEntryWithoutReason(file, function, call string) string {
 		"source is in that grammar.", call, function, file)
 }
 
+// grammarCensusFile is source's path in packages/envoy, and whether the census reads it: every
+// non-test Go file of the module outside the packages grammarCensusOutOfScope names.
+func grammarCensusFile(source moduleSource) (string, bool) {
+	file, under := strings.CutPrefix(filepath.ToSlash(source.path), grammarSourcePrefix)
+	_, excluded := grammarCensusOutOfScope[path.Dir(file)]
+	return file, under && !excluded
+}
+
 // grammarCensusFindings is every finding of the census over sources against census, sorted: a
 // refused call, a call no entry lists, an entry with no reason, and an entry no call answers.
 func grammarCensusFindings(sources []moduleSource, census map[string]map[string]map[string]string) []string {
+	module := grammarModuleOf(sources)
 	var findings []string
 	answered := map[grammarSite]bool{}
 	for _, source := range sources {
-		file, under := strings.CutPrefix(filepath.ToSlash(source.path), dispatchSourcePrefix)
-		if !under || path.Dir(file) == "pmdoc" {
+		file, read := grammarCensusFile(source)
+		if !read {
 			continue
 		}
-		for _, site := range grammarSites(file, source.file) {
+		for _, site := range grammarSites(file, source.file, module) {
 			if site.kind == bareInputGrammar || site.kind == originlessText {
 				findings = append(findings, site.finding())
 				continue
@@ -153,11 +183,177 @@ func grammarCensusFindings(sources []moduleSource, census map[string]map[string]
 	return slices.Compact(findings)
 }
 
-// grammarSites is every call of parsed, the file at file under internal/dispatch, that the census
-// holds to an entry or refuses.
-func grammarSites(file string, parsed *ast.File) []grammarSite {
-	pmdoc := pmdocImportName(parsed)
-	api := path.Dir(file) == "api"
+// grammarModule is what the census knows of the module before it reads a call: each package's name
+// by its directory in packages/envoy; every type the census reads that holds a pmdoc.Text, by
+// directory and name (grammarHoldsText); and every function and method the census reads whose
+// results hold one, by name and directory. A call of such a helper chooses or hands on a text's
+// origin as a constructor's does, its arguments - a block flag among them - in the constructor's
+// place, so the call is a site as a constructor's is. The types and the helpers are read from the
+// sources themselves, so a helper added tomorrow is a site at its first call.
+type grammarModule struct {
+	names     map[string]string
+	carriers  map[string]map[string]bool
+	functions map[string]map[string]bool
+	methods   map[string]map[string]bool
+}
+
+// grammarModuleOf is the module sources make. A type holds a text where a field, an element or a
+// result of it does, so the types are read again until a pass finds no new one. An unexported
+// method is a site only where its package calls a method of its name, as no other package can call
+// it.
+func grammarModuleOf(sources []moduleSource) grammarModule {
+	module := grammarModule{
+		names: map[string]string{}, carriers: map[string]map[string]bool{},
+		functions: map[string]map[string]bool{}, methods: map[string]map[string]bool{},
+	}
+	for _, source := range sources {
+		if file, under := strings.CutPrefix(filepath.ToSlash(source.path), grammarSourcePrefix); under {
+			module.names[path.Dir(file)] = source.file.Name.Name
+		}
+	}
+	var scopes []grammarScope
+	var files []*ast.File
+	for _, source := range sources {
+		if file, read := grammarCensusFile(source); read {
+			scopes = append(scopes, grammarScopeOf(file, source.file, module))
+			files = append(files, source.file)
+		}
+	}
+	for found := true; found; {
+		found = false
+		for index, parsed := range files {
+			for _, declared := range parsed.Decls {
+				general, ok := declared.(*ast.GenDecl)
+				if !ok || general.Tok != token.TYPE {
+					continue
+				}
+				for _, spec := range general.Specs {
+					named := spec.(*ast.TypeSpec)
+					if !module.carriers[scopes[index].dir][named.Name.Name] && grammarHoldsText(named.Type, scopes[index]) {
+						addGrammarName(module.carriers, scopes[index].dir, named.Name.Name)
+						found = true
+					}
+				}
+			}
+		}
+	}
+	for index, parsed := range files {
+		for _, declared := range parsed.Decls {
+			function, ok := declared.(*ast.FuncDecl)
+			if !ok || !grammarFieldsHoldText(function.Type.Results, scopes[index]) {
+				continue
+			}
+			if function.Recv == nil {
+				addGrammarName(module.functions, scopes[index].dir, function.Name.Name)
+			} else {
+				addGrammarName(module.methods, function.Name.Name, scopes[index].dir)
+			}
+		}
+	}
+	return module
+}
+
+// grammarHoldsText reports whether a value of typ, a type written in a file of scope, holds a
+// pmdoc.Text: typ is pmdoc.Text, a type of the module that holds one, or a pointer, slice, array,
+// map, channel, generic instance or struct that holds one, or a function that returns one. A
+// function holds what it returns and not what it takes: a visit of a text carries none.
+func grammarHoldsText(typ ast.Expr, scope grammarScope) bool {
+	switch typ := typ.(type) {
+	case *ast.Ident:
+		return scope.module.carriers[scope.dir][typ.Name]
+	case *ast.SelectorExpr:
+		qualifier, ok := typ.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		if scope.pmdoc != "" && qualifier.Name == scope.pmdoc {
+			return typ.Sel.Name == "Text"
+		}
+		dir, imported := scope.imports[qualifier.Name]
+		return imported && scope.module.carriers[dir][typ.Sel.Name]
+	case *ast.StarExpr:
+		return grammarHoldsText(typ.X, scope)
+	case *ast.ParenExpr:
+		return grammarHoldsText(typ.X, scope)
+	case *ast.ArrayType:
+		return grammarHoldsText(typ.Elt, scope)
+	case *ast.Ellipsis:
+		return grammarHoldsText(typ.Elt, scope)
+	case *ast.MapType:
+		return grammarHoldsText(typ.Key, scope) || grammarHoldsText(typ.Value, scope)
+	case *ast.ChanType:
+		return grammarHoldsText(typ.Value, scope)
+	case *ast.IndexExpr:
+		return grammarHoldsText(typ.X, scope) || grammarHoldsText(typ.Index, scope)
+	case *ast.IndexListExpr:
+		return grammarHoldsText(typ.X, scope) || slices.ContainsFunc(typ.Indices, func(index ast.Expr) bool {
+			return grammarHoldsText(index, scope)
+		})
+	case *ast.StructType:
+		return grammarFieldsHoldText(typ.Fields, scope)
+	case *ast.FuncType:
+		return grammarFieldsHoldText(typ.Results, scope)
+	}
+	return false
+}
+
+// grammarFieldsHoldText reports whether the type of any of fields holds a pmdoc.Text
+// (grammarHoldsText).
+func grammarFieldsHoldText(fields *ast.FieldList, scope grammarScope) bool {
+	return fields != nil && slices.ContainsFunc(fields.List, func(field *ast.Field) bool {
+		return grammarHoldsText(field.Type, scope)
+	})
+}
+
+// addGrammarName adds inner to the set names holds under outer.
+func addGrammarName(names map[string]map[string]bool, outer, inner string) {
+	if names[outer] == nil {
+		names[outer] = map[string]bool{}
+	}
+	names[outer][inner] = true
+}
+
+// grammarScope is what the census reads the calls of one file against: its package's directory,
+// the name it gives package pmdoc (empty where it imports none), each package of the module it
+// imports by the name it gives it, and the module's helpers.
+type grammarScope struct {
+	dir     string
+	pmdoc   string
+	imports map[string]string
+	module  grammarModule
+}
+
+// grammarScopeOf is the scope of parsed, the file at file in packages/envoy.
+func grammarScopeOf(file string, parsed *ast.File, module grammarModule) grammarScope {
+	scope := grammarScope{dir: path.Dir(file), imports: map[string]string{}, module: module}
+	for _, spec := range parsed.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		dir, inModule := strings.CutPrefix(imported, grammarModulePath+"/")
+		if !inModule {
+			continue
+		}
+		name := module.names[dir]
+		switch {
+		case spec.Name != nil:
+			name = spec.Name.Name
+		case name == "":
+			name = path.Base(dir)
+		}
+		scope.imports[name] = dir
+		if dir == grammarPmdocDir {
+			scope.pmdoc = name
+		}
+	}
+	return scope
+}
+
+// grammarSites is every call of parsed, the file at file in packages/envoy, that the census holds
+// to an entry or refuses.
+func grammarSites(file string, parsed *ast.File, module grammarModule) []grammarSite {
+	scope := grammarScopeOf(file, parsed, module)
 	var sites []grammarSite
 	for _, declared := range parsed.Decls {
 		function := grammarCensusFunction(declared)
@@ -167,7 +363,7 @@ func grammarSites(file string, parsed *ast.File) []grammarSite {
 				stack = stack[:len(stack)-1]
 				return true
 			}
-			if kind, call, found := grammarSiteAt(node, stack, pmdoc, api); found {
+			if kind, call, found := grammarSiteAt(node, stack, scope); found {
 				sites = append(sites, grammarSite{kind: kind, file: file, function: function, call: call})
 			}
 			stack = append(stack, node)
@@ -177,60 +373,81 @@ func grammarSites(file string, parsed *ast.File) []grammarSite {
 	return sites
 }
 
-// grammarSiteAt is the kind and the call of the site node is, where stack holds node's ancestors
-// and pmdoc is the name its file gives package pmdoc; api says the file is of package api, whose
-// unstampedText, askCopy and chosenLabels the census holds too.
-func grammarSiteAt(node ast.Node, stack []ast.Node, pmdoc string, api bool) (grammarKind, string, bool) {
+// grammarSiteAt is the kind and the call of the site node is, in a file of scope, where stack holds
+// node's ancestors.
+func grammarSiteAt(node ast.Node, stack []ast.Node, scope grammarScope) (grammarKind, string, bool) {
 	var parent ast.Node
 	if len(stack) > 0 {
 		parent = stack[len(stack)-1]
 	}
 	switch node := node.(type) {
 	case *ast.SelectorExpr:
-		if receiver, ok := node.X.(*ast.Ident); ok && pmdoc != "" && receiver.Name == pmdoc {
-			name := node.Sel.Name
-			switch {
-			case grammarOrigins[name]:
+		name := node.Sel.Name
+		if receiver, ok := node.X.(*ast.Ident); ok {
+			if scope.pmdoc != "" && receiver.Name == scope.pmdoc {
+				return grammarPmdocSite(node, parent, stack)
+			}
+			// A local name can shadow an imported package's, as a variable text does package text, so a
+			// selector of an imported name that names none of that package's helpers is read on as a
+			// method's.
+			if dir, imported := scope.imports[receiver.Name]; imported && scope.module.functions[dir][name] {
 				return originConstructor, grammarCall(grammarCallOf(node, stack)), true
-			case grammarRawChoices[name]:
-				return rawGrammarChoice, grammarCall(grammarCallOf(node, stack)), true
-			case name == "DisplayGrammarNow":
-				return bareInputGrammar, grammarCall(grammarCallOf(node, stack)), true
 			}
-			switch parent := parent.(type) {
-			case *ast.CompositeLit:
-				if parent.Type == node && name == "RenderingRead" {
-					return rawGrammarChoice, grammarCall(parent), true
-				}
-				if parent.Type == node && name == "Text" {
-					return originlessText, grammarCall(parent), true
-				}
-			case *ast.ValueSpec:
-				if parent.Type == node && name == "Text" {
-					return originlessText, "var " + grammarCall(parent), true
-				}
-			}
-			return 0, "", false
 		}
+		declaring := scope.module.methods[name]
 		switch {
-		case node.Sel.Name == "RenderingRead":
+		case name == "RenderingRead":
 			return renderingReadCall, grammarCall(grammarCallOf(node, stack)), true
-		case api && grammarAskReferences[node.Sel.Name]:
+		case scope.dir == grammarAPIDir && grammarAskReferences[name]:
 			return blockAskReference, grammarCall(grammarCallOf(node, stack)), true
+		case declaring[scope.dir] || token.IsExported(name) && len(declaring) > 0:
+			return originConstructor, grammarCall(grammarCallOf(node, stack)), true
 		}
 	case *ast.Ident:
-		if !api || node.Name != "unstampedText" {
+		if !scope.module.functions[scope.dir][node.Name] {
 			return 0, "", false
 		}
 		switch parent := parent.(type) {
-		case *ast.FuncDecl:
+		case *ast.FuncDecl, *ast.Field:
 			return 0, "", false
 		case *ast.SelectorExpr:
 			if parent.Sel == node {
 				return 0, "", false
 			}
+		case *ast.KeyValueExpr:
+			if parent.Key == node {
+				return 0, "", false
+			}
 		}
 		return originConstructor, grammarCall(grammarCallOf(node, stack)), true
+	}
+	return 0, "", false
+}
+
+// grammarPmdocSite is the kind and the call of the site node is, a selector of package pmdoc whose
+// parent is parent and whose ancestors stack holds.
+func grammarPmdocSite(node *ast.SelectorExpr, parent ast.Node, stack []ast.Node) (grammarKind, string, bool) {
+	name := node.Sel.Name
+	switch {
+	case grammarOrigins[name]:
+		return originConstructor, grammarCall(grammarCallOf(node, stack)), true
+	case grammarRawChoices[name]:
+		return rawGrammarChoice, grammarCall(grammarCallOf(node, stack)), true
+	case name == "DisplayGrammarNow":
+		return bareInputGrammar, grammarCall(grammarCallOf(node, stack)), true
+	}
+	switch parent := parent.(type) {
+	case *ast.CompositeLit:
+		if parent.Type == node && name == "RenderingRead" {
+			return rawGrammarChoice, grammarCall(parent), true
+		}
+		if parent.Type == node && name == "Text" {
+			return originlessText, grammarCall(parent), true
+		}
+	case *ast.ValueSpec:
+		if parent.Type == node && name == "Text" {
+			return originlessText, "var " + grammarCall(parent), true
+		}
 	}
 	return 0, "", false
 }
@@ -259,21 +476,6 @@ func grammarCall(node ast.Node) string {
 		return fmt.Sprintf("<a %T go/printer refused: %v>", node, err)
 	}
 	return strings.Join(strings.Fields(printed.String()), " ")
-}
-
-// pmdocImportName is the name file gives package pmdoc, empty where it does not import it.
-func pmdocImportName(file *ast.File) string {
-	for _, spec := range file.Imports {
-		imported, err := strconv.Unquote(spec.Path.Value)
-		if err != nil || !strings.HasSuffix(imported, "/internal/dispatch/pmdoc") {
-			continue
-		}
-		if spec.Name != nil {
-			return spec.Name.Name
-		}
-		return "pmdoc"
-	}
-	return ""
 }
 
 // grammarCensusFunction names declared for the census: Type.method for a method, the function's
@@ -317,12 +519,14 @@ func grammarCensusFunction(declared ast.Decl) string {
 // (pmdoc.Text); they cannot say that a site named the right origin, which is what an entry says and
 // what a reviewer of a new entry weighs.
 //
-// It scans every non-test Go file under internal/dispatch outside package pmdoc for four kinds of
-// call (grammarKind): a constructor that names an origin, a copy of a block ask's text (askCopy,
-// chosenLabels), a text's rendering read, and a grammar chosen with no text's origin. Each is keyed
-// by its file, the function it stands in and the call as go/printer writes it, never by a line or a
-// comment, and a call no entry lists fails, as does an entry no call answers. Two shapes fail with no
-// entry that can allow them: a bare pmdoc.DisplayGrammarNow, and a pmdoc.Text with no origin.
+// It reads every non-test Go file of the envoy module outside the packages grammarCensusOutOfScope
+// names, for four kinds of call (grammarKind): a constructor that names an origin, or a call of a
+// function of the module that returns a pmdoc.Text or a value that holds one (grammarModule); a copy
+// of a block ask's text (askCopy, chosenLabels); a text's rendering read; and a grammar chosen with
+// no text's origin. Each is keyed by its file, the function it stands in and the call as go/printer
+// writes it, never by a line or a comment, and a call no entry lists fails, as does an entry no call
+// answers. Two shapes fail with no entry that can allow them: a bare pmdoc.DisplayGrammarNow, and a
+// pmdoc.Text with no origin.
 //
 // It reads names, as the item-writer census does: a reason is prose that nothing compares with the
 // code, so a green census says that every such call was named with a reason, not that the reason
@@ -341,13 +545,34 @@ func TestEveryTextOriginIsOnTheGrammarCensus(t *testing.T) {
 	t.Run("an input-text origin around a block ask's row text fails", func(t *testing.T) {
 		// The census keys a call by its function, so the edit changes every place the call stands in
 		// flatInto; one left behind would answer the entry the control needs unanswered.
-		findings := grammarCensusControl(t, sources, grammarCensus, func(function string, _ int) string {
-			return strings.ReplaceAll(function, "pmdoc.FlatText(text.text)", "pmdoc.InputText(text.text)")
+		findings := grammarCensusControl(t, sources, grammarCensus, grammarControlFile, grammarControlFunction, func(source string, _ int) string {
+			return strings.ReplaceAll(source, "pmdoc.FlatText(text.text)", "pmdoc.InputText(text.text)")
 		})
 		requireNewGrammarFinding(t, baseline, findings, grammarSite{
 			kind: originConstructor, file: grammarControlFile, function: grammarControlFunction, call: "pmdoc.InputText(text.text)",
 		}.finding())
 		requireNewGrammarFinding(t, baseline, findings, staleGrammarEntry(grammarControlFile, grammarControlFunction, "pmdoc.FlatText(text.text)"))
+	})
+	t.Run("a flipped block flag in a call of a helper that returns a text fails", func(t *testing.T) {
+		const file, function = "internal/dispatch/api/ask_answer_parts.go", "answerPartRuns"
+		findings := grammarCensusControl(t, sources, grammarCensus, file, function, func(source string, _ int) string {
+			return strings.ReplaceAll(source, "labelRead(piece.Text, true, labels, piece.Label)", "labelRead(piece.Text, false, labels, piece.Label)")
+		})
+		requireNewGrammarFinding(t, baseline, findings, grammarSite{
+			kind: originConstructor, file: file, function: function, call: "labelRead(piece.Text, false, labels, piece.Label)",
+		}.finding())
+		requireNewGrammarFinding(t, baseline, findings, staleGrammarEntry(file, function, "labelRead(piece.Text, true, labels, piece.Label)"))
+	})
+	t.Run("a flipped flag in a call of a helper that returns a type holding a text fails", func(t *testing.T) {
+		const file, function = "internal/dispatch/api/display_trees.go", "graphExcerptSource"
+		findings := grammarCensusControl(t, sources, grammarCensus, file, function, func(source string, _ int) string {
+			return strings.ReplaceAll(source, "graphTextSource(footnotes, excerpt.Text, document, node.FlatText, excerpt.TextMath)",
+				"graphTextSource(footnotes, excerpt.Text, document, false, excerpt.TextMath)")
+		})
+		requireNewGrammarFinding(t, baseline, findings, grammarSite{
+			kind: originConstructor, file: file, function: function, call: "graphTextSource(footnotes, excerpt.Text, document, false, excerpt.TextMath)",
+		}.finding())
+		requireNewGrammarFinding(t, baseline, findings, staleGrammarEntry(file, function, "graphTextSource(footnotes, excerpt.Text, document, node.FlatText, excerpt.TextMath)"))
 	})
 	t.Run("a reintroduced bare DisplayGrammarNow fails", func(t *testing.T) {
 		requireRefusedGrammarSite(t, sources, baseline, "_ = pmdoc.DisplayGrammarNow()", bareInputGrammar, "pmdoc.DisplayGrammarNow()")
@@ -360,52 +585,52 @@ func TestEveryTextOriginIsOnTheGrammarCensus(t *testing.T) {
 	})
 }
 
-// grammarControlFile and grammarControlFunction are the function the controls rewrite: the one that
-// registers a block ask's row text as the flat text it is.
+// grammarControlFile and grammarControlFunction are the function the origin and refusal controls
+// rewrite: the one that registers a block ask's row text as the flat text it is.
 const (
-	grammarControlFile     = "api/block_asks.go"
+	grammarControlFile     = "internal/dispatch/api/block_asks.go"
 	grammarControlFunction = "displayTreeReader.flatInto"
 )
 
-// grammarCensusControl is the census's findings against census over sources with
-// grammarControlFunction, as grammarControlFile holds it on disk, rewritten by edit, which takes the
-// function's source and the offset just past its body's opening brace. A control whose edit changes
-// nothing, or whose edited file does not parse, fails here rather than on the census.
-func grammarCensusControl(t *testing.T, sources []moduleSource, census map[string]map[string]map[string]string, edit func(function string, body int) string) []string {
+// grammarCensusControl is the census's findings against census over sources with function, as file
+// holds it on disk, rewritten by edit, which takes the function's source and the offset just past
+// its body's opening brace. A control whose edit changes nothing, or whose edited file does not
+// parse, fails here rather than on the census.
+func grammarCensusControl(t *testing.T, sources []moduleSource, census map[string]map[string]map[string]string, file, function string, edit func(source string, body int) string) []string {
 	t.Helper()
 	edited := slices.Clone(sources)
 	for index, source := range edited {
-		if filepath.ToSlash(source.path) != dispatchSourcePrefix+grammarControlFile {
+		if filepath.ToSlash(source.path) != grammarSourcePrefix+file {
 			continue
 		}
 		text, err := os.ReadFile(source.path)
 		if err != nil {
-			t.Fatalf("read %s for the control: %v", grammarControlFile, err)
+			t.Fatalf("read %s for the control: %v", file, err)
 		}
 		for _, declared := range source.file.Decls {
-			function, ok := declared.(*ast.FuncDecl)
-			if !ok || function.Body == nil || grammarCensusFunction(function) != grammarControlFunction {
+			declaration, ok := declared.(*ast.FuncDecl)
+			if !ok || declaration.Body == nil || grammarCensusFunction(declaration) != function {
 				continue
 			}
-			from := source.positions.Position(function.Pos()).Offset
-			to := source.positions.Position(function.End()).Offset
-			body := source.positions.Position(function.Body.Lbrace).Offset + 1 - from
+			from := source.positions.Position(declaration.Pos()).Offset
+			to := source.positions.Position(declaration.End()).Offset
+			body := source.positions.Position(declaration.Body.Lbrace).Offset + 1 - from
 			was := string(text[from:to])
 			now := edit(was, body)
 			if now == was {
-				t.Fatalf("the control's edit changes nothing in %s (%s): point it at a call the function holds", grammarControlFunction, grammarControlFile)
+				t.Fatalf("the control's edit changes nothing in %s (%s): point it at a call the function holds", function, file)
 			}
 			positions := token.NewFileSet()
 			parsed, err := parser.ParseFile(positions, source.path, string(text[:from])+now+string(text[to:]), 0)
 			if err != nil {
-				t.Fatalf("the control's edit of %s (%s) does not parse, so the census never reads it: %v", grammarControlFunction, grammarControlFile, err)
+				t.Fatalf("the control's edit of %s (%s) does not parse, so the census never reads it: %v", function, file, err)
 			}
 			edited[index] = moduleSource{path: source.path, file: parsed, positions: positions}
 			return grammarCensusFindings(edited, census)
 		}
 		break
 	}
-	t.Fatalf("%s holds no function %s: point the controls at the function that registers a block ask's row text", grammarControlFile, grammarControlFunction)
+	t.Fatalf("%s holds no function %s: point the control at the function that holds its call", file, function)
 	return nil
 }
 
@@ -415,8 +640,8 @@ func grammarCensusControl(t *testing.T, sources []moduleSource, census map[strin
 func requireRefusedGrammarSite(t *testing.T, sources []moduleSource, baseline []string, statement string, kind grammarKind, call string) {
 	t.Helper()
 	site := grammarSite{kind: kind, file: grammarControlFile, function: grammarControlFunction, call: call}
-	findings := grammarCensusControl(t, sources, grammarCensusListing(grammarCensus, site), func(function string, body int) string {
-		return function[:body] + "\n\t" + statement + function[body:]
+	findings := grammarCensusControl(t, sources, grammarCensusListing(grammarCensus, site), grammarControlFile, grammarControlFunction, func(source string, body int) string {
+		return source[:body] + "\n\t" + statement + source[body:]
 	})
 	requireNewGrammarFinding(t, baseline, findings, site.finding())
 }
@@ -461,13 +686,38 @@ const grammarRequestRule = "InputText is the origin wherever a request can write
 const grammarConstraintText = "A constraint's text is what writeConstraint took from the request, its line " +
 	"endings read in the input grammar there."
 
-// grammarCensus is the grammar census: by file under internal/dispatch, function (Type.method, or the
+// grammarTypedBlockTexts and grammarVersionTexts are why a call of typedBlockMarkdown or
+// versionAtTheCut, each of which returns a map of texts, is in the grammar its texts are.
+const (
+	grammarTypedBlockTexts = "Its texts are each typed block's slice of the document's rendering, made as " +
+		"RenderedText in the grammar of the render the read answers (typedBlockMarkdown); the flag it is called " +
+		"with says whether the texts are read at all, not their origin."
+	grammarVersionTexts = "Its texts are the block index's text of each block of the version at the cut, made as " +
+		"StoredText under that block's stamp (versionAtTheCut); the flag it is called with says whether the texts " +
+		"are read at all, not their origin."
+)
+
+// grammarFootnoteSources is why a call of a helper that answers the sources of documents' blocks'
+// trees by their footnotes - calledFootnotes, footnotesCalledIn and the reads built on them - is in
+// the grammar its texts are.
+const grammarFootnoteSources = "Its sources carry the footnote labels each text calls that its document defines " +
+	"outside it, and no text (footnotesCalledIn): whoever registers a text sets the text and its origin on the " +
+	"source first (graphTextSource, decisionEntries, blockTrees)."
+
+// grammarCensus is the grammar census: by file in packages/envoy, function (Type.method, or the
 // function a function literal stands in) and call as go/printer writes it (grammarCall), why the text
 // that call reads is in the grammar it names. TestEveryTextOriginIsOnTheGrammarCensus fails on a call
 // it does not list and on an entry no call answers; whoever adds an entry writes its reason as the
 // entries beside it are written: what the text is, and why that is its origin's grammar.
 var grammarCensus = map[string]map[string]map[string]string{
-	"api/answers.go": {
+	"dispatchblocks/dispatchblocks.go": {
+		"Read": {
+			"pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp))": "A parse, not a registration: a caller " +
+				"outside the module reads a stored version's typed blocks as the version route draws that version, in " +
+				"the grammar its stamp names; no display reader registers the text.",
+		},
+	},
+	"internal/dispatch/api/answers.go": {
 		"server.readMyAnswers": {
 			"pmdoc.InputText(row.Question)": "A non-block ask's question on My answers is what its asking request sent " +
 				"(openAsk, rewordAsk); a block ask's question draws from its block (blockAskFields) instead.",
@@ -476,7 +726,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.InputText(row.Reply.Body)": "The reply is a comment, whose body its route took from the request as sent.",
 		},
 	},
-	"api/architecture_tree.go": {
+	"internal/dispatch/api/architecture_tree.go": {
 		"server.getArchitectureTree": {
 			"pmdoc.ServerText(component.Prose)": "A component's prose is what a project's architecture notes declare, " +
 				"imported as written (notes.Parse): no request writes it, it has no stamp and no renderer wrote it.",
@@ -484,7 +734,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"components mode none, request input.",
 		},
 	},
-	"api/artifacts.go": {
+	"internal/dispatch/api/artifacts.go": {
 		"server.getArtifactText": {
 			"pmdoc.RenderedText(answer.Markdown, answer.math)": "The document's text as the document service answers it " +
 				"(docs.AskedText) is renderer output, in the grammar of the render that wrote it (AskedText.Math).",
@@ -495,8 +745,12 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"(docs.VersionBlocks), so the text reads in the new render's grammar (the architect's ruling).",
 		},
 	},
-	"api/ask_answer_parts.go": {
+	"internal/dispatch/api/ask_answer_parts.go": {
 		"displayTreeReader.resolveAnswerParts": {
+			"answerPartRuns(pieces, sources[chosenKey(read.askID, answer)])": "A copy the ask's current answer splits " +
+				"draws piece by piece, each piece's origin chosen in answerPartRuns from the answer the ask holds now " +
+				"and the label renderings it stored: the answerer's words as request input, a label from its " +
+				"rendering or as flat text.",
 			"pmdoc.FlatText(read.text)": "A copy the ask's current answer cannot split - a pin or an excerpt of an earlier " +
 				"answer's part, a part of an answer since replaced, any copy a reader with no sources reads, and every " +
 				"copy whose answers or label renderings could not be read - reads whole, as a cut, as the flat text its " +
@@ -510,6 +764,10 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"read in the input grammar as its own reading reads it back, the reading the run was drawn in.",
 		},
 		"answerPartRuns": {
+			"labelRead(piece.Text, true, labels, piece.Label)": "A whole chosen label in an answer part draws as the " +
+				"answer's chosen label draws on the ask card: from the rendering its answer stored, in the grammar " +
+				"that snapshot records, else as the flat text of the option it is a copy of; block is true, since only " +
+				"a block ask has an answer part to copy (the architect's ruling).",
 			"pmdoc.InputText(piece.Text)": "The answerer's own words in an answer part are what the answering request " +
 				"sent, request input (the architect's ruling). A run takes its first piece's origin and joins only the " +
 				"pieces that read in that one grammar.",
@@ -518,6 +776,8 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"A run takes its first piece's origin and joins only the pieces that read in that one grammar.",
 		},
 		"answerPartDocument": {
+			"answerPartRuns(pieces, labels)": "A reply's quote in an answer part the ask's current answer splits is " +
+				"matched in its runs, each piece's origin chosen in answerPartRuns as a read draws it.",
 			"pmdoc.FlatText(text)": "A reply's quote in an answer part the ask's current answer cannot split, or whose " +
 				"answer or label renderings could not be read (logged), is matched in the part parsed whole as its flat " +
 				"text, the answerer's words included, as resolveAnswerParts draws it (the architect's ruling).",
@@ -525,7 +785,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"reads back.",
 		},
 	},
-	"api/ask_edit_reads.go": {
+	"internal/dispatch/api/ask_edit_reads.go": {
+		"askEditReads": {
+			"editPreviousText(text, edit.Sources, edit.InBlock)": "An edit's previous question or option draws from the " +
+				"source its edit kept, in that render's grammar, else as unstamped text, flat where the edit event " +
+				"names a block (model.AskEdit.InBlock): a block ask's previous text is its row's flat text, and any " +
+				"other ask's is what the edited request had sent.",
+		},
 		"editPreviousText": {
 			"pmdoc.RenderedText(source.Markdown, source.Math)": "A kept source is the document's Markdown at the edit, " +
 				"renderer-written, in the grammar of the render that wrote it (model.AskTextSource.Math).",
@@ -533,13 +799,16 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"any other ask's is what the edited request had sent; block-ness is the edit event's own block_id.",
 		},
 	},
-	"api/ask_transitions.go": {
+	"internal/dispatch/api/ask_transitions.go": {
 		"answerLineFeeds": {
 			"pmdoc.InputText(*text)": "An answer's text is the answerer's own words, request input, for every kind of " +
 				"ask; its line endings are read in the grammar its readers read it in.",
 		},
 	},
-	"api/block_asks.go": {
+	"internal/dispatch/api/block_asks.go": {
+		"displayTreeReader.readDocumentAsks": {
+			"r.sources.versionAtTheCut(ctx, artifactID, false)": grammarVersionTexts,
+		},
 		"displayTreeReader.nativeInto": {
 			"pmdoc.RenderedText(native.Markdown, native.Read.Math)": "Where a block ask's text holds a formula in its " +
 				"document and matches the row, it draws from the document's Markdown, renderer-written, in the grammar " +
@@ -561,7 +830,10 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"of the question.",
 		},
 	},
-	"api/block_footnotes.go": {
+	"internal/dispatch/api/block_footnotes.go": {
+		"calledFootnotes": {
+			"footnotesCalledIn(parse, wanted, read.ReadsMath())": grammarFootnoteSources,
+		},
 		"server.documentMarkdownAt": {
 			"pmdoc.RenderingRead{Rendered: true, Math: math}": "A parse, not a registration: the document's live markdown " +
 				"is parsed to find the footnote definitions its blocks call, in the grammar of the render the document " +
@@ -573,7 +845,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"that version's stamp names.",
 		},
 	},
-	"api/broadcasts.go": {
+	"internal/dispatch/api/broadcasts.go": {
 		"broadcast.attachTrees": {
 			"pmdoc.InputText(b.Body)": "A broadcast's body is request input: sendBroadcast stores it as sent.",
 		},
@@ -582,7 +854,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"the input grammar, so its line endings are read in that grammar.",
 		},
 	},
-	"api/chosen_label_sources.go": {
+	"internal/dispatch/api/chosen_label_sources.go": {
+		"displayTreeReader.resolveLabelSources": {
+			"labelRead(label, read.block, labels, index)": "Each chosen label of an answer draws from the rendering its " +
+				"answer stored, else as its own text: a block ask's label as a copy of an option's flat text, any " +
+				"other ask's as request input; read.block is whether its ask is a block ask, as the label's reader " +
+				"registered it (chosenLabels).",
+		},
 		"labelRead": {
 			"unstampedText(label, block)": "A chosen label whose answer stored no rendering: a block ask's label is a copy " +
 				"of an option's flat text, and any other ask's label is an option its asking request sent.",
@@ -591,13 +869,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"answer's slots is replaced by the labels' own text (storedLabels).",
 		},
 	},
-	"api/comment_actions.go": {
+	"internal/dispatch/api/comment_actions.go": {
 		"server.editCommentAs": {
 			"pmdoc.InputText(input.Body)": "An edited comment's body is request input, which every reader of the stored " +
 				"comment reads in the input grammar.",
 		},
 	},
-	"api/comment_create.go": {
+	"internal/dispatch/api/comment_create.go": {
 		"server.writeComment": {
 			"pmdoc.InputText(input.Body)": "A new comment's body is request input, read in the grammar its readers read " +
 				"it in.",
@@ -609,13 +887,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"departure note - is stored and read as a comment: " + grammarRequestRule + ".",
 		},
 	},
-	"api/comment_delivery.go": {
+	"internal/dispatch/api/comment_delivery.go": {
 		"server.answerCommentDelivery": {
 			"pmdoc.InputText(*input.Body)": "A session's reply body is its request input, stored as a comment, which its " +
 				"readers read in the input grammar.",
 		},
 	},
-	"api/constraint_routes.go": {
+	"internal/dispatch/api/constraint_routes.go": {
 		"constraintRead.texts": {
 			"visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard, pmdoc.InputText)":       grammarConstraintText,
 			"visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference, pmdoc.InputText)":     grammarConstraintText,
@@ -624,7 +902,10 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere, pmdoc.InputText)":   grammarConstraintText,
 		},
 	},
-	"api/coverage.go": {
+	"internal/dispatch/api/coverage.go": {
+		"server.typedBlocksIn": {
+			"s.typedBlockMarkdown(ctx, artifactID, blockType, trees)": grammarTypedBlockTexts,
+		},
 		"visitTypedBlocks": {
 			"whole.RenderingRead()": "A parse, not a registration: the read cuts a typed block's content out of the text " +
 				"the block index holds for it (blockTextContent), and the content keeps that text's grammar.",
@@ -640,8 +921,12 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"answers (docs.Service.TextWithBlocks).",
 		},
 	},
-	"api/decision_entries.go": {
+	"internal/dispatch/api/decision_entries.go": {
+		"server.entryFootnotes": {
+			"calledFootnotes(ctx, s, keys, texts, 0, &budget)": grammarFootnoteSources,
+		},
 		"server.decisionEntries": {
+			"s.entryFootnotes(ctx, entries, reader)": grammarFootnoteSources,
 			"reader.askCopy(pmdoc.DisplayLatest, askRef{ask: entry.Node.ID, part: askQuestionPart, block: true}, text, fieldText(field, text).assign)": "A " +
 				"person decision's text on a block ask, and its old decisions copy, is a copy of the block ask's flat " +
 				"question, so it draws as every copy of the question does.",
@@ -652,7 +937,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"ask's node records as its answer, the answerer's own words, request input.",
 		},
 	},
-	"api/definitions.go": {
+	"internal/dispatch/api/definitions.go": {
 		"server.definedText": {
 			"pmdoc.UnstampedRead(where.subject.Text.Kind == reviewer.KindDecisionBlock)": "A parse, not a registration: " +
 				"Define draws a part's plain text only to match a selection in it. A decision block's options and kept " +
@@ -662,7 +947,28 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"its plain text.",
 		},
 	},
-	"api/display_trees.go": {
+	"internal/dispatch/api/display_trees.go": {
+		"graphNodeRead.shapeTexts": {
+			"graphTextSource(footnotes.pin, withoutPrefix(pin.Text, prefixes.pin), document, n.FlatText, pin.TextMath)": "A " +
+				"graph node's pin: a document's block is cut from a stored version, read in the grammar of the version " +
+				"its bytes were cut from (TextMath); any other pin is unstamped, flat where the node is a copy of a " +
+				"block ask's flat text (FlatText), and else request input.",
+			"graphTextSource(footnotes.node, withoutPrefix(n.GraphNode.Text, prefixes.node), document, n.FlatText, n.GraphNode.TextMath)": "A " +
+				"graph node's own text: a document's block by the grammar of the version its bytes were cut from " +
+				"(TextMath); any other text is unstamped, flat where the node is a copy of a block ask's flat text " +
+				"(FlatText), and else request input.",
+		},
+		"registerGraphExcerpt": {
+			"graphExcerptSource(node, excerpt, footnotes)": "An edge's or a proposed node's excerpt: cut from a stored " +
+				"version for a document's block, flat for a copy of a block ask's flat text, and request input " +
+				"otherwise (graphExcerptSource).",
+		},
+		"graphExcerptSource": {
+			"graphTextSource(footnotes, excerpt.Text, document, node.FlatText, excerpt.TextMath)": "An excerpt's source: " +
+				"a document's block (graphDocumentBlock) read in the grammar of the version the excerpt was cut from " +
+				"(TextMath), and else unstamped, flat where the node says its text is a block ask's flat text " +
+				"(model.GraphNode.FlatText), request input otherwise.",
+		},
 		"shapedAsk.shape": {
 			"pmdoc.InputText(text.Text)": "A non-block ask's question and options are what openAsk or rewordAsk took, and " +
 				"any ask's answer text and resolution reason are what the answerer or resolver sent; a block ask's " +
@@ -725,6 +1031,9 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"them (TextMath).",
 		},
 		"graphEdgeReads": {
+			"graphExcerptSource(edge.Node, *edge.Excerpt, excerpts[index])": "An edge's excerpt that holds task-form " +
+				"comments the check found is read with the source every excerpt is (graphExcerptSource), with those " +
+				"comments left out.",
 			"reader.askCopy(mode, askRef{ask: edge.Node.QuestionOf, part: askQuestionPart, block: true, head: true, hidden: left}, edge.Excerpt.Text, into)": "An " +
 				"edge's excerpt of a block ask or of its question part that holds task-form comments is a head of the " +
 				"row's flat question; it draws as every head does, the comments left out where it draws flat, the " +
@@ -751,7 +1060,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"a copy of an option's flat text, any other ask's as request input (labelRead).",
 		},
 	},
-	"api/document_as_of.go": {
+	"internal/dispatch/api/document_as_of.go": {
+		"server.artifactTextAtTheCut": {
+			"s.versionAtTheCut(ctx, artifactID, blocks)": grammarVersionTexts,
+		},
+		"server.artifactBlocksAtTheCut": {
+			"s.versionAtTheCut(ctx, artifactID, true)": grammarVersionTexts,
+		},
 		"server.versionAtTheCut": {
 			"pmdoc.StoredText(text, stamp)": "The block index's text of a block of the version at the cut is a slice of " +
 				"that version's rendering, read by its stamp.",
@@ -761,7 +1076,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"untyped blocks by its text and the grammar it reads in.",
 		},
 	},
-	"api/event_trees.go": {
+	"internal/dispatch/api/event_trees.go": {
 		"attachEventTrees": {
 			"reader.askCopy(pmdoc.DisplayLatest, askRef{ask: askID, part: askQuestionPart}, text, assign(path))": "A " +
 				"reply event's ask_question that names its ask is a copy of that ask's question: a block ask's draws as " +
@@ -777,6 +1092,10 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"be read, so it is read as the request input an API ask's question is.",
 		},
 		"askEventPayloadTexts": {
+			"editPreviousText(text, payload.PreviousSources, block)": "An ask.edited event's previous question and " +
+				"options draw from the payload's kept sources, else as unstamped text, flat where the payload names a " +
+				"block (askEventTexts.InBlock): a block ask's previous text is its row's flat text, and any other " +
+				"ask's is what the edited request had sent.",
 			"pmdoc.InputText(payload.Body)": "No ask payload carries a body today; one that gains one carries a request's " +
 				"body, under the key every other event's body answers.",
 			"pmdoc.InputText(text.Text)": "A non-block ask's question and options are what its asking request sent, and " +
@@ -785,12 +1104,19 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.InputText(*previous.Text)": "The superseded answer's text is an earlier answer's own words, request input.",
 		},
 	},
-	"api/going.go": {
+	"internal/dispatch/api/going.go": {
 		"goingRequest.texts": {
 			"pmdoc.InputText(request.Words)": "A command-bar run's words are what the person typed, request input.",
 		},
 	},
-	"api/id_prefix.go": {
+	"internal/dispatch/api/graph_excerpt_comments.go": {
+		"server.graphExcerptsHidden": {
+			"graphExcerptSource(edge.Node, *edge.Excerpt, blockTreeSource{})": "An edge's excerpt is checked for " +
+				"task-form comments in the source its drawing reads it with (graphExcerptSource), so the comments " +
+				"found are the ones that drawing leaves out; the empty source carries no labels.",
+		},
+	},
+	"internal/dispatch/api/id_prefix.go": {
 		"writeAmbiguousID": {
 			"unstampedText(candidate.FirstLine, candidate.FirstLineFlat)": "An ambiguous id's candidate first line: a block " +
 				"ask's question is flat text (refs.Candidate.FirstLineFlat), and another ask's question and a comment's " +
@@ -799,13 +1125,13 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"its stored version, in the grammar that version's stamp names (FirstLineMath).",
 		},
 	},
-	"api/issue_queries.go": {
+	"internal/dispatch/api/issue_queries.go": {
 		"server.readIssue": {
 			"reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason, pmdoc.InputText)": "The reason an " +
 				"issue touches no component is the text its writer typed for components mode none, request input.",
 		},
 	},
-	"api/lens_read.go": {
+	"internal/dispatch/api/lens_read.go": {
 		"riskTexts.texts": {
 			"pmdoc.InputText(risk.Heading)": "A risk's heading is request input from writeRisk; for a converted " +
 				"premortem's, written into the input grammar before it is stored, " + grammarRequestRule + ".",
@@ -823,44 +1149,52 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"addLensFinding.",
 		},
 	},
-	"api/line_feeds.go": {
+	"internal/dispatch/api/line_feeds.go": {
 		"displayLineFeedsIn": {
 			"pmdoc.InputText(*text)": "Every text its callers write is request input, which every reader reads in the " +
 				"input grammar; reading its line endings in that grammar stores the formulas that read finds.",
 		},
 	},
-	"api/message_corrections.go": {
+	"internal/dispatch/api/message_corrections.go": {
 		"server.editMessageAs": {
 			"pmdoc.InputText(input.Body)": "An edited message's body is request input, which every reader of the stored " +
 				"message reads in the input grammar.",
 		},
 	},
-	"api/message_delivery.go": {
+	"internal/dispatch/api/message_delivery.go": {
 		"server.answerMessageDelivery": {
 			"pmdoc.InputText(*input.Body)": "A session's reply body is its request input, stored as a message, which its " +
 				"readers read in the input grammar.",
 		},
 	},
-	"api/messages.go": {
+	"internal/dispatch/api/messages.go": {
 		"validateCreateMessage": {
 			"pmdoc.InputText(input.Body)": "A new message's body is request input, which every reader of the stored " +
 				"message reads in the input grammar.",
 		},
 	},
-	"api/person_nodes.go": {
+	"internal/dispatch/api/node_state.go": {
+		"server.listIssueProposed": {
+			"s.proposedFootnotes(ctx, targets, resolved, wantsTrees)": grammarFootnoteSources,
+		},
+		"server.proposedFootnotes": {
+			"calledFootnotes(ctx, s, keys, texts, 0, &documents)": grammarFootnoteSources,
+		},
+	},
+	"internal/dispatch/api/person_nodes.go": {
 		"personNodeTitleTrees": {
 			"pmdoc.InputText(row.Title)": "Every kind a person page lists - a comment's body, a lens's, a finding's, a " +
 				"risk's or a constraint's text, a run's words - is request input, and a title is a cut of it.",
 		},
 	},
-	"api/premortem_convert.go": {
+	"internal/dispatch/api/premortem_convert.go": {
 		"PremortemReport.texts": {
 			"visitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict, pmdoc.InputText)": "A converted " +
 				"premortem's verdict, cut from its stamped document and written into the input grammar before it is " +
 				"stored (inInputGrammar), is stored as a lens's verdict: " + grammarRequestRule + ".",
 		},
 	},
-	"api/priorities.go": {
+	"internal/dispatch/api/priorities.go": {
 		"priorityAnswer": {
 			"pmdoc.InputText(priority.Description)": "A priority's description is request input from createPriorityFrom " +
 				"or patchPriorityFrom; its exact verdict gates an editor that writes it back as request input.",
@@ -874,7 +1208,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"grammar, so its line endings are read in that grammar.",
 		},
 	},
-	"api/reasoning_routes.go": {
+	"internal/dispatch/api/reasoning_routes.go": {
 		"lensFinding.texts": {
 			"pmdoc.InputText(finding.Text)": "A finding's text in the finding write's answer is the text the request sent.",
 		},
@@ -883,14 +1217,15 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"answer is the text the request sent.",
 		},
 	},
-	"api/reference_targets.go": {
+	"internal/dispatch/api/reference_targets.go": {
 		"referenceTargetNameTrees": {
 			"pmdoc.InputText(answer.Name)": "A reference target's name for a run, a lens, a risk, a constraint or a lens " +
 				"kind is the head of that node's text (itemExcerpt), read as a cut: request input, and for a lens kind's " +
 				"catalogue words, " + grammarRequestRule + ".",
 		},
 		"server.blockTrees": {
-			"pmdoc.InputText(whole)": "A lens finding's text is request input.",
+			"calledFootnotes(ctx, s, blocks, drawn, 0, &budget)": grammarFootnoteSources,
+			"pmdoc.InputText(whole)":                             "A lens finding's text is request input.",
 			"pmdoc.InputText": "A block of a comment or a message and an API ask's part are request input: the origin a " +
 				"target takes unless it is a copy of a block ask's flat text or a document's block.",
 			"pmdoc.FlatText": "A question or an option part of a block ask is a copy of its row's flat text " +
@@ -907,7 +1242,17 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"answerer's own words, so it draws piece by piece.",
 		},
 	},
-	"api/replies.go": {
+	"internal/dispatch/api/references.go": {
+		"server.readReferences": {
+			"s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)":   grammarFootnoteSources,
+			"s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)": grammarFootnoteSources,
+		},
+		"server.readGraphFootnotes": {
+			"calledFootnotes(ctx, s, keys, texts, 0, &documents)":                                                               grammarFootnoteSources,
+			"calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)": grammarFootnoteSources,
+		},
+	},
+	"internal/dispatch/api/replies.go": {
 		"server.readMyReplies": {
 			"pmdoc.InputText(row.Subject)": "My replies' subject where the thread's root is no block ask's question - a " +
 				"non-block ask's question, a comment's or a message's body - is a cut of request input.",
@@ -916,7 +1261,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"flat question, so it draws as every head of that question does.",
 		},
 	},
-	"api/reply_blocks.go": {
+	"internal/dispatch/api/reply_blocks.go": {
 		"namedBlock.setQuote": {
 			"pmdoc.FlatText(text)": "A question or an option part of a block ask is its row's flat text, which draws in the " +
 				"base grammar, so a reply's quote is matched against what the reader sees.",
@@ -924,7 +1269,10 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"reads back.",
 		},
 	},
-	"api/results.go": {
+	"internal/dispatch/api/results.go": {
+		"server.checkBlocksIn": {
+			`s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)`: grammarTypedBlockTexts,
+		},
 		"server.readIssueChecks": {
 			"pmdoc.ServerText(row.Observed)": "A result derived from CI: ciObserved writes the run's conclusion, GitHub's " +
 				"check-run title and summary cut to cievidence.OutputRunes, and the run's address, which no request " +
@@ -933,14 +1281,19 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"(readResultRequest), whole.",
 		},
 	},
-	"api/reviews.go": {
+	"internal/dispatch/api/results_as_of.go": {
+		"server.checkBlocksAtTheCut": {
+			"s.versionAtTheCut(ctx, artifact.ID, true)": grammarVersionTexts,
+		},
+	},
+	"internal/dispatch/api/reviews.go": {
 		"server.renewApprovalAsk": {
 			"pmdoc.InputText(open.Question)": "The open approval request's stored question, the server's prefix and the " +
 				"requester's summary, is read as ApprovalQuestionText stored it, so the same summary is found; " +
 				grammarRequestRule + ".",
 		},
 	},
-	"api/schema.go": {
+	"internal/dispatch/api/schema.go": {
 		"readLensKinds": {
 			"pmdoc.InputText(read.Words)": "A lens kind's words in the catalogue come from its migrations and " +
 				"lens-kind-add: " + grammarRequestRule + ".",
@@ -950,7 +1303,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"the catalogue migrations' text: " + grammarRequestRule + ".",
 		},
 	},
-	"api/search.go": {
+	"internal/dispatch/api/search.go": {
 		"scanSearchPage": {
 			"unstampedText(headlineText, blockAsk)": "A non-document hit's one read: a block ask's hit text joins its flat " +
 				"question, option labels and descriptions and chosen labels with the answer's own words, and its one read " +
@@ -963,7 +1316,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"that version's stamp.",
 		},
 	},
-	"api/search_ask_snippets.go": {
+	"internal/dispatch/api/search_ask_snippets.go": {
 		"readsApart": {
 			`pmdoc.FlatText("")`: "A comparison: a block ask hit's one read is flat, so its pieces are drawn apart only " +
 				"where a piece's own reading differs from flat on its bytes.",
@@ -980,7 +1333,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"draws from the document's Markdown, renderer-written, in the grammar its render wrote.",
 		},
 	},
-	"api/text_trees.go": {
+	"internal/dispatch/api/text_trees.go": {
 		"unstampedText": {
 			"pmdoc.FlatText(markdown)": "The definition of the choice: unstamped flat text, a copy of a document block's, " +
 				"reads in the base grammar.",
@@ -995,7 +1348,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"rendering an edit kept is left out.",
 		},
 	},
-	"api/v2_documents.go": {
+	"internal/dispatch/api/v2_documents.go": {
 		"server.artifactRowsV2": {
 			"reader.textOf(&approval.ReasonTree, approval.Reason, pmdoc.InputText)": "A document row's approval reason is " +
 				"the latest review's reason, request input.",
@@ -1003,19 +1356,19 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"answers it (documentText) is renderer output, in the grammar of the render that wrote it.",
 		},
 	},
-	"api/v2_issues.go": {
+	"internal/dispatch/api/v2_issues.go": {
 		"server.getIssueV2": {
 			"reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason, pmdoc.InputText)": "The reason " +
 				"an issue touches no component is the text its writer typed for components mode none, request input.",
 		},
 	},
-	"architecture/importer.go": {
+	"internal/dispatch/architecture/importer.go": {
 		"proseLineFeeds": {
 			"pmdoc.ServerText(components[index].Prose)": "A component's prose at import is what a project's architecture " +
 				"notes declare: no request writes it, and every reader reads it as unstamped text.",
 		},
 	},
-	"docs/approval_ask.go": {
+	"internal/dispatch/docs/approval_ask.go": {
 		"ApprovalQuestionText": {
 			"pmdoc.InputText(ApprovalQuestion(documents, summary))": "The approval question is read later as an API ask's " +
 				"question: its summary is the requester's request input, and for its prefix of document names, " +
@@ -1028,7 +1381,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"and renewApprovalAsk reads it, so a stored summary is found in either form: " + grammarRequestRule + ".",
 		},
 	},
-	"docs/ask_block_rendering.go": {
+	"internal/dispatch/docs/ask_block_rendering.go": {
 		"questionRendering": {
 			"pmdoc.RenderingRead{Rendered: true, Math: math}": "Made beside the rendering it reads, not a registration: a " +
 				"block ask's question rendered from its document's block is in the grammar that render wrote " +
@@ -1040,7 +1393,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"render wrote (AskTextRendering.Read), which api registers as a RenderedText (nativeInto).",
 		},
 	},
-	"reviewer/record.go": {
+	"internal/dispatch/reviewer/record.go": {
 		"blockQuestion": {
 			"pmdoc.FlatTextRead()": "A parse, not a registration: until the version's block is read, a decision block's " +
 				"question in the record is the ask row's wording, the block's flat text, which a Define shows and a " +
