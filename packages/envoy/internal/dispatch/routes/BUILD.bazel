@@ -56,6 +56,7 @@ go_test(
     name = "routes_test",
     srcs = [
         "access_log_test.go",
+        "agent_bearer_page_test.go",
         "api_v1_end_test.go",
         "assets_encoding_test.go",
         "assets_test.go",
@@ -83,6 +84,8 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -90,6 +93,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapi",
@@ -97,6 +101,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
@@ -104,9 +109,12 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//sync",
     ],
 )

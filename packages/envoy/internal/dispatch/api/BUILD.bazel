@@ -81,6 +81,7 @@ go_library(
         "display_trees.go",
         "doc.go",
         "document_as_of.go",
+        "document_socket_caller.go",
         "document_test_hooks.go",
         "duplicates.go",
         "embedding_project_key_fill.go",

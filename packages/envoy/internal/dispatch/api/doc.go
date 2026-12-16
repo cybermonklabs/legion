@@ -172,9 +172,12 @@
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
-// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
-// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection.
+// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. An
+// upgrade that presents a credential in its Authorization header is admitted by that credential, as
+// the API resolves it, when it holds the person scope: read-only for a read-only token, and refused
+// for a token that carries a cut, a results token or an approve-only token. Any other upgrade uses
+// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. During the connection
+// each heartbeat rechecks the credential that admitted it.
 //
 // # Live socket: subscriptions and close codes
 //

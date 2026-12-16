@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  An agent's browser can sign in to the Dispatch page with a person's own agent token, sent as
+  `Authorization: Bearer` on every request, and gets exactly the authority the API gives that
+  token. `GET /auth/whoami` names the token's owner, and answers `401` to a token without the
+  `person` scope. The document socket (`GET /ws/doc/{room}`) admits a token that holds `person`,
+  read-only for a read-only token, and refuses a token that carries a cut, a results token and an
+  approve-only token as `GET /ws/live` does; each heartbeat checks the token again, so a revoked
+  token's sockets close at the next heartbeat. A page write that names the token's owner in
+  `Dispatch-Login` passes the login check. A cookie sent beside a bearer decides nothing, and no
+  answer to a bearer sets a cookie.
+time: 2026-12-16T01:26:09Z
+custom:
+    Issue: INFRA-9179

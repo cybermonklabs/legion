@@ -405,9 +405,11 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 // token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold them).
 // GET /ws/live answers the cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and every other
 // token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
-// 200 with the cut it carries, null for none, and GET /ws/doc/{room}, which reads no broker token
-// at all, answers 401. A row is counted once its assertions have run, and each token's count is
-// held to the rows the registered server mounts, as the walk above is.
+// 200 with the cut it carries, null for none. GET /ws/doc/{room} answers the cut token 403
+// AS_OF_TOKEN_NOT_SERVED naming the cut, a token that acts for no person 401, and admits every other
+// one, which the document service then answers 404 for a document it does not hold. A row is
+// counted once its assertions have run, and each token's count is held to the rows the registered
+// server mounts, as the walk above is.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -461,16 +463,26 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
 		}
 		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-		if document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil)); document.Code != http.StatusUnauthorized {
-			t.Errorf("%s: GET %s answered %d %s, want 401: the document socket takes a cookie alone", token.name, room, document.Code, document.Body.String())
+		document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil))
+		switch {
+		case token.cut != "":
+			if why := notTheGatesRefusal(document, contracts.DispatchAsOfTokenNotServed, token.cut); why != "" {
+				t.Errorf("%s: GET %s %s, want 403 %s", token.name, room, why, contracts.DispatchAsOfTokenNotServed)
+			}
+		case !token.credential.Holds(model.ScopePerson):
+			if document.Code != http.StatusUnauthorized {
+				t.Errorf("%s: GET %s answered %d %s, want 401: the token acts for no person", token.name, room, document.Code, document.Body.String())
+			}
+		case document.Code != http.StatusNotFound:
+			t.Errorf("%s: GET %s answered %d %s, want the document service's 404 for a document it does not hold: the token reads as its person", token.name, room, document.Code, document.Body.String())
 		}
 
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
+		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} %d",
 			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant, document.Code)
 	}
 	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }

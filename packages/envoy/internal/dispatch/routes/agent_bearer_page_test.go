@@ -1,0 +1,641 @@
+package routes
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// An agent's browser presents a person's own agent token as `Authorization: Bearer` on every
+// request to the page, its identity read and its document socket, and gets exactly the authority
+// the API gives that token: the identity read names the token's owner, the document socket opens
+// read-write for a token that writes and read-only for a read-only one, a page write passes the
+// login check when the owner pressed it, a token without the person scope opens neither, a cookie
+// beside the bearer decides nothing, a revoked token's sockets close at their next heartbeat, and
+// a broker token's spent proof is refused as everywhere else. The people sign in as production
+// signs them in, through the sign-in issuer's code flow, and the tokens are minted through the
+// route a person mints one on.
+func TestAnAgentBearerInThePage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Person bearer", func(t *testing.T) {
+		t.Parallel()
+		rig := newAgentBearerRig(t, nil)
+		token := rig.mint(t, "the agent's page", "person")
+
+		whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil))
+		if answer := whoamiOfBearer(t, whoami); answer.Kind != "user" || answer.Login != agentBearerOwner {
+			t.Fatalf("whoami under the owner's bearer answered %+v, want the owner %s", answer, agentBearerOwner)
+		}
+
+		peer, scope := rig.openDocument(t, bearerHeader(token.Token))
+		if scope != "read-write" {
+			t.Fatalf("the document socket under a bearer that writes answered %q, want read-write", scope)
+		}
+		rig.roomState(t, peer)
+		typeParagraph(t, peer, "Typed through the bearer's socket.")
+		if room := rig.roomState(t, peer); !strings.Contains(room, "Typed through the bearer's socket.") {
+			t.Fatalf("the room holds %q after the bearer's socket typed, want its paragraph: the socket answered read-write and wrote nothing", room)
+		}
+
+		// The Spec tab's read mark: a page write a person's token makes as its person, with no
+		// session in its body.
+		mark := rig.bearerRequest(http.MethodPut, "/api/v1/me/documents/"+rig.artifactID+"/read", token.Token, map[string]int{"version": 1})
+		mark.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
+		written := rig.serve(mark)
+		if written.Code != http.StatusOK {
+			t.Fatalf("a page write naming the owner under the owner's bearer answered %d %s, want 200", written.Code, written.Body.String())
+		}
+		if version := rig.readMark(t); version == nil || *version != 1 {
+			t.Fatalf("the owner's read mark is %v after the page write, want version 1 stored", version)
+		}
+		var lines []string
+		for _, line := range routeLines(rig.logged, "/api/v1/me/documents/{id}/read") {
+			if strings.Contains(line, "method=PUT ") {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], "caller_kind=token ") || !strings.Contains(lines[0], "caller="+agentBearerOwner+" ") {
+			t.Fatalf("the page write's access-log lines are %q, want one naming the bearer: caller_kind=token caller=%s", lines, agentBearerOwner)
+		}
+
+		for what, header := range map[string]http.Header{
+			"whoami":                        whoami.Header(),
+			"the page write":                written.Header(),
+			"the document socket's upgrade": peer.UpgradeHeader,
+		} {
+			if cookies := header.Values("Set-Cookie"); len(cookies) != 0 {
+				t.Errorf("%s under the bearer set the cookies %q, want none", what, cookies)
+			}
+		}
+	})
+
+	t.Run("Read-only bearer", func(t *testing.T) {
+		t.Parallel()
+		rig := newAgentBearerRig(t, nil)
+		token := rig.mint(t, "the agent's reading page", "read", "person")
+
+		peer, scope := rig.openDocument(t, bearerHeader(token.Token))
+		rig.roomState(t, peer)
+		typeParagraph(t, peer, "Typed through a read-only socket.")
+		if room := rig.roomState(t, peer); strings.Contains(room, "Typed through a read-only socket.") {
+			t.Fatalf("the room holds %q: the read-only bearer's update is not stored, want it dropped (the socket answered %q)", room, scope)
+		}
+		if text := rig.documentText(t); strings.Contains(text, "Typed through a read-only socket.") {
+			t.Fatalf("the document reads %q: the read-only bearer's update is not stored, want it dropped", text)
+		}
+		if scope != "readonly" {
+			t.Fatalf("the document socket under a read-only bearer answered %q, want readonly", scope)
+		}
+
+		edit := rig.bearerRequest(http.MethodPost, "/api/v1/artifacts/"+rig.artifactID+"/edits", token.Token,
+			map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The spec.", "with": "Written under a read-only token."}}})
+		edit.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
+		if refused := rig.serve(edit); refused.Code != http.StatusForbidden || refusalCode(refused) != contracts.DispatchReadOnlyToken {
+			t.Fatalf("a text write under a read-only bearer answered %d %s, want 403 %s", refused.Code, refused.Body.String(), contracts.DispatchReadOnlyToken)
+		}
+		if text := rig.documentText(t); strings.Contains(text, "Written under a read-only token.") {
+			t.Fatalf("the document reads %q after a refused text write", text)
+		}
+	})
+
+	t.Run("Bearer without person", func(t *testing.T) {
+		t.Parallel()
+		rig := newAgentBearerRig(t, nil)
+		token := rig.mint(t, "a token that sets P0 alone", "p0")
+
+		if whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)); whoami.Code != http.StatusUnauthorized {
+			t.Fatalf("whoami under a bearer without the person scope answered %d %s, want 401", whoami.Code, whoami.Body.String())
+		}
+		if status, body := rig.refusedUpgrade(t, bearerHeader(token.Token)); status != http.StatusUnauthorized {
+			t.Fatalf("the document socket under a bearer without the person scope answered %d %s, want its upgrade refused 401", status, body)
+		}
+	})
+
+	t.Run("Another login", func(t *testing.T) {
+		t.Parallel()
+		rig := newAgentBearerRig(t, nil)
+		token := rig.mint(t, "the agent's page", "person")
+
+		mark := rig.bearerRequest(http.MethodPut, "/api/v1/me/documents/"+rig.artifactID+"/read", token.Token, map[string]int{"version": 1})
+		mark.Header.Set(contracts.DispatchLoginHeader, agentBearerOther)
+		if refused := rig.serve(mark); refused.Code != http.StatusConflict || refusalCode(refused) != contracts.DispatchLoginChanged {
+			t.Fatalf("a page write naming another login under the owner's bearer answered %d %s, want 409 %s", refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+		}
+		if version := rig.readMark(t); version != nil {
+			t.Fatalf("the owner's read mark is version %d after a write another login pressed, want none", *version)
+		}
+	})
+
+	t.Run("Cookie and bearer", func(t *testing.T) {
+		t.Parallel()
+		rig := newAgentBearerRig(t, nil)
+		token := rig.mint(t, "the agent's reading page", "read", "person")
+
+		request := rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)
+		request.AddCookie(rig.other)
+		if answer := whoamiOfBearer(t, rig.serve(request)); answer.Login != agentBearerOwner {
+			t.Fatalf("whoami under %s's cookie and %s's bearer answered %s, want the bearer's owner: the bearer decides", agentBearerOther, agentBearerOwner, answer.Login)
+		}
+		header := bearerHeader(token.Token)
+		header.Set("Cookie", rig.other.Name+"="+rig.other.Value)
+		if _, scope := rig.openDocument(t, header); scope != "readonly" {
+			t.Fatalf("the document socket under %s's cookie and %s's read-only bearer answered %q, want readonly: the bearer decides", agentBearerOther, agentBearerOwner, scope)
+		}
+	})
+
+	t.Run("Revoke", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Now())
+		opened := fake.Now()
+		rig := newAgentBearerRig(t, fake)
+		token := rig.mint(t, "the agent's page", "person")
+
+		peer, scope := rig.openDocument(t, bearerHeader(token.Token))
+		if scope != "read-write" {
+			t.Fatalf("the document socket under the bearer answered %q, want read-write", scope)
+		}
+		live := openBearerLiveSocket(t, rig.server.URL, token.Token)
+
+		// The server arms a socket's next heartbeat before it resolves the bearer again, and takes
+		// that heartbeat only once the check before it has returned, so the third heartbeat armed
+		// for both sockets proves each found the bearer at the first.
+		first := opened.Add(agentBearerHeartbeat)
+		awaitBothArmed(t, fake, first)
+		fake.Set(first)
+		awaitBothArmed(t, fake, first.Add(agentBearerHeartbeat))
+		fake.Set(first.Add(agentBearerHeartbeat))
+		next := first.Add(2 * agentBearerHeartbeat)
+		awaitBothArmed(t, fake, next)
+		select {
+		case <-peer.Ended:
+			t.Fatal("the document socket closed while its bearer resolved")
+		case <-live.ended:
+			t.Fatalf("the live socket closed (%v) while its bearer resolved", live.err)
+		default:
+		}
+
+		if revoked := rig.cookieRequest(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.ID, nil); revoked.Code >= http.StatusMultipleChoices {
+			t.Fatalf("revoke the bearer: %d %s", revoked.Code, revoked.Body.String())
+		}
+		fake.Set(next)
+		testwait.Receive(t, "the document socket to close at the heartbeat after its bearer was revoked", peer.Ended)
+		testwait.Receive(t, "the live socket to close at the heartbeat after its bearer was revoked", live.ended)
+		if !gws.IsCloseError(live.err, gws.ClosePolicyViolation) {
+			t.Fatalf("the live socket of a revoked bearer ended with %v, want 1008", live.err)
+		}
+		if whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)); whoami.Code != http.StatusUnauthorized {
+			t.Fatalf("whoami under a revoked bearer answered %d %s, want 401", whoami.Code, whoami.Body.String())
+		}
+		if read := rig.serve(rig.bearerRequest(http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", token.Token, nil)); read.Code != http.StatusUnauthorized {
+			t.Fatalf("a read under a revoked bearer answered %d %s, want 401", read.Code, read.Body.String())
+		}
+	})
+
+	t.Run("Broker token", func(t *testing.T) {
+		t.Parallel()
+		rig := newAgentBearerRig(t, nil)
+		caller := ciphertokentest.NewCaller(t)
+		const token = "a-broker-token-acting-for-the-owner"
+		rig.broker.Says(token, ciphertoken.Introspection{
+			Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
+			ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		})
+		// A document no room holds, so a socket the credential admits is answered 404 rather than
+		// upgraded on a recorder.
+		absent := "/ws/doc/00000000-0000-0000-0000-000000000001"
+		for _, path := range []string{"/auth/whoami", absent} {
+			signed := caller.Signed(t, http.MethodGet, agentBearerOrigin+path, token)
+			presented := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodGet, agentBearerOrigin+path, nil)
+				request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+				request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+				return rig.serve(request)
+			}
+			if first := presented(); first.Code == http.StatusUnauthorized {
+				t.Fatalf("GET %s under a broker token with a fresh proof answered %d %s, want it admitted", path, first.Code, first.Body.String())
+			}
+			if spent := presented(); spent.Code != http.StatusUnauthorized {
+				t.Fatalf("GET %s under a broker token whose proof was already used answered %d %s, want 401", path, spent.Code, spent.Body.String())
+			}
+		}
+	})
+}
+
+const (
+	// agentBearerOwner is the person who mints the agent's tokens, and agentBearerOther another
+	// person signed in beside them.
+	agentBearerOwner = rigGoogleEmail
+	agentBearerOther = "b.person@example.com"
+	// agentBearerOrigin is the origin the rig's requests name and its broker tokens' proofs are
+	// signed for.
+	agentBearerOrigin = "http://dispatch.test"
+	// agentBearerHeartbeat is how often a socket resolves its caller again on a rig whose server
+	// clock the row moves; no other timer of the server is armed at its multiples.
+	agentBearerHeartbeat = 7 * time.Second
+)
+
+// agentBearerRig is a Dispatch router over a database of its own, whose people sign in through
+// the sign-in issuer's code flow with the cookie identity production runs (cmd/dispatch's
+// signin.go), whose broker tokens a stub secrets broker answers for, and which serves its sockets
+// on a listener of its own. The owner and the other person are signed in, and the owner has
+// created an issue whose spec is artifactID.
+type agentBearerRig struct {
+	handler    http.Handler
+	server     *httptest.Server
+	broker     *ciphertokentest.StubBroker
+	logged     *logtest.Buffer
+	owner      *http.Cookie
+	other      *http.Cookie
+	artifactID string
+}
+
+// newAgentBearerRig builds the rig. With fake, the server's clock is fake and its sockets resolve
+// their caller every agentBearerHeartbeat on it, and a live socket's pings and read deadline run on
+// fakes no one moves.
+func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
+	t.Helper()
+	database := storetest.Open(t)
+	issuer := oidctest.New(t)
+	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", agentBearerOrigin+"/auth/callback")
+	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", rigDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
+	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	sessions := store.NewPgSessionStore(database.Pool)
+	rule := identity.DomainRule{Domain: rigDomain}
+
+	broker := ciphertokentest.NewStubBroker(t)
+	accountToken := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(accountToken, []byte("dispatch-account-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: broker.Server.URL,
+		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
+		Origins:   []string{agentBearerOrigin},
+		Replay:    store.NewDPoPProofs(database.Pool),
+		Address:   auth.ForwardedAddress,
+		// What cmd/dispatch's brokerTokenVerifier passes.
+		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("build the broker token verifier: %v", err)
+	}
+
+	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+		SigningKey: testSigningKey,
+		People:     people,
+		Sessions:   sessions,
+		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
+			Membership: &identity.Membership{People: people, Sessions: sessions, SignIn: flow, Rule: rule}},
+		SignIn:       flow,
+		SignInRule:   rule,
+		Store:        database,
+		BrokerTokens: verifier,
+		Lifetime:     t.Context(),
+	}))
+	if err != nil {
+		t.Fatalf("build context: %v", err)
+	}
+	logged := &logtest.Buffer{}
+	ctx.apiDeps.Logger = slog.New(slog.NewTextHandler(logged, nil))
+	if fake != nil {
+		ctx.apiDeps.Clock = fake
+		ctx.apiDeps.StreamHeartbeat = agentBearerHeartbeat
+		ctx.apiDeps.LiveSocketClock = clocktest.Held()
+		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
+	}
+	handler, background := New(ctx)
+	cleanupRouterBackground(t, background)
+	server := httptest.NewServer(handler)
+	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })
+
+	rig := &agentBearerRig{handler: handler, server: server, broker: broker, logged: logged}
+	signIn := &signInRig{handler: handler, ctx: ctx, issuer: issuer}
+	for _, person := range []struct {
+		subject, email string
+		cookie         **http.Cookie
+	}{
+		{"owner-subject", agentBearerOwner, &rig.owner},
+		{"other-subject", agentBearerOther, &rig.other},
+	} {
+		claims := googleClaims(person.subject)
+		claims["email"] = person.email
+		response := signIn.signIn(t, claims)
+		if *person.cookie = sessionCookie(response); response.Code != http.StatusFound || *person.cookie == nil {
+			t.Fatalf("sign %s in: %d %s", person.email, response.Code, response.Body.String())
+		}
+	}
+
+	if created := rig.cookieRequest(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
+		t.Fatalf("create the project: %d %s", created.Code, created.Body.String())
+	}
+	created := rig.cookieRequest(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "The agent's page", "spec": "The spec."})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: %d %s", created.Code, created.Body.String())
+	}
+	var issue struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &issue); err != nil || issue.PrimaryArtifactID == "" {
+		t.Fatalf("decode the issue %s: %v", created.Body.String(), err)
+	}
+	rig.artifactID = issue.PrimaryArtifactID
+	return rig
+}
+
+func (rig *agentBearerRig) serve(request *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	rig.handler.ServeHTTP(response, request)
+	return response
+}
+
+// request is method on path at the rig's origin, carrying body as JSON when it is not nil.
+func (rig *agentBearerRig) request(method, path string, body any) *http.Request {
+	var reader *bytes.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			panic(err)
+		}
+		reader = bytes.NewReader(encoded)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	request := httptest.NewRequest(method, agentBearerOrigin+path, reader)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request
+}
+
+// bearerRequest is the request an agent's page sends with token as its bearer and no cookie.
+func (rig *agentBearerRig) bearerRequest(method, path, token string, body any) *http.Request {
+	request := rig.request(method, path, body)
+	request.Header.Set("Authorization", "Bearer "+token)
+	return request
+}
+
+// cookieRequest serves what the owner's own page sends: their session cookie, on a write the
+// same-origin request the cookie fence admits.
+func (rig *agentBearerRig) cookieRequest(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := rig.request(method, path, body)
+	request.AddCookie(rig.owner)
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	return rig.serve(request)
+}
+
+// mintedToken is the answer of POST /api/v1/me/agent-tokens: the token's id and its plaintext.
+type mintedToken struct {
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
+
+// mint makes the owner a personal agent token holding scopes, at Settings' route.
+func (rig *agentBearerRig) mint(t *testing.T, name string, scopes ...string) mintedToken {
+	t.Helper()
+	response := rig.cookieRequest(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "scopes": scopes})
+	var minted mintedToken
+	if err := json.Unmarshal(response.Body.Bytes(), &minted); response.Code != http.StatusCreated || err != nil || minted.Token == "" || minted.ID == "" {
+		t.Fatalf("mint %q holding %v: %d %s (%v)", name, scopes, response.Code, response.Body.String(), err)
+	}
+	return minted
+}
+
+// documentText is the document's text as the owner's page reads it.
+func (rig *agentBearerRig) documentText(t *testing.T) string {
+	t.Helper()
+	response := rig.cookieRequest(t, http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", nil)
+	var text struct {
+		Markdown string `json:"markdown"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
+		t.Fatalf("read the document's text: %d %s (%v)", response.Code, response.Body.String(), err)
+	}
+	return text.Markdown
+}
+
+// readMark is the version the owner's own read mark of the document names, nil for none.
+func (rig *agentBearerRig) readMark(t *testing.T) *int {
+	t.Helper()
+	response := rig.cookieRequest(t, http.MethodGet, "/api/v1/me/documents/"+rig.artifactID+"/read", nil)
+	var read struct {
+		Version *int `json:"version"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &read); response.Code != http.StatusOK || err != nil {
+		t.Fatalf("read the owner's read mark: %d %s (%v)", response.Code, response.Body.String(), err)
+	}
+	return read.Version
+}
+
+// documentURL is the document socket's address as the page's editor opens it.
+func (rig *agentBearerRig) documentURL() string {
+	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + rig.artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+}
+
+// openDocument opens the document's socket with header on the upgrade and sends its token, and
+// answers the peer and the scope the room granted, "read-write" or "readonly".
+func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {
+	t.Helper()
+	peer := &documentPeer{Peer: docstest.Dial(t, rig.documentURL(), header, rig.artifactID, crdt.New()), asked: 1}
+	scope, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
+	if err != nil {
+		t.Fatalf("authenticate the document socket: %v", err)
+	}
+	return peer, scope
+}
+
+// refusedUpgrade dials the document socket with header and answers the status and body of the
+// refused upgrade, failing the test when the upgrade is accepted.
+func (rig *agentBearerRig) refusedUpgrade(t *testing.T, header http.Header) (int, string) {
+	t.Helper()
+	connection, response, err := gws.DefaultDialer.Dial(rig.documentURL(), header)
+	if err == nil {
+		_ = connection.Close()
+		t.Fatal("the document socket's upgrade was accepted")
+	}
+	if response == nil {
+		t.Fatalf("the document socket's upgrade failed with no answer: %v", err)
+	}
+	defer response.Body.Close()
+	var body bytes.Buffer
+	_, _ = body.ReadFrom(response.Body)
+	return response.StatusCode, body.String()
+}
+
+// documentPeer is a document socket a row opened, counting the answers to the room's document it
+// has asked for: one at its dial, and one at each roomState.
+type documentPeer struct {
+	*docstest.Peer
+	asked, received int
+}
+
+// roomState asks the room for its document and answers what the room's answer renders, once every
+// answer asked for before it has arrived. The room answers one socket's frames in order, so the
+// answer reflects every update the socket sent before the ask, applied or dropped, and the peer's
+// copy of the document holds the room's.
+func (rig *agentBearerRig) roomState(t *testing.T, peer *documentPeer) string {
+	t.Helper()
+	if err := peer.AskForDocument(); err != nil {
+		t.Fatalf("ask the room for its document: %v", err)
+	}
+	peer.asked++
+	var answer [][]byte
+	for peer.received < peer.asked {
+		select {
+		case answer = <-peer.Answers:
+			peer.received++
+		case <-peer.Ended:
+			t.Fatalf("the document socket ended (%s) before the room answered its ask", peer.Ending())
+		case <-testwait.Context(t).Done():
+			t.Fatalf("the room answered %d of the %d asks for its document", peer.received, peer.asked)
+		}
+	}
+	document, err := docspeer.AnswerDoc(answer)
+	if err != nil {
+		t.Fatalf("decode the room's answer: %v", err)
+	}
+	return renderDocument(t, document)
+}
+
+// typeParagraph appends a paragraph of text to peer's copy of the document in one transaction and
+// sends the update it made, as a keystroke does.
+func typeParagraph(t *testing.T, peer *documentPeer, text string) {
+	t.Helper()
+	typed, err := pmdoc.Parse(text)
+	if err != nil {
+		t.Fatalf("parse %q: %v", text, err)
+	}
+	fragment := peer.Doc.GetXmlFragment("prosemirror")
+	var changeErr error
+	update := docspeer.Transact(peer.Doc, func(txn *crdt.Transaction) {
+		tree, err := pmdoc.ReadInTransaction(txn, fragment)
+		if err != nil {
+			changeErr = err
+			return
+		}
+		tree.Children = append(tree.Children, typed.Children...)
+		changeErr = pmdoc.Update(txn, fragment, tree)
+	})
+	if changeErr != nil || update == nil {
+		t.Fatalf("type %q: update of %d bytes (%v)", text, len(update), changeErr)
+	}
+	if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+		t.Fatalf("send the typed paragraph: %v", err)
+	}
+}
+
+// renderDocument is the markdown document renders.
+func renderDocument(t *testing.T, document *crdt.Doc) string {
+	t.Helper()
+	tree, err := pmdoc.Read(document.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the document's tree: %v", err)
+	}
+	markdown, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatalf("render the document's tree: %v", err)
+	}
+	return markdown
+}
+
+// bearerHeader is the upgrade header of an agent's page: its bearer, and no cookie.
+func bearerHeader(token string) http.Header {
+	return http.Header{"Authorization": {"Bearer " + token}}
+}
+
+// whoamiOfBearer decodes a whoami answer, failing the test unless it is a 200.
+func whoamiOfBearer(t *testing.T, response *httptest.ResponseRecorder) whoamiAnswer {
+	t.Helper()
+	var answer whoamiAnswer
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil {
+		t.Fatalf("whoami: %d %s (%v), want 200", response.Code, response.Body.String(), err)
+	}
+	return answer
+}
+
+// refusalCode is the code a refusal's JSON body carries.
+func refusalCode(response *httptest.ResponseRecorder) string {
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	return refusal.Code
+}
+
+// bearerLiveSocket is a GET /ws/live socket an agent's page opened with its bearer: ended closes
+// once its reader stops, with err the read that stopped it.
+type bearerLiveSocket struct {
+	ended chan struct{}
+	err   error
+}
+
+func openBearerLiveSocket(t *testing.T, serverURL, token string) *bearerLiveSocket {
+	t.Helper()
+	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev"
+	connection, response, err := gws.DefaultDialer.Dial(url, bearerHeader(token))
+	if err != nil {
+		status := "no answer"
+		if response != nil {
+			status = response.Status
+		}
+		t.Fatalf("open the live socket under the bearer: %v (%s)", err, status)
+	}
+	testcleanup.Add(t, func() { _ = connection.Close() })
+	socket := &bearerLiveSocket{ended: make(chan struct{})}
+	go func() {
+		defer close(socket.ended)
+		for {
+			if _, _, err := connection.ReadMessage(); err != nil {
+				socket.err = err
+				return
+			}
+		}
+	}()
+	return socket
+}
+
+// awaitBothArmed waits until both sockets of the revoke row have armed their heartbeat at at.
+func awaitBothArmed(t *testing.T, fake *clocktest.Fake, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "both sockets to arm their heartbeat at "+at.Format(time.RFC3339Nano)+" (the deadlines armed)", func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		count := 0
+		for _, deadline := range armed {
+			if deadline.Equal(at) {
+				count++
+			}
+		}
+		return armed, count >= 2
+	})
+}

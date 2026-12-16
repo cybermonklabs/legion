@@ -2616,11 +2616,11 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 	}
 }
 
-// The document socket takes a signed-in person's cookie and nothing else (INFRA-264). The shared
-// agent token the HTTP API accepts is no credential for it: the handshake is refused, where the
-// same room admits the cookie. A bearer once named its own session in a header the socket read,
-// which made it a second, weaker door into Dispatch.
-func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
+// The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
+// person, and the socket admits a bearer only with the person scope (admitDocumentSocketCaller). The
+// same room admits the person's cookie, and the token sent beside that cookie decides, so it is
+// refused too: a bearer is the connection's credential whatever rides beside it.
+func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
 	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
@@ -2646,25 +2646,23 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	if whoamiResponse.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/whoami with the shared agent token: status=%d body=%s, want 200", whoamiResponse.Code, whoamiResponse.Body.String())
 	}
-	connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Authorization": []string{"Bearer agent-token"}})
-	if connection != nil {
-		_ = connection.Close()
-	}
-	if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the document socket with the shared agent token: response=%#v err=%v, want a refused handshake (401)", response, err)
-	}
-	// The same room admits the person the browser signs in as, and a bearer beside that cookie is
-	// no second credential: the person is who the connection is.
-	for name, header := range map[string]http.Header{
-		"the signed-in person's cookie":             {"Cookie": []string{cookie.Name + "=" + cookie.Value}},
-		"that cookie beside the shared agent token": {"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}},
-	} {
+	refused := func(name string, header http.Header) {
+		t.Helper()
 		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, header)
-		if err != nil {
-			t.Fatalf("the document socket with %s: response=%#v err=%v", name, response, err)
+		if connection != nil {
+			_ = connection.Close()
 		}
-		_ = connection.Close()
+		if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("the document socket with %s: response=%#v err=%v, want a refused handshake (401)", name, response, err)
+		}
 	}
+	refused("the shared agent token", http.Header{"Authorization": []string{"Bearer agent-token"}})
+	connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
+	if err != nil {
+		t.Fatalf("the document socket with the signed-in person's cookie: response=%#v err=%v", response, err)
+	}
+	_ = connection.Close()
+	refused("the person's cookie beside the shared agent token", http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}})
 }
 
 func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {

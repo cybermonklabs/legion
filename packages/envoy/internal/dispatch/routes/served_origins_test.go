@@ -83,9 +83,9 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 // Identity-Aware Proxy assertion is refused 403 invalid request origin, whatever its Origin: the
 // former address's own, the canonical address's, or none with Sec-Fetch-Site: same-origin. So is a
 // document socket opened with the session cookie, whatever Authorization header it carries beside
-// it, since the socket reads none. A read there, and a write an agent's Authorization header makes,
-// with or without a cookie beside it, are answered as at the canonical Host: the API reads such a
-// write's Authorization header and not the cookie.
+// it, since no page is served there. A read there, and a write an agent's Authorization header
+// makes, with or without a cookie beside it, are answered as at the canonical Host: the API reads
+// such a write's Authorization header and not the cookie.
 //
 // Control: remove the former fence (hostOrigins.atFormer answering false) and the sign-in starts
 // there, back to the canonical callback, and the writes with the canonical Origin or none pass.
@@ -133,9 +133,9 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
 			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
 		}
-		// A document socket writes on the cookie alone, so at a former host it is refused as every
-		// cookie write is, an Authorization header beside the cookie included, since the socket reads
-		// none; at the served host it passes the fence to the socket's own upgrade.
+		// A document socket opened with the cookie is a cookie write, so at a former host it is
+		// refused as every cookie write is, an Authorization header beside the cookie included; at
+		// the served host it passes the fence to the socket's own upgrade.
 		socket := func(at, origin, authorization string) (int, string) {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/ws/doc/an-artifact", nil)
 			request.Header.Set("Origin", origin)

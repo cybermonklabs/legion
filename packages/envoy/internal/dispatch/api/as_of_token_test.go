@@ -359,13 +359,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	}
 }
 
-// TestTheLiveSocketRefusesACutTokenNamingTheCut: GET /ws/live under a read-only token that
-// carries a cut is 403 AS_OF_TOKEN_NOT_SERVED naming the cut, not READ_ONLY_TOKEN, and no socket
-// opens: a socket delivers the present as it changes, so it holds no past answer. The token is
-// sent through the socket's own chain (liveSocketHandler), with the socket replaced by a counter,
-// which shows the socket never opens, and through the mounted server, which shows the refusal is
-// what a client is answered. The control is the same token with no cut, the machine login's read
-// token: the same chain answers it 403 READ_ONLY_TOKEN, so the cut decides the code.
+// TestTheLiveSocketRefusesACutTokenNamingTheCut: GET /ws/live and GET /ws/doc/{room} under a
+// read-only token that carries a cut are each 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the
+// socket, and no socket opens: a socket delivers the present as it changes, so it holds no past
+// answer. The token is sent through each socket's own chain (liveSocketHandler,
+// documentSocketHandler), with the socket replaced by a counter, which shows the socket never
+// opens, and through the mounted server, which shows the refusal is what a client is answered. The
+// control is the same token with no cut, the machine login's read token: the live socket's chain
+// answers it 403 READ_ONLY_TOKEN, and the document socket's opens it, read-only, so the cut decides.
 func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -391,6 +392,24 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	if why := cutTokenRefusalDifference(rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil)), cut, name); why != "" {
 		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
 	}
+	documentOpened := 0
+	document := rig.served.documentSocketHandler(func(w http.ResponseWriter, _ *http.Request) {
+		documentOpened++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
+	documentName := http.MethodGet + " " + documentSocketRoute.Pattern
+	response = httptest.NewRecorder()
+	document.ServeHTTP(response, caller.presenting(t, http.MethodGet, room, token, nil))
+	if documentOpened != 0 {
+		t.Fatalf("GET %s under a token cut at %s opened the socket %d times, want none", room, cut, documentOpened)
+	}
+	if why := cutTokenRefusalDifference(response, cut, documentName); why != "" {
+		t.Errorf("GET %s under a token cut at %s %s, want 403 %s %q", room, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, documentName))
+	}
+	if why := cutTokenRefusalDifference(rig.serve(caller.presenting(t, http.MethodGet, room, token, nil)), cut, documentName); why != "" {
+		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", room, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, documentName))
+	}
 
 	const uncut = "the-same-token-with-no-cut-at-the-live-socket"
 	control := ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login"]
@@ -406,6 +425,12 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	}
 	if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
 		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+	}
+	response = httptest.NewRecorder()
+	document.ServeHTTP(response, caller.presenting(t, http.MethodGet, room, uncut, nil))
+	if documentOpened != 1 || response.Code != http.StatusNoContent {
+		t.Errorf("GET %s under the token with no cut opened the socket %d times and answered %d %s, want it opened once: the token reads as its person",
+			room, documentOpened, response.Code, response.Body.String())
 	}
 }
 

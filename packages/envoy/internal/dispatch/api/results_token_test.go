@@ -112,10 +112,11 @@ func resultsLimitedToken() limitedToken {
 // with the token's refusal and never run their handlers. The list or caller-introspection class
 // growing fails the walk until it names the row too, and a row the walk names that no longer
 // states either mark fails it as well.
-// GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the socket
-// replaced. A row is counted once its assertions have run, and the count is held to the rows the
-// registered server mounts in both versions (its two route indexes, one entry a row), so a walk
-// that skipped a row, or walked none, or walked no /api/v2 row, fails.
+// GET /ws/live and GET /ws/doc/{room} are walked the same way through their own chains
+// (liveSocketHandler, documentSocketHandler), with the socket replaced. A row is counted once its
+// assertions have run, and the count is held to the rows the registered server mounts in both
+// versions (its two route indexes, one entry a row), so a walk that skipped a row, or walked none,
+// or walked no /api/v2 row, fails.
 func walkEveryChainWith(t *testing.T, token limitedToken) {
 	t.Helper()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -166,15 +167,23 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 		walked++
 	}
 
-	socketOpened := 0
-	live := rig.served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { socketOpened++ })
-	response := httptest.NewRecorder()
-	live.ServeHTTP(response, caller.presenting(t, http.MethodGet, liveSocketPattern, presented, nil))
-	if socketOpened != 0 {
-		t.Errorf("GET %s opened the socket %d times for %s, want none", liveSocketPattern, socketOpened, token.kind)
-	}
-	if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
-		t.Errorf("GET %s %s for %s, want 403 %s", liveSocketPattern, why, token.kind, token.refusal)
+	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
+	for _, socket := range []struct {
+		path  string
+		chain func(http.HandlerFunc) http.Handler
+	}{
+		{liveSocketPattern, rig.served.liveSocketHandler},
+		{room, rig.served.documentSocketHandler},
+	} {
+		socketOpened := 0
+		response := httptest.NewRecorder()
+		socket.chain(func(http.ResponseWriter, *http.Request) { socketOpened++ }).ServeHTTP(response, caller.presenting(t, http.MethodGet, socket.path, presented, nil))
+		if socketOpened != 0 {
+			t.Errorf("GET %s opened the socket %d times for %s, want none", socket.path, socketOpened, token.kind)
+		}
+		if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
+			t.Errorf("GET %s %s for %s, want 403 %s", socket.path, why, token.kind, token.refusal)
+		}
 	}
 
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {
@@ -192,9 +201,8 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 
 // walkTheMountedServerWith walks the server register mounted, test hooks in, with the token:
 // every row that is neither listed nor marked for caller introspection, every other /api/v2
-// row among them, and GET /ws/live answer 403 with its refusal; GET /ws/doc/{room}, which reads no
-// broker token at all, answers 401; and each listed row answers its handler's own answer
-// (listAnswers). A row is counted once its assertions
+// row among them, GET /ws/live and GET /ws/doc/{room} answer 403 with its refusal; and each listed
+// row answers its handler's own answer (listAnswers). A row is counted once its assertions
 // have run, and the count is held to the rows the registered server mounts in both versions, as
 // the chain walk's is.
 func walkTheMountedServerWith(t *testing.T, token limitedToken) {
@@ -228,8 +236,8 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 		t.Errorf("GET %s %s for %s, want 403 %s", liveSocketPattern, why, token.kind, token.refusal)
 	}
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-	if document := rig.serve(caller.presenting(t, http.MethodGet, room, presented, nil)); document.Code != http.StatusUnauthorized {
-		t.Errorf("GET %s answered %s %d %s, want 401: the document socket takes a cookie alone", room, token.kind, document.Code, document.Body.String())
+	if why := notTheGatesRefusal(rig.serve(caller.presenting(t, http.MethodGet, room, presented, nil)), token.refusal, ""); why != "" {
+		t.Errorf("GET %s %s for %s, want 403 %s", room, why, token.kind, token.refusal)
 	}
 
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {

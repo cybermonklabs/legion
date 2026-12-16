@@ -434,11 +434,12 @@ function recordFirstScreen(): void {
  * tree the pages draw is still the server's own.
  *
  * The server serves no browser reader who is not a person, which is why the kind is changed in
- * the page. `/auth/whoami` reads the person from the session cookie alone (`authWhoami` and
- * `CookieIdentity.Login` under packages/envoy/internal/dispatch): a page under an agent's bearer
- * and no cookie is answered 401 NO_IDENTITY and draws the sign-in page, and every answer it
- * gives names the kind `user`. An agent reads Dispatch through `dispatch proxy`, which sends GETs
- * under `/api/` and of `/metrics` and no page (packages/envoy-client/src/dispatch-proxy.ts).
+ * the page. `/auth/whoami` answers a person alone (`authWhoami` under
+ * packages/envoy/internal/dispatch/routes): the one the session cookie names, or the owner of a
+ * bearer that holds the `person` scope. A page under any other bearer is answered 401 and draws the
+ * sign-in page, and every answer it gives names the kind `user`. An agent reads Dispatch through
+ * `dispatch proxy`, which sends GETs under `/api/` and of `/metrics` and no page
+ * (packages/envoy-client/src/dispatch-proxy.ts).
  *
  * Answers how many sign-in reads it has answered so, which each page that uses it holds above 0:
  * a page this never reached was read by a person who may write.

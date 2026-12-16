@@ -44,9 +44,10 @@ func pressedAs(t *testing.T, handler http.Handler, method, target string, body a
 // INFRA-258. A write the page sends names the person who pressed it (Dispatch-Login), and runs only
 // as that person: another tab that signed someone else in in place makes this tab's retry go out on
 // the new cookie, and Dispatch answers it 409 LOGIN_CHANGED before anything runs, its key untouched,
-// on every write method. The person who pressed it runs it, however their login is cased; a bearer
-// naming a login is refused the same way; a caller that resolves to nobody gets the 401 the keyed
-// layer writes for its keyed write; a write without the header, and every read, is not checked.
+// on every write method. The person who pressed it runs it, however their login is cased; the
+// shared token naming a login, which is no person's own token, is refused the same way; a caller
+// that resolves to nobody gets the 401 the keyed layer writes for its keyed write; a write without
+// the header, and every read, is not checked.
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

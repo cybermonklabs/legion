@@ -195,9 +195,10 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 
 The revocation bound for resolving a read-only broker token is documented at `ciphertoken.AffirmativeCacheTTL` (`internal/ciphertoken/brokertoken.go`).
 
-The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
-`/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket re-checks only the browser credential it was admitted with (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
+Two mounts outside the table read a broker token as the table's rows do, through the API's own resolution of the caller: `/ws/doc/{room}` (`api.admitDocumentSocketCaller`) and `/auth/whoami` (`api.bearerPerson`).
+The document socket admits a read-only token that acts for a person read-only, and answers one that acts for no person `401` and one that carries a cut `403 AS_OF_TOKEN_NOT_SERVED`; `/auth/whoami` names the person a token acts for and answers `401` to one that acts for none.
+The rest of `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all, and `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of them makes a write for it.
+The document socket re-checks the credential it was admitted with (`api.documentSocketStillResolves`): the token its upgrade presented, or the browser credential where it presented none, so a cookie sent beside a token keeps that socket open no longer than the token resolves.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.

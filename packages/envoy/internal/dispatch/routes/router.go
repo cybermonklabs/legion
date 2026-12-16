@@ -493,6 +493,9 @@ type router struct {
 	// eventHead is what GET /auth/whoami answers as event_head: the context's own (AppContext's
 	// eventHead) when it names one, else the registered API server's (api.Background's EventHead).
 	eventHead func(context.Context) (int64, error)
+	// bearerLogin is the registered API server's resolution of a page's bearer (api.Background's
+	// BearerLogin), which GET /auth/whoami answers a request that presents one with.
+	bearerLogin func(http.ResponseWriter, *http.Request) (string, bool)
 	// pagePolicies keeps the report-only policy of each page servePage served, by the page's
 	// pageTag.
 	pagePolicies pagePolicies
@@ -573,6 +576,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
+	r.bearerLogin = background.BearerLogin
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
@@ -767,9 +771,9 @@ type whoamiAnswer struct {
 	Origins   []string `json:"origins,omitempty"`
 }
 
-// authWhoami answers the signed-in person and event_head, the decimal id at or below which every
-// event is final (api.Background's EventHead), read after the sign-in check and before the answer
-// is written. The page starts every read
+// authWhoami answers the signed-in person (pageLogin) and event_head, the decimal id at or below
+// which every event is final (api.Background's EventHead), read after the sign-in check and before
+// the answer is written. The page starts every read
 // the event feed keeps current only once whoami has answered, and resumes its first events
 // subscription from event_head, so a change committed while it loads is replayed rather than
 // missed. A head it cannot answer is a 503, never a whoami without it: a page that took a missing
@@ -780,7 +784,7 @@ type whoamiAnswer struct {
 // Every other failure (the database or the horizon's pool not answering) is
 // EVENT_HEAD_READ_FAILED, which the page retries a few times and then shows as an error.
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
+	email, ok := r.pageLogin(w, req)
 	if !ok {
 		return
 	}
@@ -806,6 +810,19 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
+}
+
+// pageLogin is the person a page is signed in as: for a request that presents a credential in its
+// Authorization header, which an agent's page sends as its bearer, the person that credential acts
+// for as the API resolves it (api.Background's BearerLogin), a cookie beside it deciding nothing;
+// for any other request, the person its sign-in names (login). Either writes the refusal of a
+// request that signs in no person and answers false, and neither sets a cookie, so a bearer stays
+// the agent's page's only credential.
+func (r *router) pageLogin(w http.ResponseWriter, req *http.Request) (string, bool) {
+	if _, present := auth.BearerToken(req); present {
+		return r.bearerLogin(w, req)
+	}
+	return r.login(w, req)
 }
 
 // login resolves the signed-in person for the browser's routes and names them in the access log.
@@ -1362,10 +1379,10 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // adds a valid assertion. An Authorization header usually means an agent called the route. At a
 // former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
-// there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
-// its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
-// Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
+// there writes as no one. A document socket (opensDocumentSocket) that carries such a credential is
+// such a write there too, though its upgrade is a GET, whatever Authorization header rides beside
+// it: no page is served there, an agent's page included. Everywhere else it is left to the socket's
+// own upgrade, which holds it to the page's origin. The RUM forward likewise
 // reads only person identity, so an Authorization header there never skips this guard. A POST
 // /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it carries, at a former
 // address's host too: a browser sends a page's CSP report with or without the reader's cookie and
@@ -1417,7 +1434,8 @@ func unsafeMethod(method string) bool {
 }
 
 // opensDocumentSocket reports whether req opens a document room's socket (api's GET /ws/doc/{room}),
-// which writes a document as the person whose session cookie opened it.
+// which writes a document as the person whose credential opened it: a session cookie, or the
+// bearer of an agent's page.
 func opensDocumentSocket(req *http.Request) bool {
 	return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/ws/doc/")
 }
