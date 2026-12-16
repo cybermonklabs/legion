@@ -44,8 +44,8 @@ var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
 const handoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial`
 
 // testHandoffPhase is the phase of the tester's handoff: the one handoff that waits for the check
-// states its issue's results changed (awaitCheckStatesSettled) and stores the issue's check states
-// serial (check_states_serial).
+// states its issue's results changed (awaitCheckStatesSettled). It stores no check states serial
+// while this release appends no check.state_changed (recordHandoff).
 const testHandoffPhase = "test"
 
 type createHandoffInput struct {
@@ -124,14 +124,14 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 
 // recordHandoff writes the handoff as the next version of the issue's phase and appends its
 // handoff.recorded, in one transaction that first locks the open issue. A test handoff first waits,
-// before its transaction opens, until the check states the tester's results changed are published
+// before its transaction opens, until the check states the tester's results changed are stored
 // (awaitCheckStatesSettled), and refuses with 503 CHECK_STATES_UNSETTLED, recording nothing, where
-// they are not within the wait. Its transaction then reads the issue's check states serial after
-// it has taken the issue's owner lock, by the settler's own statement (checkStatesSerial), and
-// stores it as check_states_serial. The settler takes that lock before it reads and advances the
-// serial (publish), so no state event commits between this read and handoff.recorded: a settle
-// that committed before the lock is counted, and one that comes after waits for this commit and
-// appends after handoff.recorded. Every other phase waits for nothing and stores no serial.
+// they are not within the wait. No handoff stores a check states serial: this release appends no
+// check.state_changed for a serial to count (check_states.go's publish), so a test handoff leaves
+// check_states_serial unset, as legion-envoy-v37.0.0 leaves it, and a reader that takes a stored
+// serial as the count of the issue's state events never reads 0 for states that settled. A
+// release that appends the event again reads the serial here, under the owner lock the settler
+// takes too. Every other phase waits for nothing.
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -154,17 +154,12 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err := s.requireOpenOwner(ctx, tx, issueOwner(issueKey)); err != nil {
 		return model.HandoffSummary{}, err
 	}
-	var serial *int64
 	if test {
 		if hook := s.checkStatesHooks.afterOwnerLock; hook != nil {
 			hook(issueKey)
 		}
-		read, err := checkStatesSerial(ctx, tx, issueKey)
-		if err != nil {
-			return model.HandoffSummary{}, err
-		}
-		serial = &read
 	}
+	var serial *int64 // unset for every phase while no check.state_changed is appended
 	handoff, err := scanHandoff(tx.QueryRow(ctx, `
 		insert into handoffs (issue_key, phase, version, body, author, check_states_serial)
 		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::bigint
@@ -278,8 +273,9 @@ func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string
 }
 
 // scanHandoff decodes one handoffColumns row; extra receives any columns selected after them. A
-// null check_states_serial, every handoff but a test handoff's and each one written before the
-// column, leaves CheckStatesSerial nil, which a read leaves out.
+// null check_states_serial, every handoff this release writes and every one an earlier release
+// wrote for another phase or before the column, leaves CheckStatesSerial nil, which a read leaves
+// out.
 func scanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {
 	var handoff model.HandoffSummary
 	var author []byte

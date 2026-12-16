@@ -100,7 +100,7 @@ type checkStatesHooks struct {
 	// fenceWaits is told once by each wait of a test handoff that finds a mark it waits for still
 	// owed (awaitCheckStatesSettled); afterFence once that wait has ended with every mark settled,
 	// before the handoff's transaction opens; afterOwnerLock once the handoff's transaction holds
-	// the issue's owner lock, before it reads the serial (recordHandoff). A server's own hooks
+	// the issue's owner lock (recordHandoff). A server's own hooks
 	// (server.checkStatesHooks) are the ones its handoffs call.
 	fenceWaits, afterFence, afterOwnerLock func(issue string)
 }
@@ -317,17 +317,6 @@ func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, i
 		return nil, 0, fmt.Errorf("read the due marks of %s: %w", issue, err)
 	}
 	return marks, failures, nil
-}
-
-// checkStatesSerial is issue's check states serial: how many check.state_changed events it holds,
-// 0 before its first. This release appends none (publish), so no settle raises it; a test handoff
-// reads it by this one statement under the issue's owner lock.
-func checkStatesSerial(ctx context.Context, q queryer, issue string) (int64, error) {
-	var serial int64
-	if err := q.QueryRow(ctx, `select coalesce((select serial from check_state_serials where issue_key = $1), 0)`, issue).Scan(&serial); err != nil {
-		return 0, fmt.Errorf("read the check states serial of %s: %w", issue, err)
-	}
-	return serial, nil
 }
 
 // headStates is what the settler computed at one head of an issue, open or former: the head's

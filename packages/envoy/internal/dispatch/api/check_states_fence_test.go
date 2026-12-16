@@ -277,8 +277,8 @@ func TestATestHandoffComesAfterTheStatesItsResultsCaused(t *testing.T) {
 			{"the write's answer", handoff},
 			{"GET /api/v1/handoffs/" + id, handoffMembers(t, rig.handoffs, "/api/v1/handoffs/"+id)},
 		} {
-			if serial, held := serialMember(t, answer.members); !held || serial != 0 {
-				t.Fatalf("%s answers check_states_serial %d (held %v), want 0, held as a member: %v", answer.where, serial, held, answer.members)
+			if serial, held := serialMember(t, answer.members); held {
+				t.Fatalf("%s answers check_states_serial %d, want none: a test handoff stores no serial while no state event is appended: %v", answer.where, serial, answer.members)
 			}
 		}
 	})
@@ -354,8 +354,8 @@ func TestATestHandoffComesAfterTheStatesItsResultsCaused(t *testing.T) {
 			{"the write's answer", handoff},
 			{"GET /api/v1/handoffs/" + id, handoffMembers(t, rig.handoffs, "/api/v1/handoffs/"+id)},
 		} {
-			if serial, held := serialMember(t, answer.members); !held || serial != 0 {
-				t.Fatalf("%s answers check_states_serial %d (held %v), want 0, held as a member: %v", answer.where, serial, held, answer.members)
+			if serial, held := serialMember(t, answer.members); held {
+				t.Fatalf("%s answers check_states_serial %d, want none: a test handoff stores no serial while no state event is appended: %v", answer.where, serial, answer.members)
 			}
 		}
 	})
@@ -409,9 +409,8 @@ func TestKeyedTestHandoffStores503CheckStatesUnsettledAndNeverReRunsOnRetry(t *t
 		}
 
 		second := wantCreated(t, "a second write under a new key", write(fresh))
-		serial, held := serialMember(t, second)
-		if settled := issueCheckStatesSerial(t, rig.database, rig.issue); !held || serial != settled {
-			t.Fatalf("the second write carries check_states_serial %d (held %v), want the settled serial %d", serial, held, settled)
+		if serial, held := serialMember(t, second); held {
+			t.Fatalf("the second write carries check_states_serial %d, want none", serial)
 		}
 		if records, events := handoffsOf(t, rig.database, rig.issue, "test"); records != 1 || events != 1 {
 			t.Fatalf("%s holds %d test handoffs and %d handoff.recorded events, want exactly one of each", rig.issue, records, events)
@@ -445,6 +444,44 @@ func TestKeyedTestHandoffStores503CheckStatesUnsettledAndNeverReRunsOnRetry(t *t
 			}
 		}
 	})
+}
+
+// TestATestHandoffStoresNoCheckStatesSerial: while this release appends no check.state_changed
+// (publish), a test handoff leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
+// leaves it, and never 0: a reader that takes a serial as the issue's count of state events would
+// read 0 as "the states settled to none". After the tester's pass settles, a test handoff written
+// through POST /api/v1/issues/ACME-1/handoffs/test and one written through POST
+// /api/v2/issues/ACME-1/handoffs each still waits for nothing it needs not, is recorded, stores
+// null, and answers no check_states_serial on its write or its read. It fails where a test handoff
+// stores the issue's serial, 0 included.
+func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
+	t.Parallel()
+	rig := newSettledFenceRig(t, checkStatesTwoChecks)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
+	if changes := eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k1", eachHeadH1); len(changes) != 1 || changes[0].state() != "yes" {
+		t.Fatalf("the settle of the tester's pass stored %v, want k1 yes at H1", eventLines(changes))
+	}
+	written := map[string]map[string]json.RawMessage{
+		"POST /api/v1/issues/{key}/handoffs/test": wantCreated(t, "the v1 test handoff", postHandoff(t, rig.handoffs, rig.issue, "test", `{"tested":"H1"}`)),
+		"POST /api/v2/issues/{key}/handoffs": wantCreated(t, "the v2 test handoff", sessionRequest(t, rig.handoffs, http.MethodPost,
+			"/api/v2/issues/"+rig.issue+"/handoffs", map[string]any{"phase": "test", "actor": sessionActor(), "body": `{"tested":"H1"}`})),
+	}
+	for route, answer := range written {
+		id := handoffIDOf(t, answer)
+		var stored *int64
+		if err := rig.database.Pool.QueryRow(context.Background(), `select check_states_serial from handoffs where id = $1::uuid`, id).Scan(&stored); err != nil {
+			t.Fatalf("read the stored serial of the handoff %s wrote: %v", route, err)
+		}
+		if stored != nil {
+			t.Fatalf("the test handoff %s wrote stores check_states_serial %d, want it unset (null)", route, *stored)
+		}
+		if serial, held := serialMember(t, answer); held {
+			t.Fatalf("%s answers check_states_serial %d, want none", route, serial)
+		}
+		if read := handoffMembers(t, rig.handoffs, "/api/v1/handoffs/"+id); holdsSerial(t, read) {
+			t.Fatalf("GET /api/v1/handoffs/%s answers %v, want no check_states_serial", id, read)
+		}
+	}
 }
 
 // TestAHandoffWithNoSerialAnswersNone: a test handoff as the release before this one writes it,
@@ -512,11 +549,10 @@ func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 }
 
 // TestV2HandoffReadsCarryCheckStatesSerialForTestPhaseAndOmitItOtherwise: once a state change of
-// ACME-1 has settled, a test handoff written through POST /api/v2/issues/ACME-1/handoffs answers
-// check_states_serial, the issue's serial then (0, since this release appends no state event for
-// it to count), and so do GET /api/v2/handoffs/{id} and GET /api/v2/issues/ACME-1/handoffs, with
-// and without bodies; a plan handoff written the same way leaves the member out of each of those
-// answers. It fails at main, where no handoff carries a serial.
+// ACME-1 has settled, neither a test handoff nor a plan handoff written through POST
+// /api/v2/issues/ACME-1/handoffs answers check_states_serial, since a test handoff stores none while
+// this release appends no check.state_changed (recordHandoff), and neither do GET
+// /api/v2/handoffs/{id} and GET /api/v2/issues/ACME-1/handoffs, with and without bodies.
 func TestV2HandoffReadsCarryCheckStatesSerialForTestPhaseAndOmitItOtherwise(t *testing.T) {
 	t.Parallel()
 	rig := newSettledFenceRig(t, checkStatesTwoChecks)
@@ -524,7 +560,6 @@ func TestV2HandoffReadsCarryCheckStatesSerialForTestPhaseAndOmitItOtherwise(t *t
 	if changes := eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k1", eachHeadH1); len(changes) != 1 || changes[0].state() != "yes" {
 		t.Fatalf("the settle of the tester's pass stored %v, want k1 yes at H1", eventLines(changes))
 	}
-	newest := issueCheckStatesSerial(t, rig.database, rig.issue)
 	write := func(phase string) map[string]json.RawMessage {
 		t.Helper()
 		return wantCreated(t, "POST /api/v2 "+phase+" handoff", sessionRequest(t, rig.handoffs, http.MethodPost,
@@ -533,27 +568,23 @@ func TestV2HandoffReadsCarryCheckStatesSerialForTestPhaseAndOmitItOtherwise(t *t
 	}
 	tested, planned := write("test"), write("plan")
 	testID, planID := handoffIDOf(t, tested), handoffIDOf(t, planned)
-	wantSerial := func(where string, members map[string]json.RawMessage, carries bool) {
+	wantSerial := func(where string, members map[string]json.RawMessage) {
 		t.Helper()
-		serial, held := serialMember(t, members)
-		switch {
-		case carries && (!held || serial != newest):
-			t.Fatalf("%s answers check_states_serial %d (held %v), want %d", where, serial, held, newest)
-		case !carries && held:
+		if serial, held := serialMember(t, members); held {
 			t.Fatalf("%s answers check_states_serial %d, want none", where, serial)
 		}
 	}
-	wantSerial("POST of the test handoff", tested, true)
-	wantSerial("POST of the plan handoff", planned, false)
-	wantSerial("GET /api/v2/handoffs/{id} of the test handoff", handoffMembers(t, rig.handoffs, "/api/v2/handoffs/"+testID), true)
-	wantSerial("GET /api/v2/handoffs/{id} of the plan handoff", handoffMembers(t, rig.handoffs, "/api/v2/handoffs/"+planID), false)
+	wantSerial("POST of the test handoff", tested)
+	wantSerial("POST of the plan handoff", planned)
+	wantSerial("GET /api/v2/handoffs/{id} of the test handoff", handoffMembers(t, rig.handoffs, "/api/v2/handoffs/"+testID))
+	wantSerial("GET /api/v2/handoffs/{id} of the plan handoff", handoffMembers(t, rig.handoffs, "/api/v2/handoffs/"+planID))
 	for _, path := range []string{
 		"/api/v2/issues/" + rig.issue + "/handoffs",
 		"/api/v2/issues/" + rig.issue + "/handoffs?include=body",
 	} {
 		listed := listedHandoffs(t, rig.handoffs, path)
-		wantSerial("GET "+path+" of the test handoff", listed[testID], true)
-		wantSerial("GET "+path+" of the plan handoff", listed[planID], false)
+		wantSerial("GET "+path+" of the test handoff", listed[testID])
+		wantSerial("GET "+path+" of the plan handoff", listed[planID])
 		if _, found := listed[planID]; !found {
 			t.Fatalf("GET %s lists no plan handoff %s", path, planID)
 		}
@@ -585,7 +616,6 @@ func TestATestHandoffDoesNotWaitForAMarkMadeAfterItsStart(t *testing.T) {
 		answered := rig.startHandoff(t, "test")
 		testwait.Receive(t, "the test handoff to wait for mark A", hold.reached)
 		settleOwed(t, rig.checkStatesRig)
-		settled := issueCheckStatesSerial(t, rig.database, rig.issue)
 		eachHeadResult(t, rig.handler, rig.issue, "k2", "tester", "pass", eachHeadH1)
 		marksB := markIDs(marksHeld(t, rig.database, rig.issue))
 		if len(marksB) == 0 || slices.ContainsFunc(marksB, func(id int64) bool { return slices.Contains(marksA, id) }) {
@@ -594,8 +624,8 @@ func TestATestHandoffDoesNotWaitForAMarkMadeAfterItsStart(t *testing.T) {
 		hold.release()
 
 		handoff := wantCreated(t, "the test handoff", testwait.Receive(t, "the test handoff to answer once mark A settled", answered))
-		if serial, held := serialMember(t, handoff); !held || serial != settled {
-			t.Fatalf("the handoff carries check_states_serial %d (held %v), want the serial A's settle left, %d", serial, held, settled)
+		if serial, held := serialMember(t, handoff); held {
+			t.Fatalf("the handoff carries check_states_serial %d, want none", serial)
 		}
 		if left := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(left, marksB) {
 			t.Fatalf("the marks of %s are %v after the handoff, want mark B %v still held", rig.issue, left, marksB)
@@ -625,15 +655,14 @@ func TestATestHandoffDoesNotWaitForAMarkMadeAfterItsStart(t *testing.T) {
 		answered := rig.startHandoff(t, "test")
 		testwait.Receive(t, "the test handoff to wait for mark A", hold.reached)
 		settleOwed(t, rig.checkStatesRig)
-		settled := issueCheckStatesSerial(t, rig.database, rig.issue)
 		if err := earlier.Commit(ctx); err != nil {
 			t.Fatalf("commit the earlier writer: %v", err)
 		}
 		hold.release()
 
 		handoff := wantCreated(t, "the test handoff", testwait.Receive(t, "the test handoff to answer once mark A settled", answered))
-		if serial, held := serialMember(t, handoff); !held || serial != settled {
-			t.Fatalf("the handoff carries check_states_serial %d (held %v), want the serial A's settle left, %d", serial, held, settled)
+		if serial, held := serialMember(t, handoff); held {
+			t.Fatalf("the handoff carries check_states_serial %d, want none", serial)
 		}
 		if left := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(left, []int64{earlierMark}) {
 			t.Fatalf("the marks of %s are %v after the handoff, want the earlier writer's %d still held", rig.issue, left, earlierMark)
@@ -653,9 +682,8 @@ func TestATestHandoffDoesNotWaitForAMarkMadeAfterItsStart(t *testing.T) {
 		}
 
 		handoff := wantCreated(t, "a test handoff beside a mark due 5 minutes on", postHandoff(t, rig.handoffs, rig.issue, "test", `{"tested":"H1"}`))
-		newest := issueCheckStatesSerial(t, rig.database, rig.issue)
-		if serial, held := serialMember(t, handoff); !held || serial != newest || waited.Load() {
-			t.Fatalf("the handoff carries check_states_serial %d (held %v) after waiting=%v, want %d and no wait", serial, held, waited.Load(), newest)
+		if serial, held := serialMember(t, handoff); held || waited.Load() {
+			t.Fatalf("the handoff carries check_states_serial %d (held %v) after waiting=%v, want none and no wait", serial, held, waited.Load())
 		}
 		if left := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(left, []int64{later}) {
 			t.Fatalf("the marks of %s are %v after the handoff, want the later mark %d still held", rig.issue, left, later)
@@ -690,9 +718,8 @@ func TestATestHandoffReturnsAfterACIFailurePublishesWhileRetryRemains(t *testing
 	ended := databaseNow(t, rig.database.Pool)
 	handoff := wantCreated(t, "the test handoff", testwait.Receive(t, "the test handoff to answer once the failed read settled", answered))
 
-	if serial, held := serialMember(t, handoff); !held || serial != issueCheckStatesSerial(t, rig.database, rig.issue) {
-		t.Fatalf("the handoff carries check_states_serial %d (held %v), want the serial the settle left, %d",
-			serial, held, issueCheckStatesSerial(t, rig.database, rig.issue))
+	if serial, held := serialMember(t, handoff); held {
+		t.Fatalf("the handoff carries check_states_serial %d, want none", serial)
 	}
 	left := marksHeld(t, rig.database, rig.issue)
 	wantRetryDuring(t, left, began, ended, rig.settler.schedule.retry)
@@ -834,8 +861,8 @@ func TestASettleWaitsForATestHandoffHoldingTheOwnerLock(t *testing.T) {
 	if ran := testwait.Receive(t, "the settle to end", settled); ran != [3]bool{true, false, false} {
 		t.Fatalf("the settle answered ran, failed, owed = %v, want a settle that ran and left nothing", ran)
 	}
-	if serial, held := serialMember(t, handoff); !held || serial != before || before != 0 {
-		t.Fatalf("the handoff carries check_states_serial %d (held %v), want %d, the serial before the settle it held, which is 0", serial, held, before)
+	if serial, held := serialMember(t, handoff); held || before != 0 {
+		t.Fatalf("the handoff carries check_states_serial %d (held %v) and the serial before the settle was %d, want no member and 0", serial, held, before)
 	}
 	if after := issueCheckStatesSerial(t, rig.database, rig.issue); after != before {
 		t.Fatalf("the settle moved the serial of %s from %d to %d, want it unmoved", rig.issue, before, after)

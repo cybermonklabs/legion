@@ -5,9 +5,9 @@
 // serial. The rig is check_states_test.go's.
 package api
 
-//ci:reads packages/contracts/src/** TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason and TestTheSetFormNamesAHeadsChecks run `bun -e` in packages/contracts, importing ./src/index.ts to parse the check.state_changed payloads a settle stored with CheckStateChangedEventPayloadSchema
-//ci:reads packages/contracts/package.json TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads the package's manifest
-//ci:reads packages/contracts/tsconfig.json TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads its tsconfig
+//ci:reads packages/contracts/src/** TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason and TestTheSetFormNamesAHeadsChecks run `bun -e` in packages/contracts, importing ./src/index.ts to parse the check.state_changed payloads a settle stored with CheckStateChangedEventPayloadSchema
+//ci:reads packages/contracts/package.json TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads the package's manifest
+//ci:reads packages/contracts/tsconfig.json TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads its tsconfig
 
 import (
 	"context"
@@ -25,11 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAStateEventIsPublishedForEachCheckAtEachOpenHead: ACME-1 has the open pull requests #70 at
-// H1 and #71 at H3. When the two heads appear, the settler publishes one state of each check at
-// each head: no, for no_result. Then the tester records a fail of k1 at H1, and one more event
-// comes: k1 at H1, no, for fail. It fails at main, which has no settler.
-func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
+// TestAStateIsStoredForEachCheckAtEachOpenHead: ACME-1 has the open pull requests #70 at H1 and
+// #71 at H3. When the two heads appear, the settler stores one state of each check at each head:
+// no, for no_result. Then the tester records a fail of k1 at H1, and one more change is stored:
+// k1 at H1, no, for fail. It fails at main, which has no settler.
+func TestAStateIsStoredForEachCheckAtEachOpenHead(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	if events := settleOwed(t, rig); len(events) != 0 {
@@ -170,13 +170,13 @@ func wantStoredWithNoEvent(t *testing.T, what string, rig *checkStatesRig, issue
 	}
 }
 
-// TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason: the tester records a
+// TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason: the tester records a
 // fail of k1 at H1 before the first settle. The change of k1 the settle stores names the check and
 // its version, the repository and the head H1, the pull requests [70], the state no and the reason
 // fail, the result that decides the state, the list [k1, k2], an empty ci_case and the serial 0,
 // since no event counts it, and @legion/contracts' CheckStateChangedEventPayloadSchema parses it as
 // the event would carry it.
-func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *testing.T) {
+func TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	settleOwed(t, rig)
@@ -352,14 +352,14 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	})
 }
 
-// TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState: the settler settles after
-// each write. The implementer's pass of k1 at H1 publishes one event, yes from the implementer; a
-// second pass of the implementer, which leaves the state yes from the implementer, publishes none,
+// TestOneChangeForEachChangeOfAStateAndNoneWhenAResultChangesNoState: the settler settles after
+// each write. The implementer's pass of k1 at H1 stores one change, yes from the implementer; a
+// second pass of the implementer, which leaves the state yes from the implementer, stores none,
 // while the result that decides the state is now the second pass; the tester's pass changes the
-// roles to the implementer and the tester and publishes one; a fail of k2 publishes one, no for
-// fail, and a second fail of k2 none. The list of counts is asserted first, then what each event
-// and the state after the second pass hold.
-func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testing.T) {
+// roles to the implementer and the tester and stores one; a fail of k2 stores one, no for fail,
+// and a second fail of k2 none. The list of counts is asserted first, then what each change and
+// the state after the second pass hold.
+func TestOneChangeForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
@@ -417,12 +417,12 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 	}
 }
 
-// TestNoChangeRaisesTheSerialAndATestHandoffCarriesZero: the settles of two heads, a pass, a fail
+// TestNoChangeRaisesTheSerialAndATestHandoffCarriesNone: the settles of two heads, a pass, a fail
 // and a push store at least eight changes, and none raises the issue's check states serial, which
 // counts check.state_changed events and this release appends none (publish); a test handoff
-// written once they are stored carries check_states_serial 0. It fails at main, where each change
-// is an event the serial counts.
-func TestNoChangeRaisesTheSerialAndATestHandoffCarriesZero(t *testing.T) {
+// written once they are stored carries no check_states_serial (recordHandoff). It fails at main,
+// where each change is an event the serial counts and the handoff carries their count.
+func TestNoChangeRaisesTheSerialAndATestHandoffCarriesNone(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
@@ -441,8 +441,8 @@ func TestNoChangeRaisesTheSerialAndATestHandoffCarriesZero(t *testing.T) {
 		t.Fatalf("the check states serial of %s is %d (%v), want 0", rig.issue, serial, err)
 	}
 	handoff := recordedHandoff(t, rig.handler, rig.issue, "test", `{"tested":"H2"}`)
-	if handoff.CheckStatesSerial == nil || *handoff.CheckStatesSerial != 0 {
-		t.Fatalf("the test handoff carries check_states_serial %v, want 0", handoff.CheckStatesSerial)
+	if handoff.CheckStatesSerial != nil {
+		t.Fatalf("the test handoff carries check_states_serial %d, want none", *handoff.CheckStatesSerial)
 	}
 }
 

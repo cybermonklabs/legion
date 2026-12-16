@@ -48,6 +48,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// checkStatesSerial is issue's check states serial, check_state_serials' row of it, 0 where it has
+// none: how many check.state_changed events a release that appended them counted. This release
+// appends none and no code of it reads the table (publish, recordHandoff), so a test reads it here
+// to show nothing raised it.
+func checkStatesSerial(ctx context.Context, q queryer, issue string) (int64, error) {
+	var serial int64
+	if err := q.QueryRow(ctx, `select coalesce((select serial from check_state_serials where issue_key = $1), 0)`, issue).Scan(&serial); err != nil {
+		return 0, fmt.Errorf("read the check states serial of %s: %w", issue, err)
+	}
+	return serial, nil
+}
+
 // checkStatesBlock is check block id carrying attributes, with words as its text.
 func checkStatesBlock(id, attributes, words string) string {
 	return ":::check{#" + id + " " + attributes + "}\n" + words + "\n:::\n"

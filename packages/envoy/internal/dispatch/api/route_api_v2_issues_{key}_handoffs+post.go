@@ -22,11 +22,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"string that is not one JSON object, or no body, is 400 HANDOFF_INPUT, and a phase or a body that is "+
 			"neither a JSON string nor null 400 INVALID_JSON. The record is the phase's next version, from 1; a "+
 			"closed issue is 409 ISSUE_CLOSED. A test handoff first waits, as POST /api/v1/issues/{key}/handoffs/{phase} "+
-			"does, until each check states mark of its issue that was due when the handoff began is settled, and stores "+
-			"and answers the issue's check states serial then, check_states_serial, the serial of its newest "+
-			"check.state_changed event before handoff.recorded (0 for none); past %s it is 503 CHECK_STATES_UNSETTLED "+
-			"and records nothing, an answer an Idempotency-Key keeps. Another phase waits for nothing and answers no "+
-			"check_states_serial. Answers 201 "+
+			"does, until each check states mark of its issue that was due when the handoff began is settled, so each "+
+			"check state its results changed is stored; past %s it is 503 CHECK_STATES_UNSETTLED and records nothing, "+
+			"an answer an Idempotency-Key keeps. No handoff stores or answers check_states_serial: Dispatch stores each "+
+			"check state and appends no check.state_changed for a serial to count. Answers 201 "+
 			"and appends handoff.recorded, "+
 			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax,
 			checkStatesProduction.fenceWait),
