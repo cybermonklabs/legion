@@ -116,8 +116,6 @@ _ENVOY_BINARIES = [
 ]
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
-    ":commands_go_srcs",  # keep
-    ":daemon_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -278,10 +276,9 @@ go_test(
         "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
     },  # keep
     race = "on",  # keep
-    # Its tests use a Postgres server of the target's own (services), nats-server processes of the
-    # declared releases (testnats) and the declared go (tools): compiledImports runs go list -deps
-    # -export over the daemon library, whose sources daemon_go_srcs declares. So it runs in the
-    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    # Its tests use a Postgres server of the target's own (services) and nats-server processes of
+    # the declared releases (testnats). So it runs in the sandbox under block-network, reaches no
+    # server a job runs, and its passes are cached.
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
@@ -292,7 +289,6 @@ go_test(
         "slow",
         "x86_64",
     ],  # keep
-    tools = ["go"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -461,13 +457,9 @@ go_test_part(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
-# source and runs the declared go's go list -deps -export through testtypes.CompiledDependencies.
-# It takes daemon_test's data, whose daemon_go_srcs are the sources go list reads; the declared go
-# brings the workspace and module files (//:go_work). Its
-# TestThePromptReferenceProbeOnTheRealOhMyPi runs the declared Oh My Pi (LEGION_TEST_OMP, the
-# pinned x86_64 build; the part keeps daemon_test's x86_64 tag), so the pin's bytes key its pass.
-# Tools are each part's own, so it names both.
+# Group 1's TestThePromptReferenceProbeOnTheRealOhMyPi runs the declared Oh My Pi (LEGION_TEST_OMP,
+# the pinned x86_64 build; the part keeps daemon_test's x86_64 tag), so the pin's bytes key its
+# pass. Tools are each part's own, so it names it.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -478,10 +470,7 @@ go_test_part(
     ],
     deadline = 1800,
     race = "on",
-    tools = [
-        "go",
-        "omp",
-    ],
+    tools = ["omp"],
 )
 
 # keep
@@ -690,14 +679,4 @@ go_srcs(
     deps = [
         "//packages/daemon/cmd/legion",
     ],
-)
-
-# The sources of the daemon library and of every package of this repository it imports, which the
-# declared go reads when compiledImports runs go list -deps -export over the library
-# (testtypes.CompiledDependencies); the decision-senders tests type-check record, workflow, admit
-# and the daemon itself from the same files (testtypes.CheckPackage).
-# keep
-go_srcs(
-    name = "daemon_go_srcs",
-    deps = [":daemon"],
 )
