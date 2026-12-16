@@ -193,14 +193,20 @@ what they show of it and its rows, then a row for each job; it exits 1, naming e
 package on stderr, where a package that ran has no row, and for a job with no events or no
 artifact (UNKNOWN), unless complete all-reused Bazel evidence explains the absence of events.
 Native jobs retain their no-events refusal.
-In a graph run, one whose test legs ran the step that keeps a leg's evidence, coverage also reads
+In a graph run, one whose test legs (`<job> (<leg>)` jobs of test-arm64, test-x86_64 and
+test-browser) started or ran the step that keeps a leg's evidence, coverage also reads
 each leg's Go ledger, never by a job's id: it downloads the run's bazel-bep-<job>-<leg> artifacts
 by their pattern, as kept does, and for each of the leg's runs (ordinary, and on a scheduled run of
 main the daily pair's fresh run), reads the ledger .github/scripts/ci-leg.sh keeps under
 <run>/go-test-events/ as above, with its bazel/ and go-targets.txt required, so a service-wrapped
 Go test's results are checked as a go_test's are, and a leg that ran Bazel and kept no ledger is
 UNKNOWN, never clean. A leg that ran no test is a validated empty part where its empty-part record
-is there, and UNKNOWN where it is not. It prints a row for each such run of each leg (its Go
+is there, and UNKNOWN where it is not. A leg whose job started (the run's latest execution of it)
+and kept no artifact is UNKNOWN, as a leg cut by its job's limit is, since it runs no step after
+the cut; so is a leg whose artifact the run's list of artifacts (`gh api
+repos/cybermonklabs/legion/actions/runs/<id>/artifacts?per_page=100&page=<n>`) says GitHub made
+before that leg's latest attempt started, an earlier attempt's that a re-run that uploaded
+nothing left in place. It prints a row for each such run of each leg (its Go
 targets, executed and reused results, events files and lines that are no event) after the jobs'
 table, and exits 1 naming each UNKNOWN. Such a run need not hold a Go job.
 
@@ -1519,12 +1525,40 @@ def bazel_cache_evidence(artifact: Path, *, ledger: bool = False) -> dict:
         return {"why": f"Bazel execution/reuse evidence: {error}"}
 
 
-def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str]]:
+def started_legs(jobs: dict[str, dict]) -> dict[str, dict]:
+    """The run's test legs of the build graph that started, by the name of the artifact each keeps
+    (bazel-bep-<job>-<leg>), from the run's latest execution of each job."""
+    legs = {}
+    for name, job in jobs.items():
+        match = LEG_JOB.fullmatch(name)
+        if match and job.get("started_at") and job.get("conclusion") != "skipped":
+            legs[f"bazel-bep-{match[1]}-{match[2]}"] = job
+    return legs
+
+
+def artifacts_made(run: int) -> dict[str, str]:
+    """When each artifact of the run that GitHub still holds was made, by its name: the list of
+    the run's artifacts, every page of 100. A failed read raises Failure."""
+    made, page, total = {}, 1, None
+    while total is None or (page - 1) * 100 < total:
+        listed = gh_json(f"repos/{REPO}/actions/runs/{run}/artifacts?per_page=100&page={page}")
+        total = listed.get("total_count", 0) if isinstance(listed, dict) else 0
+        for artifact in (listed.get("artifacts") or []) if isinstance(listed, dict) else []:
+            if not artifact.get("expired") and artifact.get("created_at"):
+                made[artifact["name"]] = max(made.get(artifact["name"], ""), artifact["created_at"])
+        page += 1
+    return made
+
+
+def graph_go_ledgers(run: int, scratch: Path, legs: dict[str, dict]) -> tuple[list[list[str]], list[str]]:
     """Each test leg's Go evidence in a graph run, read from its bazel-bep-<job>-<leg> artifact,
     never from an artifact named for a job's id: a row for each of LEG_RUNS the leg ran, whose
     ledger under <run>/go-test-events/ bazel_cache_evidence reads with the ledger required, so a run
     that kept none is UNKNOWN, not clean; and for a leg that ran neither, a validated empty part
-    where its record is there, and UNKNOWN where it is not. Returns the rows and the failures."""
+    where its record is there, and UNKNOWN where it is not. Each leg of `legs` (started_legs) that
+    kept no artifact is UNKNOWN too, and so is one whose artifact GitHub made before that leg's
+    latest attempt started: a re-run of a leg that uploaded nothing leaves the earlier attempt's.
+    Returns the rows and the failures."""
     into = scratch / f"graph-go-{run}"
     code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS, "-D", str(into)])
     try:
@@ -1533,7 +1567,26 @@ def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str
                    else f"gh run download {run} -R {REPO} -p {LEG_ARTIFACTS} exited {code}: {last_line(err)}")
             return [["-", "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"]], [f"run {run}'s test legs: UNKNOWN: {why}"]
         rows, failed = [], []
+        try:
+            made = artifacts_made(run)
+        except Failure as error:
+            made = None
+            rows.append(["-", "-"] + ["-"] * 5 + [f"UNKNOWN: {error}"])
+            failed.append(f"run {run}'s list of artifacts: UNKNOWN: {error}")
+        kept = {path.name for path in into.iterdir() if path.is_dir()}
+        for name in sorted(set(legs) - kept):
+            why = f"the leg started and kept no artifact (its job ended {legs[name].get('conclusion') or 'unfinished'})"
+            rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+            failed.append(f"{name}: UNKNOWN: {why}")
         for artifact in sorted(path for path in into.iterdir() if path.is_dir()):
+            job = legs.get(artifact.name)
+            if made is not None and job is not None and made.get(artifact.name, "") < job["started_at"]:
+                why = (f"GitHub made the artifact at {made.get(artifact.name) or 'no time it lists'}, before the leg's "
+                       f"latest attempt (attempt {job.get('run_attempt', UNKNOWN)}) started at {job['started_at']}: "
+                       f"it is an earlier attempt's")
+                rows.append([artifact.name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+                failed.append(f"{artifact.name}: UNKNOWN: {why}")
+                continue
             ran = [leg_run for leg_run in LEG_RUNS if (artifact / leg_run).is_dir()]
             if not ran:
                 if (artifact / EMPTY_PART).is_file():
@@ -1786,12 +1839,14 @@ def coverage_command(args: argparse.Namespace) -> int:
     module = module_of(Path(args.root))
     entries = go_jobs(args.run)
     # A graph run's test legs keep their Go results' events in their own artifacts.
-    graph = ran_legs(jobs_by_name(args.run))
+    jobs = jobs_by_name(args.run)
+    started = started_legs(jobs)
+    graph = ran_legs(jobs) or bool(started)
     summary, legs = [], []
     failed = []
     with tempfile.TemporaryDirectory(prefix="go_cpu_record.") as scratch:
         if graph:
-            legs, leg_failures = graph_go_ledgers(args.run, Path(scratch))
+            legs, leg_failures = graph_go_ledgers(args.run, Path(scratch), started)
             failed.extend(leg_failures)
         for e in entries:
             attempt = job_attempt(e["job"])
@@ -2377,6 +2432,8 @@ BACKEND_COUNT_PROOF = "scripts/backend-count.sh"
 # (.github/scripts/leg-evidence.sh): a run with such a step ran its tests on the build graph.
 LEG_EVIDENCE_STEP = "Keep this leg's evidence"
 LEG_ARTIFACTS = "bazel-bep-*"
+# A test leg's job, as GitHub names a matrix row of ci.yaml's test jobs: `<job> (<leg>)`.
+LEG_JOB = re.compile(r"(test-arm64|test-x86_64|test-browser) \(([0-9]+)\)")
 # The directory of a leg's artifact that holds its ordinary run: its BEP file and test logs.
 LEG_RUN = "ordinary"
 # The BEP file's overallStatus of a test that passed.

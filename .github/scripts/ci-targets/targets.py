@@ -169,6 +169,15 @@ DEFAULT_SETUP_MINUTES = 15
 # so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
+# What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
+# (the `ordinary-timeouts` output: the leg's limit less its setup and this) leaves time for: the
+# evidence, upload and verdict steps, leg 1's graph checks, the post steps and the containers' stop.
+# So a test step that stalls ends `failure` at its own limit, and those steps still run and keep its
+# evidence, where a job cut at its limit is `cancelled` and runs none of them. Measured over 860
+# legs of 50 runs (2026-12-16): at most 3.25 minutes, on a leg 1 whose graph checks took 181 s,
+# and 0.75 for the other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a
+# second or less in the slowest legs, so its bound adds about a minute: 5.
+LEG_TAIL_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4
 
@@ -551,7 +560,7 @@ def select(args):
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
-    legs, timeouts = {}, {}
+    legs, timeouts, ordinary = {}, {}, {}
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, pair)
         times = estimates(chosen[job], table, job)
@@ -580,14 +589,24 @@ def select(args):
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
+            # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
+            # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
+            # deadline and the builds.
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
-                          + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
+                          + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
+                             for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
                 minutes = MAX_MINUTES
+            step = minutes - setup - LEG_TAIL_MINUTES
+            if step < 1:
+                raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
+                              f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
+                              f"(LEG_TAIL_MINUTES): raise the limit {TIMES} names")
             timeouts[f"{job}-{number}"] = minutes
+            ordinary[f"{job}-{number}"] = step
 
     selection = {
         "run_id": os.environ.get("GITHUB_RUN_ID", ""),
@@ -605,6 +624,7 @@ def select(args):
         with open(output, "a") as handle:
             handle.write(f"legs={json.dumps(numbers, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
+            handle.write(f"ordinary-timeouts={json.dumps(ordinary, sort_keys=True, separators=(',', ':'))}\n")
     for job in JOBS:
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",

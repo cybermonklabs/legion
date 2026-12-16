@@ -129,9 +129,10 @@ jobs:
       # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
       # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
       legs: ${{ steps.select.outputs.legs }}
-      # Each leg's timeout-minutes, by `<job>-<leg>`; read by timeout-minutes alone. No if: reads
-      # either output.
+      # Each leg's timeout-minutes, and its test step's (its limit less setup and the steps after),
+      # by `<job>-<leg>`; read by timeout-minutes alone. No if: reads any output.
       timeouts: ${{ steps.select.outputs.timeouts }}
+      ordinary-timeouts: ${{ steps.select.outputs.ordinary-timeouts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -643,8 +644,11 @@ jobs:
         env:
           CI_LEG_SERVICES_JSON: ${{ toJSON(job.services) }}
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
+      # Its own limit ends a stalled run `failure`, so the steps below keep its evidence.
       - &ordinary
         name: Run this leg's ordinary bazel test
+        id: ordinary
+        timeout-minutes: ${{ fromJSON(needs.targets.outputs.ordinary-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: &test-env
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
@@ -659,13 +663,14 @@ jobs:
         run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
       - &daily
         name: Run the daily fresh pair and compare it with the ordinary run
-        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && steps.ordinary.outcome == 'success' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
-      # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact.
+      # a leg, the newest attempt's, unless a cut leg uploaded nothing. A leg the re-run did not
+      # run keeps its artifact.
       - &upload
         name: Keep this leg's evidence
         if: ${{ !cancelled() }}

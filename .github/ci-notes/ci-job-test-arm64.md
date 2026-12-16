@@ -56,9 +56,12 @@ A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_t
 A leg that runs no `bazel test` writes no ledger, and the daily fresh run keeps its own under `fresh/go-test-events/`.
 The upload, also under `!cancelled()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`, and `verdict` judges it under the same condition.
 All three run after a failed test step, which is what they are for, but not once the run is cancelled: a run that a newer push replaced keeps nothing anyone reads, and each step it ran would hold the newer run's start (GitHub creates no job of the newer run until the older one ends).
-A leg cut by its own `timeout-minutes` is cancelled too, so it keeps no artifact; its result is `cancelled`, which fails `ci-ok`, and its log holds Bazel's output up to the cut.
-A single hung test is ended by its own Bazel deadline, and a leg's limit is never below its longest test's deadline plus its setup, so such a test is a `TIMEOUT` in the BEP of a leg that still ends and keeps its evidence.
-A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
+The test step has a limit of its own, the leg's less its setup and `LEG_TAIL_MINUTES` (`targets`' output `ordinary-timeouts`, [the targets notes](ci-job-targets.md#graph-selection-and-partitioning)), so a stalled run ends that step `failure`, and the three still run and keep what it left.
+A killed run writes neither `ordinary/status` nor `ordinary/wall-seconds`, which ci-leg.sh writes after Bazel returns. Nothing needs them: `evidence` reads the BEP alone, keeps every event before a line the kill cut (`leg-evidence.test.sh`'s cut-BEP case), and with no BEP keeps nothing and exits 0; `verdict` judges the BEP, which a cut run leaves incomplete, so the leg fails, and reports the wall as unknown.
+A leg cut by its job's own `timeout-minutes` is `cancelled`, so it keeps no artifact, its result fails `ci-ok`, and `go_cpu_record.py coverage` reports it UNKNOWN; with the test step's own limit below the job's, that takes setup or steps after the test step running past their measured bounds.
+A test's `deadline:` tag gives its leg a limit of the deadline plus setup, 15 minutes of builds and `LEG_TAIL_MINUTES`, so the test step's own limit is at least the deadline and the builds, and a hung test is ended by its own Bazel deadline, a `TIMEOUT` in the BEP of a leg that still keeps its evidence.
+The step's log holds what Bazel prints up to the cut; under `--test_output=errors` that is the output of tests that finished and failed, never of the test still running.
+A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact, and so does a rerun leg that uploaded nothing, which `go_cpu_record.py coverage` reports UNKNOWN by the artifact's time.
 If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.

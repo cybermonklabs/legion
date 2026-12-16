@@ -845,11 +845,37 @@ class Shape(unittest.TestCase):
         readers = set()
         for name, job in document["jobs"].items():
             for key, value in job.items():
-                if "needs.targets.outputs" in json.dumps(value):
+                if key == "steps":
+                    for step in value:
+                        for step_key, step_value in step.items():
+                            if "needs.targets.outputs" in json.dumps(step_value):
+                                self.assertEqual(step_key, "timeout-minutes", f"job {name}'s step {step.get('name')}")
+                                readers.add((name, f"step {step.get('name')}"))
+                elif "needs.targets.outputs" in json.dumps(value):
                     self.assertIn(key, ("timeout-minutes", "strategy"), f"job {name}'s {key} reads targets' outputs")
                     readers.add((name, key))
-        self.assertEqual(readers, {(job, key) for job in TEST_JOBS for key in ("timeout-minutes", "strategy")})
-        self.assertEqual(set(document["jobs"]["targets"]["outputs"]), {"legs", "timeouts"})
+        self.assertEqual(readers, {(job, key) for job in TEST_JOBS for key in
+                                   ("timeout-minutes", "strategy", "step Run this leg's ordinary bazel test")})
+        self.assertEqual(set(document["jobs"]["targets"]["outputs"]), {"legs", "timeouts", "ordinary-timeouts"})
+
+    def test_each_test_step_reads_its_own_legs_limit(self):
+        # The test step's timeout-minutes is the ordinary-timeouts value of its own job and leg, a
+        # number below the job's own limit, so a stalled run ends `failure` before the job is cut.
+        document = load(CI_TEXT)
+        limits = {f"{job}-{leg}": 40 + leg for job in TEST_JOBS for leg in (1, 2)}
+        steps = {key: value - 20 for key, value in limits.items()}
+        needs = {"targets": {"result": "success", "outputs": {
+            "legs": json.dumps({job: [1, 2] for job in TEST_JOBS}), "timeouts": json.dumps(limits),
+            "ordinary-timeouts": json.dumps(steps)}}}
+        for job in TEST_JOBS:
+            for leg in (1, 2):
+                evaluator = Evaluator({"github": {"job": job}, "matrix": {"leg": leg}, "needs": needs})
+                own = interpolate(document["jobs"][job]["timeout-minutes"], evaluator)
+                step = next(step for step in document["jobs"][job]["steps"]
+                            if step.get("name") == "Run this leg's ordinary bazel test")
+                with self.subTest(job=job, leg=leg):
+                    self.assertEqual((own, interpolate(step["timeout-minutes"], evaluator)),
+                                     (limits[f"{job}-{leg}"], steps[f"{job}-{leg}"]))
 
     def image_faults(self, document):
         """What builds, ships or waits for the listener image outside the image leg's prepare step
@@ -1146,6 +1172,10 @@ class Verdict(unittest.TestCase):
                 self.assertEqual(self.judge_starts(document, case, cancelled=True), merge_group)
         merge_groups = [case for case in admitted if case.event == "merge_group"]
         others = [case for case in admitted if case.event != "merge_group"]
+        # Every other admitted route is held to no start on a cancelled run above, the merge bot's
+        # dispatch on a merge group's ref among them: the bot starts a cancelled dispatch again.
+        self.assertLessEqual({"merge bot staging on its staging ref", "merge bot staging on a merge group's ref",
+                              "pull request", "train by sjawhar", "schedule"}, {case.name for case in others})
         # The controls. The job under always(), as #9174 left it, starts on every cancelled run.
         broken = mutate((self.JOB_IF, "${{ always() && (github.event_name != 'workflow_dispatch'"))
         self.assertTrue(all(self.verdict_starts(broken, case, cancelled=True) for case in others))
@@ -1190,6 +1220,44 @@ class Verdict(unittest.TestCase):
                                  f"        name: {name}\n        if: always()\n"))
                 ran = self.leg_steps_run(broken, cancelled=True)
                 self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in TEST_JOBS})
+
+    DAILY = "Run the daily fresh pair and compare it with the ordinary run"
+    DAILY_IF = ("${{ !cancelled() && steps.ordinary.outcome == 'success' && github.event_name == 'schedule' "
+                "&& github.ref == 'refs/heads/main' }}")
+
+    @staticmethod
+    def daily_runs(document, case_name, ordinary, **status):
+        """Whether each test job's daily fresh pair runs in a leg of that case, its test step having
+        that outcome and the steps between in that status, by job."""
+        case = next(case for case in CASES if case.name == case_name)
+        evaluator = Evaluator({**case.context(document), "steps": {"ordinary": {"outcome": ordinary}}}, **status)
+        return {job: runs(step, evaluator, f"{job} daily") for job in TEST_JOBS
+                for step in document["jobs"][job]["steps"] if step.get("name") == Verdict.DAILY}
+
+    def test_the_daily_pair_runs_only_after_a_test_step_that_ended(self):
+        # The pair compares a fresh run with the ordinary one, so it runs on the scheduled run of
+        # main after a test step that ended (its tests may have failed: the step records Bazel's
+        # status and succeeds), and neither after a test step cut by its own limit nor on a
+        # cancelled leg, where the upload and verdict, its readers, skip.
+        document = load(CI_TEXT)
+        expected = {job: True for job in TEST_JOBS}
+        self.assertEqual(self.daily_runs(document, "schedule", "success"), expected)
+        self.assertEqual(self.daily_runs(document, "schedule", "success", failure=True), expected)
+        refused = {job: False for job in TEST_JOBS}
+        for name, ordinary, status in (("schedule", "failure", {"failure": True}),
+                                       ("schedule", "success", {"cancelled": True}),
+                                       ("pull request", "success", {})):
+            with self.subTest(case=name, ordinary=ordinary, **status):
+                self.assertEqual(self.daily_runs(document, name, ordinary, **status), refused)
+        # The controls: under main's always(), the pair runs after a cut test step and on a cancelled
+        # leg; without the outcome term, after a cut test step.
+        for replacement, ordinary, status in (
+                ("always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'", "failure", {"failure": True}),
+                ("always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'", "success", {"cancelled": True}),
+                ("${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}", "failure", {"failure": True})):
+            with self.subTest(control=replacement, ordinary=ordinary, **status):
+                broken = mutate((f"        if: {self.DAILY_IF}\n", f"        if: {replacement}\n"))
+                self.assertEqual(self.daily_runs(broken, "schedule", ordinary, **status), expected)
 
     def test_a_staging_dispatch_requires_private_names_and_no_other_run_reads_it(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}

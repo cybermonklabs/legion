@@ -301,6 +301,9 @@ elif [[ $endpoint =~ $log_path ]]; then
     exit 1
   fi
   file="$GH_FIXTURE/logs/${BASH_REMATCH[1]}.txt"
+elif [[ $endpoint =~ ^repos/cybermonklabs/legion/actions/runs/([0-9]+)/artifacts[?]per_page=100\&page=([0-9]+)$ ]]; then
+  # The list of a run's artifacts, one page: artifacts-<run>-p<page>.json.
+  file="$GH_FIXTURE/artifacts-${BASH_REMATCH[1]}-p${BASH_REMATCH[2]}.json"
 else
   refuse "$@"
 fi
@@ -2702,6 +2705,9 @@ go_ledger "$leg1_art/ordinary/go-test-events" //pkg:plain_test=go_test=executed=
 go_ledger "$leg1_art/fresh/go-test-events" //pkg:plain_test=go_test=executed=go
 mkdir -p "$graph_go/artifacts/bazel-bep-test-arm64-2"
 printf '%064d\n' 0 > "$graph_go/artifacts/bazel-bep-test-arm64-2/empty-part"
+# The run's list of artifacts, as GitHub answers it: each leg's made after its job started.
+jq -cn '{total_count: 2, artifacts: [range(1; 3) as $leg | {name: "bazel-bep-test-arm64-\($leg)",
+  expired: false, created_at: "2026-12-15T05:09:00Z"}]}' > "$graph_go/artifacts-94001-p1.json"
 read_with "$graph_go" coverage --run 94001 --root "$module"
 check "it exits 0 and prints nothing on stderr: the run need hold no Go job" "$(is "$status:$err" 0:)"
 check "the ordinary run's three Go results are read: the go_test and the service-wrapped Go test executed, one reused" \
@@ -2756,6 +2762,41 @@ for missing in ledger go-targets record artifacts; do
   read_with "$graph_variant" coverage --run 94001 --root "$module"
   check "with no $missing, coverage exits 1 naming only that" "$(is "$status|$err" "1|$want")"
 done
+
+echo "case G4: a test leg that started and kept no artifact is UNKNOWN, never left out"
+# A leg cut by its job's limit runs no step under !cancelled(), its upload among them: the run's
+# jobs say it started, and no bazel-bep-<job>-<leg> artifact is there.
+graph_variant="$work/graph-go-leg-without-artifact"
+cp -R "$graph_go" "$graph_variant"
+k_change "$graph_variant/jobs-94001-all-p1.json" '.jobs += [{id: 94103, name: "test-arm64 (3)",
+  status: "completed", conclusion: "cancelled", run_attempt: 1, started_at: "2026-12-15T05:00:00Z",
+  completed_at: "2026-12-15T05:50:00Z", steps: [{name: "Keep this leg\u0027s evidence", conclusion: "skipped"}]}]
+  | .total_count = (.jobs | length)'
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "coverage exits 1, naming the leg and its job's conclusion, and nothing else" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-3: UNKNOWN: the leg started and kept no artifact (its job ended cancelled)")"
+check "it prints the leg UNKNOWN" \
+  "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-3 verdict)" "UNKNOWN: the leg started and kept no artifact (its job ended cancelled)")"
+check "the control: the same run with that leg skipped reads clean" \
+  "$(k_change "$graph_variant/jobs-94001-all-p1.json" '(.jobs[] | select(.id == 94103)) |= (.conclusion = "skipped" | del(.started_at))'
+     read_with "$graph_variant" coverage --run 94001 --root "$module"; is "$status:$err" 0:)"
+
+echo "case G5: an artifact older than its leg's latest attempt is UNKNOWN"
+# A re-run of leg 1 that uploaded nothing leaves attempt 1's artifact, which GitHub made before
+# attempt 2 started.
+graph_variant="$work/graph-go-stale-artifact"
+cp -R "$graph_go" "$graph_variant"
+k_change "$graph_variant/jobs-94001-all-p1.json" '(.jobs[] | select(.id == 94101)) |= (.run_attempt = 2
+  | .started_at = "2026-12-15T06:00:00Z" | .completed_at = "2026-12-15T06:50:00Z")'
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+stale="GitHub made the artifact at 2026-12-15T05:09:00Z, before the leg's latest attempt (attempt 2) started at 2026-12-15T06:00:00Z: it is an earlier attempt's"
+check "coverage exits 1, naming the artifact, when it was made and when the attempt started" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-1: UNKNOWN: $stale")"
+check "it reads none of the earlier attempt's ledgers" \
+  "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-1 run verdict)" $'-\t'"UNKNOWN: $stale")"
+check "the control: the same attempt 2 with an artifact GitHub made after it started reads clean" \
+  "$(k_change "$graph_variant/artifacts-94001-p1.json" '(.artifacts[] | select(.name == "bazel-bep-test-arm64-1")) |= (.created_at = "2026-12-15T06:49:00Z")'
+     read_with "$graph_variant" coverage --run 94001 --root "$module"; is "$status:$err" 0:)"
 
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"
