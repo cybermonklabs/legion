@@ -358,6 +358,7 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProbeInterval = refusedWriteWindow
 	token, oldBootToken := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := &stopsEarlierRuntime{Runtime: fake.NewRuntime(), earlier: map[claim.Token]net.Conn{}}

@@ -53,6 +53,7 @@ func states(reports []reported) []ClaimState {
 // The measured incident lost the working report of a turn that started, and with it the daemon's
 // record that a woken pod's role came back and took work.
 func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
+	t.Parallel()
 	// Two decisions fail under the same outage, each owing the report its write would have
 	// carried. Both are made when the repair lands, in the order the decisions made them: the
 	// daemon learns what it would have learnt had every write been taken, only later. Neither is
