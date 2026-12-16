@@ -313,7 +313,7 @@ test("issue-comment: a reply holding only a GitHub line link opens again with th
   // The snippet route answers lines only to a reader who sees a project naming the repository.
   await createProject({ key: "SNIP", name: "Snippet source" });
   await putProjectDefaultRepository("SNIP", SNIPPET_REPO);
-  const reply = await writeReply(thread, SNIPPET_LINK);
+  const reply = await writeReply(thread, `- ${SNIPPET_LINK}`);
   const key = "issue-comment/github-snippet";
   seed.aliases[reply.id] = key;
   // After every seeded reply, and the only one Alice has not read, so each open places it in view.
