@@ -156,6 +156,21 @@ def github_targets():
         ],
     )
 
+    # Job test-arm64: the act that cancels a pull request's runs of its older heads (a stand-in gh):
+    # the runs it cancels and the two heads it spares, with broken copies as controls, its
+    # refusals, and the ci.yaml step that runs it.
+    harness_test(
+        name = "cancel_older_heads_test",
+        src = "cancel-older-heads.test.sh",
+        data = [
+            "cancel-older-heads.sh",
+            "cancel-started-act-workflow-test-lib.sh",
+            "gh-read.sh",
+            "test-lib.sh",
+            "//:.github/workflows/ci.yaml",
+        ],
+    )
+
     # Job test-arm64: the check and the masks of the CI results secret (placeholder values).
     harness_test(
         name = "ci_results_private_forms_test",

@@ -95,12 +95,13 @@ on:
   schedule:
     - cron: "37 16 * * *"
 
-# A newer push to a pull request, and a newer dispatch of the same ref, job and release, cancel the
-# run before them; a merge group, the merge bot's dispatch, the daily run and a dispatch of main
-# are never cancelled.
+# A pull request's run is grouped by its head, so a newer head's run waits for no older head's
+# (targets cancels those), and a newer dispatch of the same ref, job and release cancels the run
+# before it; a merge group, the merge bot's dispatch, the daily run and a dispatch of main are
+# never cancelled.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
 
 permissions:
@@ -117,7 +118,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
-      # The cancel act (.github/scripts/cancel-started-act.sh) cancels the runs the queue replaced.
+      # The cancel acts, cancel-older-heads.sh and cancel-started-act.sh.
       actions: write
       # priority-conflicts.sh reads the open pull requests labelled priority.
       pull-requests: read
@@ -136,6 +137,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # It decides nothing this run tests, so a failure of it fails no check.
+      # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
+      - name: Cancel the runs of this pull request's older heads
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+          STEP_TIMEOUT_MINUTES: 3
+        run: .github/scripts/cancel-older-heads.sh
       - name: Refuse a run no route admits
         id: route
         env:
@@ -971,17 +985,17 @@ jobs:
 
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
-  # every route that starts every job, and on no dispatch that names a job or a release. A
-  # re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only
-  # re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group
-  # the queue already dropped.
+  # every route that starts every job, and on no dispatch that names a job or a release; after a
+  # failed job too, but never on a cancelled run (`!cancelled()`). A re-run attempt of a merge
+  # group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1
+  # passed, so without the refusal attempt 2 could pass a group the queue already dropped.
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
     needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs, private-names]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:

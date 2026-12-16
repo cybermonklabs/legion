@@ -403,6 +403,7 @@ exports_files(
         ".github/workflows/ci.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/tests-closed.yaml",
         ".github/workflows/worker-image.yaml",
     ],
     visibility = [

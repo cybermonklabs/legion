@@ -10,7 +10,8 @@
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
 # refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, and every job of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
+# every case, ci-ok's own `if:` starts it after a failed job and on no cancelled run, and every job
+# of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -131,7 +132,8 @@ class Case:
         return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
                            "run_attempt": self.attempt, "run_id": RUN_ID, "sha": "c" * 40,
                            "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None,
-                                                      "number": 42 if self.event == "pull_request" else None}}},
+                                                      "number": 42 if self.event == "pull_request" else None,
+                                                      "head": {"sha": "d" * 40 if self.event == "pull_request" else None}}}},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
     def environment(self):
@@ -1108,6 +1110,28 @@ class Verdict(unittest.TestCase):
                               env={**os.environ, "NEEDS": json.dumps(needs), "GITHUB_EVENT_NAME": event,
                                    "MERGE_BOT_STAGING": staging},
                               capture_output=True, text=True)
+
+    @staticmethod
+    def verdict_starts(document, case, **status):
+        """Whether ci-ok's own `if:` starts it on a run in that status: failure=True, a job it needs
+        failed; cancelled=True, the run was cancelled."""
+        return runs(document["jobs"]["ci-ok"], Evaluator(case.context(document), **status), f"ci-ok {case.name}")
+
+    def test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does(self):
+        # A run a newer event of its head, tests-closed.yaml or a cancel act ended starts no ci-ok
+        # on a runner, which held the next run's start until it ended; a run whose job failed or was
+        # skipped still starts it, so a failed router or test fails the verdict.
+        document = load(CI_TEXT)
+        admitted = [case for case in CASES if started(document, case, case.refusal is not None)[0]["ci-ok"] != "skipped"]
+        self.assertTrue(any(case.event == "pull_request" for case in admitted))
+        for case in admitted:
+            with self.subTest(case=case.name):
+                self.assertTrue(self.verdict_starts(document, case, failure=True))
+                self.assertFalse(self.verdict_starts(document, case, cancelled=True))
+        # The control: ci-ok under always(), as #9174 left it, starts on a cancelled run.
+        broken = mutate(("${{ !cancelled() && (github.event_name != 'workflow_dispatch'",
+                         "${{ always() && (github.event_name != 'workflow_dispatch'"))
+        self.assertTrue(all(self.verdict_starts(broken, case, cancelled=True) for case in admitted))
 
     def test_a_staging_dispatch_requires_private_names_and_no_other_run_reads_it(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}

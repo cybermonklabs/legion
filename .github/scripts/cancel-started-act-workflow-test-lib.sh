@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Sourced by cancel-started-act.test.sh for its `workflow:` rows: starts_on, act_steps and run_step,
-# which find the one step of a workflow file whose `run:` calls cancel-started-act.sh and run it as
+# Sourced by cancel-started-act.test.sh and cancel-older-heads.test.sh for their `workflow:` rows:
+# starts_on, act_steps and run_step, which find the one step of a workflow file whose `run:` calls
+# the harness's act, the script act_script names (cancel-started-act.sh when unset), and run it as
 # GitHub's runner runs it. They read the harness's work and repo_root and call test-lib.sh's check
 # and is, and run_step sets the harness's status and out.
 #
 # Not executable: the harness sources it after its own `set -euo pipefail` and test-lib.sh.
 # shellcheck disable=SC2034,SC2154 # work and repo_root are the harness's; status and out are the harness's to read
+act_script=${act_script:-cancel-started-act.sh}
 
 # starts_on <workflow file> <event>: true when the file's `on:` names the event, as a word, in a
 # list or as a key.
@@ -17,17 +19,17 @@ starts_on() {
     else false end'
 }
 
-# act_steps <workflow file>: the steps of the file whose `run:` calls cancel-started-act.sh, a
-# JSON array, found by the `run:` and not by a job's name, so a step that moves to another job is
-# still found. Each step's `shell` is the one GitHub runs it under: its own, else its job's
+# act_steps <workflow file>: the steps of the file whose `run:` calls act_script, a JSON array,
+# found by the `run:` and not by a job's name, so a step that moves to another job is still found.
+# Each step's `shell` is the one GitHub runs it under: its own, else its job's
 # `defaults.run.shell`, else the workflow's, else null.
 act_steps() {
-  yq -o=json '.' "$1" | jq -c '
+  yq -o=json '.' "$1" | jq -c --arg script "$act_script" '
     (.defaults.run.shell // null) as $workflow_shell
     | [.jobs[]
        | (.defaults.run.shell // $workflow_shell) as $job_shell
        | (.steps // [])[]
-       | select((.run // "") | test("cancel-started-act[.]sh"))
+       | select((.run // "") | contains($script))
        | .shell = (.shell // $job_shell)]'
 }
 
@@ -66,7 +68,7 @@ run_step() {
   check "$file starts a run on $event" "$(starts_on "$file" "$event")"
   steps=$(act_steps "$file") || steps='[]'
   found=$(jq length <<<"$steps")
-  check "$file holds one step whose run: calls cancel-started-act.sh (it holds $found)" "$(is "$found" 1)"
+  check "$file holds one step whose run: calls $act_script (it holds $found)" "$(is "$found" 1)"
   [ "$found" = 1 ] || return 0
   env_text=$(jq -r --argjson values "$values" '.[0].env // {} | to_entries[]
     | "\(.key)=\(.value | tostring
