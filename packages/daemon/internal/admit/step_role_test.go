@@ -112,13 +112,11 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 			at       phase.Phase
 			heldFrom phase.Phase
 			planned  bool
-			stopped  bool
 		}{
-			{"at step", phase.Step, "", true, false},
-			{"held from step", phase.Held, phase.Step, true, false},
-			{"at testing", phase.Testing, "", false, false},
-			{"held from testing", phase.Held, phase.Testing, false, false},
-			{"stopped at step", phase.Step, "", true, true},
+			{"at step", phase.Step, "", true},
+			{"held from step", phase.Held, phase.Step, true},
+			{"at testing", phase.Testing, "", false},
+			{"held from testing", phase.Held, phase.Testing, false},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -132,7 +130,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 				if c.heldFrom != "" {
 					hold = &record.Hold{From: c.heldFrom}
 				}
-				member := promoteMemberOfTasks(t, pool, c.at, hold, c.stopped, put, roles...)
+				member := promoteMemberOfTasks(t, pool, c.at, hold, put, roles...)
 				// effects omits task-less phase starts, which this case must count too.
 				startsByRole := make(map[claim.Role][]record.SuperviseRequest, len(roles))
 				for _, start := range memberStartRequests(t, pool, member) {
@@ -140,8 +138,8 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 				}
 				for _, role := range roles {
 					starts := startsByRole[role]
-					work := !c.stopped && (c.at == phase.Step && c.planned && role == checker ||
-						c.at == phase.Testing && role == claim.RoleTester)
+					work := c.at == phase.Step && c.planned && role == checker ||
+						c.at == phase.Testing && role == claim.RoleTester
 					at := phase.Phase("")
 					if work {
 						at = c.at

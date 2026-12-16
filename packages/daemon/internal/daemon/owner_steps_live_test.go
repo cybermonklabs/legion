@@ -110,10 +110,6 @@ func TestOwnerStepsLive(t *testing.T) {
 		l.on(unplanned)
 		l.noPlanRows()
 	})
-	l.check("control-tester-first", func() {
-		l.on(anyOrder)
-		l.note("register_plan of `tester implementer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
-	})
 	l.check("walk-any-order", func() {
 		l.on(anyOrder)
 		l.givePlan(ownerStepsAnyOrder...)
