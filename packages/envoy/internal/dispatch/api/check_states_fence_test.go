@@ -6,13 +6,16 @@
 // the deployment takes a handoff while the settler runs in the rig's: a test sets that server's
 // wait (checkStatesSchedule) and its hooks (checkStatesHooks) before its first handoff. Each
 // order a test asserts is made by holding one side at a hook, and its one bound is the test
-// binary's deadline (testwait).
+// binary's deadline (testwait), but for the tests of the drain after the backfill migration, whose
+// bound is the time the client of the release before this one waits on a silent write
+// (v37WriteSilence).
 package api
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -20,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -869,5 +874,275 @@ func TestASettleWaitsForATestHandoffHoldingTheOwnerLock(t *testing.T) {
 	}
 	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held || row.state != "yes" {
 		t.Fatalf("k1 at H1 after the settle is %+v (held %v), want yes stored", row, held)
+	}
+}
+
+// v37WriteSilence is how long the client of legion-envoy-v37.0.0, the release production runs
+// before this one, waits on a write that has answered nothing before it gives that attempt up and
+// sends the write again under its key: DISPATCH_WRITE_RETRY.silenceMs in
+// packages/envoy-client/src/dispatch-http.ts at that tag. A test handoff answered within it
+// answers that client's first attempt, as that release's server, which has no wait, does.
+const v37WriteSilence = 20 * time.Second
+
+// drainRig is a check states rig as production stands once the backfill migration
+// (20261206090025) has run over issues that each hold one open pull request and no Verification
+// document, before any of them has settled: each issue holds one mark, made in the migration's own
+// order, and order is the issues in the order of their marks, the order a settler that takes the
+// oldest mark first settles them in.
+type drainRig struct {
+	*checkStatesRig
+	order []string
+}
+
+// newDrainRig is a drain rig of issues issues: the rig's own ACME-1 and issues-1 more, ACME-2 on,
+// written straight into the database, each with its own pull request open at a head of its own.
+func newDrainRig(t *testing.T, issues int) *drainRig {
+	t.Helper()
+	rig := newCheckStatesRig(t, "")
+	if rig.issue != "ACME-1" {
+		t.Fatalf("the rig's issue is %s, want ACME-1, so the issues written after it take ACME-2 on", rig.issue)
+	}
+	rig.exec(t, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'ACME-' || n, 'ACME', n, 'Backfilled issue ' || n, '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 6, '0')
+		from generate_series(2, $1::int) n`, issues)
+	for n := 1; n <= issues; n++ {
+		writeHead(t, rig.database, ciJobRepository, 1000+n, fmt.Sprintf("%040x", 0xabc000+n), "open", fmt.Sprintf("ACME-%d", n))
+	}
+	backfill, err := store.MigrationText(20261206090025)
+	if err != nil {
+		t.Fatalf("read the backfill migration: %v", err)
+	}
+	rig.exec(t, `delete from check_states_owed`)
+	rig.exec(t, backfill)
+	rows, err := rig.database.Pool.Query(context.Background(), `select issue_key from check_states_owed order by id`)
+	if err != nil {
+		t.Fatalf("read the backfill's marks: %v", err)
+	}
+	order, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the backfill's marks: %v", err)
+	}
+	if len(order) != issues || len(slices.Compact(slices.Sorted(slices.Values(order)))) != issues {
+		t.Fatalf("the backfill made %d marks over %d issues, want one mark of each of %d issues", len(order), len(slices.Compact(slices.Sorted(slices.Values(order)))), issues)
+	}
+	return &drainRig{checkStatesRig: rig, order: order}
+}
+
+// startFenceProcess starts one process of the deployment as production runs one, on the rig's
+// database, and answers the handler its test handoffs go through: a server, whose hooks are hooks,
+// and beside it the server's own settler loop on production's schedule (checkStatesProduction),
+// run as Background.RunCheckStates runs it (server.runCheckStates), on a lease connection of its
+// own and with no wake but the ones its passes and its server give it.
+func startFenceProcess(t *testing.T, rig *checkStatesRig, caller string, hooks checkStatesHooks) http.Handler {
+	t.Helper()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database, ciRecords: rig.ci.reader})
+	served.checkStatesSchedule, served.checkStatesHooks = checkStatesProduction, hooks
+	leases, err := rig.callers.For(caller)
+	if err != nil {
+		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
+	}
+	runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) { served.runCheckStates(ctx, leases, wake) }, nil)
+	return handler
+}
+
+// timedHandoff is the answer of a test handoff of issue, and how long after its start it came.
+type timedHandoff struct {
+	issue    string
+	response *httptest.ResponseRecorder
+	took     time.Duration
+}
+
+// startTimedHandoff posts the session's test handoff of issue through handler on a goroutine of
+// its own, and answers the channel its answer comes on.
+func startTimedHandoff(t *testing.T, handler http.Handler, issue string) <-chan timedHandoff {
+	answered := make(chan timedHandoff, 1)
+	go func() {
+		began := time.Now()
+		response := postHandoff(t, handler, issue, "test", `{"tested":"the backfill"}`)
+		answered <- timedHandoff{issue: issue, response: response, took: time.Since(began)}
+	}()
+	return answered
+}
+
+// wantCreatedWithinSilence fails the test unless the handoff that answers on answered is a 201
+// that came within v37WriteSilence, and logs how long it took.
+func wantCreatedWithinSilence(t *testing.T, what string, answered <-chan timedHandoff) {
+	t.Helper()
+	answer := testwait.Receive(t, what+" to answer", answered)
+	wantCreated(t, fmt.Sprintf("%s, of %s, answered %s after it began", what, answer.issue, answer.took), answer.response)
+	if answer.took >= v37WriteSilence {
+		t.Fatalf("%s, of %s, answered 201 %s after it began, want within %s, before the v37 client sends it again", what, answer.issue, answer.took, v37WriteSilence)
+	}
+	t.Logf("%s, of %s, answered 201 %s after it began", what, answer.issue, answer.took)
+}
+
+// TestATestHandoffDuringTheBackfillDrainAnswersWithinTheV37ClientsSilence: right after the
+// backfill migration has marked 900 issues, about as many as hold an open pull request in
+// production, a process's settler on production's schedule settles at most 20 issues a pass,
+// passes at least a second apart, so it takes more than 44 s to settle them all. A test handoff
+// that process serves answers 201 within v37WriteSilence, 20 s, wherever its issue stands in that
+// queue. Four cases, each on a rig of its own: (1) the issue last in the queue; (2) the issue at
+// position 226, the control, which a settle of the oldest mark first reaches within the wait too;
+// (3) the issues at positions 800 and 900, each in its own handoff, at once; (4) the issue last in
+// the queue while another process's settler is held mid-pass with the lease of the issue first in
+// the queue: the process passes that issue over, which keeps its mark, and still settles the
+// handoff's issue first. In (1), (3) and (4) the queue still holds marks once the handoffs have
+// answered, so the handoff's issue was settled ahead of them. It fails where the settler takes
+// the oldest marks first whatever a handoff waits for: (1), (3) and (4) answer 503
+// CHECK_STATES_UNSETTLED once the 30 s wait has run out, before their issues' turn comes.
+func TestATestHandoffDuringTheBackfillDrainAnswersWithinTheV37ClientsSilence(t *testing.T) {
+	t.Parallel()
+	const issues = 900
+	wantQueueLeft := func(t *testing.T, rig *drainRig) {
+		t.Helper()
+		if left := dueCheckStateMarks(t, rig.database); left == 0 {
+			t.Fatal("the whole queue settled before the handoffs answered, so they show nothing of the order")
+		} else {
+			t.Logf("%d of the backfill's %d marks are still due once the handoffs answered", left, issues)
+		}
+	}
+	t.Run("the issue last in the queue", func(t *testing.T) {
+		t.Parallel()
+		rig := newDrainRig(t, issues)
+		handler := startFenceProcess(t, rig.checkStatesRig, "the handoff's process", checkStatesHooks{})
+		wantCreatedWithinSilence(t, "the test handoff of the issue at position 900", startTimedHandoff(t, handler, rig.order[issues-1]))
+		wantQueueLeft(t, rig)
+	})
+	t.Run("the control: the issue at position 226", func(t *testing.T) {
+		t.Parallel()
+		rig := newDrainRig(t, issues)
+		handler := startFenceProcess(t, rig.checkStatesRig, "the handoff's process", checkStatesHooks{})
+		wantCreatedWithinSilence(t, "the test handoff of the issue at position 226", startTimedHandoff(t, handler, rig.order[225]))
+	})
+	t.Run("two issues far down the queue at once", func(t *testing.T) {
+		t.Parallel()
+		rig := newDrainRig(t, issues)
+		handler := startFenceProcess(t, rig.checkStatesRig, "the handoff's process", checkStatesHooks{})
+		at800, at900 := startTimedHandoff(t, handler, rig.order[799]), startTimedHandoff(t, handler, rig.order[issues-1])
+		wantCreatedWithinSilence(t, "the test handoff of the issue at position 800", at800)
+		wantCreatedWithinSilence(t, "the test handoff of the issue at position 900", at900)
+		wantQueueLeft(t, rig)
+	})
+	t.Run("another process's settler holds the first issue's lease mid-pass", func(t *testing.T) {
+		t.Parallel()
+		rig := newDrainRig(t, issues)
+		other := rig.newSettler(t, "another process's settler")
+		other.schedule = checkStatesProduction
+		hold := newHoldOnce(t)
+		other.hooks.afterMarks = hold.hook
+		runCheckStatesLoop(t, other.run, nil)
+		hold.await(t, "the other process's first settle")
+
+		handler := startFenceProcess(t, rig.checkStatesRig, "the handoff's process", checkStatesHooks{})
+		wantCreatedWithinSilence(t, "the test handoff of the issue at position 900", startTimedHandoff(t, handler, rig.order[issues-1]))
+		wantQueueLeft(t, rig)
+		if held := marksOf(t, rig.database, rig.order[0]); held != 1 {
+			t.Fatalf("%s, whose lease the other process holds, holds %d marks, want its one mark, which no settle may take while that lease is held", rig.order[0], held)
+		}
+	})
+}
+
+// TestATestHandoffWhoseIssueAnotherProcessSettlesWaitsForThatSettle: the issue's lease decides
+// which process settles it, and the process that serves a test handoff never settles the issue its
+// handoff waits for ahead of that lease. Another process's settle of the issue holds the issue's
+// lease, held after it has read the issue's marks. While the handoff waits, the serving process's
+// settler ends a pass begun after the wait began, which takes the issue first and passes it over,
+// so its mark stays and the handoff has not answered. Once the other settle is released it
+// commits, deleting the marks the handoff waits for, and the handoff answers 201. It holds with a
+// settler that takes the oldest marks first whatever a handoff waits for too, which reaches the
+// issue in its turn; it fails against a settle of a waited-for issue that takes no lease, or takes
+// it from another process.
+func TestATestHandoffWhoseIssueAnotherProcessSettlesWaitsForThatSettle(t *testing.T) {
+	t.Parallel()
+	rig := newDrainRig(t, 60)
+	issue := rig.order[len(rig.order)-1]
+	other := rig.newSettler(t, "another process's settler")
+	hold := newHoldOnce(t)
+	other.hooks.afterMarks = hold.hook
+	settled := make(chan [3]bool, 1)
+	go func() {
+		ran, failed, owed := other.settle(store.WithTransactionTracking(context.Background()), issue)
+		settled <- [3]bool{ran, failed, owed}
+	}()
+	hold.await(t, "the other process's settle of "+issue)
+
+	waits := make(chan struct{}, 1)
+	var passes atomic.Int64
+	handler := startFenceProcess(t, rig.checkStatesRig, "the handoff's process", checkStatesHooks{
+		fenceWaits: signalWaits(waits),
+		waiting:    func(time.Time, bool) { passes.Add(1) },
+	})
+	answered := startTimedHandoff(t, handler, issue)
+	select {
+	case <-waits:
+	case answer := <-answered:
+		t.Fatalf("the test handoff answered %d %s without waiting for the marks another process is settling", answer.response.Code, answer.response.Body.String())
+	case <-testwait.Context(t).Done():
+		t.Fatal("the test handoff neither waited for its marks nor answered by the test's deadline")
+	}
+	// The loop tells waiting at each pass's end and once after the one wake the wait's
+	// registration sends, so three tellings after the wait began hold two passes' ends, and the
+	// second of those passes began after the registration.
+	from := passes.Load()
+	testwait.Eventually(t, "the serving process's settler to end a pass begun after the wait began", func() bool { return passes.Load() >= from+3 })
+	if held := marksOf(t, rig.database, issue); held != 1 {
+		t.Fatalf("%s, whose lease the other process holds, holds %d marks after a pass of the serving process begun after the wait, want its one mark", issue, held)
+	}
+	select {
+	case answer := <-answered:
+		t.Fatalf("the test handoff answered %d %s while the other process still held its issue's settle", answer.response.Code, answer.response.Body.String())
+	default:
+	}
+
+	hold.release()
+	if ran := testwait.Receive(t, "the other process's settle to end", settled); ran != [3]bool{true, false, false} {
+		t.Fatalf("the other process's settle answered ran, failed, owed = %v, want a settle that ran and left nothing", ran)
+	}
+	answer := testwait.Receive(t, "the test handoff to answer once the other settle committed", answered)
+	wantCreated(t, "the test handoff of "+issue, answer.response)
+}
+
+// TestCheckStatesFencesNameEachWaitedIssueOnceByDeadlineUntilUnregistered: the waits a process's
+// test handoffs register (checkStatesFences) name each issue once, the earliest deadline first,
+// whatever order they registered in; the registrations leave one wake, however many there were;
+// an issue stays named while a wait of it is registered and goes once its last wait unregisters;
+// and nil fences, a settler's that no server runs, name none and have no wake. It fails against an
+// unregister that leaves its wait, which would have the settler take that issue first for as long
+// as the process runs.
+func TestCheckStatesFencesNameEachWaitedIssueOnceByDeadlineUntilUnregistered(t *testing.T) {
+	t.Parallel()
+	var fences checkStatesFences
+	at := time.Now()
+	laterOf2 := fences.register("ACME-2", at.Add(2*time.Second))
+	firstOf1 := fences.register("ACME-1", at.Add(time.Second))
+	lastOf2 := fences.register("ACME-2", at.Add(3*time.Second))
+	if named, want := fences.issues(), []string{"ACME-1", "ACME-2"}; !slices.Equal(named, want) {
+		t.Fatalf("three registered waits name %v, want %v", named, want)
+	}
+	wake := fences.wakes()
+	select {
+	case <-wake:
+	default:
+		t.Fatal("three registered waits left no wake")
+	}
+	select {
+	case <-wake:
+		t.Fatal("three registered waits left more than one wake")
+	default:
+	}
+
+	firstOf1()
+	laterOf2()
+	if named := fences.issues(); !slices.Equal(named, []string{"ACME-2"}) {
+		t.Fatalf("with one wait of ACME-2 still registered the fences name %v, want ACME-2 alone", named)
+	}
+	lastOf2()
+	if named := fences.issues(); len(named) != 0 {
+		t.Fatalf("with every wait unregistered the fences name %v, want none", named)
+	}
+	var none *checkStatesFences
+	if named, wake := none.issues(), none.wakes(); named != nil || wake != nil {
+		t.Fatalf("nil fences name %v and have the wake %v, want neither", named, wake)
 	}
 }

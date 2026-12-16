@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,6 +22,13 @@ import (
 // before it and committed after, nor one due later, such as the retry a settle leaves after a
 // failed read of a CI record or the mark it leaves for a record's expiry: the handoff waits for the
 // marks of its issue that were due when it began, and that read is where it began.
+//
+// Where that read finds a mark, the wait registers its issue with this process's settler until it
+// ends (checkStatesFences), which wakes the settler and makes each of its passes settle that issue
+// before any issue of an older mark (owedIssues). So the wait lasts about the rest of the pass
+// running when it began, the settler's least gap between two passes and its issue's own settle,
+// however many issues hold older marks, as every issue the backfill migration marked does, or each
+// issue a release that runs no settler marked while it served alone after a rollback.
 //
 // The wait is bounded from its start: the deadline is set before the first read, and every read
 // runs under it (fenceCtx), so neither a wait for a connection nor a read the database holds
@@ -57,6 +66,11 @@ func (s *server) awaitCheckStatesSettled(ctx context.Context, issue string) erro
 	if !time.Now().Before(deadline) {
 		return unsettled()
 	}
+	if len(marks) == 0 {
+		return nil
+	}
+	unregister := s.checkStatesFences.register(issue, deadline)
+	defer unregister()
 	told := false
 	// timer is the pause between asks, on the wall clock as the deadline is: made at the first
 	// pause, once that ask and its hook are done, and reset only after it has delivered, so each
@@ -100,4 +114,88 @@ func (s *server) awaitCheckStatesSettled(ctx context.Context, issue string) erro
 		}
 	}
 	return nil
+}
+
+// checkStatesFences is the waits of this process's test handoffs (awaitCheckStatesSettled), each
+// its issue and its deadline, and the wake of this process's settler loop (runCheckStates). A pass
+// of that settler settles their issues before every other, the earliest deadline first
+// (owedIssues), and a wait that registers wakes it.
+//
+// Each process settles first the issues of its own waits, and an issue's settle still runs under
+// the issue's lease (checkStatesSettler.settle), so the issue's waits hold no other process back:
+// where another process holds the issue's lease, that process is settling it, its round reads
+// every mark of the issue due then and deletes them at its commit, and a mark that round did not
+// read is still due, so this process's next pass, the least gap on, takes the issue first again.
+// Another process's settles of other issues hold leases of other names, which this process's
+// settle of the issue never waits on.
+//
+// Its zero value is ready, so a server built in a test needs no constructor.
+type checkStatesFences struct {
+	mu    sync.Mutex
+	waits []*checkStatesFence
+	wake  chan struct{}
+}
+
+// checkStatesFence is one registered wait of a test handoff: its issue and its deadline.
+type checkStatesFence struct {
+	issue    string
+	deadline time.Time
+}
+
+// register registers a wait of issue until deadline and wakes the settler; unregister ends the
+// registration, and the wait calls it however it ends.
+func (f *checkStatesFences) register(issue string, deadline time.Time) (unregister func()) {
+	wait := &checkStatesFence{issue: issue, deadline: deadline}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waits = append(f.waits, wait)
+	select {
+	case f.wakeLocked() <- struct{}{}:
+	default:
+	}
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.waits = slices.DeleteFunc(f.waits, func(held *checkStatesFence) bool { return held == wait })
+	}
+}
+
+// wakes is the wake the settler's loop reads beside its listener's (checkStatesSettler.run), with
+// a pglisten.Hub wake's shape: a buffer of one and a send that never blocks, so the waits that
+// register while a pass runs earn one pass after it. Nil fences, a settler no server runs, have
+// none.
+func (f *checkStatesFences) wakes() <-chan struct{} {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.wakeLocked()
+}
+
+// wakeLocked is the wake, made at its first use; the caller holds mu.
+func (f *checkStatesFences) wakeLocked() chan struct{} {
+	if f.wake == nil {
+		f.wake = make(chan struct{}, 1)
+	}
+	return f.wake
+}
+
+// issues is each issue a wait is registered for, once, the earliest deadline first, and none for
+// nil fences.
+func (f *checkStatesFences) issues() []string {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	waits := slices.Clone(f.waits)
+	f.mu.Unlock()
+	slices.SortStableFunc(waits, func(a, b *checkStatesFence) int { return a.deadline.Compare(b.deadline) })
+	issues := make([]string, 0, len(waits))
+	for _, wait := range waits {
+		if !slices.Contains(issues, wait.issue) {
+			issues = append(issues, wait.issue)
+		}
+	}
+	return issues
 }
