@@ -137,17 +137,16 @@ var taskProgressRoundBackoff = retry.Backoff{Base: taskProgressRoundRetryFirst, 
 // RunTaskProgressReconciliation counts the primary document of every issue whose stored task count
 // is not this build's count of its latest version (TaskProgressDrift), in batches: one round as the
 // service starts, the boot round, and none after it, so it then rests until ctx ends; no tick and
-// no event starts another round. A round evaluates the drift predicate over every issue. Main runs
-// one every minute after the boot round, in every process (#8471); this release withholds that
-// tick and runs the boot round alone, as legion-envoy-v37.0.0 does. So a count that no writer of
-// this build stamps stays drift until a process of this build next starts: a count a process of an
-// earlier build writes during a rollout, late or not, the boot pass of an earlier build, which
-// counts by its own rule and stamps nothing, and the offline seed on an older schema. Until then
-// the issue read and list answer the stored count, or none where no count is stored, and the read
-// at a cut counts that issue's version at the cut again (api's tasksAtTheCut). Every process runs
-// this, under no lease: a batch takes each issue's owner lock without waiting
-// (store.TryLockOwners), so two processes never write one issue at once, and a lease another
-// build's process held would run none of it.
+// no event starts another round. A round evaluates the drift predicate over every issue, in every
+// process, so this build runs the boot round only, until a trigger-fed replacement lands. So
+// a count that no writer of this build stamps stays drift until a process of this build next
+// starts: a count a process of an earlier build writes during a rollout, late or not, the boot pass
+// of an earlier build, which counts by its own rule and stamps nothing, and the offline seed on an
+// older schema. Until then the issue read and list answer the stored count, or none where no count
+// is stored, and the read at a cut counts that issue's version at the cut again (api's
+// tasksAtTheCut). Every process runs this, under no lease: a batch takes each issue's owner lock
+// without waiting (store.TryLockOwners), so two processes never write one issue at once, and a
+// lease another build's process held would run none of it.
 //
 // The round is the pass (ReconcileTaskProgress) and, while drift it could not lock or record
 // remains, up to taskProgressRoundRetries more passes, one second after it and doubling to at most

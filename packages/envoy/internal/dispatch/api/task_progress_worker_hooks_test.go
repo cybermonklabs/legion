@@ -52,7 +52,7 @@ func TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 
 // With the test hooks on the router and on the document service, the hooks steer that service's
 // task progress worker: the read answers what its reconciliation has done - its boot round, and no
-// maintenance period, since this release withholds the tick - a pause holds it at rest once its
+// maintenance period, since this build runs no maintenance tick - a pause holds it at rest once its
 // round has ended and answers it held, a second pause is refused 409 PAUSE_ARMED, and the resume
 // lets it go with no round run, after which a resume is refused 404 PAUSE_NOT_ARMED. The
 // /api/v2/_test path reads the same state.

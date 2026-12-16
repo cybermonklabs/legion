@@ -348,10 +348,10 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	}
 }
 
-// mainsTaskProgressTick is the period of the round main runs after the boot round (#8471), which
-// this release withholds: main's reconciliation ticks on a time.NewTicker of a minute, created as
-// it starts, on the real clock and not on Deps.Clock.
-const mainsTaskProgressTick = time.Minute
+// perMinuteTaskProgressTick is the period of the round main ran every minute after the boot round
+// before this build, which does not run it: main's reconciliation ticked on a time.NewTicker of a
+// minute, created as it started, on the real clock and not on Deps.Clock.
+const perMinuteTaskProgressTick = time.Minute
 
 // The reconciliation runs its boot round and then no round, however much time passes. Once the
 // boot round has counted the issue there is, two counts are made drift that main's per-minute
@@ -360,13 +360,13 @@ const mainsTaskProgressTick = time.Minute
 // a second issue's count with no stamp, as an earlier build's boot pass or the offline seed on an
 // older schema writes one. The service's clock (Deps.Clock) then moves ten minutes on, past any
 // wait the reconciliation could arm on it, and the test holds the real clock past the first tick
-// of main's ticker, a minute after the reconciliation started, and a margin. Over all of that the
-// reconciliation makes no statement and ends no second round, both counts stay drift as they were
-// written, and the worker names the boot round as its last and no maintenance period.
+// main's ticker would make, a minute after the reconciliation started, and a margin. Over all of
+// that the reconciliation makes no statement and ends no second round, both counts stay drift as
+// they were written, and the worker names the boot round as its last and no maintenance period.
 //
-// Negative control: with RunTaskProgressReconciliation ticking every mainsTaskProgressTick after
-// its boot round, as main's does, the first tick's round counts both issues again inside the span,
-// and this test fails on its statements, its rounds and both counts.
+// Negative control: with RunTaskProgressReconciliation ticking every perMinuteTaskProgressTick
+// after its boot round, as main's did, the first tick's round counts both issues again inside the
+// span, and this test fails on its statements, its rounds and both counts.
 func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -395,8 +395,8 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 
 	before := counter.Count()
 	fake.Advance(10 * time.Minute)
-	testwait.Span(t, time.Until(started.Add(mainsTaskProgressTick+5*time.Second)),
-		"no round leaves a state to wait on; main's ticker runs on the real clock, which neither "+
+	testwait.Span(t, time.Until(started.Add(perMinuteTaskProgressTick+5*time.Second)),
+		"no round leaves a state to wait on; main's ticker ran on the real clock, which neither "+
 			"Deps.Clock nor synctest.Wait reaches, the reconciliation talking to Postgres; and no later "+
 			"action of the test shows a round that was not run")
 	if made := counter.Count() - before; made != 0 {

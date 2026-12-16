@@ -10,12 +10,13 @@ import (
 // (cmd/dispatch's twobuild_task_progress_test.go) read what this process's task progress
 // reconciliation (RunTaskProgressReconciliation) has done, so the test waits on its own barrier,
 // the end of its boot round, rather than on time, and hold it at rest after that round and let it
-// go again. Each acts on the process the call reaches alone. This release runs no round after the
-// boot round (RunTaskProgressReconciliation withholds main's maintenance tick), so a pause holds a
-// rest no round ends; the hooks keep the routes and the answer's shape of main's contract
-// (packages/contracts/schemas), as the comments of the types below say. A service built without
-// Deps.TestHooks holds none of this: its worker is nil, every seam below is a nil check, and every
-// exported hook answers ErrTestHooksOff.
+// go again. Each acts on the process the call reaches alone. This build runs no round after the
+// boot round (RunTaskProgressReconciliation runs the boot round only, until a trigger-fed
+// replacement lands), so a pause holds a rest no round ends; the hooks keep the routes and
+// the answer's shape of the contract (packages/contracts/schemas), which still names a maintenance
+// round, as the comments of the types below say. A service built without Deps.TestHooks holds
+// none of this: its worker is nil, every seam below is a nil check, and every exported hook
+// answers ErrTestHooksOff.
 
 var (
 	// ErrTaskProgressPauseArmed refuses a pause of the task progress worker while another is asked
@@ -31,8 +32,8 @@ var (
 type TaskProgressCause string
 
 // TaskProgressBoot is the round the reconciliation runs as it starts, the one round of this
-// build: the contract's other cause, "maintenance", named a round main's maintenance tick
-// started, which this release withholds, so no round carries it.
+// build: the contract's other cause, "maintenance", names a round a maintenance tick starts, and
+// this build runs no such tick, so no round carries it.
 const TaskProgressBoot TaskProgressCause = "boot"
 
 // TaskProgressPause is where a pause of the task progress worker stands.
@@ -63,16 +64,15 @@ type TaskProgressWorkerState struct {
 	Rounds int `json:"rounds"`
 	// LastRound is the last round the reconciliation ended, null before the boot round ends.
 	LastRound *TaskProgressRound `json:"last_round"`
-	// Maintenance named the period of main's maintenance tick, a Go duration. This release
-	// withholds that tick, so it is always the empty string, kept so the answer keeps main's
-	// contract.
+	// Maintenance names the period of a maintenance tick, a Go duration. This build runs no such
+	// tick, so it is always the empty string, kept so the answer keeps the contract's shape.
 	Maintenance string `json:"maintenance"`
 }
 
 // TaskProgressRound is one round the reconciliation ended: its number among the rounds since the
 // service started, counting from 1, what started it, and whether it gave up with drift it could
 // not lock or record left (reconcileTaskProgressRound). In this build it is the boot round alone:
-// Number is 1 and Cause boot, though the contract's enum still names main's maintenance cause.
+// Number is 1 and Cause boot, though the contract's enum still names the maintenance cause.
 type TaskProgressRound struct {
 	Number    int               `json:"number"`
 	Cause     TaskProgressCause `json:"cause" enum:"boot,maintenance"`
