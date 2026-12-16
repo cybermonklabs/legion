@@ -516,6 +516,15 @@ type bridge struct {
 	// stoppedTakes is each frame Claude Code took while a stop of its turn was pending, whose row's
 	// recovery record the read after the next result makes (observeTakenRows).
 	stoppedTakes []stoppedTake
+	// observedLast is the uuid of the newest row of the conversation Claude Code showed on its
+	// stdout, the predecessor of the next one's observed_row record; observedInit is whether a
+	// system/init came since, after which an echo starts its turn; and observedHeld is each echo and
+	// fold whose record waits for the next row that needs one (observeRow). scan feeds the rows of
+	// the transcript to rows before each rewrite of the journal's own (rowScan).
+	observedLast string
+	observedInit bool
+	observedHeld []JournalRecord
+	scan         rowScan
 	// claudePID and claudeStart are the Claude Code process the handover records name
 	// (processStart), and captureID the capture whose start the journal holds, "" where none
 	// runs.
@@ -600,9 +609,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
 	b.launch = b.newLaunch()
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
-	// The stopped turns a crash left to repair are written now, while no Claude Code of this start
-	// can write the transcript (repair.go).
+	// The stopped turns and the lost rows a crash or a failed write left to repair are written now,
+	// while no Claude Code of this start can write the transcript (repair.go, lostrows.go).
 	b.repairStoppedTurns(opened.journal)
+	b.repairLostRows(opened.journal)
 	b.claudeVersion = b.probeClaudeVersion(ctx)
 	captureEnv, claudeArgv, stopCapture := b.startCapture(ctx, opened.journal)
 	defer stopCapture()

@@ -49,11 +49,18 @@ func interruptRow(frameRow string) string {
 	return uuid.NewSHA1(repairSpace, []byte(frameRow)).String()
 }
 
-// repairLabel marks a row the repair wrote as Legion's, not Claude Code's: Row is "frame" or
-// "interrupt".
+// repairLabel marks a row a repair wrote as Legion's, not Claude Code's: Repair is the repair,
+// "stopped_turn" or "lost_row"; Row the row's part, "frame" or "interrupt" of a stopped turn, or
+// what the line Claude Code showed of a lost row shows (observedAssistant and its kin); Parent,
+// for a lost row, where its parentUuid comes from: "tool_use", the answer that holds the call a
+// tool result answers, as Claude Code links one, or "observed", the row Claude Code showed before
+// it, which is no claim of the native parent; and DisplayID, for an answer whose line names no
+// message id, the stable identity a reader shows it by in place of one.
 type repairLabel struct {
-	Repair string `json:"repair"`
-	Row    string `json:"row"`
+	Repair    string `json:"repair"`
+	Row       string `json:"row"`
+	Parent    string `json:"parent,omitempty"`
+	DisplayID string `json:"display_id,omitempty"`
 }
 
 const (
@@ -192,6 +199,10 @@ type repairRow struct {
 	Message     struct {
 		Role string `json:"role"`
 	} `json:"message"`
+	Attachment struct {
+		Type       string `json:"type"`
+		SourceUUID string `json:"source_uuid"`
+	} `json:"attachment"`
 }
 
 func (r repairRow) parent() string {
@@ -577,7 +588,7 @@ func transcriptTime(at time.Time) string {
 
 // appendRepairRows appends rows to the regular file at path, each a line of its own, after a
 // newline where newline is set, the file's last line being cut short, and syncs the file.
-func appendRepairRows(path string, newline bool, rows []repairedRow) error {
+func appendRepairRows[Row any](path string, newline bool, rows []Row) error {
 	var data []byte
 	if newline {
 		data = append(data, '\n')

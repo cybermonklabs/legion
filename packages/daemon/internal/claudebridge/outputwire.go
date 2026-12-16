@@ -13,8 +13,11 @@ import (
 // The first assistant line after a frame is handed over, and each assistant line with a tool_use
 // id not recorded yet, gets an output record naming every frame of the turn not answered not
 // taken; that line and every later one wait, in the order Claude Code wrote them, until the record
-// is durable. A record asked for while a batch is being made durable joins the next batch
-// (pumpJournal), so a line waits for the rest of the batch in flight and its own.
+// is durable. Each line of such a turn that shows a row of the conversation under a uuid of Claude
+// Code's, an answer or a tool result, gets an observed_row record of its exact bytes too
+// (observeRow), and waits for it the same way. A record asked for while a batch is being made
+// durable joins the next batch (pumpJournal), so a line waits for the rest of the batch in flight
+// and its own.
 //
 // A frame's turn is sealed by a result that names it or a frame handed over after it, by a result
 // that lists no inputs at all, and by Claude Code's drained exit; a result that names neither, a
@@ -264,34 +267,41 @@ func (b *bridge) planOutputMetadata(l *heldOutput, data []byte) {
 		return
 	}
 	l.result = head.Type == "result"
-	if head.Type != "assistant" {
-		return
-	}
+	observed := b.observeRow(l, data)
 	naming, fresh := b.outputAttempts(l.seq)
 	if len(naming) == 0 {
 		return
 	}
-	var tools []string
-	for _, block := range head.Message.Content {
-		if _, seen := b.recordedTools[block.ID]; block.Type == "tool_use" && block.ID != "" && !seen {
-			tools = append(tools, block.ID)
+	records := observed
+	for i := range records {
+		records[i].Handovers = naming
+	}
+	if head.Type == "assistant" {
+		var tools []string
+		for _, block := range head.Message.Content {
+			if _, seen := b.recordedTools[block.ID]; block.Type == "tool_use" && block.ID != "" && !seen {
+				tools = append(tools, block.ID)
+			}
+		}
+		if fresh || len(tools) > 0 {
+			for i := range b.unsealed {
+				if b.unsealed[i].after <= l.seq {
+					b.unsealed[i].recorded = true
+				}
+			}
+			if b.recordedTools == nil {
+				b.recordedTools = make(map[string]struct{})
+			}
+			for _, id := range tools {
+				b.recordedTools[id] = struct{}{}
+			}
+			records = append(records, JournalRecord{Kind: JournalOutput, Handovers: naming, MessageID: head.Message.ID, ToolUseIDs: tools})
 		}
 	}
-	if !fresh && len(tools) == 0 {
+	if len(records) == 0 {
 		return
 	}
-	for i := range b.unsealed {
-		if b.unsealed[i].after <= l.seq {
-			b.unsealed[i].recorded = true
-		}
-	}
-	if b.recordedTools == nil {
-		b.recordedTools = make(map[string]struct{})
-	}
-	for _, id := range tools {
-		b.recordedTools[id] = struct{}{}
-	}
-	op := &journalOp{records: []JournalRecord{{Kind: JournalOutput, Handovers: naming, MessageID: head.Message.ID, ToolUseIDs: tools}}}
+	op := &journalOp{records: records}
 	op.durable = func() {
 		l.durable = true
 		l.line.confirm()
