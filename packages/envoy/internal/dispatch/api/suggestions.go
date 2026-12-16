@@ -832,16 +832,17 @@ func (s *server) relatedKeywordSearch(
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.beginMeaningScan(ctx, false)
-	if err != nil {
-		return displaymodel.SearchResponse{}, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// The flag is read only where it can change the statement, as search reads it
-	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
-		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	var response displaymodel.SearchResponse
+	err := s.beginMeaningScan(ctx, false, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+		// The flag is read only where it can change the statement, as search reads it
+		// (runMeaningSearch): a check naming no project runs the unscoped one either way.
+		filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
+		var err error
+		response, err = s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
+			embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+		return err
+	})
+	return response, err
 }
 
 // relatedMeaningStatementFor is the meaning statement for a check of project, filled being what

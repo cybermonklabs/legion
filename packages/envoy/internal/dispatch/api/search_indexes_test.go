@@ -249,6 +249,8 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 
 // With the GIN index missing, the total counts each fused hit once, including a named issue
 // whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
+// The query, an issue key beside an excluded word, writes no phrase, though Postgres reads the key
+// as a phrase of its parts, so it takes the exact read, whose count is exact (searchEngine).
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXC")
