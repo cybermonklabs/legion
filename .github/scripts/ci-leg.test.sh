@@ -770,10 +770,15 @@ real_checkout() {
 
 # real_stored <checkout> <sha>: true when the checkout's own object store holds the object. The
 # history step makes the checkout a partial clone of origin, where a read such as `git cat-file -e`
-# fetches from origin any object it lacks, so the list of the store's objects is read instead.
+# fetches from origin any object it lacks, so the list of the store's objects is read instead, whole
+# before it is searched. A list git could not make answers neither true nor false.
 real_stored() {
-  rgit -C "$1" cat-file --batch-all-objects --batch-check='%(objectname)' 2> /dev/null | grep -qxF -- "$2" &&
-    echo true || echo false
+  local objects
+  objects=$(rgit -C "$1" cat-file --batch-all-objects --batch-check='%(objectname)' 2> /dev/null) || {
+    echo unreadable
+    return
+  }
+  grep -qxF -- "$2" <<< "$objects" && echo true || echo false
 }
 
 # real_validate <checkout> <base>: ci-leg.sh validate for test-arm64 leg 1 of the group's merge
