@@ -20,7 +20,9 @@
 -- release writes the column:
 --   alter table handoffs drop constraint handoffs_step_session_check;
 --   alter table handoffs drop column step_session;
--- That loses which session each daemon-written handoff reports, which nothing else holds, so a
--- release that carries this migration would read those handoffs as an agent's own.
+--   delete from schema_migrations where version = 20261216065522;
+-- That loses which session each daemon-written handoff reports, which nothing else holds. With the
+-- version row deleted, the next boot of a release that carries this migration adds the column
+-- again, empty, so those handoffs then read as written by the daemon for no named step.
 alter table handoffs add column step_session text;
 alter table handoffs add constraint handoffs_step_session_check check (step_session is null or btrim(step_session) <> '') not valid;

@@ -139,20 +139,24 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 // legion-daemon:<the issue's project> and holding legion-status, and names in step_session the
 // session that held the step.
 //
-// Only that caller may name one: the daemon of another project, which isIssueDaemon lets write
-// the issue's other records as itself, and every ordinary session, are refused 403
-// HANDOFF_FORBIDDEN, which names the writer their credential proves. A step_session of blank text
-// names no session and is 400 HANDOFF_INPUT. The stored text is the session as sent: it names a
-// session, as an actor's id does.
+// Only that caller may name one, so the author must be proven: a broker token proved its session
+// (model.Actor.Proven), and that session is legion-daemon:<the issue's project> with legion-status
+// (isIssueDaemon). The shared token or a service-account token naming the daemon's session in the
+// body proves no session; the daemon of another project, which isIssueDaemon lets write the
+// issue's other records as itself, is not the issue's daemon; and every ordinary session is
+// neither. Each is refused 403 HANDOFF_FORBIDDEN, which names the writer the request records: the
+// session a broker token proved, or, for a credential that proves none, the session the body
+// gave. A step_session of blank text names no session and is 400 HANDOFF_INPUT. The stored text
+// is the session as sent: it names a session, as an actor's id does.
 func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplied *string) (*string, error) {
 	if supplied == nil {
 		return nil, nil
 	}
 	key := r.PathValue("key")
 	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
-	if !credentialProvesSession(author) || author.ID != daemon.ID || !s.isIssueDaemon(r, daemon, key) {
+	if !author.Proven || author.ID != daemon.ID || !s.isIssueDaemon(r, daemon, key) {
 		return nil, errorf(apicode.HandoffForbidden,
-			"step_session is written by %s, the Legion daemon of the issue's own project, on its own broker token holding %s, naming the session of the step the handoff reports; this write names %s %s",
+			"step_session is written by %s, the Legion daemon of the issue's own project, on its own broker token holding %s, naming the session of the step the handoff reports; this write records %s %s",
 			daemon.ID, model.ScopeLegionStatus, author.Kind, author.ID)
 	}
 	if strings.TrimSpace(*supplied) == "" {

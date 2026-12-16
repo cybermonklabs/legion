@@ -380,7 +380,8 @@ let blocksServer = { tableRows: true };
  *  `after` and `limit` as Dispatch pages them. `queries` records each events request's query. */
 let eventLog = { last: 40, served: 40, queries: [] as string[] };
 /** DSP-1's handoffs as the handoff routes store them, oldest first: each write the next version
- *  of its phase, written by the actor it names, its body kept as the text sent. */
+ *  of its phase, written by the actor it names, its body kept as the text sent; step_session is
+ *  the session of the step a handoff the issue's Legion daemon wrote reports. */
 const handoffs: {
   id: string;
   issue_key: string;
@@ -389,6 +390,7 @@ const handoffs: {
   author: unknown;
   created_at: string;
   body: string;
+  step_session?: string;
 }[] = [];
 /** The store ends every document with a line feed, so a text without one comes back with one. */
 const keptText = (markdown: string): Response =>
@@ -1238,6 +1240,24 @@ describe("the dispatch CLI", () => {
     expect(missing.code).toBe(1);
     expect(missing.stdout).toContain(
       "HANDOFF_NOT_FOUND: issue DSP-1 has no implement handoff version 3; its newest implement handoff is version 2"
+    );
+  });
+
+  test("handoff-read names the step's session after the daemon that wrote the handoff for it", async () => {
+    handoffs.push({
+      author: { id: "legion-daemon:DSP", kind: "session", proven: true },
+      body: '{"head":"abc"}',
+      created_at: "2026-10-26T00:00:01Z",
+      id: "00000000-0000-4000-8000-000000000001",
+      issue_key: "DSP-1",
+      phase: "test",
+      step_session: "ses-tester",
+      version: 1,
+    });
+    const read = await run(["handoff-read", "DSP-1", "--phase", "test"], omp);
+    expect(read.code).toBe(0);
+    expect(read.stdout).toBe(
+      'DSP-1 test handoff, version 1 (id 00000000-0000-4000-8000-000000000001), written by session legion-daemon:DSP for session ses-tester at 2026-10-26T00:00:01Z\n{"head":"abc"}\n'
     );
   });
 

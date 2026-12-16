@@ -6,4 +6,4 @@ body: |-
   the record holds one.
 time: 2026-12-15T18:06:02Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr9774

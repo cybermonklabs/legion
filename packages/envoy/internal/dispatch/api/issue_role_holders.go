@@ -252,7 +252,9 @@ func legionRoleTokenOf(key, role string) string {
 }
 
 // isIssueDaemon reports whether actor writes the records of the issue key: its step records, their
-// ratings and experiments, its plans and its role holders. The Legion daemon of the issue's project
+// ratings and experiments, its plans, its role holders and, asked with the issue's own daemon
+// session on that daemon's broker token, the step_session of its handoffs (handoffStepSession).
+// The Legion daemon of the issue's project
 // writes them as legionDaemonSessionOf(key), with one of two credentials: its own broker token,
 // which proves that session and holds model.ScopeLegionStatus, the scope the broker grants to a
 // daemon's own token alone; or a credential that acts for no person, which names that session in
