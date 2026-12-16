@@ -261,13 +261,16 @@ func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 
 // Only an answered read of the connection's advertised limit refuses an envelope
 // (checkEnvelopePayload). While a write holds nats.go's connection lock, that read under an ended
-// ctx gives up at its floor (readWithin), and the check refuses nothing, leaving the send's own
-// error to the caller. The row calls the check itself: a publish first reads the connection's
-// status within the same ctx (ensureConnWithContext), and a held lock ends that read as a
-// reconnect wait before the check runs. The control: once the lock is free, the same envelope
-// under the same ended ctx is refused as too large.
+// ctx gives up at its floor (readWithin), and the read of a caller that holds a lock across its send
+// gives up once its bound of ConnLockWait runs out, whatever its ctx (readHeldWithin); either way
+// the check refuses nothing, leaving the send's own error to the caller. The row calls the check
+// itself: a publish first reads the connection's status within the same ctx
+// (ensureConnWithContext), and a held lock ends that read as a reconnect wait before the check
+// runs. Each check is waited for with no bound of the row's own, and must answer with the lock
+// still held. The control: once the lock is free, the same envelope under the same ctx is refused
+// as too large.
 func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
-	// Not parallel: the held check has a wall-clock bound, heldBound and heldMargin.
+	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
@@ -276,12 +279,12 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 	past, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
 	defer cancel()
 	release := hold.HoldWriteLockUnfrozen(t, conn)
-	held := testnats.AnswersWithin(t, heldBound+heldMargin, "the payload check under a held lock", func() error {
+	held := testnats.Answers(t, "the payload check under a held lock", func() error {
 		return checkEnvelopePayload(past, false, conn, msg)
 	})[0]
 	// A caller that holds a lock across its send gives that read ConnLockWait, whatever its ctx:
 	// a publish of such a caller reads the limit on its way to its send (publishStoredEnvelope).
-	marked := testnats.AnswersWithin(t, ConnLockWait+heldMargin, "the payload check of a caller holding a lock, under a held lock", func() error {
+	marked := testnats.Answers(t, "the payload check of a caller holding a lock, under a held lock", func() error {
 		return checkEnvelopePayload(testwait.Context(t), true, conn, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)

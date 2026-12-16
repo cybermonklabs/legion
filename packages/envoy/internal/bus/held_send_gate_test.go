@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,14 +23,19 @@ import (
 // wait once the publish may have gone out (heldSend). The row holds nats.go's connection lock from
 // the seam that runs as the publish passes the gate (publishGateOpens), so the publish waits past
 // that bound, on a connection that stays connected.
-//   - Let go before ctx ends: the request gives no answer while the lock is held, then answers the
-//     responder's answer, and one request reached the subject.
-//   - ctx ends first: the request answers ctx's end, never the loss and never unsent.
+//   - Let go before ctx ends: the request's bound is held until the seam holds the lock
+//     (holdLockWait), so it cannot run out before the gate however slow the machine; the row then
+//     lets it run and waits until it has run out (ranOut), and only then lets the lock go. The
+//     request answers the responder's answer, and one request reached the subject.
+//   - ctx ends first: the row cancels ctx once the seam holds the lock, and the request answers that
+//     cancel, never the loss and never unsent, while the lock is held. Its bound never runs out
+//     (lockWaitHeldForGood), so it is no step a loaded machine could make answer first.
 //
-// The control is a held send whose bound answers unsent whatever the gate says: it answers the
-// loss, unsent, while the lock is held, and the first form fails.
+// The control is a held send whose caller reads its bound and ctx's end as if the gate were still
+// open: it answers the loss, unsent, as its bound runs out, and the first form fails; and
+// windowEndedBeforePublish at ctx's end, where the second fails.
 func TestALockHeldRequestWhosePublishPassedTheGateIsNotAnsweredUnsent(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, ConnLockWait and heldMargin.
+	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour))
 	t.Cleanup(func() { client.publishGateOpens.Store(nil) })
 	conn := client.Connection()
@@ -45,15 +52,17 @@ func TestALockHeldRequestWhosePublishPassedTheGateIsNotAnsweredUnsent(t *testing
 		taken := arm()
 		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 		defer cancel()
+		held, letGo, ranOut := holdLockWait(t, ctx)
 		reply := make(chan *nats.Msg, 1)
 		answer := make(chan error, 1)
 		go func() {
-			msg, err := client.requestConfirmed(WithLockHeld(ctx), subject, []byte("{}"))
+			msg, err := client.requestConfirmed(WithLockHeld(held), subject, []byte("{}"))
 			reply <- msg
 			answer <- err
 		}()
 		take := receiveTake(t, taken, answer)
-		noAnswerWhileHeld(t, take, "a request whose publish passed the gate", answer)
+		letGo()
+		testwait.Receive(t, "the request's bound of ConnLockWait to run out while nats.go's lock holds its publish", ranOut)
 		take.release()
 		if err := testwait.Receive(t, "the request whose publish passed the gate to answer once the lock was let go", answer); err != nil {
 			t.Fatalf("the request whose publish passed the gate answered %v once the lock was let go, want the responder's answer", err)
@@ -67,24 +76,19 @@ func TestALockHeldRequestWhosePublishPassedTheGateIsNotAnsweredUnsent(t *testing
 	})
 	t.Run("ctx_ends_first", func(t *testing.T) {
 		taken := arm()
-		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		answer := make(chan error, 1)
 		go func() {
-			_, err := client.requestConfirmed(WithLockHeld(ctx), subject, []byte("{}"))
+			_, err := client.requestConfirmed(WithLockHeld(lockWaitHeldForGood(ctx)), subject, []byte("{}"))
 			answer <- err
 		}()
 		take := receiveTake(t, taken, answer)
-		guard := time.NewTimer(time.Until(take.at.Add(heldBound + heldMargin)))
-		defer guard.Stop()
-		select {
-		case err := <-answer:
-			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection) || RequestUnsent(err) ||
-				errors.Is(err, ErrReconnecting) || errors.Is(err, ErrWindowEndedBeforePublish) {
-				t.Errorf("the request whose publish passed the gate answered %v (unsent: %t) at its ctx's end, want ctx's end alone: not the loss, and not a class that says nothing was sent", err, RequestUnsent(err))
-			}
-		case <-guard.C:
-			t.Fatalf("the request whose publish passed the gate gave no answer within %s of its ctx's end", heldMargin)
+		cancel()
+		err := answeredWhileHeld(t, conn, nil, "the request whose publish passed the gate, its ctx cancelled,", answer)
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrRequestLostWithConnection) || RequestUnsent(err) ||
+			errors.Is(err, ErrReconnecting) || errors.Is(err, ErrWindowEndedBeforePublish) {
+			t.Errorf("the request whose publish passed the gate answered %v (unsent: %t) at its ctx's end, want ctx's end alone: not the loss, and not a class that says nothing was sent", err, RequestUnsent(err))
 		}
 		take.release()
 	})
@@ -139,10 +143,11 @@ func TestAHeldSendPublishesNothingOnceItsCallerShutTheGate(t *testing.T) {
 // TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled).
 //
 // The row cancels the request's context as its send begins (beforeRequestSend), once its watch is
-// taken and before its held send starts, so that context has ended before the caller's wait starts
-// its bound before the publish, ConnLockWait: the wait's first read finds the end ready and the
-// bound's timer not yet fired, so the bound is not what ends the wait, however slow the runner.
-// The answer must be the same whichever side reads the end:
+// taken and before its held send starts, so that context has ended before the caller's wait starts.
+// No bound of ConnLockWait of the request ever runs out (lockWaitHeldForGood): neither the reads
+// before its send nor the held send's bound before the publish can answer the loss first however
+// slow the machine, and the end of ctx is the one thing that ends the wait. The answer must be the
+// same whichever side reads that end:
 //   - sender_held: the sender is held before its publish (beforeConfirmedPublish) until the caller
 //     has answered, so the caller's own wait answers;
 //   - sender_free: the sender runs on, and its own window check reads the end too.
@@ -184,7 +189,7 @@ func TestALockHeldRequestCancelledBeforeItsPublishAnswersTheWindowsEnd(t *testin
 			beforeSend.Store(&cancelAtSend)
 			answer := make(chan error, 1)
 			go func() {
-				_, err := client.RequestCore(WithLockHeld(ctx), fmt.Sprintf("held-send.cancelled.%d", time.Now().UnixNano()), conn.NewInbox(), nil)
+				_, err := client.RequestCore(WithLockHeld(lockWaitHeldForGood(ctx)), fmt.Sprintf("held-send.cancelled.%d", time.Now().UnixNano()), conn.NewInbox(), nil)
 				answer <- err
 			}()
 			err := testwait.Receive(t, "the request cancelled as its send began to answer", answer)
@@ -272,7 +277,9 @@ func TestAHeldSendWhoseConnectionIsLostBeforeItsPublishAnswersTheLossUnsent(t *t
 // for the connection that comes back, so nothing may tell the caller that nothing was sent
 // (heldSend.wait, heldSendEnded). The row holds the sender as its publish passes the gate
 // (publishGateOpens), before nats.go's publish, cuts the link, and reads the request's answer while
-// the sender is still held, so the caller's own wait answers at the loss.
+// the sender is still held, so the caller's own wait answers at the loss. No bound of ConnLockWait
+// of the request runs out (lockWaitHeldForGood), so none answers the loss, unsent, before the
+// publish reaches the gate on a loaded machine.
 //
 // The control is a held send whose caller answers a loss unsent whatever the gate says, where the
 // row fails at the unsent flag.
@@ -295,7 +302,7 @@ func TestALockHeldRequestLostAfterItsPublishPassedTheGateAnswersTheLossSent(t *t
 	defer cancel()
 	answer := make(chan error, 1)
 	go func() {
-		_, err := client.requestConfirmed(WithLockHeld(ctx), fmt.Sprintf("held-send.lost-after-gate.%d", time.Now().UnixNano()), []byte("{}"))
+		_, err := client.requestConfirmed(WithLockHeld(lockWaitHeldForGood(ctx)), fmt.Sprintf("held-send.lost-after-gate.%d", time.Now().UnixNano()), []byte("{}"))
 		answer <- err
 	}()
 	select {
@@ -379,4 +386,72 @@ func TestAHeldSendWhoseSendPanicsAnswersThePanic(t *testing.T) {
 	}
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the caller's inbox to be gone once it ended it",
 		func() bool { return conn.NumSubscriptions() == before })
+}
+
+// A held send whose subscribe or send panics once its caller has stopped waiting logs that panic
+// at ERROR, with the stack of the goroutine that panicked, to its client's logger (Client.log): no
+// caller reads the send's answer then, so the line is the one record of a panic the recover keeps
+// from ending the process. The caller leaves before the publish in one form (the gate shut, the
+// sender owning the inbox) and once the publish has passed the gate in the other (the caller owning
+// it); in each the sender panics only after the caller has left.
+//
+// The row drives heldSend itself, as the inbox rows do, and reads the log once the sender's
+// goroutine has ended, so whatever it logs it has logged by then.
+//
+// The control is the sender dropping such a panic with no line: the row finds none.
+func TestAHeldSendPanicAfterItsCallerLeftIsLoggedWithItsStack(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name    string
+		publish bool
+	}{{name: "left_before_the_gate"}, {name: "left_after_the_gate", publish: true}} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			var logs logtest.Buffer
+			client, _ := proxiedClient(t, withLossAtOnce(), WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+			conn := client.Connection()
+			subject := fmt.Sprintf("held-send.late-panic.%d", time.Now().UnixNano())
+			ready, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(letGo)
+			var sender atomic.Uint64
+			send := client.startHeldSend(conn,
+				func() (*nats.Subscription, error) {
+					sender.Store(goroutinetest.ID())
+					return conn.SubscribeSync(conn.NewInbox())
+				},
+				func(publish func(*nats.Msg) error) error {
+					if form.publish {
+						if err := publish(&nats.Msg{Subject: subject, Data: []byte("sent")}); err != nil {
+							return err
+						}
+					}
+					close(ready)
+					<-release
+					panic("the row's late panic")
+				})
+			testwait.Receive(t, "the held send to reach the step it panics at", ready)
+			watched, cancel := context.WithCancel(context.Background())
+			cancel()
+			result, answered, unsent := send.wait(watched)
+			if answered || unsent == form.publish {
+				t.Fatalf("the caller's wait answered %t (unsent %t), want it left with the publish begun: %t", answered, unsent, form.publish)
+			}
+			letGo()
+			testwait.Until(t, "the held send's sender goroutine to end", func() (uint64, bool) {
+				id := sender.Load()
+				return id, !goroutinetest.Live(id)
+			})
+			if result.inbox != nil {
+				endReplies(result.inbox, false)
+			}
+			const line = "envoy nats a held send panicked after its caller stopped waiting"
+			reported := logs.Lines(line)
+			if strings.Count(reported, line) != 1 || !strings.Contains(reported, `"level":"ERROR"`) ||
+				!strings.Contains(reported, "the row's late panic") || !strings.Contains(reported, "TestAHeldSendPanicAfterItsCallerLeftIsLoggedWithItsStack") {
+				t.Fatalf("the log of a held send that panicked after its caller left reads %q, want one ERROR line naming the panic and carrying the sender's stack, in which frame is this row", reported)
+			}
+		})
+	}
 }

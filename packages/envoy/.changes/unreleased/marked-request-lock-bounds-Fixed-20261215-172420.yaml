@@ -10,8 +10,9 @@ body: |-
   confirmed request's subscribe, its state reads and its publish run on a goroutine of their own.
   The caller waits for them within `ConnLockWait` until the publish begins, and a wait that ends
   there answers `ErrRequestLostWithConnection` with nothing sent. A panic of that goroutine's
-  subscribe or send is the request's error, not the end of the process. Its reply inbox always ends
-  off the caller's goroutine. A stored forward (`StartRequestStoredWithin`), `HandoverSuccessors`,
+  subscribe or send is the request's error, not the end of the process, and one that comes after
+  the caller stopped waiting is logged at ERROR with its stack. Its reply inbox always ends off the
+  caller's goroutine. A stored forward (`StartRequestStoredWithin`), `HandoverSuccessors`,
   `UpdateExistingConsumer`, `Bounded` and a request on a connection no client owns
   (`RequestConfirmedOnConn`) no longer wait for a connection that is down under the mark: each
   answers the loss at once, unsent, as a request already did.

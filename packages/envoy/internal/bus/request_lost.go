@@ -429,7 +429,7 @@ func (c *Client) connForRequest(ctx context.Context) error {
 		conn, awaiting := c.Conn, c.awaitingConnection
 		c.mu.Unlock()
 		if conn != nil && !awaiting {
-			if !upWithinLockWait(conn) {
+			if !upWithinLockWait(ctx, conn) {
 				return &connectionLost{client: c, unsent: true}
 			}
 			return nil
@@ -458,9 +458,58 @@ func readHeldWithin[T any](ctx context.Context, held bool, read func() T) (T, bo
 	if !held {
 		return readWithin(ctx, read)
 	}
-	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
+	bounded, cancel := lockWaitContext(ctx)
 	defer cancel()
 	return readWithin(bounded, read)
+}
+
+// lockWaitContext is ctx with the bound of ConnLockWait that a call whose caller holds a lock
+// across it gives each read and send before its publish (readHeldWithin, upWithinLockWait,
+// awaitConnectedFor, namedHeldOn, heldSend.wait): it ends ConnLockWait from now, or with ctx. A
+// caller that wants the bound alone, whatever ctx does, hands it context.WithoutCancel(ctx).
+//
+// Under a context a test marks (lockWaitHold), the bound starts to run only once the mark's release
+// is closed, and never while it stays open: a row's setup meets no such bound however long a loaded
+// machine takes over it, and a row that proves a bound lets it run once it holds what the bound
+// must end. Outside the tests that costs a call nothing but the read of ctx's value.
+func lockWaitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	hold, _ := ctx.Value(lockWaitKey{}).(*lockWaitHold)
+	if hold == nil {
+		return context.WithTimeout(ctx, ConnLockWait)
+	}
+	bounded, cancel := context.WithCancel(ctx)
+	go hold.run(bounded, cancel)
+	return bounded, cancel
+}
+
+// lockWaitKey is the key under which a test's context carries a lockWaitHold.
+type lockWaitKey struct{}
+
+// lockWaitHold holds the bounds of ConnLockWait that calls under a test's context arm
+// (lockWaitContext) until release is closed, and runs ranOut, when it is set, as each of them runs
+// out. A nil release holds them for good. Nothing outside the tests makes one.
+type lockWaitHold struct {
+	release <-chan struct{}
+	ranOut  func()
+}
+
+// run ends bounded (cancel) ConnLockWait after h's release, unless bounded ends first.
+func (h *lockWaitHold) run(bounded context.Context, cancel context.CancelFunc) {
+	select {
+	case <-h.release:
+	case <-bounded.Done():
+		return
+	}
+	timer := time.NewTimer(ConnLockWait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		cancel()
+		if h.ranOut != nil {
+			h.ranOut()
+		}
+	case <-bounded.Done():
+	}
 }
 
 // lockHeldKey is the key WithLockHeld marks a context with.
@@ -518,13 +567,14 @@ func (c *Client) lostIfClosed(err error, conn *nats.Conn, unsent bool) error {
 }
 
 // upWithinLockWait reports whether conn can take a send now, connected or draining, as
-// ensureConnWithContext reads it, from a read of its status made within ConnLockWait (readWithin):
-// a read that has not answered by then waits for the connection lock nats.go holds through a
-// reconnect's dial and handshake, and reads down.
-func upWithinLockWait(conn *nats.Conn) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+// ensureConnWithContext reads it, from a read of its status made within ConnLockWait
+// (lockWaitContext, readWithin), whatever ctx's own end: a read that has not answered by then
+// waits for the connection lock nats.go holds through a reconnect's dial and handshake, and reads
+// down.
+func upWithinLockWait(ctx context.Context, conn *nats.Conn) bool {
+	bounded, cancel := lockWaitContext(context.WithoutCancel(ctx))
 	defer cancel()
-	status, answered := readWithin(ctx, conn.Status)
+	status, answered := readWithin(bounded, conn.Status)
 	return answered && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS)
 }
 
