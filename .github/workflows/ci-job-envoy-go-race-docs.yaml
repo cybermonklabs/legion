@@ -39,8 +39,9 @@ jobs:
         leg: [3]
     # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
-    # then the step's own 60 minutes, which is 66 under this limit of 70.
-    timeout-minutes: 70
+    # then the step's own 60 minutes, and the results step's own 5, which is 71 under this limit
+    # of 75.
+    timeout-minutes: 75
     services: &services
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -65,7 +66,7 @@ jobs:
     # (`packages/envoy/internal/dispatch/store/storetest/storetest.go#t.Skip(serverVariable()`). A skip is a pass, so without the
     # service this job would be green having run almost nothing.
     env: &env
-      JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,7 +141,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: [1, 2]
-    timeout-minutes: 70
+    timeout-minutes: 75
     services: *services
     env: *env
     steps: *steps
