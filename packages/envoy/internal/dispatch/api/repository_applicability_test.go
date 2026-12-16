@@ -34,7 +34,8 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 				applicabilityPrimary: {headCommit, applicabilityHead, applicabilityOther},
 				applicabilitySource:  {applicabilityHead},
 			},
-			pulls: map[string]string{applicabilitySource + "#9": "open"},
+			pulls:  map[string]string{applicabilitySource + "#9": "open"},
+			opened: map[string]string{applicabilitySource + "#9": applicabilityHead},
 		}
 		var broken *invalidLoadOnceStore
 		handler, database, deps := linkedRepositoriesGitHubWith(t, github, testServerOptions{

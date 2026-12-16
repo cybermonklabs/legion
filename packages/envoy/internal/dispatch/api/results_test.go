@@ -1121,10 +1121,10 @@ func TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing(t *testing
 // TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository,
 // TestAResultBeforeTheLinkedMergeDoesNotCount and the tests of results_linked_test.go). It is
 // resultsGitHubHolding's fixture with five differences: each repository holds commits of its own,
-// each pull request an issue links answers its state, and a merged one the whole pull request
-// where the test names it (merged), the read-through of a commit names the pull request heads
-// says that commit is the head of, each repository's compare read answers from the commits each
-// of its branches carries, and
+// each pull request an issue links answers its state, a merged one the whole pull request where
+// the test names it (merged) and an open one its head where the test names it (opened), the
+// read-through of a commit names the pull request heads says that commit is the head of, each
+// repository's compare read answers from the commits each of its branches carries, and
 // each read of a pull request's state, each ask of the read-through and each compare read is
 // counted by repository. Eight lists take a repository out of the App's reach: one the App is not
 // installed on, one whose installation token GitHub will not mint, one whose commit reads GitHub
@@ -1146,6 +1146,11 @@ type linkedGitHub struct {
 	// merged pull request it does not name answers the short body. A test that adds to it after
 	// the server starts holds mu.
 	merged map[string]linkedMerge
+	// opened is, for a pull request pulls names open, keyed `owner/repo#n`, the head commit
+	// GET /repos/{owner}/{repo}/pulls/{number} names, as GitHub names one in every answer: the
+	// reconcile's re-read of a stored head writes the head it reads. An open pull request it does
+	// not name answers the short open body below, which names no head.
+	opened map[string]string
 	// heads is the open pull request whose head each commit is, keyed `owner/repo@sha`, which
 	// GET /repos/{owner}/{repo}/commits/{sha}/pulls names. A commit it does not name heads no
 	// pull request.
@@ -1345,6 +1350,11 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 		linked.mu.Unlock()
 		switch linked.pulls[key] {
 		case "open":
+			if head, named := linked.opened[key]; named {
+				fmt.Fprintf(w, `{"number":%s,"state":"open","merged":false,"merged_at":null,`+
+					`"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`, number, head, repo)
+				return
+			}
 			fmt.Fprintf(w, `{"number":%s,"state":"open","merged":false,"merged_at":null}`, number)
 		case "merged":
 			if full {
