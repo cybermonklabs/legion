@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  A launch asks GitHub nothing for its repository's role file, `.legion/roles/<role>.md`, when
+  the daemon knows the commit the default branch stands at and holds a copy read at it, and the
+  daemon learns that commit from the pushes to the branch. A push that moves the branch on from the
+  commit the daemon knows names the new commit, so the next launch reads only the file at it, with
+  no read of the branch's head; the launches after it, the controller's skills among them, read
+  nothing until the next push. GitHub can send a push before it serves the pushed commit, so a 404
+  for the file there is read once more a few seconds later, and a second 404 gives the launch the
+  copy the daemon last read and has the next launch read the branch's head; a 404 after a read of
+  the head still means no file. A launch reads the branch's head and the file as before until the
+  daemon has heard a push to the branch since a launch first read it, after a push that does not
+  follow the commit the daemon knows, such as one redelivered after a later push, and an hour after
+  the daemon last learned the commit, which bounds how long a push it never hears leaves a launch
+  on an older file. The `role_file` count in `core_own` of the daemon's `github_rate_reading` lines
+  falls by a read of the branch's head and a read of the file for each launch between two pushes.
+time: 2026-12-16T09:39:50Z
+custom:
+    Issue: INFRA-4192

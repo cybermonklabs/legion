@@ -195,8 +195,11 @@ For an issue in `merging`, or held from it but not for its children, a push to i
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
 A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
-Each launch also reads its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit.
-The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit.
+Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
+The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the next launch reads only the file at it.
+GitHub can send a push before it serves the pushed commit, so a 404 for the file at that commit is read once more a few seconds later; a second 404 gives the launch the copy the daemon last read, and the next launch reads the branch's head.
+A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows, and an hour after the daemon last learned the commit, which it then learns from that read.
+The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file.
 Nothing else runs on a timer but the rate reading below.
 A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
