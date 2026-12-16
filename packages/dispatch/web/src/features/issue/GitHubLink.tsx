@@ -47,18 +47,11 @@ interface WorkflowRun {
 type ChecksVerdict = "failure" | "pending" | "success";
 
 /** The checks' verdict, always GitHub's, and what the badge says decided it: GitHub alone, or
- *  Dispatch's copy of the CI evidence, stored at `storedAt` (the copy's `revision_at`), which
- *  GitHub's check runs agree with. */
+ *  Dispatch's copy of the CI evidence, which GitHub's check runs agree with, stored at `storedAt`
+ *  (the copy's `revision_at`: when intake's revisions stream stored the evidence). */
 type ChecksAnswer =
   | { readonly source: "github"; readonly verdict: ChecksVerdict }
   | { readonly source: "copy"; readonly storedAt: string | null; readonly verdict: ChecksVerdict };
-
-/** What the page knows of a head's workflow runs before it reads GitHub's check runs: the
- *  workflow of each suite it knows, and the Apps whose suites it knows to be workflow runs. */
-interface KnownWorkflows {
-  readonly actionsApps: ReadonlySet<number>;
-  readonly bySuite: ReadonlyMap<number, SuiteWorkflow>;
-}
 
 const pageSize = 100;
 
@@ -92,6 +85,20 @@ const evaluatedEvents: Record<string, true> = {
   push: true,
 };
 
+function newestByKey(
+  checkRuns: readonly CheckRun[],
+  keyOf: (checkRun: CheckRun) => string | undefined
+): CheckRun[] {
+  const newest = new Map<string, CheckRun>();
+  for (const checkRun of checkRuns) {
+    const key = keyOf(checkRun);
+    if (key === undefined) continue;
+    const kept = newest.get(key);
+    if (kept === undefined || checkRun.id > kept.id) newest.set(key, checkRun);
+  }
+  return [...newest.values()];
+}
+
 /**
  * The check runs GitHub's merge reads: for each check, only its newest run (the highest id). A
  * check is its name, workflow name and triggering event when its check suite is a workflow run's,
@@ -101,31 +108,28 @@ const evaluatedEvents: Record<string, true> = {
  * is its name and App. A suite whose workflow's name `workflowBySuite` does not hold is keyed by
  * its event alone, which keys the checks as their names would only where
  * `workflowNamesSplitNone` holds. A run whose suite `workflowBySuite` does not hold at all, of
- * GitHub Actions (`actionsApps`) or of an App the answer does not name, is its name and suite:
- * with its workflow unknown, nothing says two such suites are one workflow's runs, so no newer
- * run of one replaces a failed run of another.
+ * GitHub Actions (`actionsAppsOf`, with `knownApps`) or of an App the answer does not name, is
+ * its name and suite: with its workflow unknown, nothing says two such suites are one workflow's
+ * runs, so no newer run of one replaces a failed run of another.
  */
 function newestCheckRuns(
   checkRuns: readonly CheckRun[],
   workflowBySuite: ReadonlyMap<number, SuiteWorkflow>,
-  actionsApps: ReadonlySet<number>
+  knownApps: ReadonlySet<number>
 ): CheckRun[] {
-  const newest = new Map<string, CheckRun>();
-  for (const checkRun of checkRuns) {
+  const actionsApps = actionsAppsOf(checkRuns, workflowBySuite, knownApps);
+  return newestByKey(checkRuns, (checkRun) => {
     const suite = checkRun.check_suite?.id;
     const workflow = suite === undefined ? undefined : workflowBySuite.get(suite);
-    if (workflow !== undefined && evaluatedEvents[workflow.event] !== true) continue;
-    const key = JSON.stringify(
+    if (workflow !== undefined && evaluatedEvents[workflow.event] !== true) return undefined;
+    return JSON.stringify(
       workflow !== undefined
         ? ["workflow", checkRun.name, workflow.name ?? null, workflow.event]
         : suite !== undefined && (checkRun.app == null || actionsApps.has(checkRun.app.id))
           ? ["suite", checkRun.name, suite]
           : ["app", checkRun.name, checkRun.app?.id ?? null]
     );
-    const kept = newest.get(key);
-    if (kept === undefined || checkRun.id > kept.id) newest.set(key, checkRun);
-  }
-  return [...newest.values()];
+  });
 }
 
 /** Whether no check name of one evaluated event is in two workflow runs' suites. Only there do
@@ -197,59 +201,62 @@ function actionsAppsOf(
 }
 
 /**
- * Whether `known` keys each of GitHub's `checkRuns` as a listing of the head's workflow runs
- * would, so the page need not list them: it holds the suite of each run of GitHub Actions
- * (`actionsAppsOf`), and where it lacks a workflow's name, no name splits a check
- * (`workflowNamesSplitNone`). A suite's workflow and event do not change. A run of another App
- * has no workflow run, so it needs none.
+ * GitHub's `checkRuns` that count (`newestCheckRuns`), keyed by the workflow event Dispatch's
+ * copy holds of each suite (`events`, whose suites are runs of the Apps `apps`), where that keying
+ * can stand in for GitHub's workflow listing; else `undefined`, and the page lists GitHub's
+ * workflow runs. It can where the copy holds the suite of each of GitHub's runs of GitHub Actions
+ * (`actionsAppsOf`; a run of another App has no workflow run), and every run that the copy's
+ * keying drops succeeded on GitHub, but for a run that a newer run of the same name, suite and
+ * App replaced, which any keying drops. Nothing proves the copy's events are GitHub's: a wrong one
+ * can keep a check GitHub drops, which errs toward failure, but never drops a failed check or one
+ * still running.
  */
-function knownKeysEach(checkRuns: readonly CheckRun[], known: KnownWorkflows): boolean {
-  const actionsApps = actionsAppsOf(checkRuns, known.bySuite, known.actionsApps);
+function countedByCopy(
+  checkRuns: readonly CheckRun[],
+  events: ReadonlyMap<number, SuiteWorkflow>,
+  apps: ReadonlySet<number>
+): CheckRun[] | undefined {
+  const actionsApps = actionsAppsOf(checkRuns, events, apps);
   const covered = checkRuns.every(
     ({ app, check_suite }) =>
-      !check_suite || (app != null && !actionsApps.has(app.id)) || known.bySuite.has(check_suite.id)
+      !check_suite || (app != null && !actionsApps.has(app.id)) || events.has(check_suite.id)
   );
-  const named = [...known.bySuite.values()].every(({ name }) => name !== undefined);
-  return covered && (named || workflowNamesSplitNone(checkRuns, known.bySuite));
-}
-
-/** GitHub's own check runs at `headSHA` that count (`newestCheckRuns`), read whole: its check
- *  runs, and its workflow runs where what is `known` of them does not key every check
- *  (`knownKeysEach`). */
-async function countedOnGitHub(
-  repositoryPath: string,
-  headSHA: string,
-  known?: KnownWorkflows
-): Promise<CheckRun[]> {
-  const checkRuns = await readEveryPage<CheckRun>(
-    `${repositoryPath}/commits/${headSHA}/check-runs`,
-    "check_runs"
+  if (!covered) return undefined;
+  const counted = newestCheckRuns(checkRuns, events, apps);
+  // Each run is matched as itself, not by id: pages read apart can answer one id twice.
+  const kept = new Set(counted);
+  const newestInSuite = newestByKey(checkRuns, ({ app, check_suite, name }) =>
+    JSON.stringify([name, check_suite?.id ?? null, app?.id ?? null])
   );
-  const workflows =
-    known !== undefined && knownKeysEach(checkRuns, known)
-      ? known.bySuite
-      : await workflowRunsAt(repositoryPath, headSHA);
-  const actionsApps = actionsAppsOf(checkRuns, workflows, known?.actionsApps ?? new Set<number>());
-  return newestCheckRuns(checkRuns, workflows, actionsApps);
+  const dropsOnlySuccesses = newestInSuite.every(
+    (checkRun) =>
+      kept.has(checkRun) || (checkRun.conclusion === "success" && checkRun.status === "completed")
+  );
+  return dropsOnlySuccesses ? counted : undefined;
 }
 
 /**
- * The checks' verdict is always GitHub's own counted check runs: a copy never overrules GitHub,
- * and nothing brings a lost revision of a held head back, so a stored verdict alone could hide a
- * newer run. The copy supplies the workflow events that spare GitHub's workflow listing, and the
- * badge names it, with its age, where it held a complete, settled revision with no check
- * unresolved or running whose verdict GitHub's non-empty answer matches. The copy has no workflow
- * names. When names could split a check, they are listed once and kept for GitHub's check runs.
+ * The checks' verdict is always GitHub's own counted check runs (of `checkRuns`, its answer at
+ * `headSHA`): a copy never overrules GitHub, and nothing brings a lost revision of a held head
+ * back, so a stored verdict alone could hide a newer run. The copy's workflow events spare
+ * GitHub's workflow listing where they can stand in for it (`countedByCopy`), and the badge names
+ * the copy, with when its evidence was stored, where it held a complete, settled revision with no
+ * check unresolved or running whose verdict GitHub's non-empty answer matches. The copy has no
+ * workflow names: where they could split one of its checks, GitHub's workflow runs are listed
+ * once and key both the copy's runs and GitHub's. Once listed, GitHub's runs are keyed by
+ * GitHub's answer alone: an App the copy names as an Actions App would key a run of no named App
+ * and that App's newer run in one suite alike, so the newer could hide the other's failure.
  */
 async function checksFromCopy(
   head: CiHeadV2,
+  checkRuns: readonly CheckRun[],
   repositoryPath: string,
   headSHA: string
 ): Promise<ChecksAnswer | undefined> {
   if (!head.held || head.complete !== true || head.settled !== true || head.checks === null) {
     return undefined;
   }
-  const checkRuns: CheckRun[] = head.checks.map((check) => ({
+  const copied: CheckRun[] = head.checks.map((check) => ({
     app: { id: check.app_id },
     check_suite: check.check_suite_id === null ? null : { id: check.check_suite_id },
     conclusion: check.conclusion,
@@ -266,16 +273,12 @@ async function checksFromCopy(
       actionsApps.add(check.app_id);
     }
   }
-  const named = workflowNamesSplitNone(checkRuns, events)
-    ? undefined
-    : await workflowRunsAt(repositoryPath, headSHA);
-  const known: KnownWorkflows = { actionsApps, bySuite: named ?? events };
-  const counted = newestCheckRuns(
-    checkRuns,
-    known.bySuite,
-    actionsAppsOf(checkRuns, known.bySuite, actionsApps)
-  );
-  const github = await countedOnGitHub(repositoryPath, headSHA, known);
+  const byCopy = workflowNamesSplitNone(copied, events)
+    ? countedByCopy(checkRuns, events, actionsApps)
+    : undefined;
+  const workflows = byCopy === undefined ? await workflowRunsAt(repositoryPath, headSHA) : events;
+  const github = byCopy ?? newestCheckRuns(checkRuns, workflows, new Set<number>());
+  const counted = newestCheckRuns(copied, workflows, actionsApps);
   const verdict = verdictOf(github);
   const stored =
     counted.length > 0 && !counted.some(({ unresolved }) => unresolved === true)
@@ -301,27 +304,34 @@ async function copiedHead(repository: string, headSHA: string): Promise<CiHeadV2
 }
 
 /** The pull request's checks at its head, `headSHA`: GitHub's verdict, naming Dispatch's copy of
- *  the CI evidence where it agrees (`checksFromCopy`). */
+ *  the CI evidence where it agrees (`checksFromCopy`). GitHub's check runs are read before its
+ *  workflow runs, so one listing keys every check run read: a suite that started between the two
+ *  reads is in the listing alone, where it keys nothing. */
 async function readChecks(address: GitHubAddress, headSHA: string): Promise<ChecksAnswer> {
   const repository = `${address.owner}/${address.name}`;
   const repositoryPath = `repos/${repository}`;
   const head = WHOLE_SHA.test(headSHA) ? await copiedHead(repository, headSHA) : undefined;
+  const checkRuns = await readEveryPage<CheckRun>(
+    `${repositoryPath}/commits/${headSHA}/check-runs`,
+    "check_runs"
+  );
   const copied =
-    head === undefined ? undefined : await checksFromCopy(head, repositoryPath, headSHA);
+    head === undefined ? undefined : await checksFromCopy(head, checkRuns, repositoryPath, headSHA);
   if (copied !== undefined) return copied;
-  const github = await countedOnGitHub(repositoryPath, headSHA);
+  const workflows = await workflowRunsAt(repositoryPath, headSHA);
+  const github = newestCheckRuns(checkRuns, workflows, new Set<number>());
   return { source: "github", verdict: verdictOf(github) };
 }
 
-/** What decided a pull request's checks, after their verdict: GitHub, or Dispatch's stored copy of
- *  the CI evidence, how long ago Dispatch stored it, and that GitHub's check runs agree
+/** What decided a pull request's checks, after their verdict: GitHub, or Dispatch's copy of the
+ *  CI evidence, how long ago that evidence was stored, and that GitHub's check runs agree
  *  (`checksFromCopy`). Inside `NoTooltips` its words are the page's, and the time also says its
  *  instant. */
 function ChecksSource({ answer }: { answer: ChecksAnswer }): ReactNode {
   const page = usePageWords();
   const words =
     page === null
-      ? { agrees: "GitHub agrees", github: "GitHub", stored: "Dispatch, stored" }
+      ? { agrees: "GitHub agrees", github: "GitHub", stored: "CI evidence stored" }
       : {
           agrees: page.CONTROL_LABELS.github_checks_confirmed,
           github: page.CONTROL_LABELS.github_checks_read_now,

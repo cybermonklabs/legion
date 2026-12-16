@@ -335,17 +335,17 @@ const WORKFLOW_RUNS_READ = `repos/acme/widgets/actions/runs?head_sha=${HEAD}&per
 const ACTIONS_APP = 15368;
 const OTHER_APP = 99;
 
-/** One check of the copy: a GitHub Actions run of a `pull_request` workflow unless it says
- *  otherwise, completed unless its conclusion is `null`. */
 function storedCheck(check: {
+  readonly app?: number;
   readonly conclusion: string | null;
+  readonly event?: string;
   readonly id: number;
   readonly name: string;
   readonly suite: number;
   readonly unresolved?: boolean;
 }): CiHeadCheckV2 {
   return {
-    app_id: ACTIONS_APP,
+    app_id: check.app ?? ACTIONS_APP,
     app_slug: "github-actions",
     check_run_id: check.id,
     check_suite_id: check.suite,
@@ -357,7 +357,7 @@ function storedCheck(check: {
     status: check.conclusion === null ? "in_progress" : "completed",
     unresolved: check.unresolved ?? false,
     url: null,
-    workflow_event: "pull_request",
+    workflow_event: check.event ?? "pull_request",
   };
 }
 
@@ -418,9 +418,8 @@ function githubRun(
   };
 }
 
-/** A workflow run a `pull_request` event started. */
-function githubWorkflow(suite: number, name: string): GitHubWorkflowRun {
-  return { check_suite_id: suite, event: "pull_request", id: 70_000 + suite, name };
+function githubWorkflow(suite: number, name: string, event = "pull_request"): GitHubWorkflowRun {
+  return { check_suite_id: suite, event, id: 70_000 + suite, name };
 }
 
 const CI_WORKFLOWS = [
@@ -480,7 +479,7 @@ const COPY_ROWS: readonly CopyRow[] = [
     reads: [CHECK_RUNS_READ],
   },
   {
-    name: "a stored failure beside a newer passing run on GitHub draws GitHub's success",
+    name: "a stored failure beside a newer passing run of its suite on GitHub draws GitHub's success, with no workflow listing",
     copy: storedHead([lintFailed]),
     checkRuns: [githubRun(9101, "lint", 701, "failure"), githubRun(9104, "lint", 701, "success")],
     workflowRuns: CI_WORKFLOWS,
@@ -516,6 +515,135 @@ const COPY_ROWS: readonly CopyRow[] = [
     workflowRuns: CI_WORKFLOWS,
     verdict: "failure",
     decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a copy that files a failed check's suite under an event GitHub leaves out lists the workflow runs and draws GitHub's failure",
+    copy: storedHead([
+      lintPassed,
+      storedCheck({
+        conclusion: "failure",
+        event: "workflow_dispatch",
+        id: 9201,
+        name: "build",
+        suite: 801,
+      }),
+    ]),
+    checkRuns: [githubRun(9101, "lint", 701, "success"), githubRun(9201, "build", 801, "failure")],
+    workflowRuns: [...CI_WORKFLOWS, githubWorkflow(801, "Build")],
+    verdict: "failure",
+    decidedBy: "stored",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a copy that files a running check's suite under an event GitHub leaves out lists the workflow runs and draws GitHub's pending",
+    copy: storedHead([
+      lintPassed,
+      storedCheck({
+        conclusion: "success",
+        event: "workflow_dispatch",
+        id: 9201,
+        name: "build",
+        suite: 801,
+      }),
+    ]),
+    checkRuns: [githubRun(9101, "lint", 701, "success"), githubRun(9201, "build", 801, null)],
+    workflowRuns: [...CI_WORKFLOWS, githubWorkflow(801, "Build")],
+    verdict: "pending",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a run GitHub gives a success but not a completed status counts as unfinished where the copy's event would drop it",
+    copy: storedHead([
+      lintPassed,
+      storedCheck({
+        conclusion: "success",
+        event: "workflow_dispatch",
+        id: 9201,
+        name: "build",
+        suite: 801,
+      }),
+    ]),
+    checkRuns: [
+      githubRun(9101, "lint", 701, "success"),
+      { ...githubRun(9201, "build", 801, "success"), status: "in_progress" },
+    ],
+    workflowRuns: [...CI_WORKFLOWS, githubWorkflow(801, "Build")],
+    verdict: "pending",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a check the copy files under an event GitHub leaves out, which passed on GitHub, needs no workflow listing",
+    copy: storedHead([
+      lintPassed,
+      storedCheck({
+        conclusion: "success",
+        event: "workflow_dispatch",
+        id: 9201,
+        name: "deploy",
+        suite: 801,
+      }),
+    ]),
+    checkRuns: [githubRun(9101, "lint", 701, "success"), githubRun(9201, "deploy", 801, "success")],
+    workflowRuns: [...CI_WORKFLOWS, githubWorkflow(801, "Deploy", "workflow_dispatch")],
+    verdict: "success",
+    decidedBy: "stored",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "another App's check run beside the suites the copy names needs no workflow listing",
+    copy: storedHead([lintPassed]),
+    checkRuns: [
+      githubRun(9101, "lint", 701, "success"),
+      githubRun(9300, "coverage", 900, "success", OTHER_APP),
+    ],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "stored",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "a failed run of no named App beside another App's newer run in its suite lists the workflow runs and draws GitHub's failure",
+    copy: storedHead([
+      storedCheck({ app: OTHER_APP, conclusion: "success", id: 9202, name: "build", suite: 801 }),
+    ]),
+    checkRuns: [
+      githubRun(9201, "build", 801, "failure", null),
+      githubRun(9202, "build", 801, "success", OTHER_APP),
+    ],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "failure",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a check run id GitHub answers twice, once as a failed build the copy's keying drops, lists the workflow runs and draws GitHub's failure",
+    copy: storedHead([
+      lintPassed,
+      storedCheck({ conclusion: "success", id: 9202, name: "build", suite: 802 }),
+    ]),
+    checkRuns: [
+      githubRun(9101, "build", 701, "failure"),
+      githubRun(9202, "build", 802, "success"),
+      githubRun(9101, "lint", 701, "success"),
+    ],
+    workflowRuns: [githubWorkflow(701, "CI"), githubWorkflow(802, "Release")],
+    verdict: "failure",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a copy that files two suites of one check under one event GitHub tells apart lists the workflow runs and keeps the older suite's failure",
+    copy: storedHead([
+      buildFailed,
+      storedCheck({ conclusion: "success", id: 9203, name: "lint", suite: 802 }),
+    ]),
+    checkRuns: [...githubTwoBuildSuites, githubRun(9203, "lint", 802, "success")],
+    workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "Deploy", "push")],
+    verdict: "failure",
+    decidedBy: "stored",
     reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
@@ -629,7 +757,7 @@ const COPY_ROWS: readonly CopyRow[] = [
     workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "Release")],
     verdict: "failure",
     decidedBy: "stored",
-    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
     name: "two suites of one check that are one workflow's rerun: the newer success is named once GitHub agrees, with the names listed once",
@@ -638,7 +766,25 @@ const COPY_ROWS: readonly CopyRow[] = [
     workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
     verdict: "success",
     decidedBy: "stored",
-    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a suite the copy lacks beside two suites whose names the copy lacks asks for one workflow listing, after GitHub's check runs",
+    copy: storedHead(twoBuildSuites),
+    checkRuns: [...githubTwoBuildSuites, githubRun(9301, "e2e", 803, "success")],
+    workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
+    verdict: "success",
+    decidedBy: "stored",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "two suites whose names the copy lacks are listed for the copy's verdict though GitHub's runs need no listing",
+    copy: storedHead(twoBuildSuites),
+    checkRuns: [...githubTwoBuildSuites, githubRun(9203, "build", 801, "success")],
+    workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "Release")],
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
     name: "another App's check run beside the listed workflow runs asks for no second listing",
@@ -647,7 +793,7 @@ const COPY_ROWS: readonly CopyRow[] = [
     workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
     verdict: "success",
     decidedBy: "stored",
-    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
     name: "another App's check run asks for no second listing when an unresolved check leaves the checks to GitHub",
@@ -659,7 +805,7 @@ const COPY_ROWS: readonly CopyRow[] = [
     workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
     verdict: "success",
     decidedBy: "GitHub",
-    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
 ];
 
@@ -688,7 +834,7 @@ for (const row of COPY_ROWS) {
       } else {
         expect(stored?.getAttribute("datetime")).toBe(STORED_AT);
         expect(badge.textContent).toBe(
-          `checks: ${row.verdict} · Dispatch, stored ${stored?.textContent}; GitHub agrees`
+          `checks: ${row.verdict} · CI evidence stored ${stored?.textContent}; GitHub agrees`
         );
       }
       expect(getCiHead.mock.calls).toEqual([["acme/widgets", HEAD]]);

@@ -2,8 +2,12 @@ kind: Changed
 body: >-
   A pull request's checks badge always shows GitHub's own check runs and says
   what decided it. Where Dispatch's complete, settled CI evidence matches them,
-  the badge names it and when Dispatch stored it; where they differ, GitHub's
-  answer is shown alone. The stored workflow events spare a workflow-runs read.
+  the badge names it and when that evidence was stored; where they differ,
+  GitHub's answer is shown alone. The stored workflow events spare a
+  workflow-runs read only where every check they leave out passed on GitHub;
+  otherwise the badge reads GitHub's workflow runs, so a wrong stored event
+  cannot hide a failed or running check. The badge reads GitHub's check runs
+  first, then GitHub's workflow runs at most once.
   The issue header and link preview share a single read of the same pull request.
   Two check runs of GitHub Actions, or of no named App, whose suites GitHub's
   workflow listing lacks stay two checks, so a newer success no longer hides

@@ -1045,7 +1045,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** After a pull request's checks that GitHub's own answer, read now, gave alone. */
   github_checks_read_now: "read now",
   /** After a pull request's checks that Dispatch's stored CI evidence agreed with, before how
-   *  long ago it was stored. */
+   *  long ago that evidence was stored (the copy's `revision_at`, when intake's revisions stream
+   *  stored it). Today's pages say "CI evidence stored". */
   github_checks_stored: "stored",
   /** The labels of the issue's three sentences, each before its sentence in the order the spec's
    *  summary holds them: what the issue is, why it matters, and what is true when it is done
