@@ -4,6 +4,7 @@
  *
  *   bun e2e/acceptance/inbox-open-press-report.ts <out> [<dist>]
  *   bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>
+ *   bun e2e/acceptance/inbox-open-press-report.ts --eligibility <control out> <candidate out>
  *
  * <out> is the spec's output directory, whose files `inbox-open-press-record.ts` names, with
  * `server.log`, the access log of the stack the spec ran against. The report prints Markdown,
@@ -11,6 +12,12 @@
  * not decided (never a pass), otherwise 0.
  * With `--compare-stored`, it prints JSON comparing the stored `report.json` with a fresh
  * judgement, writes no `report.json`, and exits 0 when unchanged or 1 when changed.
+ * With `--eligibility`, it prints, cell by cell (layout, kind and sequence), the median and the
+ * 90th percentile of the eligibility control's insertion-probe ends (a run with the application's
+ * `elementtiming` removed and `PROBE=insertion`) beside the candidate gates' application ends
+ * (a run without the probe), and names each cell whose 90th percentiles differ by more than
+ * `LIKE_FOR_LIKE_MS` as base-against-candidate figures not like for like; a cell where the
+ * control holds fewer presses than the candidate is not compared. It is a diagnostic: it exits 0.
  *
  * The gates (`judgeRun`) read the stored run alone, with no web build, for each case (layout and
  * kind) the run names or holds presses of, in each sequence:
@@ -25,7 +32,8 @@
  *   ID and words at its place, the fold is the base's, every reply not drawn has a stand-in that
  *   is out of view and stands below the view, and no body in view waits on its Markdown or is
  *   drawn as raw Markdown. A missing read, row, seed or thread is a failure. A frame estimate, or
- *   a mark the production reader reads no timing from, has no element paint.
+ *   a mark the production reader reads no timing from, has no element paint: a missing
+ *   observation, counted with unknown time, never dropped.
  * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
  *   pane's state at the bound or a press that lasted the bound) is late content, a missing paint
  *   observation, or unknown from its evidence; an unknown one is unexplained and fails. Late
@@ -34,9 +42,22 @@
  * - `driver`: the press selected the row it pressed. A press that did not is judged by this gate
  *   alone, with unknown time. A repeated sequence with enough samples must contain dispatched
  *   pointer and keyboard opens; a requested keyboard mode that fell back to clicks is insufficient.
+ * - `scroll`: no missing observation's mark carries the reader's scroll before completion: the
+ *   lab's driver never scrolls, so such a record is the lab's fault, not an observation.
  * - `p90`: the 90th percentile of the native times, a late-content run above every time, is at
  *   most `GATE_P90_MS`, decided only on the production seed with `REQUIRED_PRESSES` presses, and
- *   only where it holds whatever each open of unknown time took.
+ *   only where it holds whatever each open of unknown time took. A missing observation whose
+ *   mark's lower bound passes `GATE_P90_MS` with the record that its hold kept that part of the
+ *   view from being shown counts above the target here alone, never as a time; every other one
+ *   has unknown time. Each sequence and the run count the opens counted by their lower bound.
+ *
+ * A run with the insertion probe (`PROBE=insertion`: the base's gates, the eligibility control's)
+ * takes each press's time from the probe's record through the shared end rule
+ * (`insertionProbeEnd`), with the same lower-bound rule; its own mark gives only the moment the
+ * rule reads the view at, and a frame estimate there is not compared. The base records no holds,
+ * so a missing observation there has no evidenced bound and keeps unknown time; a press whose
+ * view held nothing built for its open (a card the base keeps mounted through a repeated press)
+ * has no figure. Such a run's percentiles are figures, never a verdict.
  *
  * <dist>, the web build the stack served with its source maps in `source-maps/`, adds the
  * attribution of each press that kept its CPU profile and trace (profile mode), from its input to
@@ -62,12 +83,14 @@ import {
   stamp,
   TimingError,
 } from "../../scripts/expert-path/expert-path-inputs";
+import { INBOX_OPEN_HOLDER_KINDS } from "../../web/src/lib/inbox-open-end";
 import { RENDER_SOURCE, TIMING_MARK } from "../../web/src/lib/timing-contract";
 import {
   BOUND_MS,
   COMMENT_READ,
   expectedThread,
   GATE_P90_MS,
+  insertionProbeEnd,
   LAYOUT_NAMES,
   type Layout,
   type Mode,
@@ -94,9 +117,10 @@ import {
 
 // --- the gates ---------------------------------------------------------------------------------
 
-export type GateName = "marks" | "native" | "bound" | "membership" | "driver" | "p90";
-/** `not gating`: a profile run's percentile, which holds the profiler's and the trace's own work
- *  and so decides nothing; only a gate run's percentile is the qualifying one. */
+export type GateName = "marks" | "native" | "bound" | "membership" | "driver" | "scroll" | "p90";
+/** `not gating`: a profile run's percentile, which holds the profiler's and the trace's own work,
+ *  or a probe run's, whose times are figures beside the candidate's; neither decides anything,
+ *  and only a gate run's percentile without the probe is the qualifying one. */
 export type Decision = "pass" | "fail" | "not decided" | "not gating";
 export type BoundClass = "late content" | "missing paint observation" | "unknown";
 /** How the production reader reads the receiver's copy of a mark: `native` a duration to the
@@ -114,7 +138,8 @@ export interface PressJudgement {
   readonly landed: string | null;
   readonly mark: "delivered" | "undelivered" | "none";
   readonly markClass: MarkClass | null;
-  /** The judged time: a native duration, +Infinity for late content, null where unknown. */
+  /** The judged time: a native duration (in a probe run, the probe's end), +Infinity for late
+   *  content, null where unknown or where the press has no figure. */
   readonly ms: number | null;
   readonly boundClass: BoundClass | null;
   readonly native: Readiness | null;
@@ -132,6 +157,26 @@ export interface PressJudgement {
     readonly foreign: number | null;
     readonly error?: string;
   }[];
+  /** A missing observation counted above `GATE_P90_MS` by its mark's lower bound: its hold kept
+   *  that part of the view from being shown until past the target. Its time stays unknown. */
+  readonly byLowerBound: boolean;
+  /** The reader's scroll before completion that the press's mark records, ms from the press. */
+  readonly readerScroll: number | null;
+  /** A probe run's reading of the press; null in a run without the insertion probe. */
+  readonly probe: ProbeJudgement | null;
+}
+
+/** A press of a probe run, read from the insertion probe's record through the shared end rule. */
+export interface ProbeJudgement {
+  /** The press to the probe's end, where the end rule gives one. */
+  readonly ms: number | null;
+  /** The press to the page's own mark, the moment the end rule reads the view at: all that the
+   *  base's mark, a frame estimate, gives. */
+  readonly decisionMs: number | null;
+  /** Nothing in view at the decision was built for this open, so the press has no figure. */
+  readonly noFigure: boolean;
+  /** Why the press has no time, where it has none. */
+  readonly cause: string | null;
 }
 
 export interface SequenceJudgement {
@@ -155,6 +200,12 @@ export interface SequenceJudgement {
     readonly undelivered: number;
     readonly noMark: number;
     readonly driverErrors: number;
+    /** Missing observations counted above the target by their lower bound, never as a time;
+     *  `lateContent` counts the runs over the bound. */
+    readonly byLowerBound: number;
+    readonly readerScroll: number;
+    /** Presses of a probe run with no figure (`ProbeJudgement.noFigure`). */
+    readonly noFigure: number;
   };
 }
 
@@ -183,11 +234,13 @@ export interface Judgement {
   readonly coverage: readonly CoverageShortfall[];
   readonly sequences: readonly SequenceJudgement[];
   readonly presses: readonly PressJudgement[];
+  /** The opens of the run counted above the target by their lower bound. */
+  readonly byLowerBound: number;
 }
 
 export interface RunInput {
-  /** A run named without a mode is a gate run. */
-  readonly run: Pick<RunShape, "layouts" | "kinds"> & Partial<Pick<RunShape, "mode">>;
+  /** A run named without a mode is a gate run, and one named without a probe setting ran none. */
+  readonly run: Pick<RunShape, "layouts" | "kinds"> & Partial<Pick<RunShape, "mode" | "probe">>;
   readonly seed: Pick<PressSeed, "size" | "members" | "lists"> &
     Partial<Pick<RecordedSeed, "askThreads">>;
   readonly rum: readonly RumActionEvent[];
@@ -398,11 +451,66 @@ function membershipOf(
   );
 }
 
+/** Why a missing observation of the base has no evidenced bound: the base records no holds. */
+const ONE_SIDED =
+  "the build recorded no hold, so its lower bound is one-sided and evidences nothing: its time is unknown";
+
+function probeJudgementOf(press: PressRecord, mark: Mark | undefined): ProbeJudgement {
+  const record = press.insertionProbe ?? null;
+  const fromInput = (at: number) => (press.inputAt === null ? null : at - press.inputAt);
+  if (record === null) {
+    return { cause: "the press kept no probe record", decisionMs: null, ms: null, noFigure: false };
+  }
+  const decisionMs = record.decision === null ? null : fromInput(record.decision.moment);
+  const end = insertionProbeEnd(record);
+  if (end === null) {
+    return {
+      cause:
+        "the page made no mark of the press, so the end rule had no moment to read the view at",
+      decisionMs,
+      ms: null,
+      noFigure: false,
+    };
+  }
+  if ("noFreshElement" in end) {
+    return {
+      cause:
+        "nothing in view at the decision was built for this open, and the probe tagged nothing in the press",
+      decisionMs,
+      ms: null,
+      noFigure: true,
+    };
+  }
+  if ("end" in end) {
+    const ms = fromInput(end.end);
+    return {
+      cause: ms === null ? "the press recorded no input" : null,
+      decisionMs,
+      ms,
+      noFigure: false,
+    };
+  }
+  const unpainted =
+    end.missing.length === 0
+      ? "nothing tagged for this open was in view at the decision"
+      : `${end.missing.length} in view at the decision with no valid entry: ${end.missing
+          .slice(0, 5)
+          .map(({ name, reason }) => `${name} (${reason})`)
+          .join("; ")}`;
+  const bound = mark?.missedPaint?.lower_bound;
+  const evidence =
+    bound === undefined
+      ? ONE_SIDED
+      : `lower bound ${bound.ms} ms at the release of ${bound.hold}, which ${bound.kept_view ? "kept that part of the view from being shown" : "only delayed the mark"}`;
+  return { cause: `${unpainted}; ${evidence}`, decisionMs, ms: null, noFigure: false };
+}
+
 function judgePress(
   press: PressRecord,
   seed: RunInput["seed"],
   rum: readonly RumActionEvent[],
-  taken: Set<number>
+  taken: Set<number>,
+  probed: boolean
 ): PressJudgement {
   const copy = receiverCopy(press, rum, taken);
   const event = copy === undefined ? undefined : rum[copy];
@@ -415,8 +523,16 @@ function judgePress(
   const driverError = press.landed !== press.row.row;
   const { completeness, thread } =
     markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
+  const probe = probed ? probeJudgementOf(press, mark) : null;
+  const missingObservation =
+    !driverError &&
+    !boundRun &&
+    event !== undefined &&
+    (probe === null ? markClass === "estimate" : probe.ms === null && !probe.noFigure);
+  const bound = mark?.missedPaint?.lower_bound;
   return {
     boundClass,
+    byLowerBound: missingObservation && bound?.kept_view === true && bound.ms > GATE_P90_MS,
     completeness,
     index: press.index,
     kind: press.kind,
@@ -429,9 +545,13 @@ function judgePress(
       ? null
       : boundClass === "late content"
         ? Number.POSITIVE_INFINITY
-        : markClass === "native"
-          ? (mark?.elapsed ?? null)
-          : null,
+        : probe !== null
+          ? boundRun
+            ? null
+            : probe.ms
+          : markClass === "native"
+            ? (mark?.elapsed ?? null)
+            : null,
     native: readinessOf(press, markClass, seed.members[press.row.row], completeness),
     outcome: driverError
       ? "driver error"
@@ -440,6 +560,8 @@ function judgePress(
         : event === undefined
           ? "no mark"
           : "completed",
+    probe,
+    readerScroll: mark?.missedPaint?.reader_scroll?.at_ms ?? null,
     sequence: press.sequence,
     thread,
   };
@@ -452,6 +574,7 @@ function judgeSequence(
   presses: readonly PressJudgement[],
   size: RunInput["seed"]["size"],
   mode: Mode,
+  probed: boolean,
   inputs: readonly PressRecord["input"][]
 ): { judgement: SequenceJudgement; failures: GateFailure[] } {
   const counted = presses.filter((press) => press.outcome !== "driver error");
@@ -485,13 +608,36 @@ function judgeSequence(
           ]
         : []
     ),
+    scroll: counted.flatMap((press) =>
+      press.readerScroll === null
+        ? []
+        : [
+            [
+              press,
+              `the reader scrolled ${press.readerScroll} ms after the press, which the lab's driver never does`,
+            ],
+          ]
+    ),
   };
   const values = presses.flatMap((press) => (press.ms === null ? [] : [press.ms]));
-  const unknown = presses.length - values.length;
-  const low = quantile([...values, ...Array<number>(unknown).fill(0)], 0.9);
-  const high = quantile([...values, ...Array<number>(unknown).fill(Number.POSITIVE_INFINITY)], 0.9);
+  // Above the target with no time: only its side of the target reaches the 90th percentile.
+  const above = presses.filter((press) => press.byLowerBound).length;
+  const noFigure = counted.filter((press) => press.probe?.noFigure === true).length;
+  const unknown = presses.length - values.length - above - noFigure;
+  const aboveTarget = Array<number>(above).fill(Number.POSITIVE_INFINITY);
+  const low = quantile([...values, ...aboveTarget, ...Array<number>(unknown).fill(0)], 0.9);
+  const high = quantile(
+    [...values, ...aboveTarget, ...Array<number>(unknown).fill(Number.POSITIVE_INFINITY)],
+    0.9
+  );
   const range: [number, number] | null = low === null || high === null ? null : [low, high];
   const p90 = ((): { decision: Decision; note: string | null } => {
+    if (probed) {
+      return {
+        decision: "not gating",
+        note: "a probe run, whose times are the insertion probe's ends, figures beside the candidate's",
+      };
+    }
     if (mode === "profile") {
       return {
         decision: "not gating",
@@ -505,12 +651,14 @@ function judgeSequence(
     const [lowest, highest] = range;
     const between =
       unknown === 0 ? `${shown(lowest)} ms` : `${shown(lowest)} to ${shown(highest)} ms`;
+    const byBound =
+      above === 0 ? "" : `, ${above} opens counted above the target by their lower bound`;
     if (highest <= GATE_P90_MS) return { decision: "pass", note: null };
     if (lowest > GATE_P90_MS)
-      return { decision: "fail", note: `the 90th percentile is ${between}` };
+      return { decision: "fail", note: `the 90th percentile is ${between}${byBound}` };
     return {
       decision: "not decided",
-      note: `${unknown} opens of unknown time put the 90th percentile at ${between}`,
+      note: `${unknown} opens of unknown time put the 90th percentile at ${between}${byBound}`,
     };
   })();
   const pointerInputs = inputs.filter((input) => input.kind === "pointer").length;
@@ -528,6 +676,7 @@ function judgeSequence(
     membership: offending.membership.length > 0 ? "fail" : "pass",
     native: offending.native.length > 0 ? "fail" : "pass",
     p90: p90.decision,
+    scroll: offending.scroll.length > 0 ? "fail" : "pass",
   };
   const failures: GateFailure[] = Object.entries(offending).flatMap(([gate, entries]) =>
     entries.length === 0
@@ -561,11 +710,14 @@ function judgeSequence(
     failures,
     judgement: {
       counts: {
+        byLowerBound: above,
         driverErrors: offending.driver.length,
         lateContent: count((press) => press.boundClass === "late content"),
         missingPaint: count((press) => press.boundClass === "missing paint observation"),
         noElementPaint: count((press) => press.native === "no element paint"),
+        noFigure,
         noMark: count((press) => press.mark === "none"),
+        readerScroll: offending.scroll.length,
         undelivered: count((press) => press.mark === "undelivered"),
         unknownBound: count((press) => press.boundClass === "unknown"),
       },
@@ -586,7 +738,8 @@ function judgeSequence(
 /** The gates of `c-open` over a stored run, for each case the run names or holds presses of. */
 export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
   const taken = new Set<number>();
-  const judged = presses.map((press) => judgePress(press, seed, rum, taken));
+  const probed = run.probe === "insertion";
+  const judged = presses.map((press) => judgePress(press, seed, rum, taken, probed));
   const cases = new Set(
     run.layouts.flatMap((layout) => run.kinds.map((kind) => `${layout}/${kind}`))
   );
@@ -606,6 +759,7 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
           ),
           seed.size,
           run.mode ?? "gate",
+          probed,
           presses
             .filter(
               (press) =>
@@ -636,7 +790,15 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
       : undecided
         ? ["not decided", 3]
         : ["pass", 0];
-  return { coverage, exitCode, failures, presses: judged, sequences, verdict };
+  return {
+    byLowerBound: judged.filter((press) => press.byLowerBound).length,
+    coverage,
+    exitCode,
+    failures,
+    presses: judged,
+    sequences,
+    verdict,
+  };
 }
 
 // --- where the run ran -------------------------------------------------------------------------
@@ -1337,21 +1499,21 @@ function headLines({ head, run, seed }: StoredRun): string[] {
           )
           .join(", ")}`
     ),
-    `- Mode ${run.mode}; samples ${run.samples}; server processes ${run.processes}; Playwright workers ${run.workers}; from ${run.startedAt} to ${run.endedAt}.`,
+    `- Mode ${run.mode}; insertion probe ${run.probe === "insertion" ? "on" : "off"}; samples ${run.samples}; server processes ${run.processes}; Playwright workers ${run.workers}; from ${run.startedAt} to ${run.endedAt}.`,
   ];
 }
 
 function gateLines(judgement: Judgement): string[] {
   const lines = [
-    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | no element paint | late content | missing paint | unknown bound | undelivered | no mark | driver errors |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | scroll | no element paint | late content | missing paint | unknown bound | undelivered | no mark | driver errors | by lower bound | reader scroll | no figure |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const entry of judgement.sequences) {
     const { counts, gates } = entry;
     const range =
       entry.p90Range === null ? "—" : `${shown(entry.p90Range[0])} / ${shown(entry.p90Range[1])}`;
     lines.push(
-      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.driverErrors} |`
+      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${gates.scroll} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.driverErrors} | ${counts.byLowerBound} | ${counts.readerScroll} | ${counts.noFigure} |`
     );
   }
   return lines;
@@ -1386,7 +1548,12 @@ function attemptLines(
         record?.input.kind === "keys"
           ? `keys ${record.input.keys.join(" ")}`
           : (record?.input.kind ?? "—");
-      const mark = press.markClass === null ? press.mark : `${press.mark}, ${press.markClass}`;
+      const mark =
+        press.markClass === null
+          ? press.mark
+          : press.probe !== null && press.markClass === "estimate"
+            ? `${press.mark}, frame estimate, not compared`
+            : `${press.mark}, ${press.markClass}`;
       const content = [
         press.native ?? "—",
         ...(press.thread === null
@@ -1395,6 +1562,16 @@ function attemptLines(
               `${press.thread.read} read, ${press.thread.drawn} drawn, ${press.thread.folded} folded`,
             ]),
         ...press.completeness,
+        ...(press.probe === null
+          ? []
+          : [
+              `decision at ${shown(press.probe.decisionMs)} ms`,
+              ...(press.probe.cause === null ? [] : [press.probe.cause]),
+            ]),
+        ...(press.byLowerBound ? ["counted above the target by its lower bound"] : []),
+        ...(press.readerScroll === null
+          ? []
+          : [`the reader scrolled ${press.readerScroll} ms after the press`]),
       ].join("; ");
       lines.push(
         `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${content} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
@@ -1403,6 +1580,106 @@ function attemptLines(
     lines.push("");
   }
   return lines;
+}
+
+/** What the insertion probe tagged in each case of a probe run, by each holder kind of the shared
+ *  list, so an entry that tagged nothing in a case shows. */
+function probeLines(stored: StoredRun, judgement: Judgement): string[] {
+  if (stored.run.probe !== "insertion") return [];
+  const parts = INBOX_OPEN_HOLDER_KINDS.map(({ part }) => part);
+  const lines = [
+    "## Insertion probe",
+    "",
+    "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown.",
+    "",
+    `| Layout | Kind | Sequence | ${parts.join(" | ")} | no figure |`,
+    `| --- | --- | --- | ${parts.map(() => "---").join(" | ")} | --- |`,
+  ];
+  for (const entry of judgement.sequences) {
+    const inCase = sameCase(entry.layout, entry.kind, entry.sequence);
+    const tagged = (part: string) =>
+      stored.presses
+        .filter(inCase)
+        .reduce((sum, press) => sum + (press.insertionProbe?.tagged[part] ?? 0), 0);
+    lines.push(
+      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${parts.map(tagged).join(" | ")} | ${entry.counts.noFigure} |`
+    );
+  }
+  return [...lines, ""];
+}
+
+/** How far apart the eligibility control's probe ends and the candidate gates' application ends
+ *  may be at a cell's 90th percentile before the base-against-candidate figures are not like for
+ *  like. */
+export const LIKE_FOR_LIKE_MS = 5;
+
+/** One cell's figures: its presses, and the median and the 90th percentile of its times. */
+export interface CellFigures {
+  readonly n: number;
+  readonly p50: number | null;
+  readonly p90: number | null;
+}
+
+export interface LikeForLikeCell {
+  readonly layout: Layout;
+  readonly kind: PressKind;
+  readonly sequence: Sequence;
+  /** The eligibility control's insertion-probe ends. */
+  readonly probe: CellFigures;
+  /** The candidate gates' application ends. */
+  readonly application: CellFigures;
+  /** Whether the 90th percentiles differ by more than `LIKE_FOR_LIKE_MS`; null where the control
+   *  holds fewer presses than the candidate, or either holds no time. */
+  readonly differs: boolean | null;
+}
+
+/** The eligibility control's probe ends (`control`, a probe run) beside the candidate gates'
+ *  application ends (`candidate`), for each cell both judged. */
+export function likeForLike(control: Judgement, candidate: Judgement): LikeForLikeCell[] {
+  return candidate.sequences.flatMap(({ layout, kind, sequence }) => {
+    const inCase = sameCase(layout, kind, sequence);
+    if (!control.sequences.some(inCase)) return [];
+    const figures = (judgement: Judgement): CellFigures => {
+      const presses = judgement.presses.filter(inCase);
+      const times = presses.flatMap((press) => (press.ms === null ? [] : [press.ms]));
+      return { n: presses.length, p50: quantile(times, 0.5), p90: quantile(times, 0.9) };
+    };
+    const probe = figures(control);
+    const application = figures(candidate);
+    const differs =
+      probe.n < application.n || probe.p90 === null || application.p90 === null
+        ? null
+        : probe.p90 !== application.p90 && Math.abs(probe.p90 - application.p90) > LIKE_FOR_LIKE_MS;
+    return [{ application, differs, kind, layout, probe, sequence }];
+  });
+}
+
+export function likeForLikeLines(cells: readonly LikeForLikeCell[]): string[] {
+  const compared = cells.filter((cell) => cell.differs !== null);
+  const unlike = compared.filter((cell) => cell.differs === true);
+  return [
+    "# The eligibility control beside the candidate gates",
+    "",
+    `The control's insertion-probe ends beside the candidate gates' application ends, in ms, cell by cell; 90th percentiles more than ${LIKE_FOR_LIKE_MS} ms apart are a diagnostic, never a gate.`,
+    "",
+    unlike.length === 0
+      ? `Base-against-candidate figures like for like in all ${compared.length} cells compared.`
+      : `Base-against-candidate figures not like for like in ${unlike.length} of ${compared.length} cells compared.`,
+    "",
+    "| Layout | Kind | Sequence | probe n | probe p50 | probe p90 | application n | application p50 | application p90 | figures |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...cells.map(({ application, differs, kind, layout, probe, sequence }) => {
+      const figures =
+        differs === true
+          ? "base-against-candidate figures not like for like"
+          : differs === false
+            ? "like for like"
+            : probe.n < application.n
+              ? `not compared: ${probe.n} presses of ${application.n}`
+              : "not compared: no time";
+      return `| ${layout} | ${kind} | ${sequence} | ${probe.n} | ${shown(probe.p50)} | ${shown(probe.p90)} | ${application.n} | ${shown(application.p50)} | ${shown(application.p90)} | ${figures} |`;
+    }),
+  ];
 }
 
 /** A read of comments or messages: before the press, one shows an owner-wide preload. */
@@ -1510,6 +1787,8 @@ function renderReport(
     "",
     ...verdictLines(judgement, timedPhasePressure(stored.head, stored.run)),
     "",
+    `Opens counted above the ${GATE_P90_MS} ms target by their lower bound: ${judgement.byLowerBound}.`,
+    "",
     "## Run",
     "",
     ...headLines(stored),
@@ -1524,10 +1803,13 @@ function renderReport(
     "",
     "## Gates by case and sequence",
     "",
-    `Times in milliseconds from the application's own mark. The 90th percentile gate is ${GATE_P90_MS} ms over ${REQUIRED_PRESSES} presses of a production seed.`,
+    stored.run.probe === "insertion"
+      ? `Times in milliseconds from the insertion probe's end through the shared end rule; the application's own frame estimates are not compared. The 90th percentile is a figure here, never a gate.`
+      : `Times in milliseconds from the application's own mark. The 90th percentile gate is ${GATE_P90_MS} ms over ${REQUIRED_PRESSES} presses of a production seed.`,
     "",
     ...gateLines(judgement),
     "",
+    ...probeLines(stored, judgement),
     "## Membership",
     "",
     ...(membership.length === 0
@@ -1559,10 +1841,33 @@ export function compareJudgements(before: Judgement, after: Judgement): string[]
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  if (args[0] === "--eligibility") {
+    const [controlOut, candidateOut] = args.slice(1);
+    if (controlOut === undefined || candidateOut === undefined) {
+      throw new Error(
+        "usage: inbox-open-press-report.ts --eligibility <control out> <candidate out>"
+      );
+    }
+    const control = readRun(controlOut);
+    const candidate = readRun(candidateOut);
+    if (control.run.probe !== "insertion") {
+      throw new Error(`${controlOut} ran without the insertion probe, which the control runs`);
+    }
+    if (candidate.run.probe === "insertion") {
+      throw new Error(
+        `${candidateOut} ran the insertion probe, which the candidate gates run without`
+      );
+    }
+    console.log(likeForLikeLines(likeForLike(judgeRun(control), judgeRun(candidate))).join("\n"));
+    process.exit(0);
+  }
   const compare = args[0] === "--compare-stored";
   const [out, dist] = compare ? args.slice(1) : args;
-  if (out === undefined)
-    throw new Error("usage: inbox-open-press-report.ts [--compare-stored] <out> [<dist>]");
+  if (out === undefined) {
+    throw new Error(
+      "usage: inbox-open-press-report.ts [--compare-stored] <out> [<dist>] | --eligibility <control out> <candidate out>"
+    );
+  }
   const stored = readRun(out);
   const judgement = judgeRun(stored);
   if (compare) {

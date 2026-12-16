@@ -11,7 +11,7 @@
 # e2e/acceptance/inbox-open-press.md says how to run it, what each mode records and what the report
 # judges.
 #
-#   OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>]
+#   OUT=<directory> [MODE=gate|profile] [PROBE=off|insertion] [SAMPLES=20] [KINDS=<kind>,<kind>]
 #     [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1]
 #     [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
 #   OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
@@ -29,6 +29,9 @@
 # the stack's Postgres log, with its lock waits, its statements of 100 ms or more, its autovacuums
 # and its checkpoints, and its activity sampled every 20 ms, in $OUT/postgres
 # (DISPATCH_E2E_PG_DIAG, e2e/harness-postgres.ts), whatever the run's outcome; no gate reads them.
+# PROBE=insertion, in either mode, adds the recorder's insertion probe and nothing else, and the
+# report then takes each press's time from it (the base's gates and the eligibility control);
+# the candidate's gates run with it off, the default.
 #
 # production runs the reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments after `--`,
 # as packages/dispatch/README.md ("Expert-path timing report") runs it, keeps its record in
@@ -90,7 +93,7 @@ if [[ -z "${DISPATCH_E2E_PG_BIN:-}" && -d /usr/lib/postgresql/18/bin ]]; then
   export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 fi
 export DISPATCH_E2E_PROCESSES=2
-export INBOX_OPEN_PRESS_OUT="$out" INBOX_OPEN_PRESS_MODE="$mode"
+export INBOX_OPEN_PRESS_OUT="$out" INBOX_OPEN_PRESS_MODE="$mode" INBOX_OPEN_PRESS_PROBE="${PROBE:-off}"
 export INBOX_OPEN_PRESS_SAMPLES="${SAMPLES:-20}" INBOX_OPEN_PRESS_SEED="${SEED:-production}"
 export INBOX_OPEN_PRESS_KINDS="${KINDS:-}" INBOX_OPEN_PRESS_LAYOUTS="${LAYOUTS:-}"
 if [[ "${PG_DIAG:-}" == 1 ]]; then

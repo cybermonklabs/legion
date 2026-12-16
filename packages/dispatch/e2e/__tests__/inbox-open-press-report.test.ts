@@ -3,6 +3,8 @@ import {
   compareJudgements,
   type Judgement,
   judgeRun,
+  likeForLike,
+  likeForLikeLines,
   timedPhasePressure,
   verdictLines,
 } from "../acceptance/inbox-open-press-report";
@@ -11,10 +13,12 @@ import {
   BOUND_MS,
   type BoundEvidence,
   deferredResponseBody,
+  type InsertionProbeRecord,
   LAYOUTS,
   type Layout,
   type Mode,
   type PressRecord,
+  type ProbeSetting,
   parsePressure,
   REQUIRED_PRESSES,
   type RecordedSeed,
@@ -250,6 +254,7 @@ function judge(
     askThreads?: RecordedSeed["askThreads"];
     members?: PressSeed["members"];
     mode?: Mode;
+    probe?: ProbeSetting;
   } = {}
 ): Judgement {
   const presses = opens.map(({ press }) => press);
@@ -260,6 +265,7 @@ function judge(
       kinds: options.kinds ?? [...new Set(presses.map((press) => press.kind))],
       layouts: options.layouts ?? [...new Set(presses.map((press) => press.layout))],
       mode: options.mode ?? "gate",
+      probe: options.probe ?? "off",
     },
     seed: {
       askThreads: options.askThreads ?? askThreads,
@@ -1366,4 +1372,451 @@ test("a pressure stall file reads as its some and full lines, and a file with no
     some: { avg10: 0, avg300: 0, avg60: 0, total: 0 },
   });
   expect(parsePressure("")).toBeNull();
+});
+
+// --- missing observations and the lower bound -------------------------------------------------
+
+/** A missing observation's mark: a frame estimate in a browser that reports Element Timing, with
+ *  the page's record of why no paint ended it, the lower bound `bound` its last hold gives, and
+ *  the reader's scroll before completion where one is given (ms from the press). */
+function missedPaint(
+  ms: number,
+  bound: { readonly ms: number; readonly kept_view: boolean },
+  readerScrollMs?: number
+) {
+  return {
+    ...estimate(ms),
+    element_timing: "supported",
+    missed_paint: {
+      changes: [],
+      checked_ms: ms,
+      checks: {},
+      commit_ms: 20,
+      entries: [],
+      incomplete: "target_unpainted",
+      layout_changes: 0,
+      lower_bound: { hold: "pending_markdown", ...bound },
+      ...(readerScrollMs === undefined ? {} : { reader_scroll: { at_ms: readerScrollMs } }),
+      targets: 1,
+      unpainted: ["body"],
+    },
+  };
+}
+
+function sequenceOf(judgement: Judgement, layout: Layout, sequence: Sequence) {
+  const found = judgement.sequences.find(
+    (entry) => entry.layout === layout && entry.sequence === sequence
+  );
+  if (found === undefined) throw new Error(`no judged sequence ${layout}/${sequence}`);
+  return found;
+}
+
+test("missing observations whose lower bound is 200 ms or less stay in their sequence as opens of unknown time, never measured ones", () => {
+  const missed = (index: number) =>
+    open("desktop", "agent", "first", index, missedPaint(150, { kept_view: true, ms: 150 }));
+  const judgement = judge(replace(caseOf("desktop", "agent"), missed(0), missed(1), missed(2)));
+
+  expect(pressOf(judgement, "desktop", "agent", "first", 0)).toMatchObject({
+    byLowerBound: false,
+    ms: null,
+    native: "no element paint",
+    outcome: "completed",
+  });
+  expect(sequenceOf(judgement, "desktop", "first")).toMatchObject({
+    counts: { byLowerBound: 0, noElementPaint: 3 },
+    gates: { p90: "not decided" },
+    n: REQUIRED_PRESSES,
+    p90Range: [117, Number.POSITIVE_INFINITY],
+  });
+  expect(judgement.byLowerBound).toBe(0);
+});
+
+test("missing observations whose bound passes 200 ms with no record that a hold kept their part from showing stay of unknown time", () => {
+  const missed = (index: number) =>
+    open("desktop", "agent", "first", index, missedPaint(320, { kept_view: false, ms: 300 }));
+  const judgement = judge(replace(caseOf("desktop", "agent"), missed(0), missed(1), missed(2)));
+
+  expect(pressOf(judgement, "desktop", "agent", "first", 1)).toMatchObject({
+    byLowerBound: false,
+    ms: null,
+  });
+  expect(sequenceOf(judgement, "desktop", "first")).toMatchObject({
+    counts: { byLowerBound: 0 },
+    gates: { p90: "not decided" },
+    n: REQUIRED_PRESSES,
+    p90Range: [117, Number.POSITIVE_INFINITY],
+  });
+  expect(judgement.byLowerBound).toBe(0);
+});
+
+test("missing observations whose hold kept their part from showing past 200 ms count above the target in the p90 verdict alone, apart from runs over the bound", () => {
+  const missed = (index: number) =>
+    open("desktop", "agent", "first", index, missedPaint(320, { kept_view: true, ms: 300 }));
+  const judgement = judge(
+    replace(
+      caseOf("desktop", "agent"),
+      missed(0),
+      missed(1),
+      missed(2),
+      bound("desktop", "agent", "repeated", 5, { atBound: noMatchAtBound })
+    )
+  );
+
+  expect(pressOf(judgement, "desktop", "agent", "first", 0)).toMatchObject({
+    byLowerBound: true,
+    ms: null,
+  });
+  // The measured percentiles hold the 17 native times alone.
+  expect(sequenceOf(judgement, "desktop", "first")).toMatchObject({
+    counts: { byLowerBound: 3, lateContent: 0 },
+    gates: { p90: "fail" },
+    n: REQUIRED_PRESSES,
+    p50: 111,
+    p90: 118,
+    p90Range: [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+  });
+  expect(sequenceOf(judgement, "desktop", "repeated")).toMatchObject({
+    counts: { byLowerBound: 0, lateContent: 1 },
+  });
+  expect(failed(judgement)).toEqual([
+    { gate: "native", kind: "agent", layout: "desktop", sequence: "first" },
+    { gate: "p90", kind: "agent", layout: "desktop", sequence: "first" },
+  ]);
+  expect(judgement.failures[0]?.detail).toBe(
+    "first-0 (no element paint), first-1 (no element paint), first-2 (no element paint)"
+  );
+  expect(judgement.byLowerBound).toBe(3);
+});
+
+test("a lab record whose missing observation carries the reader's scroll fails the scroll gate, its open still counted with unknown time", () => {
+  const scrolled = open(
+    "phone",
+    "agent",
+    "repeated",
+    6,
+    missedPaint(260, { kept_view: false, ms: 240 }, 90)
+  );
+  const judgement = judge(replace(caseOf("phone", "agent"), scrolled));
+
+  expect(pressOf(judgement, "phone", "agent", "repeated", 6)).toMatchObject({
+    ms: null,
+    readerScroll: 90,
+  });
+  expect(failed(judgement)).toEqual([
+    { gate: "native", kind: "agent", layout: "phone", sequence: "repeated" },
+    { gate: "scroll", kind: "agent", layout: "phone", sequence: "repeated" },
+  ]);
+  expect(sequenceOf(judgement, "phone", "repeated")).toMatchObject({
+    counts: { readerScroll: 1 },
+    n: REQUIRED_PRESSES,
+  });
+});
+
+// --- the insertion probe ----------------------------------------------------------------------
+
+/** One element the insertion probe saw: when it was put in, the identifier it carries (the
+ *  probe's own for the press by default) and each paint of it, in ms from the press. */
+interface Probed {
+  readonly inserted?: number;
+  readonly identifier?: string;
+  readonly paints?: readonly {
+    readonly at: number;
+    readonly identifier?: string;
+    readonly shown?: boolean;
+  }[];
+  /** Out of the view the decision read: painted, perhaps, but not one the end rule reads. */
+  readonly offscreen?: boolean;
+}
+
+const probePrefix = (layout: Layout, kind: Kind, sequence: Sequence, index: number) =>
+  `inbox-open-probe:${layout}/${kind}/${sequence}-${index}:`;
+
+/** A press of a probe run whose page marked a frame estimate `decided` ms after its press, as the
+ *  base does, with the insertion probe's record of `elements` and its count of what it tagged. */
+function probedOpen(
+  layout: Layout,
+  kind: Kind,
+  sequence: Sequence,
+  index: number,
+  decided: number,
+  elements: readonly Probed[],
+  tagged: Readonly<Record<string, number>> = { markdown: elements.length }
+): Open {
+  const inputAt = 1_000 + index * 2_000;
+  const prefix = probePrefix(layout, kind, sequence, index);
+  const identifierOf = (element: Probed, at: number) => element.identifier ?? `${prefix}${at + 1}`;
+  const insertionProbe: InsertionProbeRecord = {
+    decision: {
+      inView: elements.flatMap((element, at) =>
+        element.offscreen === true
+          ? []
+          : [
+              {
+                element: at + 1,
+                identifier: identifierOf(element, at),
+                name: `p: element ${at + 1}`,
+              },
+            ]
+      ),
+      moment: inputAt + decided,
+    },
+    entries: elements.flatMap((element, at) =>
+      (element.paints ?? []).map((paint) => ({
+        element: at + 1,
+        identifier: paint.identifier ?? identifierOf(element, at),
+        intersectionRect:
+          paint.shown === false ? { height: 0, width: 0 } : { height: 20, width: 600 },
+        renderTime: inputAt + paint.at,
+      }))
+    ),
+    insertions: elements.map((element, at) => ({
+      at: inputAt + (element.inserted ?? 10),
+      element: at + 1,
+    })),
+    prefix,
+    tagged,
+  };
+  return open(layout, kind, sequence, index, estimate(decided), { insertionProbe });
+}
+
+/** Both sequences of a probe run's case, each press's one element painted at the given end. */
+function probedCase(
+  layout: Layout,
+  kind: Kind,
+  ends: Partial<Record<Sequence, readonly number[]>> = {}
+): Open[] {
+  return SEQUENCES.flatMap((sequence) =>
+    (ends[sequence] ?? steady()).map((end, index) =>
+      probedOpen(layout, kind, sequence, index, end + 20, [{ paints: [{ at: end }] }])
+    )
+  );
+}
+
+test("a gate-mode probe record gives the base's end through the shared end rule, and the base's frame estimate is not compared", () => {
+  const atBound: BoundEvidence = {
+    ...noMatchAtBound,
+    matches: [{ box: { bottom: 400, height: 200, top: 200 }, hiddenBy: null, visible: true }],
+  };
+  const overBound = bound("desktop", "issue-comment", "repeated", 3, {
+    atBound,
+    insertionProbe: {
+      decision: null,
+      entries: [],
+      insertions: [],
+      prefix: probePrefix("desktop", "issue-comment", "repeated", 3),
+      tagged: { markdown: 2 },
+    },
+  });
+  const judgement = judge(replace(probedCase("desktop", "issue-comment"), overBound), {
+    probe: "insertion",
+  });
+
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    markClass: "estimate",
+    ms: 104,
+    probe: { cause: null, decisionMs: 124, ms: 104, noFigure: false },
+  });
+  expect(sequenceOf(judgement, "desktop", "first")).toMatchObject({
+    gates: { p90: "not gating" },
+    p50: 109,
+    p90: 117,
+  });
+  // Over the bound, the press is read from the pane at the bound, as a run without the probe is.
+  expect(pressOf(judgement, "desktop", "issue-comment", "repeated", 3)).toMatchObject({
+    boundClass: "unknown",
+    outcome: "bound",
+  });
+});
+
+test("another selection's entries never end a probe's open", () => {
+  const earlier = probePrefix("desktop", "agent", "repeated", 2);
+  const judgement = judge(
+    replace(
+      probedCase("desktop", "agent"),
+      probedOpen(
+        "desktop",
+        "agent",
+        "repeated",
+        4,
+        200,
+        [{ paints: [{ at: 90 }] }, { identifier: `${earlier}7`, paints: [{ at: 120 }] }],
+        { markdown: 1 }
+      ),
+      probedOpen(
+        "desktop",
+        "agent",
+        "repeated",
+        6,
+        200,
+        [
+          { identifier: "inbox-open:3:thread-1:«r1»", paints: [{ at: 95 }] },
+          { identifier: "inbox-open:4:thread-1:«r2»", paints: [{ at: 110 }] },
+        ],
+        {}
+      )
+    ),
+    { probe: "insertion" }
+  );
+
+  for (const index of [4, 6]) {
+    const press = pressOf(judgement, "desktop", "agent", "repeated", index);
+    expect(press).toMatchObject({ ms: null, probe: { ms: null, noFigure: false } });
+    expect(press.probe?.cause).toContain("other_selection");
+  }
+});
+
+test("a base missing observation stays of unknown time, its cause saying the base's lower bound is one-sided", () => {
+  const unpainted = (index: number) =>
+    probedOpen("desktop", "agent", "first", index, 180, [{ paints: [{ at: 90 }] }, {}]);
+  const judgement = judge(
+    replace(probedCase("desktop", "agent"), unpainted(0), unpainted(1), unpainted(2)),
+    { probe: "insertion" }
+  );
+
+  const press = pressOf(judgement, "desktop", "agent", "first", 0);
+  expect(press).toMatchObject({ byLowerBound: false, ms: null, probe: { noFigure: false } });
+  expect(press.probe?.cause).toContain("no_entry");
+  expect(press.probe?.cause).toContain("one-sided");
+  expect(sequenceOf(judgement, "desktop", "first")).toMatchObject({
+    counts: { byLowerBound: 0, noFigure: 0 },
+    p90Range: [117, Number.POSITIVE_INFINITY],
+  });
+  expect(judgement.byLowerBound).toBe(0);
+});
+
+test("a base repeated press that finds no fresh element gets no figure", () => {
+  const earlier = probePrefix("desktop", "retired-decision", "repeated", 1);
+  const kept = probedOpen(
+    "desktop",
+    "retired-decision",
+    "repeated",
+    3,
+    150,
+    [{ identifier: `${earlier}1`, paints: [{ at: 60 }] }, { identifier: `${earlier}2` }],
+    {}
+  );
+  const judgement = judge(replace(probedCase("desktop", "retired-decision"), kept), {
+    probe: "insertion",
+  });
+
+  expect(pressOf(judgement, "desktop", "retired-decision", "repeated", 3)).toMatchObject({
+    ms: null,
+    probe: { ms: null, noFigure: true },
+  });
+  // No figure is no open of unknown time: the percentile holds the 19 others alone.
+  expect(sequenceOf(judgement, "desktop", "repeated")).toMatchObject({
+    counts: { noFigure: 1 },
+    n: REQUIRED_PRESSES,
+    p90Range: [118, 118],
+  });
+});
+
+test("an early in-view paint followed by completion offscreen ends the probe's open at that paint, and a slice attached in view after it moves the end to the slice's paint", () => {
+  const offscreen = probedOpen("desktop", "agent", "first", 4, 400, [
+    { inserted: 20, paints: [{ at: 120 }] },
+    { inserted: 300, offscreen: true, paints: [{ at: 380, shown: false }] },
+    { inserted: 350, offscreen: true },
+  ]);
+  const inView = probedOpen("desktop", "agent", "first", 5, 400, [
+    { inserted: 20, paints: [{ at: 120 }] },
+    { inserted: 200, paints: [{ at: 230 }] },
+    { inserted: 300, offscreen: true, paints: [{ at: 380, shown: false }] },
+  ]);
+  const judgement = judge(replace(probedCase("desktop", "agent"), offscreen, inView), {
+    probe: "insertion",
+  });
+
+  expect(pressOf(judgement, "desktop", "agent", "first", 4).ms).toBe(120);
+  expect(pressOf(judgement, "desktop", "agent", "first", 5).ms).toBe(230);
+});
+
+test("a completed result found before its final paint ends the probe's open at that paint, never at the decision or at a paint from before an insertion", () => {
+  const late = probedOpen("desktop", "agent", "repeated", 7, 150, [
+    { inserted: 20, paints: [{ at: 110 }] },
+    { inserted: 140, paints: [{ at: 100 }, { at: 180 }] },
+  ]);
+  const judgement = judge(replace(probedCase("desktop", "agent"), late), { probe: "insertion" });
+
+  expect(pressOf(judgement, "desktop", "agent", "repeated", 7)).toMatchObject({
+    ms: 180,
+    probe: { decisionMs: 150, ms: 180 },
+  });
+});
+
+test("on the candidate the probe's end counts the application's own tags beside the probe's, so it is never empty", () => {
+  const owned = (part: string) => `inbox-open:5:thread-1:${part}`;
+  const judgement = judge(
+    replace(
+      probedCase("desktop", "agent"),
+      probedOpen(
+        "desktop",
+        "agent",
+        "first",
+        2,
+        200,
+        [{ identifier: owned("«r1»"), paints: [{ at: 140 }] }, { paints: [{ at: 160 }] }],
+        { byline: 1 }
+      ),
+      probedOpen(
+        "desktop",
+        "agent",
+        "first",
+        3,
+        200,
+        [
+          { identifier: owned("«r1»"), paints: [{ at: 140 }] },
+          { identifier: owned("«r2»"), paints: [{ at: 150 }] },
+        ],
+        {}
+      )
+    ),
+    { probe: "insertion" }
+  );
+
+  expect(pressOf(judgement, "desktop", "agent", "first", 2).ms).toBe(160);
+  expect(pressOf(judgement, "desktop", "agent", "first", 3).ms).toBe(150);
+});
+
+test("the eligibility control's probe ends beside the candidate gates' application ends name each cell whose 90th percentiles differ by more than 5 ms, and compare no cell with fewer presses", () => {
+  const control = judge(
+    [
+      ...probedCase("desktop", "agent", {
+        first: steady().map((ms) => ms + 6),
+        repeated: steady().map((ms) => ms + 4),
+      }),
+      ...probedCase("phone", "agent", { first: steady(REQUIRED_PRESSES - 1) }),
+    ],
+    { probe: "insertion" }
+  );
+  const candidate = judge([...caseOf("desktop", "agent"), ...caseOf("phone", "agent")]);
+  const cells = likeForLike(control, candidate);
+
+  expect(
+    cells.map(({ application, differs, layout, probe, sequence }) => [
+      layout,
+      sequence,
+      probe.n,
+      probe.p50,
+      probe.p90,
+      application.n,
+      application.p50,
+      application.p90,
+      differs,
+    ])
+  ).toEqual([
+    ["desktop", "first", 20, 115, 123, 20, 109, 117, true],
+    ["desktop", "repeated", 20, 113, 121, 20, 109, 117, false],
+    ["phone", "first", 19, 109, 117, 20, 109, 117, null],
+    ["phone", "repeated", 20, 109, 117, 20, 109, 117, false],
+  ]);
+  const lines = likeForLikeLines(cells);
+  expect(lines).toContain(
+    "Base-against-candidate figures not like for like in 1 of 3 cells compared."
+  );
+  expect(lines.filter((line) => line.startsWith("| desktop | agent | first |"))).toEqual([
+    "| desktop | agent | first | 20 | 115 | 123 | 20 | 109 | 117 | base-against-candidate figures not like for like |",
+  ]);
+  expect(lines.filter((line) => line.startsWith("| phone | agent | first |"))).toEqual([
+    "| phone | agent | first | 19 | 109 | 117 | 20 | 109 | 117 | not compared: 19 presses of 20 |",
+  ]);
 });

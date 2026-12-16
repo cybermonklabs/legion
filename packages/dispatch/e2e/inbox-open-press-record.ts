@@ -24,6 +24,15 @@
 import { readFileSync } from "node:fs";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
+import {
+  INBOX_OPEN_HOLDER_KINDS,
+  type InboxOpenHolderKind,
+  type InboxOpenMissing,
+  inboxOpenDemanded,
+  inboxOpenEnd,
+  inboxOpenInView,
+  isInboxOpenIdentifier,
+} from "../web/src/lib/inbox-open-end";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { INBOX_OPEN_LATER_ATTRIBUTE, PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
 import type { PressKind, PressRow, PressSeed } from "./inbox-open-press-seed";
@@ -44,6 +53,9 @@ export const SEQUENCES = ["first", "repeated"] as const;
 export type Sequence = (typeof SEQUENCES)[number];
 
 export type Mode = "gate" | "profile";
+/** `insertion`: the insertion probe (`INSERTION_PROBE_SCRIPT`) watches every press, in either
+ *  mode; `off`: the page gets no probe of the recorder but profile mode's. */
+export type ProbeSetting = "off" | "insertion";
 /** `production`: owners as large as production's largest; `small`: a seed for loop runs, which no
  *  percentile gate is decided on. */
 export type SeedSize = "production" | "small";
@@ -74,7 +86,9 @@ export interface RunShape {
   readonly samples: number;
   readonly kinds: readonly PressKind[];
   readonly layouts: readonly Layout[];
-  readonly chromium: string;
+  readonly mode: Mode;
+  /** Absent from a run recorded before the insertion probe, which ran none. */
+  readonly probe?: ProbeSetting;
   /** Whether the page's browser reports Element Timing (`PerformanceObserver.supportedEntryTypes`). */
   readonly elementTiming: boolean;
   readonly viewports: Readonly<Partial<Record<Layout, { width: number; height: number }>>>;
@@ -331,6 +345,8 @@ export interface PressRecord {
   readonly endedAt: number;
   readonly atBound: BoundEvidence | null;
   readonly probe: ProbeRecord | null;
+  /** The insertion probe's record of the press, in a run whose probe setting is `insertion`. */
+  readonly insertionProbe?: InsertionProbeRecord | null;
   /** Only after a mark that is not the result's own paint: the element entries the page received
    *  in the 3 s after the driver drew one frame outside the result. It says whether the result's
    *  paint was reported late or never; it decides nothing. */
@@ -401,6 +417,287 @@ export async function drainResponseBodies(reads: (() => Promise<void>)[]): Promi
 export type RecordedSeed = PressSeed & {
   readonly askThreads: Readonly<Record<string, readonly string[]>>;
 };
+
+// --- the insertion probe -----------------------------------------------------------------------
+
+/** What starts every identifier the insertion probe writes. No Inbox open's identifier starts so
+ *  (`isInboxOpenIdentifier`), so the application's own watcher never takes a probe's tag. */
+export const INSERTION_PROBE_IDENTIFIER = "inbox-open-probe:";
+
+/** The prefix of the identifiers the insertion probe writes in one press: that press's own, so an
+ *  element an earlier press tagged reads as another selection's. */
+export function insertionProbePrefix(
+  layout: Layout,
+  kind: PressKind,
+  sequence: Sequence,
+  index: number
+): string {
+  return `${INSERTION_PROBE_IDENTIFIER}${pressPath(layout, kind, sequence, index)}:`;
+}
+
+/** An element entry of an element inside the result, as the probe took it (page clock). The
+ *  probe names each element it records by a number of its own. */
+export interface InsertionProbeEntry {
+  readonly element: number;
+  readonly identifier: string;
+  readonly renderTime: number;
+  /** When the entry's frame began its paint, where the browser says. */
+  readonly paintTime?: number;
+  readonly intersectionRect: { readonly width: number; readonly height: number };
+}
+
+/** The page's own mark of a press as the probe saw it: its moment (page clock), and each element
+ *  of the result that carried an `elementtiming` then and was in view (`inboxOpenInView`) and
+ *  demanded (`inboxOpenDemanded`), with that identifier, its tag and its first words. */
+export interface InsertionProbeDecision {
+  readonly moment: number;
+  readonly inView: readonly {
+    readonly element: number;
+    readonly identifier: string;
+    readonly name: string;
+  }[];
+}
+
+/** The insertion probe's record of one press. */
+export interface InsertionProbeRecord {
+  /** The prefix of every identifier the probe wrote in the press (`insertionProbePrefix`). */
+  readonly prefix: string;
+  /** How many elements the probe tagged, by each part of `INBOX_OPEN_HOLDER_KINDS` that names
+   *  one. */
+  readonly tagged: Readonly<Record<string, number>>;
+  /** Each time an element the decision or an entry names was put into the page, itself or inside
+   *  an element put in (page clock). */
+  readonly insertions: readonly { readonly element: number; readonly at: number }[];
+  readonly entries: readonly InsertionProbeEntry[];
+  /** Null where the page made no mark of the press. */
+  readonly decision: InsertionProbeDecision | null;
+}
+
+/** The insertion probe's handle in a page, `window.__insertionProbe`. */
+export interface InsertionProbe {
+  /** Starts the probe of one press of the result `target` names, tagging with `prefix`, and stops
+   *  an earlier press's. */
+  arm(target: string, prefix: string): void;
+  /** Reads the view at the page's mark, made at `moment`. */
+  decide(moment: number): void;
+  /** Stops the press's probe and gives its record with the decision made at `moment`; null where
+   *  no press is armed. */
+  stop(moment: number | null): InsertionProbeRecord | null;
+}
+
+/**
+ * Installs the insertion probe in `page` as `__insertionProbe`. Serialized into the page, so it
+ * names nothing outside itself and its arguments: `kinds`, the shared holder list, and `shown`
+ * and `demanded`, the shared in-view and demand rules.
+ *
+ * Its `MutationObserver` runs in the microtask after each insertion, before the frame that first
+ * paints what was put in, and gives each element inside the result that a kind names and that
+ * carries no `elementtiming` the press's identifier, so Chromium reports that first paint and
+ * another tag is never displaced. It notes when each tagged element inside the result was put in,
+ * observes element paints and nothing else, and reads the view at each mark of the page.
+ */
+export function installInsertionProbe(
+  page: Window & typeof globalThis,
+  kinds: readonly InboxOpenHolderKind[],
+  shown: (element: Element) => boolean,
+  demanded: (element: Element) => boolean
+): void {
+  const watched = `${kinds.flatMap(({ base, candidate }) => [candidate, base]).join(", ")}, [elementtiming]`;
+  const numbers = new WeakMap<Element, number>();
+  let numbered = 0;
+  const numberOf = (element: Element): number => {
+    let number = numbers.get(element);
+    if (number === undefined) {
+      numbered += 1;
+      number = numbered;
+      numbers.set(element, number);
+    }
+    return number;
+  };
+  let armed: Omit<InsertionProbe, "arm"> | undefined;
+  const probe: InsertionProbe = {
+    arm(target, prefix) {
+      armed?.stop(null);
+      const tagged: Record<string, number> = {};
+      const insertions: { element: number; at: number }[] = [];
+      const entries: InsertionProbeEntry[] = [];
+      const decisions: InsertionProbeDecision[] = [];
+      let written = 0;
+      const tagger = new page.MutationObserver((records) => {
+        const at = page.performance.now();
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1) continue;
+            const added = node as Element;
+            const found = [...added.querySelectorAll(watched)];
+            if (added.matches(watched)) found.unshift(added);
+            for (const element of found) {
+              if (element.closest(target) === null) continue;
+              if (!element.hasAttribute("elementtiming")) {
+                written += 1;
+                element.setAttribute("elementtiming", `${prefix}${written}`);
+                for (const { base, candidate, part } of kinds) {
+                  if (element.matches(candidate) || element.matches(base)) {
+                    tagged[part] = (tagged[part] ?? 0) + 1;
+                  }
+                }
+              }
+              insertions.push({ at, element: numberOf(element) });
+            }
+          }
+        }
+      });
+      tagger.observe(page.document.documentElement, { childList: true, subtree: true });
+      const take = (list: PerformanceEntryList) => {
+        for (const entry of list as (PerformanceEntry & {
+          element: Element | null;
+          identifier: string;
+          intersectionRect: DOMRectReadOnly;
+          loadTime: number;
+          paintTime?: number;
+          renderTime: number;
+        })[]) {
+          const { element } = entry;
+          if (element === null || element.closest(target) === null) continue;
+          entries.push({
+            element: numberOf(element),
+            identifier: entry.identifier,
+            intersectionRect: {
+              height: entry.intersectionRect.height,
+              width: entry.intersectionRect.width,
+            },
+            ...(typeof entry.paintTime === "number" && entry.paintTime > 0
+              ? { paintTime: entry.paintTime }
+              : {}),
+            renderTime: entry.renderTime || entry.loadTime,
+          });
+        }
+      };
+      const painted = new page.PerformanceObserver((list) => take(list.getEntries()));
+      painted.observe({ type: "element" });
+      armed = {
+        decide(moment) {
+          const seen = new Set<Element>();
+          const inView: InsertionProbeDecision["inView"][number][] = [];
+          for (const result of page.document.querySelectorAll(target)) {
+            for (const element of [result, ...result.querySelectorAll("[elementtiming]")]) {
+              const identifier = element.getAttribute("elementtiming");
+              if (identifier === null || seen.has(element)) continue;
+              seen.add(element);
+              if (!shown(element) || !demanded(element)) continue;
+              const words = (element.textContent ?? "").trim().slice(0, 40);
+              inView.push({
+                element: numberOf(element),
+                identifier,
+                name: `${element.localName}: ${words}`,
+              });
+            }
+          }
+          decisions.push({ inView, moment });
+        },
+        stop(moment) {
+          take(painted.takeRecords());
+          tagger.disconnect();
+          painted.disconnect();
+          armed = undefined;
+          const decision = decisions.find((each) => each.moment === moment) ?? null;
+          const named = new Set([
+            ...(decision?.inView ?? []).map(({ element }) => element),
+            ...entries.map(({ element }) => element),
+          ]);
+          return {
+            decision,
+            entries,
+            insertions: insertions.filter(({ element }) => named.has(element)),
+            prefix,
+            tagged,
+          };
+        },
+      };
+    },
+    decide: (moment) => armed?.decide(moment),
+    stop: (moment) => armed?.stop(moment) ?? null,
+  };
+  Object.assign(page, { __insertionProbe: probe });
+}
+
+/** The source text that installs the insertion probe in a page (`installInsertionProbe`) with the
+ *  shared holder list and the shared in-view and demand rules, for an init script. */
+export const INSERTION_PROBE_SCRIPT = `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()});`;
+
+/** A press's end by its insertion probe's record: the end the shared end rule gives (page clock),
+ *  the elements in view at the decision with no valid entry and why, or none where nothing in
+ *  view then was built for this open and the probe tagged nothing in the press. */
+export type InsertionProbeEnd =
+  | { readonly end: number }
+  | { readonly missing: readonly { readonly name: string; readonly reason: InboxOpenMissing }[] }
+  | { readonly noFreshElement: true };
+
+/** The end rule over the elements in view at the press's decision that carry this open's
+ *  application identifier or the press's probe identifier, on either build; null where the page
+ *  made no mark. */
+export function insertionProbeEnd({
+  decision,
+  entries,
+  insertions,
+  prefix,
+  tagged,
+}: InsertionProbeRecord): InsertionProbeEnd | null {
+  if (decision === null) return null;
+  const inView = decision.inView.filter(
+    ({ identifier }) =>
+      isInboxOpenIdentifier(identifier) || identifier.startsWith(INSERTION_PROBE_IDENTIFIER)
+  );
+  // An application identifier is `inbox-open:<generation>:<thread>:<part>` (`inboxOpenPrefix`),
+  // and the press minted the newest generation the result carries. The page names no thread the
+  // probe could read, and every scope of the selected result names its one thread.
+  const generationOf = (identifier: string) =>
+    isInboxOpenIdentifier(identifier) ? Number(identifier.split(":")[1]) : Number.NaN;
+  const newest = Math.max(
+    ...[...inView, ...entries]
+      .map(({ identifier }) => generationOf(identifier))
+      .filter(Number.isFinite)
+  );
+  const ours = (identifier: string) =>
+    (identifier.startsWith(prefix) && identifier.length > prefix.length) ||
+    generationOf(identifier) === newest;
+  if (
+    !inView.some(({ identifier }) => ours(identifier)) &&
+    Object.values(tagged).every((count) => count === 0)
+  ) {
+    return { noFreshElement: true };
+  }
+  const inserted = new Map<number, number[]>();
+  for (const { element, at } of insertions) {
+    inserted.set(element, [...(inserted.get(element) ?? []), at]);
+  }
+  // The end rule takes one prefix: each identifier of this open is read under one of its own.
+  const open = "open:";
+  const result = inboxOpenEnd<number>({
+    entries: entries.map((entry) => ({
+      ...entry,
+      identifier: ours(entry.identifier) ? `${open}${entry.identifier}` : entry.identifier,
+    })),
+    inView: inView.map(({ element }) => element),
+    latestInsertion: (element, moment) => {
+      let latest: number | undefined;
+      for (const at of inserted.get(element) ?? []) {
+        if (at <= moment && (latest === undefined || at > latest)) latest = at;
+      }
+      return latest;
+    },
+    moment: decision.moment,
+    prefix: open,
+  });
+  if ("end" in result) return result;
+  const names = new Map(inView.map(({ element, name }) => [element, name]));
+  return {
+    missing: result.missing.map(({ element, reason }) => ({
+      name: names.get(element) ?? String(element),
+      reason,
+    })),
+  };
+}
 
 // --- the thread --------------------------------------------------------------------------------
 

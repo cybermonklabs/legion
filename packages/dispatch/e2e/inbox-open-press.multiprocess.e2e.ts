@@ -45,6 +45,14 @@
  * Chromium trace of each press, an Element Timing probe of the result (which tags its elements
  * with `elementtiming`, so it decides no gate), a timeline of what the result showed at each frame,
  * and the time each JSON body took to read and parse.
+ *
+ * `INBOX_OPEN_PRESS_PROBE=insertion`, in either mode, adds the insertion probe and no profiler or
+ * trace (`INSERTION_PROBE_SCRIPT`, `inbox-open-press-record.ts`): from before each press until a
+ * second after its mark, it tags each untagged element the shared holder list names
+ * (`INBOX_OPEN_HOLDER_KINDS`) as it is put into the result, and records the insertions, the
+ * element paints, and the demanded elements in view at the page's mark with that mark's moment,
+ * from which the report computes the press's end with the shared end rule on either build. The
+ * base's gates and the eligibility control run it; the candidate's gates do not.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -60,21 +68,23 @@ import { RENDER_SOURCE } from "../web/src/lib/timing-contract";
 import { baseUrl, createArtifactComment, createComment, createMessage, getAsk } from "./api";
 import { responseAttributionHeader } from "./harness-processes";
 import {
-  type AfterEstimate,
-  type AskThreadSeen,
   BOUND_MS,
   type BoundEvidence,
   COMMENT_READ,
   DRAWN_THREAD_SCRIPT,
   deferredResponseBody,
   drainResponseBodies,
+  INSERTION_PROBE_SCRIPT,
+  type InsertionProbe,
+  type InsertionProbeRecord,
+  insertionProbePrefix,
   LAYOUT_NAMES,
   LAYOUTS,
   type Layout,
   type Mode,
   type PressRecord,
   type ProbeRecord,
-  pressPath,
+  type ProbeSetting,
   REQUIRED_PRESSES,
   type RecordedSeed,
   type ResourceEntry,
@@ -118,6 +128,7 @@ function namesIn<T extends string>(name: string, value: string, known: readonly 
 }
 
 const mode = (process.env.INBOX_OPEN_PRESS_MODE || "gate") as Mode;
+const probeSetting = (process.env.INBOX_OPEN_PRESS_PROBE || "off") as ProbeSetting;
 const seedSize = (process.env.INBOX_OPEN_PRESS_SEED || "production") as SeedSize;
 const samples = Number(process.env.INBOX_OPEN_PRESS_SAMPLES || String(REQUIRED_PRESSES));
 const kinds = namesIn(
@@ -132,6 +143,9 @@ const layouts = namesIn(
 );
 if (!["gate", "profile"].includes(mode))
   throw new Error(`INBOX_OPEN_PRESS_MODE ${mode} is not gate or profile`);
+if (!["off", "insertion"].includes(probeSetting)) {
+  throw new Error(`INBOX_OPEN_PRESS_PROBE ${probeSetting} is not off or insertion`);
+}
 if (!["production", "small"].includes(seedSize)) {
   throw new Error(`INBOX_OPEN_PRESS_SEED ${seedSize} is not production or small`);
 }
@@ -174,6 +188,8 @@ declare global {
         }
       | undefined;
     __probeElements: (Element | null)[];
+    /** Installed only where `INBOX_OPEN_PRESS_PROBE` is `insertion`. */
+    __insertionProbe?: InsertionProbe;
     __afterEstimate:
       | {
           entries: AfterEstimate["entries"][number][];
@@ -295,8 +311,11 @@ function instrument(measureJson: boolean): void {
       const addAction = value.addAction.bind(value);
       value.addAction = (name, context) => {
         if (name === "dispatch.inbox.open") {
+          const at = performance.now();
+          // The mark is the moment the end rule reads the view at, on either build.
+          window.__insertionProbe?.decide(at);
           state.marks.push({
-            at: performance.now(),
+            at,
             atMark: state.target === null ? null : window.__snapshot(state.target, true),
             context: JSON.parse(JSON.stringify(context ?? {})),
           });
@@ -477,6 +496,8 @@ async function openSession(
   const context = await browser.newContext({ userAgent, viewport: LAYOUTS[layout] });
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
+  if (probeSetting === "insertion")
+    await context.addInitScript({ content: INSERTION_PROBE_SCRIPT });
   await context.addInitScript(instrument, mode === "profile");
   const page = await context.newPage();
   const session: Session = {
@@ -674,7 +695,8 @@ async function boundEvidence(page: Page, selector: string): Promise<BoundEvidenc
 }
 
 /** Presses `row` with `input` and returns what the press did; in profile mode it writes the press's
- *  CPU profile and trace beside its record. */
+ *  CPU profile and trace beside its record. The insertion probe, where the run has it, is armed
+ *  before profile mode's, so its observer tags first. */
 async function press(
   browser: Browser,
   session: Session,
@@ -689,6 +711,12 @@ async function press(
   await page.evaluate((selector: string) => {
     window.__press.target = selector;
   }, row.drawn);
+  if (probeSetting === "insertion") {
+    await page.evaluate(({ prefix, target }) => window.__insertionProbe?.arm(target, prefix), {
+      prefix: insertionProbePrefix(where.layout, where.kind, where.sequence, where.index),
+      target: row.drawn,
+    });
+  }
   const cdp = mode === "profile" ? await session.context.newCDPSession(page) : undefined;
   if (cdp !== undefined) {
     await armProbe(page, row.drawn);
@@ -834,6 +862,15 @@ async function press(
             timeline: seen.timeline,
           };
   }
+  let insertionProbe: InsertionProbeRecord | null = null;
+  if (probeSetting === "insertion") {
+    // Element Timing reports a paint after the frame it happened in; profile mode waited already.
+    if (cdp === undefined) await page.waitForTimeout(1_000);
+    insertionProbe = await page.evaluate(
+      (moment: number | null) => window.__insertionProbe?.stop(moment) ?? null,
+      mark?.at ?? null
+    );
+  }
   // CDP response-body reads must run after the mark or bound and after profile capture has stopped.
   await drainResponseBodies(session.pending);
   const inputAt =
@@ -861,6 +898,7 @@ async function press(
     endedAt: state.now,
     input,
     inputAt,
+    insertionProbe,
     landed: selectedRow(page),
     longTasks: state.longTasks.slice(session.from.longTasks),
     mark: mark === undefined ? null : { at: mark.at, context: mark.context },
@@ -1084,6 +1122,7 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
     layouts,
     mode,
     pressure: { end: pressureAtEnd, start: pressureAtStart },
+    probe: probeSetting,
     processes: Number(process.env.DISPATCH_E2E_PROCESSES ?? "1"),
     samples,
     seed: seedSize,

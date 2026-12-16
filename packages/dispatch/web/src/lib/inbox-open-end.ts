@@ -44,6 +44,42 @@ export interface InboxOpenHolderKind {
 
 export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
   { base: INBOX_OPEN_PAINTED_HOLDERS, candidate: INBOX_OPEN_PAINTED_HOLDERS, part: "markdown" },
+  {
+    // The base draws an option's words in its row's flex item, which the candidate makes its box.
+    base: "label > input + span, li[data-selected] > span + span",
+    candidate: "label > [data-inbox-open-text], li[data-selected] > [data-inbox-open-text]",
+    part: "option",
+  },
+  {
+    // The base draws a failed picture's words inline in the Markdown block that holds its link.
+    base: ":is(p, li, td, th, h1, h2, h3, h4, h5, h6):has([data-dispatch-picture])",
+    candidate: "[data-dispatch-picture] [data-inbox-open-text]",
+    part: "picture",
+  },
+  {
+    base: "div:has(> [data-post-deleted])",
+    candidate: "[data-post-deleted][data-inbox-open-text]",
+    part: "deletion",
+  },
+  {
+    // The base's hosts lay a byline out in different boxes: a flex item around an inline byline,
+    // a byline that is itself a flex item, or a flex byline whose link or control is one. Every
+    // element of the byline and its host are named, and only the box whose own inline content
+    // holds the name is demanded (`inboxOpenDemanded`).
+    base: ":has(> [data-agent-name]), [data-agent-name], [data-agent-name] *",
+    candidate: "[data-agent-name] [data-inbox-open-text]",
+    part: "byline",
+  },
+  {
+    base: "fieldset > button[type=submit]",
+    candidate: "fieldset > button[type=submit] > [data-inbox-open-text]",
+    part: "composer",
+  },
+  {
+    base: "[data-approval-request-approve]",
+    candidate: "[data-approval-request-approve] > [data-inbox-open-text]",
+    part: "approval",
+  },
 ];
 
 /**

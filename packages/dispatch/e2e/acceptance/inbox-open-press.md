@@ -13,7 +13,7 @@ It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a 
 
 ```bash
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
-  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1] \
+  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1] [PROBE=off|insertion] \
   [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
 OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
   bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
@@ -52,6 +52,10 @@ The modes:
 `SEED=small` writes small owners for a loop run.
 `RUNNER_CLASS` and `RUNNER_IMAGE` only name the runner in the report's head.
 `PG_DIAG=1` keeps, in `$OUT/postgres`, the stack's Postgres log with its lock waits past 50 ms, its statements of 100 ms or more, its autovacuums and its checkpoints, and a sample of its activity every 20 ms (`DISPATCH_E2E_PG_DIAG`, `e2e/README.md`), for a passing run too; no gate reads them.
+`PROBE=insertion`, allowed in `gate` and `profile`, runs the insertion probe, which adds no profiler or trace: from before the first paint it tags, at insertion and inside the result, each element that `web/src/lib/inbox-open-end.ts`'s `INBOX_OPEN_HOLDER_KINDS` names and that carries no `elementtiming`, with identifiers of its own, and records the insertions, the paints, and the in-view demanded set at each mark with that mark's moment.
+The base gates and the eligibility control's gate run use it, so the base, which tags nothing, is timed by the same end rule (`inboxOpenEnd`) over the same words as the candidate; the candidate gates run without it and are judged on the application's own mark through the same function.
+A probe run's own marks are frame estimates, shown as "frame estimate, not compared", which give only the decision moment; a missing observation of a run with no recorded holds stays unknown time, its lower bound one-sided; a press that finds no fresh element gets no figure; and its percentile is not gating.
+`bun e2e/acceptance/inbox-open-press-report.ts --eligibility <control out> <candidate out>` prints, cell by cell, the control's probe ends beside the candidate's application ends, and flags a cell whose 90th percentiles differ by more than 5 ms as not like for like; it compares no cell where the control has fewer presses, and it decides nothing.
 Just before the first timed press the spec takes a checkpoint, so the checkpoints the production seed's WAL requests are behind the presses rather than writing through them (`e2e/harness-postgres.ts`).
 `head.json` names the node the run's pod ran on (`NODE_NAME`, else the instance the GCE metadata server names) and the pod;
 `run.json` holds the node's pressure (`/proc/pressure/io`, `/proc/pressure/cpu`) and the run's own container's (its cgroup's `io.pressure`, `cpu.pressure`), read just before the first timed press and just after the last.
@@ -63,7 +67,8 @@ every press made a mark that reached the receiver;
 each measured mark is the paint of an element of the result (`render_source` `element`), at which the result was visible and held each turn of its thread;
 each run past the bound is explained by its evidence as late content or a missing paint observation;
 a comment read that holds the selected thread holds nothing else, before the press too;
-each press landed on its row; and the 90th percentile is at most 200 ms, decided only over a gate run of the production seed and at least 20 presses.
+each press landed on its row; no lab record's missing observation carries a reader's scroll, since the driver never scrolls during an open; and the 90th percentile is at most 200 ms, decided only over a gate run of the production seed and at least 20 presses.
+A missing observation whose hold kept part of the result from being shown past 200 ms (`missed_paint.lower_bound`, `kept_view`) counts above the target in that percentile and is never a measured time; the report gives how many opens were counted by their lower bound.
 The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
 An answered ask, comment thread, issue-message conversation or Agent conversation with deferred turns is judged against the page's complete thread read and the reader's Inbox row before the press.
 Supported reads are `/api/v1/asks/{id}`, `/api/v1/comments/{id}`, `/api/v1/issues/{key}/messages/{id}` and `/api/v1/agents/{session}/messages`, including its `?root=` form.
