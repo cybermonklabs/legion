@@ -1250,7 +1250,8 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 // runs before, when it is not nil, just before it applies each of them. The ones up to after are
 // not judged again: each would be a transaction of its own that only finds its version recorded
 // (applyMigrationOnce's RecheckRecorded), one per migration of the history every time a test moves
-// a database forward.
+// a database forward. It then grants the read role the version table, as the runner does after a
+// run's migrations (grantVersionTable).
 func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, before func(pgmigrate.Migration)) {
 	t.Helper()
 	ctx := context.Background()
@@ -1273,6 +1274,9 @@ func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, af
 		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
+	}
+	if err := store.grantVersionTable(ctx, store.locking); err != nil {
+		t.Fatalf("grant the version table: %v", err)
 	}
 }
 

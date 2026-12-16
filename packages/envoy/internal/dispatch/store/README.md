@@ -78,6 +78,14 @@ Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `a
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
 The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
 
+**A migration that adds a column or a table grants the read role the columns it may read.**
+The read role `dispatch_reader` reads by column, and only the columns a migration names in a grant to it (`20261216054103_dispatch_reader_columns`); a deployment makes its operators' read-only login a member and gives the role `CONNECT`.
+A column grant covers the columns it names alone, so a column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them, with `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
+Grant no column that holds a credential, a key, a token, the hash of a token or another secret; such a column stays unreadable with no further step.
+Grant nothing else to the role: no table privilege, no write, no privilege on a sequence, no default privilege and no membership, since each of those reaches a later column too.
+`dispatch_reader_test.go`'s `TestTheReadRoleHoldsNoGrantThatReachesALaterColumn` refuses each of them on the newest schema.
+`schema_migrations` is the runner's table, not a migration's, so the runner grants the role its columns after each run's migrations (`store.go`'s `grantVersionTable`), after `20261216054103` has taken the role's grants on every table of the schema away.
+
 **A migration that drops a table or column the session rule functions read, or retypes such a column, changes them around it.**
 `session_clause_visible` and `session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261212064519_rule_functions_standard_bodies`).
 So PostgreSQL records their dependence on each table and column they read, and refuses to drop such a table or column, or to retype such a column, while they depend on it; a body that still reads it records the dependence again.

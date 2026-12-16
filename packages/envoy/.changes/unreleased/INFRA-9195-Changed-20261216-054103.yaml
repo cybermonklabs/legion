@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch's migrations declare the read role `dispatch_reader` and grant it each column it reads by
+  name. A column or a table that a later migration adds is unreadable to the role until a migration
+  grants it, so a new secret column is never readable by default. The migration keeps every column
+  the production read login read before, but the token hashes, the GitHub and refresh tokens and the
+  state of an unfinished GitHub link, and it ends the table grants and the default privilege a
+  deployment gave the role. An AWS deployment's bootstrap makes the role before Dispatch boots.
+time: 2026-12-16T05:41:03Z
+custom:
+  Issue: INFRA-9195
