@@ -189,7 +189,7 @@ check "a name given with its .sh selects the same row" "$(is "$(proof_field 0 sc
 run_select "$root" workflow_dispatch "  alpha-proof  "
 check "a name given with spaces around it selects the same row" "$(is "$(proof_field 0 script)" alpha-proof.sh)"
 
-echo "case: a label run and the nightly emit every hosted row"
+echo "case: the nightly emits every hosted row"
 root=$(fixture every-row)
 run_select "$root" schedule
 check "exits 0" "$(is "$status" 0)"
@@ -198,8 +198,6 @@ check "says how many and which" "$(contains "$out" '^2 proof(s): alpha-proof.sh,
 check "a row with no package carries an empty apt" "$(is "$(proof_field 1 apt)" "")"
 check "and the row's own limit" "$(is "$(proof_field 1 timeout_minutes)" 20)"
 check "a row with no Oh My Pi carries omp false" "$(is "$(proof_field 1 omp)" false)"
-run_select "$root" pull_request
-check "the e2e label selects the same rows" "$(is "$(proof_scripts)" "alpha-proof.sh beta-proof.sh")"
 
 echo "case: a dispatch_only row runs on its dispatch alone"
 root=$(fixture dispatch-only)
@@ -207,8 +205,6 @@ write_row_key "$root" hosted 1 dispatch_only true
 run_select "$root" schedule
 check "the nightly passes over it" "$(is "$(proof_scripts)" "alpha-proof.sh")"
 check "and says so in its count" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
-run_select "$root" pull_request
-check "the e2e label passes over it too" "$(is "$(proof_scripts)" "alpha-proof.sh")"
 run_select "$root" workflow_dispatch beta-proof
 check "its dispatch selects it" "$(is "$(proof_scripts)" "beta-proof.sh")"
 check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
@@ -234,13 +230,11 @@ check "a dispatch of a hosted row without the key writes head_worker_image=false
 run_select "$root" schedule
 check "the nightly writes head_worker_image=false" "$(is "$head_worker_image" false)"
 check "  and still passes over the dispatch_only row" "$(is "$(proof_scripts)" "alpha-proof.sh")"
-run_select "$root" pull_request
-check "the e2e label writes head_worker_image=false" "$(is "$head_worker_image" false)"
 write_row_key "$root" hosted 1 head_worker_image false
 run_select "$root" workflow_dispatch beta-proof
 check "a false head_worker_image writes head_worker_image=false" "$(is "$head_worker_image" false)"
 
-echo "case: a head_worker_image that is no boolean, or true on a row a label or the nightly runs"
+echo "case: a head_worker_image that is no boolean, or true on a row the nightly runs"
 root=$(fixture head-worker-image-string)
 write_row_key "$root" hosted 1 dispatch_only true
 write_row_key "$root" hosted 1 head_worker_image '"yes"'
@@ -453,6 +447,12 @@ set -e
 check "an unset EVENT fails" "$(is "$status" 1)"
 check "and is named, with no traceback" "$(contains "$out" '^::error::EVENT is empty\.')"
 check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
+run_select "$root" ""
+check "an empty EVENT fails" "$(is "$status" 1)"
+check "and is named, with no traceback" "$(contains "$out" '^::error::EVENT is empty\.')"
+check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
+check "and writes no matrix" "$(is "$proofs" "")"
+check "and writes no head_worker_image" "$(is "$head_worker_image" "")"
 set +e
 out=$(env -u GITHUB_OUTPUT EVENT=schedule \
   "$root/.github/scripts/select-e2e-proofs.sh" 2>&1)
@@ -461,6 +461,29 @@ set -e
 check "an unset GITHUB_OUTPUT fails" "$(is "$status" 1)"
 check "and is named, with no traceback" "$(contains "$out" '^::error::GITHUB_OUTPUT is empty\.')"
 check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
+
+echo "case: an event e2e.yaml does not start on is refused by name"
+root=$(fixture other-event)
+for event in pull_request merge_group push Schedule; do
+  run_select "$root" "$event"
+  check "a $event run fails" "$(is "$status" 1)"
+  check "  and names the event and the two events e2e.yaml starts on" \
+    "$(contains "$out" "^::error::EVENT is '$event', and e2e\.yaml starts on workflow_dispatch and schedule alone\. Give this script one of those, as e2e\.yaml's select job does\.$")"
+  check "  and writes no matrix" "$(is "$proofs" "")"
+  check "  and writes no head_worker_image" "$(is "$head_worker_image" "")"
+  check "  and reaches no traceback" "$(is "$(contains "$out" Traceback)" false)"
+done
+
+echo "case: an event e2e.yaml does not start on is refused before GITHUB_OUTPUT and the list are read"
+root=$(fixture event-first)
+rm "$root/.github/e2e-scripts.json"
+set +e
+out=$(env -u GITHUB_OUTPUT EVENT=pull_request "$root/.github/scripts/select-e2e-proofs.sh" 2>&1)
+status=$?
+set -e
+check "a pull_request run with no GITHUB_OUTPUT and no list file fails" "$(is "$status" 1)"
+check "  and names the event alone" \
+  "$(is "$out" "::error::EVENT is 'pull_request', and e2e.yaml starts on workflow_dispatch and schedule alone. Give this script one of those, as e2e.yaml's select job does.")"
 
 # The real data, through the real script: every hosted row of .github/e2e-scripts.json against the
 # scripts/e2e/ of this repository.

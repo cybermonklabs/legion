@@ -2090,7 +2090,7 @@ export const dispatchToolSpecs = [
       "ask, is 400 INVALID_ANSWER; an ask already answered is 409 ASK_CLOSED, one already " +
       "resolved 409 ASK_RESOLVED, and one on a closed issue 409 ISSUE_CLOSED. The answer goes to " +
       "the agent that asked, to each follower of the ask, and to each agent and role its text " +
-      "names. In a session where AskGate is on, AskGate reviews the answer before it is sent.",
+      "names.",
     arguments: (z) => ({
       ask: z
         .string()
@@ -3666,7 +3666,7 @@ export const dispatchToolSpecs = [
       "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
       "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
       "It answers a decision or unread with a reason, never a partial decision. " +
-      "This POST writes no row and appends no event. It needs no AskGate review or marker.",
+      "This POST writes no row and appends no event.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
       body: z

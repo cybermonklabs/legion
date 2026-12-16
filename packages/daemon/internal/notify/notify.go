@@ -436,7 +436,7 @@ const answerBodyLimit = 1 << 20
 // A 404 is no failure and no error: there is no registration for the stop to name, which is the
 // outcome the stop wanted, and Registered is false. Every other status is an error naming what
 // the listener said, as a refused delete is, and the caller then sends nothing (sessionStop.send
-// in packages/daemon/internal/daemon/daemon.go says why).
+// in packages/daemon/internal/daemon/daemon_sessions.go says why).
 func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session string) (SessionRegistration, error) {
 	target := fmt.Sprintf("%s/v1/registry/%s?include=unresponsive&view=registration", p.baseURL, url.PathEscape(session))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

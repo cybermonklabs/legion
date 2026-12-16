@@ -255,9 +255,10 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // reminder. Reminding such a session at once only buys another refusal, which is what left
       // the implementer of dispatch://INFRA-264 reminded for ever; the runner arms a delayed one
       // instead, and a claim the daemon has failed by then is reminded of nothing. The daemon
-      // fails one at once for a refusal whose status cannot clear, or that Oh My Pi classes as
-      // OpenAI's cyber-policy refusal (`cyber_policy`, whatever the status), of a prompt's turn or
-      // of a reminder's own, which it judges from the turn-outcome report since no prompt ran it,
+      // fails one at once for a refusal whose status cannot clear, of a prompt's turn or of a
+      // reminder's own (which it judges from the turn-outcome report, since no prompt ran it),
+      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which ends only its own
+      // turn whatever the status (`classifyProviderError` in the daemon's supervise package),
       // and never for any other refusal, however long the run: at six in a row the daemon sends
       // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
       // daemon says to whom).
@@ -355,9 +356,9 @@ export function assistantRanTool(message: unknown): boolean {
 
 /** The provider's refusal of the turn an assistant message ended, or undefined when that message
  * is not one: Oh My Pi stops such a reply with `error` and words it in `errorMessage`
- * (`AssistantMessage` in `src/omp-host.d.ts`; `packages/pi-envoy/extensions/askgate/askgate.ts`
- * reads the same pair). A refusal the host could not word still has to read as a refusal, so the
- * stop reason alone stands in for the words. Claude Code never comes here: its own `StopFailure`
+ * (`AssistantMessage` in `packages/ai/src/types.ts` of cybermonklabs/oh-my-pi). A refusal the
+ * host could not word still has to read as a refusal, so the stop reason alone stands in for the
+ * words. Claude Code never comes here: its own `StopFailure`
  * hook is what says a turn ended on an API error, and hands the error text with it. */
 export function assistantRefusal(message: unknown): string | undefined {
   if (typeof message !== "object" || message === null) return undefined;

@@ -26,5 +26,6 @@ In a leg whose manifest entry says `playwright`, the service step (`ci-leg.sh se
 The lane is `pull-request` on the pull_request route and `full` on every other route.
 The step builds the program and runs it from the checkout's root, which it reads; under `bazel run` its working directory would be its runfiles.
 The job's `env` gives it the container's image and options, `BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, by YAML anchors on the `container:` keys, so the two cannot drift.
-The job starts no service container, and the step refuses a leg that is given one, as the browser identities hold no job service.
+A leg with no Playwright target writes `runtime-inputs services`' identities of that one container (its image and options), since every test of the class runs in it; a test-browser leg without `BROWSER_IMAGE` fails by name.
+No leg passes a job service: a test that reads one is `external`.
 A failed run, or output other than the two assignments, fails the leg by name.

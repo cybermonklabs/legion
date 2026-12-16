@@ -156,6 +156,24 @@ go_library(
     ],
 )
 
+# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
+# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
+# of the package runs each once.
+# keep
+_NORACE_TESTS = [
+    "TestABlocksReadInstallsAndReusesTheResidentEntry",
+    "TestADocumentReadWeighsAboutTheHeapItHolds",
+    "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
+    "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
+    "TestAnEditedRoomHoldsOneCopyOfItsDocument",
+    "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
+    "TestRenderReuseARandomisedEditStorm",
+    "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+    "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
+    "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
+    "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
+]
+
 go_test(
     name = "docs_test",
     timeout = "eternal",  # keep
@@ -483,10 +501,11 @@ go_test(
         "xid_window_softirq_linux_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl).
+    # The race legs' third group, and every test no group names (test_groups.bzl), less the tests
+    # docs_norace_test runs.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1]),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS),
     ],  # keep
     data = [
         "//:go_work",  # keep
@@ -503,12 +522,10 @@ go_test(
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
-    # Its tests run the host Go in the checkout, with the runner's module cache. slow: it measures
-    # above 600 s uncached in .github/ci/test-times.json, so pull requests leave it out.
+    # Its tests run the host Go in the checkout, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -577,7 +594,8 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); docs_test runs the rest.
+# The race legs' first two groups of the package's tests (test_groups.bzl); docs_test runs the rest
+# but _NORACE_TESTS, which docs_norace_test runs.
 # keep
 go_test_part(
     name = "docs_group1_test",
@@ -612,8 +630,8 @@ go_test_part(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
-# their prefix, so a row added later lands here.
+# The xid window rows the race build cannot judge, by their prefix, so a row added later lands
+# here: alone on its test leg's runner (exclusive).
 # keep
 go_test_part(
     name = "docs_alone_test",
@@ -638,27 +656,15 @@ go_test_part(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector, for envoy-go's race-impossible unit.
+# The tests of _NORACE_TESTS, which the race build cannot run: docs_test skips them, so this target
+# is their one run.
 # keep
 go_test_part(
     name = "docs_norace_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored([
-            "TestABlocksReadInstallsAndReusesTheResidentEntry",
-            "TestADocumentReadWeighsAboutTheHeapItHolds",
-            "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
-            "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
-            "TestAnEditedRoomHoldsOneCopyOfItsDocument",
-            "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-            "TestRenderReuseARandomisedEditStorm",
-            "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
-            "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
-            "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
-            "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
-        ]),
+        anchored(_NORACE_TESTS),
         "-test.v",
     ],
     deadline = 480,
