@@ -1644,7 +1644,7 @@ type SuperviseRequest struct {
 	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
 	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
 	// start the core owes no task of. A release before this field refuses a row that carries it
-	// (DisallowUnknownFields), so the way back of store migration 20261214120540_core_runner takes
+	// (DisallowUnknownFields), so the way back of store migration 20261216082503_core_runner takes
 	// the key off every supervise row.
 	OwedEffect int64 `json:"owedEffect,omitempty"`
 	// Obligation is the exact open episode carried by this owed start. A legacy start has none;

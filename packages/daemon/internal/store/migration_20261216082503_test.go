@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// coreRunnerVersion is the version of 20261214120540_core_runner, the oldest migration of the
+// coreRunnerVersion is the version of 20261216082503_core_runner, the oldest migration of the
 // release that runs the composed workflow core: the ways back above coreRunnerVersion-1 are that
 // release's alone.
-const coreRunnerVersion = 20261214120540
+const coreRunnerVersion = 20261216082503
 
 // The release before the composed workflow core decodes each outbox row strictly, and it knows no
 // core_outage kind, no core-obligation-owner notice or core-obligation-controller controller

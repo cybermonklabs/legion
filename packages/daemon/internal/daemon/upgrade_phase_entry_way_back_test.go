@@ -25,11 +25,11 @@ import (
 // of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
 
-// coreRunnerMigration is the version of 20261214120540_core_runner, the oldest migration of the
+// coreRunnerMigration is the version of 20261216082503_core_runner, the oldest migration of the
 // composed workflow core. Its way back drops the runner's tables and takes the owedEffect,
 // obligation and obligationGeneration keys off every queued supervise start, which the release
 // before refuses to decode (SuperviseRequest.OwedEffect, Obligation and ObligationGeneration).
-const coreRunnerMigration = 20261214120540
+const coreRunnerMigration = 20261216082503
 
 // handoffReportMigration is the version of 20261215183025_phase_handoff_report. Its way back
 // re-adds phases.last_handoff and drops the two report columns, so the release before reads the

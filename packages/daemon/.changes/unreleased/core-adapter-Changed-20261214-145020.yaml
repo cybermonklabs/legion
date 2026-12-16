@@ -15,7 +15,7 @@ body: |-
     prompts, the attestation's read and join. The engine's pull request handlers apply the core's
     `pull_request` event through `workflowcore.NewEvents`. A report is read on its claim's run of
     any entry, as the engine read it, and an issue with no plan rows is its one task on today's
-    line. Store migration 20261214120540_core_runner's way back takes the `owedEffect` key off each
+    line. Store migration 20261216082503_core_runner's way back takes the `owedEffect` key off each
     queued start.
 time: 2026-12-14T14:50:20Z
 custom:

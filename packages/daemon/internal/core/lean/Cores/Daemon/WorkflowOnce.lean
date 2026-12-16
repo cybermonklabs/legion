@@ -66,7 +66,7 @@ the step gives the core (`workflow.go:44-45`, `:60-62`).
    each identity the run answers is above every one before it, so no two share one, and above 0.
    The runner stores each point request under its identity in `core_obligation_points`, whose `id`
    is `check (id > 0)` and in its `primary key (core, project, id)`
-   (`store/migrations/20261214221811_core_obligations.up.sql:59-71`).
+   (`store/migrations/20261216082504_core_obligations.up.sql:59-71`).
 
 Hypotheses of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s (Go's zero `Table` is
 empty); and the bound `wfMinted ≤ Int64.maxValue`: past it Go's `LastEffect+1`, an `int64`, wraps

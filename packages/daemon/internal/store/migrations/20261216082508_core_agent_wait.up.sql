@@ -13,6 +13,6 @@
 --   end if;
 -- end $$;
 -- alter table plan_tasks drop column agent_wait_effect;
--- delete from schema_version where version = 20261215022807;
+-- delete from schema_version where version = 20261216082508;
 -- commit;
 alter table plan_tasks add column agent_wait_effect bigint not null default 0 check (agent_wait_effect >= 0);
