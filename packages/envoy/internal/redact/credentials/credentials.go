@@ -13,6 +13,7 @@ package credentials
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -46,10 +47,11 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // file, through a viper of its own, never the process's. The engine's inline `gitleaks:allow`
 // escape is turned off, so a text cannot exempt one of its own credentials.
 //
-// gitleaks' allowlists are dropped, the global ones and each rule's own. They are for a
-// repository's files, where a placeholder such as $VAR, `true` or `user:changeme` is no leak, and
-// they read a secret loosely: the global `(?i)^true|false|null$` anchors only its first and last
-// words, curl-auth-user's `[^:]+:(?:…|pwd|test|token|x+)` has no anchor after the word,
+// gitleaks' global allowlist stays, with one regex mended: `(?i)^true|false|null$` anchors only its
+// first and last words, so it allows any secret that starts with true, holds false or ends with
+// null; anchorLiteralAllowlist anchors all three. Each rule's own allowlists are dropped. They are
+// for a repository's files, where a placeholder such as `user:changeme` is no leak, and they read a
+// secret loosely: curl-auth-user's `[^:]+:(?:…|pwd|test|token|x+)` has no anchor after the word,
 // generic-api-key's stopwords match anywhere in a secret and its `^[a-zA-Z_.-]+$` takes a secret of
 // letters alone for a name. So each lets through real secrets, and a writer that leaves credentials
 // out loses nothing when it hides a placeholder too. generic-api-key keeps its entropy gate, so a
@@ -75,7 +77,9 @@ func newDetector(extra string) (*detect.Detector, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.Allowlists = nil
+	if cfg.Allowlists, err = anchorLiteralAllowlist(cfg.Allowlists); err != nil {
+		return nil, err
+	}
 	for id, rule := range cfg.Rules {
 		rule.Allowlists = nil
 		cfg.Rules[id] = rule
@@ -94,6 +98,54 @@ func newDetector(extra string) (*detect.Detector, error) {
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
 	return d, nil
+}
+
+// misanchoredLiteral is the regex of gitleaks' global allowlist that anchors only its first and
+// last words, and anchoredLiteral the regex that takes its place.
+const (
+	misanchoredLiteral = `(?i)^true|false|null$`
+	anchoredLiteral    = `(?i)^(?:true|false|null)$`
+)
+
+// anchorLiteralAllowlist is allowlists with anchoredLiteral in the place of misanchoredLiteral, and
+// an error where they hold misanchoredLiteral other than once: a gitleaks release that changes its
+// global allowlist is read again before the detector takes it. The allowlist that held it is a new
+// one, validated again, since Validate joins an allowlist's regexes once and keeps the join.
+func anchorLiteralAllowlist(allowlists []*config.Allowlist) ([]*config.Allowlist, error) {
+	found := 0
+	mended := make([]*config.Allowlist, 0, len(allowlists))
+	for _, allowlist := range allowlists {
+		regexes := slices.Clone(allowlist.Regexes)
+		changed := false
+		for i, r := range regexes {
+			if r.String() == misanchoredLiteral {
+				regexes[i] = regexp.MustCompile(anchoredLiteral)
+				found++
+				changed = true
+			}
+		}
+		if !changed {
+			mended = append(mended, allowlist)
+			continue
+		}
+		rebuilt := &config.Allowlist{
+			Description:    allowlist.Description,
+			MatchCondition: allowlist.MatchCondition,
+			Commits:        allowlist.Commits,
+			Paths:          allowlist.Paths,
+			RegexTarget:    allowlist.RegexTarget,
+			Regexes:        regexes,
+			StopWords:      allowlist.StopWords,
+		}
+		if err := rebuilt.Validate(); err != nil {
+			return nil, err
+		}
+		mended = append(mended, rebuilt)
+	}
+	if found != 1 {
+		return nil, fmt.Errorf("gitleaks' global allowlist holds %q %d times, want once: read the release's global allowlist again", misanchoredLiteral, found)
+	}
+	return mended, nil
 }
 
 // hostAfterHostKey is a match of generic-api-key that ends in a key that names a host (host,
