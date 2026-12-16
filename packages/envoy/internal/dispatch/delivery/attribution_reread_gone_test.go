@@ -55,15 +55,15 @@ func (row storedAttribution) String() string {
 }
 
 // TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
-// inputs are stored but unread — its trailer keys were never read (#503), or an edit after the
-// merge asked for a fresh read (#504). When GitHub answers that the pull request is gone, neither
-// row is marked unfetchable: each is complete, the timeline's metrics read it, and nothing clears
-// that mark. Nor does either lose the inputs it has. #503's read ends: it keeps every input, its
-// sessions and its issue exactly, its null trailer columns becoming empty, and the backfill does
-// not list it again. #504's inputs are the text from before the edit, so it keeps them and its
-// stale mark (StoreGoneAttributionInputs), and the walk judges nothing of it until a read of
-// GitHub answers; the gone answer backs it off (attributionGoneBackOff), so the backfill does not
-// list it again before its retry time either.
+// inputs are stored but unread — its trailer keys were never read (pull request 503), or an edit
+// after the merge asked for a fresh read (pull request 504). When GitHub answers that the pull
+// request is gone, neither row is marked unfetchable: each is complete, the timeline's metrics read
+// it, and nothing clears that mark. Nor does either lose the inputs it has. The read of 503 ends:
+// it keeps every input, its sessions and its issue exactly, its null trailer columns becoming
+// empty, and the backfill does not list it again. The inputs of 504 are the text from before the
+// edit, so it keeps them and its stale mark (StoreGoneAttributionInputs), and the walk judges
+// nothing of it until a read of GitHub answers; the gone answer backs it off
+// (attributionGoneBackOff), so the backfill does not list it again before its retry time either.
 //
 // The pull request names something in every input, so an input written over with an empty array,
 // or with another read's, differs from the one stored, and the check before the read fails the
