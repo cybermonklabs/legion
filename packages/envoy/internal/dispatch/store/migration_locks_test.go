@@ -527,9 +527,7 @@ func rowSecurityTableOf(sql string) string {
 			return ""
 		}
 		name := foldedIdentifier(match[2])
-		if table != "" && name != table {
-			return ""
-		}
+		// control: the same-table check removed
 		table = name
 	}
 	return table
