@@ -600,7 +600,6 @@ write_github_apps() {
     [[ " ${github_apps_read[*]} " == *" $role "* ]] ||
       fail "write_github_apps: the $role App's inputs are unread: require_app_inputs $role has not run"
   done
-  # One App works both roles on the proxy route and where require_app_inputs read one id for both.
   if { [ -n "$proxy" ] || [ -n "$github_apps_one_app" ]; } && [[ " $* " == *" implement "* && " $* " == *" review "* ]]; then
     one_app=1
   fi

@@ -927,16 +927,13 @@ func (m *Manager) holdInstallations(role AppRole, found map[string]string) []str
 	}
 	m.mu.Lock()
 	app, _ := m.app(role)
-	held := make(map[AppRole]map[string]string, len(Roles))
-	for _, heldRole := range Roles {
-		held[heldRole] = m.installations[m.entryRole(heldRole)]
-	}
+	held := maps.Clone(m.installations)
 	for _, heldRole := range Roles {
 		heldApp, _ := m.app(heldRole)
 		if heldApp.AppID != app.AppID {
 			continue
 		}
-		previous := held[heldRole]
+		previous := held[m.entryRole(heldRole)]
 		maps.DeleteFunc(m.leases, func(key scope, lease Lease) bool {
 			installation := installations[key.owner]
 			return key.role == heldRole && installation != "" && lease.Installation != installation &&

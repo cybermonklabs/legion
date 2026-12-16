@@ -1420,15 +1420,11 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: "github_apps.implement.private_key_secret must be a single secretsd key name (no whitespace)",
 		},
 		{
-			// The setting says one App runs both roles, so a file that names two is refused by the
-			// loader, before the boot reads either App's login.
 			name: "github_apps one_app_for_both_roles names two Apps",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}, one_app_for_both_roles: true}\n",
 			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names App 2 and github_apps.implement App 1: the setting runs one App in both roles",
 		},
 		{
-			// Under the setting the review role is the implement App by the implement App's
-			// credential, so a review block that names the one App by another credential is refused.
 			name: "github_apps one_app_for_both_roles names the App by another credential",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key_command: \"printf key\"}, one_app_for_both_roles: true}\n",
 			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names a credential or installations github_apps.implement does not: the setting runs one App in both roles by the implement App's credential, so leave github_apps.review out",

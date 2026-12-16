@@ -375,9 +375,7 @@ type workflowRuntime struct {
 	// review it submits decides a round by that login and the reviewer's recorded session
 	// (workflow's DecidesRound), so reviewerCanWrite asks GitHub nothing about it.
 	reviewAppLogin string
-	// oneApp is github_apps.one_app_for_both_roles: one App works both roles, so a repository's
-	// installation is read once for both (readInstallations), and a review decides a round only
-	// from a person's account (readPermission).
+	// oneApp is github_apps.one_app_for_both_roles.
 	oneApp bool
 	// permissions holds, by repository and login, until when reviewerCanWrite's read of GitHub
 	// stands as no write access; permissionTTL is how long one stands, zero, in production, being
