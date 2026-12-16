@@ -143,7 +143,12 @@ func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 		// The runner's last step: every step passed and Complete job failed.
 		{"a leg whose runner did not complete the job", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success")},
 			closing[:len(closing)-1], []any{step("Complete job", "failure")}), true},
-		// Control: the tests failed first, so the failed upload after them is not the failure.
+		// A red leg as GitHub lists one (job 153010303244): the ordinary bazel test records its status
+		// and passes, and Judge this leg fails on it. When the evidence upload between them fails too,
+		// the failure is still the leg's own, not setup.
+		{"a red leg whose evidence upload failed", listing(ranLeg, []any{step("Keep this leg's evidence", "failure"),
+			step("Judge this leg", "failure")}, closing), false},
+		// Control: a test failure the leg's own test step shows is not setup either.
 		{"a test failure before a failed evidence upload", listing(ranLeg[:7], []any{step("Run this leg's ordinary bazel test", "failure"),
 			step("Keep the ordinary run's evidence", "success"), step("Keep this leg's evidence", "failure"), step("Judge this leg", "failure")}, closing), false},
 	} {

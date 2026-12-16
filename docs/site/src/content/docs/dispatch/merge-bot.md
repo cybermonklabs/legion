@@ -254,7 +254,11 @@ step identities, plus that job's artifact evidence. They include the runner's ow
 workflow names: `Set up job`, `Initialize containers` (where it starts the job's services and logs in
 to their image registry), `Stop containers`, `Complete job`, and each `Post <step>`, the cleanup half
 of a setup step. They also include the uploads of evidence earlier steps wrote, `Keep this leg's
-evidence` and `Upload the go test events`, which GitHub's artifact service fails. Setup
+evidence` and `Upload the go test events`, which GitHub's artifact service fails. A job failed in
+setup when its first failed step is a setup step. When the job's work ran before that step, as a
+Bazel leg's test step does (it records the tests' status and passes), the setup step is the failure
+only if no step after it failed: a red leg whose upload also failed still fails in `Judge this leg`,
+its own result, and the group splits rather than runs again. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`

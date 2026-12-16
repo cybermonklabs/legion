@@ -229,33 +229,44 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 
 // failedInSetup is whether job failed in setup: GitHub completed it with the conclusion failure,
 // every step it lists completed with a pass, no result or the conclusion failure, and the first
-// failed step, in the listing's step order, is a setup step (mergebot.StagingSetupStep). Later
-// steps ran only because their `if:` runs after a failure, as a leg's verdict and its events
-// check do on a leg that ran no test, so their failures are not read: running again after a
-// setup that passes runs them again. A cancelled, timed-out or unfinished step refuses.
+// failed step, in the listing's step order, is a setup step (mergebot.StagingSetupStep).
+//   - When the setup step failed before any of the job's work ran, the steps after it ran only
+//     because their `if:` runs after a failure, as a leg's verdict and its events check do on a
+//     leg that ran no test, so their failures are not read: running again after a setup that
+//     passes runs them again.
+//   - When work ran first, as a Bazel leg's test step does, which records the tests' status and
+//     passes, the setup step after it (an evidence upload, a Post step, Complete job) is the
+//     failure only if no step after it failed: a failed Judge this leg is the leg's own result.
+//
+// A cancelled, timed-out or unfinished step refuses.
 func failedInSetup(job delivery.FetchedJob) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) {
 		return false
 	}
-	first := ""
+	first, workRan, laterFailed := "", false, false
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil {
 			return false
 		}
-		switch cievidence.Conclusion(*step.Conclusion).Class() {
+		switch class := cievidence.Conclusion(*step.Conclusion).Class(); class {
 		case cievidence.ClassPass, cievidence.ClassNoResult:
+			if first == "" && class == cievidence.ClassPass && !mergebot.StagingSetupStep(step.Name) {
+				workRan = true
+			}
 		case cievidence.ClassFail:
 			if !failedExactly(step.Conclusion) {
 				return false
 			}
 			if first == "" {
 				first = step.Name
+			} else {
+				laterFailed = true
 			}
 		default:
 			return false
 		}
 	}
-	return first != "" && mergebot.StagingSetupStep(first)
+	return first != "" && mergebot.StagingSetupStep(first) && !(workRan && laterFailed)
 }
 
 // explains is whether job's failed-target file explains its failure: GitHub completed the job
