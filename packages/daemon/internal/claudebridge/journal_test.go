@@ -2061,6 +2061,60 @@ func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
 	}
 }
 
+// The first capture start after an unsettled handover ends the subagent rows recovery counts
+// against that handover (absenceUnproved), so a rewrite keeps it, in the file and the store, though
+// no unsettled handover names its capture and a later capture has started; a reopened journal
+// still holds it as written. Once that handover settles, a rewrite drops it.
+func TestJournalRewriteKeepsTheFirstCaptureStartAfterAnUnsettledHandover(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
+	j := journalOpen(t, opts)
+	open := journalFrame("open")
+	open.CaptureID = "first"
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "first"}, open)
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "second"})
+	journalAppend(t, j, takenTurn("later", "second", 1)...)
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "third"})
+	starts := func(records []JournalRecord) (ids []string, second JournalRecord) {
+		for _, record := range records {
+			if record.Kind == JournalCaptureStart {
+				ids = append(ids, record.CaptureID)
+				if record.CaptureID == "second" {
+					second = record
+				}
+			}
+		}
+		return ids, second
+	}
+	_, written := starts(j.Records())
+	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "later", nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"first", "second", "third"}
+	for where, records := range map[string][]JournalRecord{"file": journalRead(t, opts.Path), "store": sink.stored(t)} {
+		if ids, _ := starts(records); !slices.Equal(ids, want) {
+			t.Fatalf("after the rewrite the %s holds the capture starts %v, want %v: the first after the unsettled handover among them", where, ids, want)
+		}
+		if slices.ContainsFunc(records, func(r JournalRecord) bool { return r.ID == "later" }) {
+			t.Fatalf("the rewrite kept a record of a settled delivery in the %s: %+v", where, records)
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	if ids, second := starts(j.Records()); !slices.Equal(ids, want) || second.Seq != written.Seq || !second.At.Equal(written.At) {
+		t.Fatalf("the reopened journal holds the capture starts %v, the second %+v, want %v with the second as written, %+v", ids, second, want, written)
+	}
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := starts(journalRead(t, opts.Path)); !slices.Equal(ids, []string{"third"}) {
+		t.Fatalf("with every handover settled the file holds the capture starts %v, want the newest alone", ids)
+	}
+}
+
 // A take whose row Claude Code never wrote stays whole after a restart decides it taken without
 // finding that row, its turn incomplete or only a descendant of it found: the launcher restores
 // the journal from the store (Load), the restart records its decision, and the journal's next

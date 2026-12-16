@@ -44,7 +44,10 @@ import (
 // (withdrawStopped), only where its absence proves what it proves for C1: the journal holds the
 // capture's witness that its turn reached no model (absenceUnproved). Any other is undecided.
 // Every other frame of the stop's turn, an agent's message among them, is never withdrawn and is
-// decided by its own evidence.
+// decided by its own evidence, but one the journal holds a take of is never handed over again
+// either. Where a crash lost the rows of such a taken frame of either kind before its turn reached
+// a model, the start wrote its stopped turn into the transcript before Claude Code started
+// (repair.go), and the restart takes the frame on that row.
 //
 // Nothing is decided while the Claude Code process a handover names (its pid and start identity)
 // still lives: a second Claude Code on the same session would be a second actor.
@@ -62,7 +65,8 @@ import (
 // a take whose row no sync covered or for a Send undecided past its pass bound, or that record is
 // queued (recordUnsynced, recordUntold). owedMark is whether an owed record marks it, and
 // refusedUnread whether a refused record of it follows one: the refused line of a Send answered
-// transcript_unread (decideLate), whose client takes it as final (recoverAttempt).
+// transcript_unread (decideLate), whose client takes it as final (recoverAttempt). repaired is
+// whether a start wrote its stopped turn into the transcript (JournalRecoveryRepaired).
 type attemptState struct {
 	handover      *JournalRecord
 	held          *JournalRecord
@@ -80,6 +84,7 @@ type attemptState struct {
 	outcome       string
 	decided       bool
 	unsynced      bool
+	repaired      bool
 }
 
 // stopIntent is whether a stop targeted the attempt's Send meaning to withdraw it: its
@@ -175,6 +180,8 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			if _, kept := b.refused[r.ID]; !kept {
 				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.DispatchMessageID}, false)
 			}
+		case JournalRecoveryRepaired:
+			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).repaired = true
 		case JournalReleased:
 			// A stop that did not take gave the line back (giveBack): the withdrawal and the intent
 			// it recorded no longer stand. Its id names it, so another stop's stand. One that names
@@ -220,13 +227,13 @@ func handoverRow(h *JournalRecord) string {
 // recoveryRead is a whole read of the restored transcript for the restart's decisions: the
 // UUIDs that the session's transcript and its sidechain files hold as user rows or fold sources,
 // where those rows lie in each file (found), and the UUIDs a row names as its parent (parented).
-// sidechainLast is the latest time a row of a sidechain file carries, and sidechainUndated whether
+// sidechainTimes is the time each row of a sidechain file carries, and sidechainUndated whether
 // one of them carries a uuid and no time the read can parse.
 type recoveryRead struct {
 	taken            map[string]struct{}
 	found            []transcriptFile
 	parented         map[string]struct{}
-	sidechainLast    time.Time
+	sidechainTimes   []time.Time
 	sidechainUndated bool
 }
 
@@ -244,11 +251,15 @@ func (r recoveryRead) descends(uuid string) bool {
 	return parented || r.holds(uuid)
 }
 
-// sidechainSince answers whether a sidechain file holds a row written at or after at, or one
-// whose time is unknown. Claude Code writes a row's time to the millisecond, cut rather than
-// rounded, so a row written in at's millisecond counts.
-func (r recoveryRead) sidechainSince(at time.Time) bool {
-	return r.sidechainUndated || !r.sidechainLast.IsZero() && !r.sidechainLast.Before(at.Truncate(time.Millisecond))
+// sidechainBetween answers whether a sidechain file holds a row written at or after from and
+// before until, or one whose time is unknown; a zero until bounds nothing. Claude Code writes a
+// row's time to the millisecond, cut rather than rounded, so a row written in from's millisecond
+// counts, and so does one whose cut time is before until though until falls in its millisecond.
+func (r recoveryRead) sidechainBetween(from, until time.Time) bool {
+	from = from.Truncate(time.Millisecond)
+	return r.sidechainUndated || slices.ContainsFunc(r.sidechainTimes, func(at time.Time) bool {
+		return !at.Before(from) && (until.IsZero() || at.Before(until))
+	})
 }
 
 // readForRecovery reads every transcript file of the session under the configuration directory:
@@ -348,9 +359,9 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
 		if sidechain && (row.UUID != "" || row.Timestamp != "") {
 			at, err := time.Parse(time.RFC3339Nano, row.Timestamp)
 			switch {
-			case err == nil && at.After(r.sidechainLast):
-				r.sidechainLast = at
-			case err != nil && row.UUID != "":
+			case err == nil:
+				r.sidechainTimes = append(r.sidechainTimes, at)
+			case row.UUID != "":
 				r.sidechainUndated = true
 			}
 		}
@@ -699,7 +710,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	// which settles the attempt (decideLate). So C1 hands it over no more; where C1 does not hold,
 	// it is left undecided as any frame is.
 	case s.refused >= 3 || s.refusedUnread || b.givenUp(d):
-		if why, _ := b.replayBar(s, read); why != "" {
+		if why := b.replayBar(s, read); why != "" {
 			b.leaveUndecided(s, d, why)
 			return
 		}
@@ -709,7 +720,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		}
 		b.log.Printf("the restart hands attempt %s over no more: the journal holds it given up at its third refusal", a.UUID)
 	default:
-		if why, _ := b.replayBar(s, read); why != "" {
+		if why := b.replayBar(s, read); why != "" {
 			b.leaveUndecided(s, d, why)
 			return
 		}
@@ -751,32 +762,35 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 }
 
 // recoverTake decides attempt s, d's, whose take the journal holds, on read, a read that
-// succeeded: handed over once more where C1 holds (replayBar), and taken otherwise, its turn
-// incomplete unless the restored transcript holds it or a turn it began and no stop meant to
-// withdraw it. The log says why it is not handed over again. The taken decision is recorded only
-// where what barred the replay lasts; a UserPromptSubmit hook can be taken out of the settings,
-// so a take it barred is answered from the journal's take alone, and the next restart judges the
-// attempt again.
+// succeeded: handed over once more where C1 holds (replayBar) and no stop targeted it, and taken
+// otherwise, its turn incomplete unless the restored transcript holds it or a turn it began and no
+// stop meant to withdraw it, or holds the stopped turn a start wrote of it (repair.go). The log
+// says why it is not handed over again.
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
-	why, lasting := b.replayBar(s, read)
+	why := b.replayBar(s, read)
+	if why == "" && s.stopTarget != nil {
+		// Claude Code took the frame and a stop targeted it, so a replay would run again what the
+		// person stopped, an agent's message as much as a Send.
+		why = "a stop targeted it, and no instruction a stop interrupted runs twice"
+	}
+	row := handoverRow(s.handover)
 	whole := false
 	switch {
 	case why == "":
 		b.log.Printf("the restart hands attempt %s over once more, though the journal holds a take of it: its context is lost whole, and no model response reached Claude Code after its handover", d.uuid)
 		b.replay(s, d)
 		return
-	case read.descends(handoverRow(s.handover)) && !s.stopIntent():
+	case s.repaired && read.holds(row):
+		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds the stopped turn the start wrote of it", d.uuid)
+		whole = true
+	case read.descends(row) && !s.stopIntent():
 		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds it or a turn it began", d.uuid)
 		whole = true
 	default:
 		b.log.Printf("the restart takes attempt %s, with its turn incomplete: the journal holds a take of it, and the frame is not handed over again: %s", d.uuid, why)
 	}
 	s.outcome = recoveredTaken
-	if !lasting {
-		s.decided = true
-		return
-	}
-	b.recordDecided(s, d, whole && read.holds(handoverRow(s.handover)))
+	b.recordDecided(s, d, whole && read.holds(row))
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant
@@ -819,8 +833,7 @@ func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 
 // replayBar is why the restart may not hand attempt s's exact frame over once more, judged on
 // read, a read of the restored transcript that succeeded, or "" where C1, complete context loss,
-// holds; and whether no later evidence can lift that reason, as for every reason but a hook. C1
-// needs every one of these, of the attempt's newest handover:
+// holds. C1 needs every one of these, of the attempt's newest handover:
 //
 //   - No stop withdrew its Send, and none targeted it meaning to withdraw it (stopIntent), so no
 //     instruction a stop interrupted runs twice. This reason comes first, since a take of such a
@@ -828,38 +841,36 @@ func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 //   - The restored transcript holds no row of the delivery or of a turn it began (descends), and
 //     that absence proves its turn reached no model (absenceUnproved).
 //   - No restart decided the attempt taken. A restart records that only from a read that
-//     succeeded and a reason that lasts (recoverTake), and the decision stands where a later
-//     restore lost the row it found.
-//   - No settings source Claude Code reads names a UserPromptSubmit hook Legion does not own
-//     (foreignPromptHook), which would run again on the frame with effects nothing here can undo.
+//     succeeded (recoverTake), and the decision stands where a later restore lost the row it
+//     found.
+//
+// A UserPromptSubmit hook Legion does not own bars nothing: it runs again on the replayed frame,
+// as on the person's own resend, and the replay's handover record states that (replay).
 //
 // Each restart judges the newest handover, a replay's own among them, so the frame goes to Claude
 // Code once more after each crash that leaves C1 holding, and the session still keeps one row of
 // it at most: a replay whose row the restored transcript holds is taken, and a replay whose turn
 // reached a model left a response of its capture after its handover, recorded before Claude Code
 // had a byte of it.
-func (b *bridge) replayBar(s *attemptState, read recoveryRead) (why string, lasting bool) {
+func (b *bridge) replayBar(s *attemptState, read recoveryRead) string {
 	h := s.handover
 	_, withdrawn := b.withdrawnSends[h.DispatchMessageID]
 	switch {
 	case s.stopIntent():
-		return "a stop targeted it meaning to withdraw it, and no instruction a stop interrupted runs twice", true
+		return "a stop targeted it meaning to withdraw it, and no instruction a stop interrupted runs twice"
 	case read.descends(handoverRow(h)):
-		return "the restored transcript holds it or a turn it began", true
+		return "the restored transcript holds it or a turn it began"
 	}
 	if why := b.absenceUnproved(s, read); why != "" {
-		return why, true
+		return why
 	}
 	switch {
 	case s.decidedTaken:
-		return "a restart decided it taken", true
+		return "a restart decided it taken"
 	case withdrawn && h.DispatchMessageID != "":
-		return "a stop withdrew its Send", true
+		return "a stop withdrew its Send"
 	}
-	if why := b.cfg.foreignPromptHook(); why != "" {
-		return "a UserPromptSubmit hook Legion does not own may run on it again: " + why, false
-	}
-	return "", false
+	return ""
 }
 
 // absenceUnproved is why the lack of attempt s's row in read, a read of the restored transcript
@@ -867,10 +878,14 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) (why string, last
 // capture's witness that it did not. Both a replay (C1) and a late withdrawal of a Send a stop
 // targeted need every one of these, of the attempt's newest handover:
 //
-//   - No sidechain file of the session holds a row written at or after the handover
-//     (sidechainSince). Claude Code 2.1.310 and 2.1.311 start a subagent's file with a row whose
-//     parentUuid is null: only the main transcript's tool_use id and promptId link it to the turn
-//     that started it, and the journal holds neither.
+//   - No sidechain file of the session holds a row written at or after the handover and before
+//     the first capture start after it (sidechainBetween, Journal.captureStartAfter). Claude Code
+//     2.1.310 and 2.1.311 start a subagent's file with a row whose parentUuid is null: only the
+//     main transcript's tool_use id and promptId link it to the turn that started it, and the
+//     journal holds neither. A capture starts before the Claude Code whose calls go through it,
+//     and a Claude Code started after the handover resumed from a transcript without the frame,
+//     so no row it wrote, after a failed read too, descends from the frame. With no capture start
+//     after the handover, every row from the handover on counts.
 //   - The journal holds no output and no failed write of the delivery's turn.
 //   - The handover names a capture whose start the journal holds before it, so every model call of
 //     the Claude Code it went to went through that capture (captureBypass), and the journal holds
@@ -883,8 +898,8 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) (why string, last
 func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
 	h := s.handover
 	switch {
-	case read.sidechainSince(h.At):
-		return "a sidechain file of the session holds a row written at or after its handover, which may be of a turn it began"
+	case read.sidechainBetween(h.At, b.journal.captureStartAfter(h.Seq)):
+		return "a sidechain file of the session holds a row written at or after its handover and before any later capture's start, which may be of a turn it began"
 	case s.output:
 		return "the journal holds output or a failed write of its turn"
 	case h.CaptureID == "":
@@ -899,6 +914,20 @@ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
 		return "the journal holds a model response of capture " + h.CaptureID + " after its handover"
 	}
 	return ""
+}
+
+// captureStartAfter is the time of the first durable capture start after seq, of any capture, or
+// zero where the journal holds none. A rewrite keeps that record while a handover before it is
+// unsettled (keptJournal).
+func (j *Journal) captureStartAfter(seq uint64) time.Time {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, entry := range j.entries[:j.durable] {
+		if r := entry.record; r.Kind == JournalCaptureStart && r.Seq > seq {
+			return r.At
+		}
+	}
+	return time.Time{}
 }
 
 // replay hands attempt s's exact frame, d's, over once more, under the row id it went to Claude
@@ -921,6 +950,12 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 	d.owned = !h.ReceiptRequired && h.DispatchMessageID != "" && h.ID == h.DispatchMessageID && h.UUID == heldTag(h.DispatchMessageID)
 	if b.native != nil && b.takeByRestoredRow(d) {
 		return
+	}
+	// A replay is a new submission, so each UserPromptSubmit hook runs on it again. One Legion
+	// does not own may repeat an effect, so the replay's handover record names the settings source
+	// that installs it (delivery.rerun).
+	if d.rerun = b.cfg.foreignPromptHook(); d.rerun != "" {
+		b.log.Printf("the replay of attempt %s runs a UserPromptSubmit hook Legion does not own a second time, which its handover record states: %s", d.uuid, d.rerun)
 	}
 	b.queue = slices.Insert(b.queue, 0, d)
 	// A frame with a native UUID is written only once a snapshot of the transcript is

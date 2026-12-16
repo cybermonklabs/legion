@@ -1506,15 +1506,15 @@ func linesUnder(b *bridge, uuid string) int {
 
 // A stop that ends a step without the echo of a person's Send it does not withdraw, where nothing
 // shows the line the bridge wrote left Claude Code's queue unrun, leaves that Send undecided and
-// owned, answered undecided, and the queue behind it waits, within the Send's pass bound (spec
-// v22, "An input offered again to the same process": "A frame with no such sign, on any plugin,
-// may still run in that process, so nothing new is written for it: it stays undecided and owned,
-// with its truthful hold"; the queue goes past it at that bound, as
-// TestASendBehindAnInputUndecidedForItsPassBoundGoesPastIt shows). A redelivery of the Send that
-// comes all the same is held undecided and answered so too: no row id of the bridge's own is
-// announced, and a Send N behind it is not written. A head that answers the Send not taken has
-// Envoy deliver it again; one that writes the redelivery again writes a line Claude Code skips;
-// one that hands it over under a new row id announces one, and may have the Send run twice.
+// owned, answered undecided, and the queue behind it waits, within the Send's pass bound: nothing
+// shows the line left Claude Code's queue, so it may still run in that process, and nothing new is
+// written for it while it stays undecided and owned, with its truthful hold. The queue goes past
+// it at that bound, as TestASendBehindAnInputUndecidedForItsPassBoundGoesPastIt shows. A
+// redelivery of the Send that comes all the same is held undecided and answered so too: no row id
+// of the bridge's own is announced, and a Send N behind it is not written. A head that answers the
+// Send not taken has Envoy deliver it again; one that writes the redelivery again writes a line
+// Claude Code skips; one that hands it over under a new row id announces one, and may have the
+// Send run twice.
 func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
 	b, _ := identityWriter(t)
 	settle := func() {
@@ -1992,15 +1992,15 @@ func untoldLine(t *testing.T, r *rig, receipts *inboxClient, id, uuid string) {
 }
 
 // A person's Send F that Claude Code reports nothing of is undecided unreadBound after its
-// hand-over, and the person's Send G behind it waits, reported behind_undecided (spec v22,
-// "Sends behind an undecided input"). G waits so for unreadBound from F's becoming undecided, and
-// no longer (the root's answer to decision 6(b)): then F's open step ends, G goes to Claude Code
-// once, from its saved frame, and runs; its hold is reported awaiting_take, which ends its
-// behind_undecided line, and its take clears it and sends its settled line. F stays owned and
-// undecided and its hold as the undecided input is never cleared; the receipts connection gets its
-// transcript_unread line, with which claude-envoy posts the cannot-tell reply, and no settled or
-// refused line of it; and a later line of F is answered undecided and never written. A head that
-// holds G until the next start never writes it.
+// hand-over, and the person's Send G behind it waits, reported behind_undecided. G waits so for
+// unreadBound from F's becoming undecided, and no longer, since a frame Claude Code may never
+// decide would otherwise hold the session until its next start: then F's open step ends, G goes
+// to Claude Code once, from its saved frame, and runs; its hold is reported awaiting_take, which
+// ends its behind_undecided line, and its take clears it and sends its settled line. F stays owned
+// and undecided and its hold as the undecided input is never cleared; the receipts connection gets
+// its transcript_unread line, with which claude-envoy posts the cannot-tell reply, and no settled
+// or refused line of it; and a later line of F is answered undecided and never written. A head
+// that holds G until the next start never writes it.
 func TestASendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -2159,12 +2159,12 @@ func TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T
 }
 
 // An agent's message whose reads failed until its bound, and that a read then finds no row of, is
-// held undecided as a frame offered again with no sign that it left Claude Code's queue (class
-// (ii) of "An input offered again to the same process"): the person's Send N its client writes then
-// waits behind it, answered undecided and reported behind_undecided. N waits so for unreadBound
-// from the message's becoming undecided, and no longer: then N goes to Claude Code once and is
-// taken by the read after its step, which sends its settled line. The agent's message stays owed:
-// never written again, its line, offered again, left pending. The message's bounds run as in
+// held undecided as a frame offered again with no sign that it left Claude Code's queue: the
+// person's Send N its client writes then waits behind it, answered undecided and reported
+// behind_undecided. N waits so for unreadBound from the message's becoming undecided, and no
+// longer: then N goes to Claude Code once and is taken by the read after its step, which sends its
+// settled line. The agent's message stays owed: never written again, its line, offered again, left
+// pending. The message's bounds run as in
 // TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt, but the clock is
 // raised no further than they need, so the pass bound its being held undecided starts ends only
 // once the test raises the clock past it. A head that holds N until the next start never writes it.

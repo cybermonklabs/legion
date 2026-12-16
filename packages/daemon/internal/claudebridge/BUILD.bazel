@@ -31,6 +31,7 @@ go_library(
         "process_linux.go",
         "receipts.go",
         "recovery.go",
+        "repair.go",
         "stop.go",
         "turnoutcome.go",
     ],
@@ -85,6 +86,7 @@ go_test(
         "process_linux_test.go",
         "receipts_test.go",
         "recovery_test.go",
+        "repair_test.go",
         "retired_outcome_test.go",
         "stop_cancel_test.go",
         "turnoutcome_tail_test.go",
@@ -123,6 +125,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

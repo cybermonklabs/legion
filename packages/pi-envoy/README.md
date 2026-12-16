@@ -356,7 +356,7 @@ The person can send the message again.
 The original message may still arrive if its session resumes.
 Pi recovers accepted-but-unwritten reservations on resume, before or after this deadline.
 A late native write receipt corrects the outcome without another host turn.
-Legacy accepts without receipt metadata keep their previous behavior and receive no new expiry.
+An accept without receipt metadata, from a plugin built before write receipts, counts as delivered once accepted and gets no expiry.
 
 If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
 clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
@@ -477,7 +477,7 @@ acceptance; the frame's text alone never exempts model input from the bound.
 You can send a new message immediately after Stop, even while a withdrawn picture load finishes.
 
 On a host without the withdrawal operation, Stop withdraws nothing from the host's queue and
-reserves no slot: it aborts, as before, and withdraws only a Send whose accept is still open
+reserves no slot: it aborts the turn, and withdraws only a Send whose accept is still open
 (below).
 Its queued Send can start another turn, and its queued follow-up waits for the next turn.
 

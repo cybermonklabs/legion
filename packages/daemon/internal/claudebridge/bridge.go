@@ -128,6 +128,10 @@ type delivery struct {
 	// again (C1), or from the held record of a line saved behind undecided input (saveBehind,
 	// restoreHeld); nil for every other delivery an inbox line brought.
 	line []byte
+	// rerun is, for a frame a restart hands over again (replay), why a UserPromptSubmit hook
+	// Legion does not own runs on it a second time: the settings source that names one. Its
+	// handover record keeps it as Reason.
+	rerun string
 	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
 	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
 	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
@@ -509,6 +513,9 @@ type bridge struct {
 	// rowFoundWaits is each take a restart decided whose own row its read found and no sync had
 	// covered yet, until one does (recordRowsFound).
 	rowFoundWaits []delivery
+	// stoppedTakes is each frame Claude Code took while a stop of its turn was pending, whose row's
+	// recovery record the read after the next result makes (observeTakenRows).
+	stoppedTakes []stoppedTake
 	// claudePID and claudeStart are the Claude Code process the handover records name
 	// (processStart), and captureID the capture whose start the journal holds, "" where none
 	// runs.
@@ -593,6 +600,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
 	b.launch = b.newLaunch()
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
+	// The stopped turns a crash left to repair are written now, while no Claude Code of this start
+	// can write the transcript (repair.go).
+	b.repairStoppedTurns(opened.journal)
 	b.claudeVersion = b.probeClaudeVersion(ctx)
 	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
 	defer stopCapture()
@@ -1693,6 +1703,7 @@ func (b *bridge) fromClaude(line []byte) {
 			open = b.input.uuid
 		}
 		b.seal(inputs, open)
+		b.observeTakenRows()
 	}
 }
 
@@ -1969,7 +1980,8 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 // (resultLine.takes): its own UUID, or, for a delivery with none of its own, the fresh one its step
 // wrote it under (sendNext). Identity survives hook text rewrites. The bridge's own user messages
 // (the daemon's prompt, the seed) are no delivery sent, so their echoes answer none; the echo of
-// the step's input marks it started and taken (nativeStep).
+// the step's input marks it started and taken (nativeStep). A delivery taken while a stop is
+// pending gets the recovery record of its row once the next result is read (takenDuringStop).
 func (b *bridge) echoed(uuid string) {
 	if uuid == "" {
 		return
@@ -1978,7 +1990,8 @@ func (b *bridge) echoed(uuid string) {
 		b.input.started, b.input.taken = true, true
 	}
 	for _, ds := range [][]delivery{b.taking, b.unechoed, b.pending, b.undecided} {
-		if slices.ContainsFunc(ds, func(d delivery) bool { return d.uuid == uuid }) {
+		if i := slices.IndexFunc(ds, func(d delivery) bool { return d.uuid == uuid }); i >= 0 {
+			b.takenDuringStop(ds[i])
 			b.decideTaken(uuid, JournalEvidenceEcho)
 			return
 		}

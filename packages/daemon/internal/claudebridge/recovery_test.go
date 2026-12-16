@@ -2,6 +2,7 @@ package claudebridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,7 +50,10 @@ func earlierHandover(t *testing.T, before, after []JournalRecord, change func(*J
 // the coverage runs read and no listed setting, and no model answer's response, output or
 // failed_write record after it. Without that witness the frame is undecided and owned, never
 // handed over again: the absence of a record proves nothing. An auxiliary answer's response, a
-// token count's or a sign-in's, carries no model output and is no part of that witness.
+// token count's or a sign-in's, carries no model output and is no part of that witness. A
+// UserPromptSubmit hook Legion does not own, in the person's own settings, bars nothing (spec
+// decision 4): the frame goes over once, and the replay's handover record names the settings
+// source whose hook runs on it a second time.
 func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	attempt := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
@@ -58,6 +62,7 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 		before, after []JournalRecord
 		replay        bool
 		legacy        bool
+		hook          bool
 		logs          string
 	}{
 		{name: "capture started before it and no response after", before: []JournalRecord{start}, replay: true},
@@ -80,6 +85,7 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 		{name: "a failed write after it", before: []JournalRecord{start},
 			after: []JournalRecord{{Kind: JournalFailedWrite, Handovers: attempt}}},
 		{name: "an auxiliary answer after it", before: []JournalRecord{start}, after: []JournalRecord{journalAuxiliary(t, 1)}, replay: true},
+		{name: "a UserPromptSubmit hook Legion does not own", before: []JournalRecord{start}, replay: true, hook: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := "send"
@@ -88,7 +94,13 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 					id, h.ID, h.DispatchMessageID, h.ReceiptRequired = dispatchUUID, dispatchUUID, dispatchUUID, false
 				}
 			})
-			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
+			var prepare func(config string)
+			if row.hook {
+				prepare = func(config string) {
+					writeRestored(t, filepath.Join(config, "settings.json"), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"exit 0"}]}]}}`)
+				}
+			}
+			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, prepare, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			if row.legacy {
 				inbox.writeLine(map[string]any{"id": id, "message": dispatchUUID, "content": "a redelivery's changed rendering"})
@@ -96,6 +108,8 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 				inbox.writeLine(marked(id, dispatchUUID, sendScript))
 			}
 			if row.replay {
+				within(t, r, "the frame handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+				rerunNamed(t, r, row.hook)
 				r.stepEnds()
 				if row.legacy {
 					// claude-envoy 7.3.0 takes no receipts: its line's take gets no settled line.
@@ -197,6 +211,52 @@ func sidechainFile(config string) string {
 	return filepath.Join(config, "projects", "project", sessionID, "subagents", "agent-agent.jsonl")
 }
 
+// subagentBeforeTheRestart is a prepare for restartRig and heldRig, which then take no seed: it
+// leaves the journal holding seed, as an earlier bridge did (seedJournal), and then writes a
+// subagent file whose rows carry the time it writes them. So they are written at or after every
+// seeded record, and before the start of the restarted bridge's capture, which Run makes after
+// prepare: rows the Claude Code that took a seeded handover may have written.
+func subagentBeforeTheRestart(t *testing.T, seed []JournalRecord) func(config string) {
+	return func(config string) {
+		t.Helper()
+		seedJournal(t, Config{Env: []string{"CLAUDE_CONFIG_DIR=" + config}, SessionID: sessionID}, seed)
+		writeRestored(t, sidechainFile(config), sidechainRows(time.Now()))
+	}
+}
+
+// restartCapture is the start of the rig's own capture: the restarted bridge's, which it makes
+// before its Claude Code starts. Every capture the earlier bridges started is "capture".
+func restartCapture(r *rig) JournalRecord {
+	r.t.Helper()
+	for _, record := range r.journal() {
+		if record.Kind == JournalCaptureStart && record.CaptureID != "capture" {
+			return record
+		}
+	}
+	r.t.Fatalf("the restarted bridge started no capture; the bridge logged:\n%s", r.log)
+	return JournalRecord{}
+}
+
+// rerunNamed fails t unless the newest handover record of the Send, its replay's, names the
+// person's settings.json as the source of a UserPromptSubmit hook Legion does not own, which runs
+// on the replay a second time, and the bridge logged that, where hook; and names nothing
+// otherwise.
+func rerunNamed(t *testing.T, r *rig, hook bool) {
+	t.Helper()
+	want := ""
+	if hook {
+		want = filepath.Join(filepath.Dir(r.record), "settings.json") + " names a UserPromptSubmit hook"
+		r.logged("runs a UserPromptSubmit hook Legion does not own a second time, which its handover record states: " + want)
+	}
+	handovers := r.journalAll(JournalHandover, dispatchUUID)
+	if len(handovers) < 2 {
+		t.Fatalf("the journal holds no handover record of the replay: %+v", handovers)
+	}
+	if got := handovers[len(handovers)-1].Reason; got != want {
+		t.Fatalf("the replay's handover record names %q as a hook's second run, want %q: %+v", got, want, handovers)
+	}
+}
+
 // journalAll is every record of kind about uuid that the journal file holds, in seq order.
 func (r *rig) journalAll(kind JournalKind, uuid string) []JournalRecord {
 	r.t.Helper()
@@ -245,13 +305,13 @@ func rowFoundOnceSynced(t *testing.T, r *rig, found bool) {
 // the replay by itself (spec v21, "C1: complete context loss": "A durable record of the dead
 // process's take does not prohibit this route"). Where the turn's rows are lost with every trace
 // of it and the capture shows that no model response followed the handover, the restart hands
-// the exact frame over once more and keeps the take as written. The transcript's row, output, a
-// failed write or a response of the handover's capture after it, a subagent file written after
-// it, no capture's witness, or a UserPromptSubmit hook Legion does not own each keep it taken and
-// never handed over, its turn incomplete where the transcript holds no row of it. Only the hook
-// can be taken out again, so only its taken answer is recorded nowhere, and the next restart
-// judges the attempt again. A redelivery is answered taken once a sync covers a row of its own,
-// and transcript_unread where no row of its own survives. A failed read keeps it owed
+// the exact frame over once more and keeps the take as written, also where a UserPromptSubmit
+// hook Legion does not own runs on it again, which the replay's handover record names (spec
+// decision 4). The transcript's row, output, a failed write or a response of the handover's
+// capture after it, a subagent file written after it and before the restart, or no capture's
+// witness each keep it taken and never handed over, its turn incomplete where the transcript
+// holds no row of it. A redelivery is answered taken once a sync covers a row of its own, and
+// transcript_unread where no row of its own survives. A failed read keeps it owed
 // (TestARestartAfterAFailedReadJudgesTheTakeAgain).
 func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
@@ -262,10 +322,11 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 		before     []JournalRecord
 		after      []JournalRecord
 		prepare    func(config string)
+		subagent   bool
+		hook       bool
 		replay     bool
 		ownRow     bool
 		incomplete bool
-		unrecorded bool
 		why        string
 	}{
 		{name: "its rows lost under the capture's witness", before: start, replay: true, ownRow: true},
@@ -280,18 +341,19 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 			after: []JournalRecord{{Kind: JournalOutput, Handovers: attempt, MessageID: "assistant-one"}}},
 		{name: "a failed write after it", before: start, incomplete: true, why: "output or a failed write of its turn",
 			after: []JournalRecord{{Kind: JournalFailedWrite, Handovers: attempt}}},
-		{name: "a descendant only in a subagent file", before: start, incomplete: true, why: "a sidechain file of the session holds a row written at or after its handover",
-			prepare: func(config string) {
-				writeRestored(t, sidechainFile(config), sidechainRows(time.Now().Add(time.Minute)))
-			}},
-		{name: "a UserPromptSubmit hook Legion does not own", before: start, incomplete: true, unrecorded: true, why: "settings.json names a UserPromptSubmit hook",
+		{name: "a descendant only in a subagent file", before: start, subagent: true, incomplete: true, why: "a sidechain file of the session holds a row written at or after its handover"},
+		{name: "a UserPromptSubmit hook Legion does not own", before: start, hook: true, replay: true, ownRow: true,
 			prepare: func(config string) {
 				writeRestored(t, filepath.Join(config, "settings.json"), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"exit 0"}]}]}}`)
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, line := earlierHandover(t, row.before, append([]JournalRecord{take}, row.after...), nil)
-			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, row.prepare, "-p", "--resume", sessionID)
+			prepare := row.prepare
+			if row.subagent {
+				prepare, seed = subagentBeforeTheRestart(t, seed), nil
+			}
+			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, prepare, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
 			syncedAnswer(t, r, inbox, row.ownRow)
@@ -304,6 +366,7 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 				if takes := r.journalAll(JournalTake, dispatchUUID); len(handovers) != 2 || len(takes) == 0 || takes[0].Evidence != JournalEvidenceEcho || takes[0].Seq > handovers[1].Seq {
 					t.Fatalf("the replay's handover %+v, or the take the journal held kept as written, is missing: %+v", handovers, takes)
 				}
+				rerunNamed(t, r, row.hook)
 				if record := r.journalHolds(JournalDecided, dispatchUUID); record != nil {
 					t.Fatalf("the replay recorded a decision: %+v", record)
 				}
@@ -319,17 +382,13 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 			}
 			record := r.journalHolds(JournalDecided, dispatchUUID)
 			switch {
-			case row.unrecorded && record != nil:
-				t.Fatalf("the restart recorded a decision a later restart could not overturn: %+v", record)
-			case !row.unrecorded && (record == nil || record.Outcome != JournalOutcomeTaken):
+			case record == nil || record.Outcome != JournalOutcomeTaken:
 				t.Fatalf("the restart recorded no taken decision: %+v", record)
-			case !row.unrecorded && row.incomplete && record.RowFound:
+			case row.incomplete && record.RowFound:
 				// Only a take whose row the read found, its turn whole, may settle in a rewrite.
 				t.Fatalf("the decided take of a turn left incomplete says row_found: %+v", record)
 			}
-			if !row.unrecorded {
-				rowFoundOnceSynced(t, r, !row.incomplete)
-			}
+			rowFoundOnceSynced(t, r, !row.incomplete)
 			if record := r.journalHolds(JournalUndecided, dispatchUUID); record != nil {
 				t.Fatalf("the restart recorded %s for a taken attempt: %+v", JournalUndecided, record)
 			}
@@ -490,22 +549,25 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 // gets an outcome that ends it and is never handed over again. With no take in the journal, no
 // row in a transcript that reads, and the capture's witness that its turn reached no model (the
 // capture's start before its handover, a version the coverage runs read, no response, output or
-// failed write after it, no subagent row written since), it gets the stop's withdrawal late, with
-// the stop's words: its lines are answered withdrawn, and the current plugin posts the stop's reply
-// itself, so the bridge posts none; for a claude-envoy 7.3.0 line the bridge posts that client's
-// reply. Without that witness, the capture off among such cases, it is undecided and owned. A row
-// with no take is taken. A take is taken with its turn incomplete, its rows kept or lost alike:
-// the head does not hand a stopped instruction over again, though with its rows lost that falls
-// short of recovery by replay until the parent decides, also where a tool_use of its turn came
-// before the stop. A read that fails keeps it owed. A crash after the stop's interrupt and before
-// a take of the Send was durable, started or not, leaves the first row's journal: withdrawn late.
+// failed write after it, no subagent row written since and before the restart's capture started),
+// it gets the stop's withdrawal late, with the stop's words: its lines are answered withdrawn, and
+// the current plugin posts the stop's reply itself, so the bridge posts none; for a claude-envoy
+// 7.3.0 line the bridge posts that client's reply. Without that witness, the capture off among
+// such cases, it is undecided and owned. A row with no take is taken. A take is taken with its
+// turn incomplete, its rows kept or lost alike: the head does not hand a stopped instruction over
+// again; where its rows are lost and the journal holds the recovery record of its row, the start
+// writes its stopped turn instead (TestAStartWritesTheStoppedTurnOfATakenFrameWhoseRowsWereLost),
+// and a tool_use of its turn before the stop leaves the start nothing to write. A read that fails
+// keeps it owed. A crash after the stop's interrupt and before a take of the Send was durable,
+// started or not, leaves the first row's journal: withdrawn late.
 // A Send an earlier bridge answered undecided gets, with its withdrawal, the refusal a stop's
 // withdrawal records, so its client reads one refused receipts line with the stop's words. A
 // response of the stopped turn before the Send's handover (S5e), or the running turn's last line
 // recorded before a Send queued behind it was handed over (Order-queued), proves nothing of the
 // Send; a response after its handover keeps it undecided and owned. An agent's message in the
-// stop's turn, whose target names no message, is never withdrawn and is decided by C1 alone: with
-// no row and the capture's witness it is handed over once more, once, its take recorded or not.
+// stop's turn, whose target names no message, is never withdrawn and is decided by C1 alone where
+// the journal holds no take of it: with no row and the capture's witness it is handed over once
+// more, once. With its take, it is taken with its turn incomplete, as a person's Send is.
 func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
@@ -540,6 +602,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		before     []JournalRecord
 		after      []JournalRecord
 		prepare    func(config string)
+		subagent   bool
 		agent      bool
 		captureOff bool
 		outcome    string
@@ -561,11 +624,12 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		{name: "no take, a version the coverage runs did not read", outcome: recoveredUndecided, after: []JournalRecord{target},
 			before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: "2.1.399"}},
 			why:    "a stop targeted it, and its absence proves no withdrawal without the capture's witness: capture capture served a Claude Code whose every model call it is not known to see"},
-		{name: "no take, a subagent row written after its handover", before: []JournalRecord{start}, after: []JournalRecord{target}, outcome: recoveredUndecided,
+		{name: "no take, a subagent row written after its handover", before: []JournalRecord{start}, after: []JournalRecord{target}, subagent: true, outcome: recoveredUndecided,
+			why: "a stop targeted it, and its absence proves no withdrawal without the capture's witness: a sidechain file of the session holds a row written at or after its handover"},
+		{name: "no take, a subagent row a Claude Code started after the restart wrote", before: []JournalRecord{start}, after: []JournalRecord{target}, outcome: recoveredWithdrawn,
 			prepare: func(config string) {
 				writeRestored(t, sidechainFile(config), sidechainRows(time.Now().Add(time.Minute)))
-			},
-			why: "a stop targeted it, and its absence proves no withdrawal without the capture's witness: a sidechain file of the session holds a row written at or after its handover"},
+			}},
 		{name: "no take, a response of its capture after its handover", before: []JournalRecord{start}, after: []JournalRecord{response, target},
 			outcome: recoveredUndecided, why: "the journal holds output, a failed write or a model response of its capture after its handover"},
 		{name: "no take, output of its turn", after: []JournalRecord{output, target},
@@ -578,7 +642,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		{name: "an unreadable transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: unreadable, outcome: recoveredOwed},
 		{name: "an agent's message", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
 			after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
-		{name: "an agent's message with its take, its rows lost", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
+		{name: "an agent's message with its take, its rows lost", before: []JournalRecord{start}, agent: true, outcome: recoveredTaken, incomplete: true, rowsLost: true,
 			after: []JournalRecord{take, {Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -591,7 +655,11 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 				}
 			})
 			held := &fakeHeld{}
-			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
+			prepare := row.prepare
+			if row.subagent {
+				prepare, seed = subagentBeforeTheRestart(t, seed), nil
+			}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, prepare)
 			writes := 0
 			switch row.outcome {
 			case recoveredWithdrawn:
@@ -775,24 +843,44 @@ func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
 // which the restart answered transcript_unread, reads one settled receipts line. With no row, the
 // capture's witness proves that its turn reached no model: it is handed over once more, once, its
 // exact line, or, where a stop's intent names it, withdrawn late, and its client reads one refused
-// receipts line. Until that read it stays owed.
+// receipts line. Until that read it stays owed. A subagent row a later turn wrote after the
+// restart's capture started is of a Claude Code that never held the frame, so it bars nothing,
+// for an agent's message too (spec decision 3, the frame a failed-read restart left owed); one
+// written before that start, or with no capture start after the handover, leaves it undecided.
 func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
+	const sidechain = "a sidechain file of the session holds a row written at or after its handover"
+	afterRestart := func(r *rig) time.Time { return restartCapture(r).At.Add(time.Millisecond) }
+	inHandover := func(r *rig) time.Time { return r.journalHolds(JournalHandover, dispatchUUID).At }
 	for _, row := range []struct {
-		name   string
-		after  []JournalRecord
-		found  bool
-		replay bool
+		name     string
+		after    []JournalRecord
+		extra    []string
+		agent    bool
+		subagent func(r *rig) time.Time
+		found    bool
+		replay   bool
+		why      string
 	}{
 		{name: "its row", found: true},
 		{name: "C1 holds", replay: true},
 		{name: "a stop's intent names it", after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Reason: reason}}},
+		{name: "a subagent row a later turn wrote after the restart's capture started", subagent: afterRestart, replay: true},
+		{name: "an agent's message, and a subagent row a later turn wrote after the restart's capture started", agent: true, subagent: afterRestart, replay: true},
+		{name: "a subagent row written in its handover's millisecond", subagent: inHandover, why: sidechain},
+		{name: "a subagent row, and no capture start after its handover", extra: []string{"CLAUDE_CODE_USE_BEDROCK=1"},
+			subagent: func(*rig) time.Time { return time.Now() }, why: sidechain},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, row.after, nil)
-			var unreadable string
+			seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, row.after, func(h *JournalRecord) {
+				if row.agent {
+					h.DispatchMessageID = ""
+				}
+			})
+			var config, unreadable string
 			clock := &stopClock{}
-			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
+			r := restartRig(t, &journalFiles{}, clock, append(append([]string(nil), readAhead...), row.extra...), seed, func(c string) {
+				config = c
 				if row.found {
 					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 				}
@@ -803,14 +891,19 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 				}
 			}, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
-			inbox.writeLine(marked("send", dispatchUUID, sendScript))
-			inbox.refusedAs("send", codeTranscriptUnread)
+			if !row.agent {
+				inbox.writeLine(marked("send", dispatchUUID, sendScript))
+				inbox.refusedAs("send", codeTranscriptUnread)
+			}
 			within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
 			r.owedWait(1, rereadDelay)
 			clock.raise(rereadDelay)
 			r.owedReadEnds(1, true)
 			if n := r.writes(dispatchUUID); n != 0 {
 				t.Fatalf("the owed Send was handed over %d times while reads failed", n)
+			}
+			if row.subagent != nil {
+				writeRestored(t, sidechainFile(config), sidechainRows(row.subagent(r)))
 			}
 			if err := os.RemoveAll(unreadable); err != nil {
 				t.Fatal(err)
@@ -829,6 +922,9 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 				if !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
 					t.Fatalf("Claude Code did not read the Send's exact line:\n%s", r.recorded())
 				}
+			case row.why != "":
+				within(t, r, "the undecided mark", func() bool { return r.journalHolds(JournalUndecided, dispatchUUID) != nil })
+				r.logged(row.why)
 			default:
 				within(t, r, "the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
 				if got := receipts.receipt(JournalAckRefused, "send", dispatchUUID, 1); got.Error != reason {
@@ -844,6 +940,61 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 				t.Fatalf("the owed Send was handed over %d times, want %d", n, want)
 			}
 		})
+	}
+}
+
+// Spec decision 3 across a journal rewrite: the first capture start after an owed Send's handover
+// ends the subagent rows that count against it, and a rewrite keeps that start, though no
+// unsettled handover names its capture and a later capture has started (keptJournal). Here the
+// bridge whose read failed left the Send owed, handed a later Send over, whose turn started a
+// subagent, and was followed by a third bridge, whose journal, once a read found the later Send's
+// row, rewrote itself. The next restart reads a transcript without the owed Send: the subagent's
+// rows, written after the second bridge's capture started, bar nothing, and the Send is handed
+// over once more, once.
+func TestARewriteKeepsTheCaptureStartThatEndsAnOwedSendsSubagentRows(t *testing.T) {
+	owed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
+		[]JournalRecord{{Kind: JournalOwed, ID: "send", UUID: dispatchUUID}}, nil)
+	laterLine, err := userLine(sendScript, nil, otherUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := []JournalRecord{
+		{Kind: JournalHandover, ID: "later", UUID: otherUUID, DispatchMessageID: "dispatch-later", Line: laterLine, ReceiptRequired: true, CaptureID: "second"},
+		{Kind: JournalTake, ID: "later", UUID: otherUUID, Evidence: JournalEvidenceEcho},
+		{Kind: JournalDecided, ID: "later", UUID: otherUUID, Outcome: JournalOutcomeTaken, RowFound: true},
+	}
+	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
+		cfg := Config{Env: []string{"CLAUDE_CONFIG_DIR=" + config}, SessionID: sessionID}
+		path, err := cfg.JournalPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedJournal(t, cfg, owed)
+		seedJournal(t, cfg, append([]JournalRecord{{Kind: JournalCaptureStart, CaptureID: "second", ClaudeVersion: fakeClaudeVersion}}, later...))
+		records := journalRead(t, path)
+		laterAt := records[slices.IndexFunc(records, func(r JournalRecord) bool { return r.Kind == JournalHandover && r.UUID == otherUUID })].At
+		// The later Send's turn starts a subagent; the third bridge's capture starts after the
+		// subagent's rows, at most 2 ms on.
+		subagentAt := laterAt.Add(time.Millisecond)
+		writeRestored(t, sidechainFile(config), sidechainRows(subagentAt))
+		time.Sleep(time.Until(subagentAt.Add(time.Millisecond)))
+		seedJournal(t, cfg, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "third", ClaudeVersion: fakeClaudeVersion}})
+		j, err := OpenJournal(context.Background(), JournalOptions{Path: path, Holds: func(a JournalAttempt) (bool, error) { return a.ID == "later", nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(journalRead(t, path), func(r JournalRecord) bool { return r.UUID == otherUUID }) {
+			t.Fatalf("the rewrite kept a record of the later Send, whose row a read found: %+v", journalRead(t, path))
+		}
+	}, "-p", "--resume", sessionID)
+	within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+	r.stepEnds()
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+		t.Fatalf("Claude Code read %d frames of the Send, want the exact recorded line once:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
 	}
 }
 
@@ -910,9 +1061,10 @@ func TestAStartUpResponseOfTheRestartedCaptureBarsNoReplay(t *testing.T) {
 // C1 and C2 across the session's sidechain files (<session>/subagents/*.jsonl), for a frame the
 // capture's witness would otherwise hand over once more. A row whose parent chain reaches the
 // frame, in the main file or a subagent's, and a fold attachment naming it in a subagent's,
-// decide it taken. A subagent file Claude Code wrote at or after the handover may be of a turn it
-// began, which nothing in that file names, so it bars the replay and leaves the frame undecided;
-// one written before the handover bars nothing. A subagent file, or the subagents directory, that
+// decide it taken. A subagent file Claude Code wrote at or after the handover and before the
+// restart's capture started may be of a turn it began, which nothing in that file names, so it
+// bars the replay and leaves the frame undecided; one written before the handover, or by a Claude
+// Code started after that capture, bars nothing. A subagent file, or the subagents directory, that
 // cannot be read fails the whole read, which keeps the frame owed.
 func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
@@ -926,10 +1078,11 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 		return func(config string) { writeRestored(t, sidechainFile(config), rows) }
 	}
 	for _, row := range []struct {
-		name    string
-		prepare func(config string)
-		outcome string
-		ownRow  bool
+		name     string
+		prepare  func(config string)
+		subagent bool
+		outcome  string
+		ownRow   bool
 	}{
 		{name: "a main-file row whose parent chain reaches it", outcome: recoveredTaken,
 			prepare: mainFile(`{"type":"assistant","uuid":"reply","parentUuid":"` + dispatchUUID + `","message":{"role":"assistant"}}` + "\n")},
@@ -937,7 +1090,8 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 			prepare: sidechain(`{"type":"user","uuid":"sidechain-prompt","parentUuid":"` + dispatchUUID + `","isSidechain":true,"timestamp":"` + earlier + `","message":{"role":"user","content":"Look around."}}` + "\n")},
 		{name: "a fold attachment in a subagent file", outcome: recoveredTaken, ownRow: true,
 			prepare: sidechain(`{"type":"attachment","uuid":"fold","parentUuid":null,"isSidechain":true,"timestamp":"` + earlier + `","attachment":{"type":"queued_command","source_uuid":"` + dispatchUUID + `"}}` + "\n")},
-		{name: "a subagent file written after the handover", outcome: recoveredUndecided,
+		{name: "a subagent file written after the handover", subagent: true, outcome: recoveredUndecided},
+		{name: "a subagent file a Claude Code started after the restart wrote", outcome: recoveredReplayed,
 			prepare: sidechain(sidechainRows(time.Now().Add(time.Minute)))},
 		{name: "a subagent file written before the handover", outcome: recoveredReplayed,
 			prepare: sidechain(sidechainRows(time.Now().Add(-time.Minute)))},
@@ -953,11 +1107,16 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, line := earlierHandover(t, start, nil, nil)
-			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, row.prepare, "-p", "--resume", sessionID)
+			prepare := row.prepare
+			if row.subagent {
+				prepare, seed = subagentBeforeTheRestart(t, seed), nil
+			}
+			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, prepare, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
 			switch row.outcome {
 			case recoveredReplayed:
+				within(t, r, "the frame handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
 				r.stepEnds()
 				r.takenOnceSynced(inbox, "send")
 				if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
@@ -1130,23 +1289,35 @@ func TestARestartsReadOfTheTranscriptHoldsBackNoStop(t *testing.T) {
 
 // A sidechain row's time is Claude Code's, cut to the millisecond, so a row written in the
 // handover's millisecond, whose time reads as earlier than the handover's, counts as written at
-// or after it; one a millisecond earlier does not, and one with a uuid and no time counts.
+// or after it; one a millisecond earlier does not, and one with a uuid and no time counts. The
+// first capture start after the handover ends what counts: a row in that start's millisecond, cut
+// to before it, may have been written before it and counts; one at or after it does not. With no
+// such start, every later row counts.
 func TestASidechainRowCountsFromTheHandoversMillisecond(t *testing.T) {
 	t.Parallel()
 	handover := time.Date(2026, 12, 13, 22, 53, 56, 80_900_000, time.UTC)
 	cut := handover.Truncate(time.Millisecond)
+	until := handover.Add(5*time.Second + 300*time.Microsecond)
 	for _, row := range []struct {
-		name  string
-		read  recoveryRead
-		since bool
+		name    string
+		read    recoveryRead
+		until   time.Time
+		between bool
 	}{
 		{name: "no sidechain row", read: recoveryRead{}},
-		{name: "a row in the handover's millisecond", read: recoveryRead{sidechainLast: cut}, since: true},
-		{name: "a row a millisecond before", read: recoveryRead{sidechainLast: cut.Add(-time.Millisecond)}},
-		{name: "a row with no time", read: recoveryRead{sidechainUndated: true}, since: true},
+		{name: "a row in the handover's millisecond", read: recoveryRead{sidechainTimes: []time.Time{cut}}, between: true},
+		{name: "a row a millisecond before", read: recoveryRead{sidechainTimes: []time.Time{cut.Add(-time.Millisecond)}}},
+		{name: "a row with no time", read: recoveryRead{sidechainUndated: true}, until: until, between: true},
+		{name: "a row long after, with no capture start after the handover", read: recoveryRead{sidechainTimes: []time.Time{cut.Add(time.Hour)}}, between: true},
+		{name: "a row long after the next capture start", read: recoveryRead{sidechainTimes: []time.Time{cut.Add(time.Hour)}}, until: until},
+		{name: "a row in the next capture start's millisecond", read: recoveryRead{sidechainTimes: []time.Time{until.Truncate(time.Millisecond)}}, until: until, between: true},
+		{name: "a row a millisecond after", read: recoveryRead{sidechainTimes: []time.Time{until.Truncate(time.Millisecond).Add(time.Millisecond)}}, until: until},
+		{name: "a row at a next capture start on a millisecond", read: recoveryRead{sidechainTimes: []time.Time{until.Truncate(time.Millisecond)}}, until: until.Truncate(time.Millisecond)},
+		{name: "a row before and a row after the window", read: recoveryRead{sidechainTimes: []time.Time{cut.Add(-time.Minute), cut.Add(time.Hour)}}, until: until},
+		{name: "a row after the window and a row in it", read: recoveryRead{sidechainTimes: []time.Time{cut.Add(time.Hour), cut.Add(time.Second)}}, until: until, between: true},
 	} {
-		if got := row.read.sidechainSince(handover); got != row.since {
-			t.Errorf("%s: sidechainSince = %t, want %t", row.name, got, row.since)
+		if got := row.read.sidechainBetween(handover, row.until); got != row.between {
+			t.Errorf("%s: sidechainBetween = %t, want %t", row.name, got, row.between)
 		}
 	}
 }

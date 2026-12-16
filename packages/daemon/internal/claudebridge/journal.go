@@ -47,7 +47,9 @@ package claudebridge
 // found. Nor does a decided take without row_found, which a restart recorded with the turn
 // incomplete, with only a descendant of the take found, or before a sync covered its row: its
 // handover and output records stay until a read finds and a sync covers that row, or for the next
-// restart to judge. An owed record settles nothing.
+// restart to judge. An owed record settles nothing. The recovery_row and recovery_repaired records
+// of a delivery go with it, so the record a start's repair writes from stays until a read finds,
+// and a sync covers, the delivery's row, the one that repair wrote among them.
 // A withdrawn record stays, and so does an outnumbered one; a restored_rows record stays, with each
 // take that rests on a row it holds, until it is older than Envoy's stream keeps a frame and
 // restoredSkew. A held record goes with its settled delivery, and once a withdrawn record that is
@@ -112,7 +114,9 @@ const (
 	// id, whose rows, echo, lifecycle rows and results stand for the attempt (rehand). It may name
 	// ClaudePID, ClaudeStart (processStart: the boot id and /proc stat starttime on Linux, the
 	// fork's time on macOS) and ClaudeVersion; the journal uses none of these as evidence, and
-	// leaves each out when zero.
+	// leaves each out when zero. Reason, on a frame a restart hands over again (replay), states
+	// that a UserPromptSubmit hook Legion does not own runs on it a second time, naming the
+	// settings source that installs it.
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
 	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
@@ -259,6 +263,16 @@ const (
 	// read of the transcript found in them that no record names are in a restored_rows record
 	// (recordRestoredRows), so a later start need not decide them again.
 	JournalRunGap JournalKind = "run_gap"
+	// JournalRecoveryRow is the Legion-owned recovery record of a frame Claude Code took while a
+	// stop of its turn was pending: ID, UUID, RowUUID, the row id of the frame's own user row in
+	// the transcript, and Row, the parentUuid that row names, as a read of the transcript after the
+	// take found it. Where a crash lost the frame's rows, the next start writes its stopped turn from
+	// it before Claude Code starts, after that same parent alone (repairStoppedTurns).
+	JournalRecoveryRow JournalKind = "recovery_row"
+	// JournalRecoveryRepaired is such a repair made durable: ID and UUID, the attempt; Rows, the
+	// frame's row and the interrupt row the repair wrote into the transcript, labelled as Legion's;
+	// and Size, the transcript file's size once its sync succeeded and a read of it held both rows.
+	JournalRecoveryRepaired JournalKind = "recovery_repaired"
 )
 
 const (
@@ -417,7 +431,8 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a released record needs its delivery id")
 		}
 		return nil
-	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalOutnumbered:
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalOutnumbered,
+		JournalRecoveryRow, JournalRecoveryRepaired:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
 		}
@@ -434,6 +449,10 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("an outnumbered record needs its row and its reason")
 		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
 			return errors.New("an ack of a refused line needs its refusal number")
+		case r.Kind == JournalRecoveryRow && (r.RowUUID == "" || r.Row == ""):
+			return errors.New("a recovery_row record needs the row id of the frame's row and the parent that row names")
+		case r.Kind == JournalRecoveryRepaired && len(r.Rows) != 2:
+			return errors.New("a recovery_repaired record needs the two rows its repair wrote")
 		case r.Kind == JournalAck && r.Of == JournalAckSettled && r.Count != 0:
 			return errors.New("an ack of a settled line carries no refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckUnsynced && r.Count != 0:
@@ -824,8 +843,9 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // held and handover records, and a stop that made it confirms it. Of the response records, each
 // unsettled handover keeps the first model answer's one of the capture it names after it, which
 // is all that recovery reads of them (ResponseSince), and no auxiliary answer's stays; the start of
-// each capture an unsettled handover names, and the newest start, stay. Of the sync_failed
-// records of each transcript file, the one that
+// each capture an unsettled handover names, the first start after each such handover, which bounds
+// the subagent rows recovery counts against it (absenceUnproved), and the newest start, stay. Of
+// the sync_failed records of each transcript file, the one that
 // bars the most stays, the newest of those that bar as much; of the transcript_read records, the
 // newest; every outnumbered record; each restored_rows record not yet older than Envoy's window
 // and restoredSkew (restoredRowsLive), with each take that rests on a row it holds, so a later
@@ -876,6 +896,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	}
 	captures := make(map[string]bool)
 	newestCapture := -1
+	// bounds holds the first capture start after each unsettled handover that names a capture, and
+	// open whether such a handover has none yet.
+	bounds := make(map[int]bool)
+	open := false
 	barring := make(map[transcriptInode]int)
 	newestRead := -1
 	restoredRows := make(map[string]bool)
@@ -885,8 +909,11 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		switch {
 		case r.Kind == JournalCaptureStart:
 			newestCapture = i
+			if open {
+				bounds[i], open = true, false
+			}
 		case r.Kind == JournalHandover && r.CaptureID != "" && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}]:
-			captures[r.CaptureID] = true
+			captures[r.CaptureID], open = true, true
 		case r.Kind == JournalSyncFailed:
 			inode := transcriptInode{dev: r.Dev, ino: r.Ino}
 			if before, ok := barring[inode]; !ok || syncFailureOf(r).covers(syncFailureOf(entries[before].record)) {
@@ -916,7 +943,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalCaptureStart:
-			if captures[r.CaptureID] || i == newestCapture {
+			if captures[r.CaptureID] || bounds[i] || i == newestCapture {
 				kept = append(kept, entry)
 			}
 		case JournalHeld:

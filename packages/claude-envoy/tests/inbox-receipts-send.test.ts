@@ -2443,9 +2443,9 @@ test("a restarted server posts one write receipt at the settled line that ends t
 })
 
 /** Runs a first pane whose Send's line the bridge never answers, gives it Claude Code's row of
- *  the Send, then kills the bridge and closes the pane, as LINUX-2471's served run did (Send
- *  6dedc0e3): the Send's write is saved and its receipt waits for the bridge's take, with no hold
- *  of its line and no write receipt posted. Answers the Send's line. */
+ *  the Send, then kills the bridge and closes the pane: the Send's write is saved and its receipt
+ *  waits for the bridge's take, with no hold of its line and no write receipt posted. Answers the
+ *  Send's line. */
 async function writtenThenKilled(directory: string): Promise<Line> {
   const killed = await bridge(
     join(directory, "inbox.sock"),

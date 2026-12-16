@@ -1055,10 +1055,11 @@ func (b *bridge) journalWritable() bool {
 }
 
 // handoverRecord is the record of d's frame, line, which the bridge writes to Claude Code once it
-// is durable, with the row id of the bridge's own line carries, where it carries one (delivery.row).
+// is durable, with the row id of the bridge's own line carries, where it carries one (delivery.row),
+// and why a replay runs a UserPromptSubmit hook Legion does not own again (delivery.rerun).
 func (b *bridge) handoverRecord(d delivery, line []byte) JournalRecord {
 	return JournalRecord{Kind: JournalHandover, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, DispatchMessageID: d.message, Line: line, RowUUID: d.row,
-		ReceiptRequired: d.receipts, ClaudePID: b.claudePID, ClaudeStart: b.claudeStart, ClaudeVersion: b.claudeVersion, CaptureID: b.captureID}
+		ReceiptRequired: d.receipts, ClaudePID: b.claudePID, ClaudeStart: b.claudeStart, ClaudeVersion: b.claudeVersion, CaptureID: b.captureID, Reason: d.rerun}
 }
 
 // markRecord is an owed or undecided mark of d. The mark of a line marked row_seen carries its

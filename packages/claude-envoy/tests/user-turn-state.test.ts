@@ -218,8 +218,9 @@ test("a restarted started command retries its missing reply without running the 
   const resumed = userTurnState(file, await readUserTurnState(file))
   expect(resumed.unansweredCommands()).toEqual([[key, "interrupted"]])
   expect(await resumed.settleCommand(key, async () => false)).toBe(false)
-  // The on-disk enum stays readable by older plugins. Extra recovery metadata is optional.
-  expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+  // A plugin of the release before answers a returned frame of a started command with nothing, and
+  // one of a queued command that it was not sent, which may be false here.
+  expect((await readUserTurnState(file)).commands).toEqual([[key, "started"]])
   const again = userTurnState(file, await readUserTurnState(file))
   expect(again.unansweredCommands()).toEqual([[key, "interrupted"]])
   let replies = 0

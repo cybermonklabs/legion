@@ -84,7 +84,6 @@ Its cases are listed in `packages/daemon/internal/claudebridge/testdata/README.m
 `//.github/scripts:capture_coverage_run` runs that test in CI.
 Its data holds the coverage list and the Go sources of the test (`//packages/daemon/internal/claudebridge:claudebridge_test_go_srcs`), so the graph selects it on a pull request whose change reaches the list or the test, and on every merge group and scheduled run.
 It is tagged `requires-network`, so it is `external` and never answered from the test cache: each selected run reads the list again.
-Before #9174 a job of its own, `capture-coverage`, ran the same script, selected by a population whose target read the list.
 
 The target runs `.github/scripts/capture-coverage-run.sh` through `.github/scripts/with-legion-base.sh`, which sets `BASE` from the run's `LEGION_BASE_SHA`.
 The script reads the list at the head and at that base.
