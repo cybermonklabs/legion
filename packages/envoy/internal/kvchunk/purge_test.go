@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -50,7 +49,7 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	record := []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
 	written, err := kvchunk.Write(testwait.Context(t), kv, "live", record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		return kv.Put("live", head)
-	}, time.Now, slog.Default(), "record", nil)
+	}, stillClock(), slog.Default(), "record", nil)
 	if err != nil || !written.Layout.Chunked() {
 		t.Fatalf("store a chunked record: %+v (%v)", written, err)
 	}
