@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read who may see the project and who changes that: its owner, its visibility (public or private), the people and groups its list names, the people it names who have not signed in, and its Slack channels. A project the caller does not see is 404 PROJECT_NOT_FOUND, as a key no project holds; an administrator (DISPATCH_ADMINS) reads every project's, and still reads none of a private project's issues, documents or sessions unless its list names them.",
+    "description": "Read who may see the project and who changes that: its owner, its visibility (public or private), the people and groups its list names, the people it names who have not signed in, and its Slack channels. A project the caller does not see is 404 PROJECT_NOT_FOUND, as a key no project holds. An administrator (DISPATCH_ADMINS) signed in as themselves reads every project's; an agent credential acting for one reads only the projects its own list names, as an owner's does. Either way the administrator reads none of a private project's issues, documents or sessions unless its list names them.",
     "operationId": "getApiV1ProjectsByKeyAccess",
     "parameters": [
       {
@@ -65,7 +65,7 @@
     ]
   },
   "put": {
-    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility public shows the project to every full member. visibility private is refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release, before anything is read or written: a later release makes a project private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. Answers the project's access as the write left it.",
+    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility public shows the project to every full member. visibility private is refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release, before the write takes any lock or changes the project: a later release makes a project private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. Answers the project's access as the write left it.",
     "operationId": "putApiV1ProjectsByKeyAccess",
     "parameters": [
       {
