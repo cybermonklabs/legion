@@ -34,25 +34,30 @@ const server = createServer((req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
-
 const conditions = {
   none: undefined,
-  "throughput=1e12": { offline: false, latency: 0, downloadThroughput: 1e12, uploadThroughput: 1e12 },
-  "throughput=1e9": { offline: false, latency: 0, downloadThroughput: 1e9, uploadThroughput: 1e9 },
-  "throughput=1e8": { offline: false, latency: 0, downloadThroughput: 1e8, uploadThroughput: 1e8 },
   "latency=1": { offline: false, latency: 1, downloadThroughput: -1, uploadThroughput: -1 },
+  "throughput=1e8": { offline: false, latency: 0, downloadThroughput: 1e8, uploadThroughput: 1e8 },
+  "throughput=1e9": { offline: false, latency: 0, downloadThroughput: 1e9, uploadThroughput: 1e9 },
+  "throughput=1e12": { offline: false, latency: 0, downloadThroughput: 1e12, uploadThroughput: 1e12 },
 };
+
+/** Every step ends within 20 s, so a request that never finishes is a line, not a hung probe. */
+const bounded = (promise) =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("step bound 20s")), 20_000)),
+  ]);
 
 const timed = async (body) => {
   const t0 = Date.now();
   try {
-    const value = await body();
+    const value = await bounded(body());
     return `${Date.now() - t0}${value === undefined ? "" : `(${value})`}`;
   } catch (error) {
     return `ERR@${Date.now() - t0}:${JSON.stringify(String(error).split("\n")[0].slice(0, 120))}`;
   }
 };
-
 const browser = await chromium.launch();
 try {
   for (const [name, sent] of Object.entries(conditions)) {
@@ -94,11 +99,12 @@ try {
         }),
       ]);
     } finally {
-      await context.close();
+      console.log(`${where} chromium ${name}: ${steps.map(([k, v]) => `${k}=${v}`).join(" ")}`);
+      await bounded(context.close()).catch((error) => console.log(`${where} chromium ${name}: close ${String(error)}`));
     }
-    console.log(`${where} chromium ${name}: ${steps.map(([k, v]) => `${k}=${v}`).join(" ")}`);
   }
 } finally {
-  await browser.close();
+  await bounded(browser.close()).catch(() => {});
   server.close();
+  process.exit(0);
 }
