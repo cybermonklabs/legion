@@ -80,7 +80,6 @@
 #
 # The second sweep reads documentation and configuration. Each inventory row gives a path,
 # a tab, and whether it tells its reader to move a person's decision out of a spec.
-# A row may give its path as sha256:<path hash> instead.
 # The corpus is docs/, packages/**/README.md and the daemon's actual configuration example.
 # Every retained file needs a row, and no row may answer yes.
 #
@@ -127,7 +126,7 @@ USAGE
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-require_commands bun git go grep sed sha256sum
+require_commands bun git go grep sed
 require_env TMPDIR
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
@@ -789,9 +788,6 @@ listed=0
 while IFS= read -r file; do
   listed=$((listed + 1))
   [[ -z "${answers[$file]:-}" ]] || continue
-  path_sum="$(printf '%s' "$file" | sha256sum)" ||
-    fail meaning "hash the path of $file" "sha256sum failed"
-  [[ -z "${answers[sha256:${path_sum%% *}]:-}" ]] || continue
   printf 'missing from the inventory: %s\n' "$file"
   missing=$((missing + 1))
 done <"$work/inventoried-files"
