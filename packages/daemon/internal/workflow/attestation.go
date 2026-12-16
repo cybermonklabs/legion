@@ -169,21 +169,21 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
-// ownHeadCovered accepts a trusted ancestry read or the task's recorded merge at its last
-// own-step head. The recorded merge still proves that head after GitHub deletes its branch.
-func ownHeadCovered(task record.PlanTask, pr *record.PullRequest) bool {
-	return task.JoinedHead != "" && (task.JoinedInputs["head:"+task.Task] == task.JoinedHead ||
-		pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead)
+// ownHeadCovered is whether an ancestry read of the task's last own-step head stands. Only that
+// read says which inputs the head contains: a pass carries its join's inputs to its new head
+// unread, and a merge at that head proves where the branch stood, not what it holds.
+func ownHeadCovered(task record.PlanTask) bool {
+	return task.JoinedHead != "" && task.JoinedInputs["head:"+task.Task] == task.JoinedHead
 }
 
 // A final head is the head of the last own-step pass, not a branch tip an ancestry read found.
 func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
-	if task.JoinedHead == "" {
+	if !ownHeadCovered(task) {
 		return false, nil
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return (pr == nil || pr.HeadSHA == task.JoinedHead) && ownHeadCovered(task, pr), err
+	return err == nil && (pr == nil || pr.HeadSHA == task.JoinedHead), err
 }
 
 func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -729,15 +729,8 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	if !inputsDone(stored, task) {
 		return nil
 	}
-	if task.JoinedHead != "" && joinedCurrent(stored, task) && containsAttestationHeads(stored, task, evidence) {
-		if ownHeadCovered(task, nil) {
-			return nil
-		}
-		s, _ := scopeOn(issue, stored, task.Task)
-		pr, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil || ownHeadCovered(task, pr) {
-			return err
-		}
+	if ownHeadCovered(task) && joinedCurrent(stored, task) && containsAttestationHeads(stored, task, evidence) {
+		return nil
 	}
 	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 	if err != nil {
@@ -799,12 +792,8 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if pr != nil && pr.HeadSHA != fact.Head {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the pull request moved during the ancestry read").Refusal, Unspent: true}, nil
 	}
-	covered := maps.Clone(task.JoinedInputs)
-	if covered == nil {
-		covered = map[string]string{}
-	}
-	maps.Copy(covered, fact.Inputs)
-	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
+	// The read compared every input with this head, so its answer replaces what a pass carried.
+	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, fact.Inputs); err != nil {
 		return intake.Result{}, err
 	}
 	_, err = e.putScope(ctx, tx, &s)
