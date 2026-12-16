@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useLayoutEffect, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { onRealTurns } from "../../__tests__/fake-clock";
@@ -26,7 +26,7 @@ import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { AskChoiceRow } from "../ask-body/AskOptionRow";
-import { markdownText } from "../ask-body/ask-text";
+import { type AskTextRenderer, markdownText } from "../ask-body/ask-text";
 import { AgentName } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
@@ -411,13 +411,74 @@ test("an option row's text box is built again when its pending part completes, t
     expect(pending?.querySelector("[data-markdown-pending]")).not.toBeNull();
     await worker.waitForRequests(1);
     await act(() => worker.answer(0));
+    // The box is built again once the label stands complete: in the mutation pass after the
+    // label's last formatting change, which removes its mark of pending.
     await onRealTurns(
-      () => view.container.querySelector("[data-markdown-pending]") === null,
-      "the label parsed"
+      () =>
+        view.container.querySelector("[data-markdown-pending]") === null &&
+        textBoxes(view.container)[0] !== pending,
+      "the label parsed and its box built again"
     );
     const [completed] = textBoxes(view.container);
     expect(completed === undefined || completed === pending).toBe(false);
     expect(completed?.textContent).toBe(LONG_LABEL);
+    expect(view.getByRole("radio")).toBe(input);
+    expect(input.nextElementSibling === completed).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A renderer of an option's words that draws nothing until its engine has loaded, as the page's
+ *  own engine does for a stored text while its chunk is still on the way (`renderWithEngine`),
+ *  and draws them at once in a mount after that, as the loaded engine does. */
+function lateWords(): { readonly load: () => void; readonly renderText: AskTextRenderer } {
+  let loaded = false;
+  const waiting = new Set<() => void>();
+  function Words({ markdown }: { readonly markdown: string }): ReactNode {
+    const [shown, setShown] = useState(loaded);
+    useLayoutEffect(() => {
+      if (shown) return;
+      const show = () => setShown(true);
+      waiting.add(show);
+      return () => {
+        waiting.delete(show);
+      };
+    }, [shown]);
+    return <span>{shown ? markdown : null}</span>;
+  }
+  return {
+    load: () => {
+      loaded = true;
+      for (const show of [...waiting]) show();
+    },
+    renderText: ({ markdown }) => <Words markdown={markdown} />,
+  };
+}
+
+test("an option row's text box drawn before its words is built again once they come, though no open is timed", async () => {
+  const words = lateWords();
+  const view = renderWithQueries(
+    <InboxOpenPaintScope threadId={THREAD}>
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ label: "Ship the first reading" }}
+        renderText={words.renderText}
+      />
+    </InboxOpenPaintScope>
+  );
+  try {
+    const input = view.getByRole("radio");
+    const [empty] = textBoxes(view.container);
+    expect(empty?.textContent).toBe("");
+    await act(async () => words.load());
+    const [completed] = textBoxes(view.container);
+    expect(completed?.textContent).toBe("Ship the first reading");
+    expect(completed === undefined || completed === empty).toBe(false);
+    expect(completed?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", THREAD));
     expect(view.getByRole("radio")).toBe(input);
     expect(input.nextElementSibling === completed).toBe(true);
   } finally {
