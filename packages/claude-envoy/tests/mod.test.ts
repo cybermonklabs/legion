@@ -2113,8 +2113,22 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     .replay(SESSION_ID)
     .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(shown.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    [`u:${idleRow}`, idle.messageId, [{ text: idle.body, type: "text" }]],
-    [`u:${turnRow}`, running.messageId, [{ text: running.body, type: "text" }]],
+    [
+      `u:${idleRow}`,
+      idle.messageId,
+      [
+        { text: "Envoy message from alice:", type: "text" },
+        { text: idle.body, type: "text" },
+      ],
+    ],
+    [
+      `u:${turnRow}`,
+      running.messageId,
+      [
+        { text: "Envoy message from alice:", type: "text" },
+        { text: running.body, type: "text" },
+      ],
+    ],
     [
       `e:${issueRow}`,
       undefined,
