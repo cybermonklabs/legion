@@ -48,9 +48,10 @@ go_test(
     ],
     # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's
     # git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary directories, with the declared
-    # module proxy. They read the tree of the files declared here (source_tree): the module's every
-    # file (packages/envoy:tree), the module notes and the workspace and module files (the go tool's
-    # //:go_work), so they run in the sandbox and Bazel can reuse their result.
+    # module proxy. They read the tree of the files declared here, made a git repository of one
+    # commit (source_tree_git), whose tracked files the real notes' proof lists (git ls-files):
+    # the module's every file (packages/envoy:tree), the module notes and the workspace and module
+    # files (the go tool's //:go_work), so they run in the sandbox and Bazel can reuse their result.
     data = glob(["testdata/**"]) + [
         # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
         # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
@@ -63,7 +64,7 @@ go_test(
     tags = ["daily-compare"],  # keep
     tools = [
         "go",
-        "source_tree",
+        "source_tree_git",
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
