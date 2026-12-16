@@ -251,25 +251,9 @@ func TestLean_CaseRules_worker_rule(t *testing.T) {
 }
 
 var r3WorkflowFaultsFailReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FailReturns",
-	"Workflow.Faults.FailReturns.defect_facts",
-	"Workflow.Faults.FailReturns.defect_stays_refuted",
-	"Workflow.Faults.FailReturns.entry_task_rounds",
 	"Workflow.Faults.FailReturns.return_facts",
 	"Workflow.Faults.FailReturns.returns_here_refuted",
-	"Workflow.Faults.FailReturns.self_facts",
-	"Workflow.Faults.FailReturns.uncounted_refuted")
-
-func TestLean_Faults_FailReturns_defect_facts(t *testing.T) {
-	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.defect_facts")
-}
-
-func TestLean_Faults_FailReturns_defect_stays_refuted(t *testing.T) {
-	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.defect_stays_refuted")
-}
-
-func TestLean_Faults_FailReturns_entry_task_rounds(t *testing.T) {
-	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.entry_task_rounds")
-}
+)
 
 func TestLean_Faults_FailReturns_return_facts(t *testing.T) {
 	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.return_facts")
@@ -277,14 +261,6 @@ func TestLean_Faults_FailReturns_return_facts(t *testing.T) {
 
 func TestLean_Faults_FailReturns_returns_here_refuted(t *testing.T) {
 	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.returns_here_refuted")
-}
-
-func TestLean_Faults_FailReturns_self_facts(t *testing.T) {
-	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.self_facts")
-}
-
-func TestLean_Faults_FailReturns_uncounted_refuted(t *testing.T) {
-	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.uncounted_refuted")
 }
 
 var r3WorkflowFaultsLateReviewAnyTask = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LateReviewAnyTask",
@@ -317,20 +293,14 @@ func TestLean_Faults_PullRequestIgnored_refutes(t *testing.T) {
 }
 
 var r3WorkflowProofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
-	"Workflow.defectOf_spec",
-	"Workflow.defect_records_and_moves_on",
-	"Workflow.returnPlace_eq")
-
-func TestLean_Proofs_defectOf_spec(t *testing.T) {
-	r3WorkflowProofs.Check(t, "Workflow.defectOf_spec")
-}
-
-func TestLean_Proofs_defect_records_and_moves_on(t *testing.T) {
-	r3WorkflowProofs.Check(t, "Workflow.defect_records_and_moves_on")
-}
+	"Workflow.returnPlace_eq", "Workflow.no_inputs_runs_its_step_again")
 
 func TestLean_Proofs_returnPlace_eq(t *testing.T) {
 	r3WorkflowProofs.Check(t, "Workflow.returnPlace_eq")
+}
+
+func TestLean_Proofs_no_inputs_runs_its_step_again(t *testing.T) {
+	r3WorkflowProofs.Check(t, "Workflow.no_inputs_runs_its_step_again")
 }
 
 var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestRules",
@@ -597,7 +567,6 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_pullRequest",
 	"Workflow.SettleDetermined.free_receipts",
 	"Workflow.SettleDetermined.free_resting",
-	"Workflow.SettleDetermined.free_roundCap",
 	"Workflow.SettleDetermined.free_rows",
 	"Workflow.SettleDetermined.free_runningAgents",
 	"Workflow.SettleDetermined.free_runningAgentsKnown",
@@ -731,10 +700,6 @@ func TestLean_SettleDetermined_free_receipts(t *testing.T) {
 
 func TestLean_SettleDetermined_free_resting(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_resting")
-}
-
-func TestLean_SettleDetermined_free_roundCap(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_roundCap")
 }
 
 func TestLean_SettleDetermined_free_rows(t *testing.T) {

@@ -2548,8 +2548,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
       rw [hxn]
       refine ⟨by rw [← hxn]; exact SettleFrame.taskIndex_nodup hxN hxl, ?_⟩
       rw [hT] at hr hw ⊢
-      exact hwait hg'.1 hg'.2 _ (List.getElem_mem hstl |> fun hm => by
-        simpa [List.getD_eq_getElem?_getD, hstl] using hm) hr hw
+      exact hwait hg'.1 hg'.2 _ (by simp [List.getD_eq_getElem?_getD, hstl]) hr hw
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun _ => ?_⟩
     all_goals first
@@ -3478,7 +3477,7 @@ def RunEndSoFar (st0 b : Stepping) : Prop :=
 theorem RunEndSoFar.refl (st0 : Stepping) : RunEndSoFar st0 st0 :=
   ⟨[], by simp, by simp, fun _ h => h, by simp⟩
 
-theorem RunEndSoFar.endRun {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0 b) (hr : r.entry > 0) :
+theorem RunEndSoFar.endRun {st0 b : Stepping} {r : OpenRun} (h : RunEndSoFar st0 b) :
     RunEndSoFar st0 (emit (mootOwed b (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry)
       Core.RunEnd) (runEnd r)).2 := by
   obtain ⟨m, he, hm, ho, hc⟩ := h
@@ -3554,7 +3553,7 @@ theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar s
     split
     · exact hb
     split
-    · exact hb.endRun (r := r) (by assumption)
+    · exact hb.endRun (r := r)
     · exact hb.endRunNoEntry (r := r) (by assumption)
   · refine hloop _ _ _ (RunEndSoFar.refl st) fun r _ b hb => ?_
     dsimp only [Id.run, pure, bind]
@@ -3563,7 +3562,7 @@ theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar s
     split
     · exact hb
     split
-    · exact hb.endRun (r := r) (by assumption)
+    · exact hb.endRun (r := r)
     · exact hb.endRunNoEntry (r := r) (by assumption)
 
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its

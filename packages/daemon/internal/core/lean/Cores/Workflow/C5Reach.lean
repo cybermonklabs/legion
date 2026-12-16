@@ -173,10 +173,8 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-    Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -199,10 +197,9 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-    Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1,
+    l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -478,8 +475,8 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
-    rememberHeld_tasks, mootAgentTask_tasks'])
+  all_goals (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, remember_tasks,
+    mootAgentTask_tasks'])
   all_goals first
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h)
@@ -489,18 +486,18 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
     waits_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
-  simp only [Id.run_bind, Id.run_pure]
+  simp only []
   generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks])
+    all_goals (try simp only [tellEnded_tasks])
     all_goals first
       | with_reducible exact h1
       | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
       | with_reducible exact waits_enterReady h1
-  · simp only [↓reduceIte, ite_true]
+  · simp only [↓reduceIte]
     rw [rememberHeld_tasks]
     exact h1
 
@@ -631,7 +628,7 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
     (h : (returnAttested st ti c).1 = false) : (returnAttested st ti c).2 = st := by
   revert h
   unfold returnAttested
-  simp only [Id.run_bind, Id.run_pure]
+  simp only []
   split
   · intro _; rfl
   · split
@@ -664,11 +661,11 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
-    simp only [Id.run_bind, Id.run_pure, hg, ↓reduceIte]
+    simp only [Id.run_pure, hg, ↓reduceIte]
     exact h
   by_cases hf : (failedFor st ti).length == 0
   · unfold Workflow.returnAttested
-    simp only [Id.run_bind, Id.run_pure, hg, Bool.false_eq_true, ↓reduceIte]
+    simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     exact h
@@ -711,8 +708,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
       | (intro _ _ q hq; exact hq)
       | with_reducible refine waits_enter ?_ (by waitok)
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
-      | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks',
-          putTask])
+      | simp only [emit_tasks, putTask])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -794,10 +790,10 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
-    simp only [Id.run_bind, Id.run_pure, hg, ↓reduceIte]
+    simp only [Id.run_pure, hg, ↓reduceIte]
   by_cases hf : (failedFor st ti).length == 0
   · unfold Workflow.returnAttested
-    simp only [Id.run_bind, Id.run_pure, hg, Bool.false_eq_true, ↓reduceIte]
+    simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     rfl
@@ -879,7 +875,7 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | (with_reducible refine ids_put ?_ ?_; id_same)
       | (with_reducible refine found_put ?_ hti; id_same)
       | (with_reducible refine nodup_put ?_ hN; id_same)
-      | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks'])
+      | simp only [emit_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 

@@ -105,7 +105,15 @@ theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event
 
 /-! ## A join of a task whose join is current -/
 
-def joinState : State := { cancelling with attests := true }
+/-- Task `b`, at an auditor's step on a line with no implementing step, reading no task, owed its run (entry 1), its
+own pull request at head `h9`, and that run open. -/
+def joinBase : State :=
+  { owing auditing (owedAt 1 "auditor" "x" "b") with
+    tasks := auditing.tasks.map fun t => { t with pullHead := "h9", line := t.line.take 1 }
+    openRuns := [{ generation := 3, task := "b", place := 1, role := "auditor", claim := "x", entry := 1,
+                   retroOpen := false }] }
+
+def joinState : State := { joinBase with attests := true }
 def settleE : Event := NewSettle 300
 def bOwed : Owed := owedAt 1 "auditor" "x" "b"
 def bMoot : Effect := { mootOf joinState.issue Core.EntrySuperseded bOwed with id := 100 }

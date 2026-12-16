@@ -579,16 +579,6 @@
       "test": "TestLean_C5Frames_linked_forIn"
     },
     {
-      "name": "Workflow.C5Frames.countRound_fields",
-      "module": "Cores.Workflow.C5Frames",
-      "test": "TestLean_C5Frames_countRound_fields"
-    },
-    {
-      "name": "Workflow.C5Frames.linked_countRound",
-      "module": "Cores.Workflow.C5Frames",
-      "test": "TestLean_C5Frames_linked_countRound"
-    },
-    {
       "name": "Workflow.C5Frames.taskIndex_found",
       "module": "Cores.Workflow.C5Frames",
       "test": "TestLean_C5Frames_taskIndex_found"
@@ -1132,11 +1122,6 @@
       "name": "Workflow.returnInputTrace_coverage",
       "module": "Cores.Workflow.ProofsReturn",
       "test": "TestLean_returnInputTrace_coverage"
-    },
-    {
-      "name": "Workflow.returnInputTrace_round_coverage",
-      "module": "Cores.Workflow.ProofsReturn",
-      "test": "TestLean_returnInputTrace_round_coverage"
     },
     {
       "name": "Workflow.returnAttested_coverage",
@@ -1804,24 +1789,9 @@
       "test": "TestLean_SettlePasses_settle_passes_step"
     },
     {
-      "name": "Workflow.defect_records_and_moves_on",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_defect_records_and_moves_on"
-    },
-    {
-      "name": "Workflow.defectOf_spec",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_defectOf_spec"
-    },
-    {
       "name": "Workflow.returnPlace_eq",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_Proofs_returnPlace_eq"
-    },
-    {
-      "name": "Workflow.Faults.FailReturns.entry_task_rounds",
-      "module": "Cores.Workflow.Faults.FailReturns",
-      "test": "TestLean_Faults_FailReturns_entry_task_rounds"
     },
     {
       "name": "AccCoreWf.PullRequestSilent.silent_differs",
@@ -2159,11 +2129,6 @@
       "test": "TestLean_SettleDetermined_free_resting"
     },
     {
-      "name": "Workflow.SettleDetermined.free_roundCap",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_roundCap"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_linked",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_linked"
@@ -2279,6 +2244,161 @@
       "test": "TestLean_Proofs_validReportAdvancesRuleOn_iff"
     },
     {
+      "name": "Workflow.n3_applied_retry_changes_nothing",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_n3_applied_retry_changes_nothing"
+    },
+    {
+      "name": "Workflow.n3_failed_report_runs_its_step_again",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_n3_failed_report_runs_its_step_again"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_0",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_0"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_1",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_1"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_10",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_10"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_11",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_11"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_13",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_13"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_14",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_14"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_15",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_15"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_16",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_16"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_17",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_17"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_19",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_19"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_2",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_2"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_21",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_21"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_22",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_22"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_24",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_24"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_25",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_25"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_26",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_26"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_27",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_27"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_3",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_3"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_4",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_4"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_5a",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_5a"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_5b",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_5b"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_6",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_6"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_6b",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_6b"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_7",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_7"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_7_holds",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_7_holds"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_8",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_8"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_9",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_9"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_9b",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_9b"
+    },
+    {
+      "name": "Workflow.no_inputs_runs_its_step_again",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_no_inputs_runs_its_step_again"
+    },
+    {
       "name": "Workflow.ValidReportAdvancesRuleSettle.at",
       "module": "Cores.Workflow.ReportRuleSettle",
       "test": "TestLean_ReportRuleSettle_ValidReportAdvancesRuleSettle_at"
@@ -2339,11 +2459,6 @@
       "test": "TestLean_Faults_GateReadAfterOthers_case_facts"
     },
     {
-      "name": "Workflow.Rows.capAgents_congr",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_capAgents_congr"
-    },
-    {
       "name": "Workflow.Rows.count_emit",
       "module": "Cores.Workflow.Rows.Effects",
       "test": "TestLean_Rows_Effects_Rows_count_emit"
@@ -2394,61 +2509,6 @@
       "test": "TestLean_Rows_Effects_Rows_count_tellEnded"
     },
     {
-      "name": "Workflow.Rows.defects_awaitChildren",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_awaitChildren"
-    },
-    {
-      "name": "Workflow.Rows.defects_enter",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_enter"
-    },
-    {
-      "name": "Workflow.Rows.defects_enterReady",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_enterReady"
-    },
-    {
-      "name": "Workflow.Rows.defects_holdRetro",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_holdRetro"
-    },
-    {
-      "name": "Workflow.Rows.defects_holdsStart",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_holdsStart"
-    },
-    {
-      "name": "Workflow.Rows.defects_mootAgentTask",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_mootAgentTask"
-    },
-    {
-      "name": "Workflow.Rows.defects_mootOwed",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_mootOwed"
-    },
-    {
-      "name": "Workflow.Rows.defects_owe",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_owe"
-    },
-    {
-      "name": "Workflow.Rows.defects_oweTask",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_oweTask"
-    },
-    {
-      "name": "Workflow.Rows.defects_takeMerge",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_takeMerge"
-    },
-    {
-      "name": "Workflow.Rows.defects_waitAgent",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_defects_waitAgent"
-    },
-    {
       "name": "Workflow.Rows.enter_starts",
       "module": "Cores.Workflow.Rows.Effects",
       "test": "TestLean_Rows_Effects_Rows_enter_starts"
@@ -2457,11 +2517,6 @@
       "name": "Workflow.Rows.holdsStart_starts",
       "module": "Cores.Workflow.Rows.Effects",
       "test": "TestLean_Rows_Effects_Rows_holdsStart_starts"
-    },
-    {
-      "name": "Workflow.Rows.moot_not_defect",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_moot_not_defect"
     },
     {
       "name": "Workflow.Rows.moot_not_start",
@@ -2579,11 +2634,6 @@
       "test": "TestLean_Rows_EnterExact_busy_put"
     },
     {
-      "name": "Workflow.Rows.EnterExact.capAgents_length",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_capAgents_length"
-    },
-    {
       "name": "Workflow.Rows.EnterExact.childrenHold_forget",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_childrenHold_forget"
@@ -2617,26 +2667,6 @@
       "name": "Workflow.Rows.EnterExact.countP_put",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_countP_put"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.countRound_frame",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_countRound_frame"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.countRound_tells_length",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_countRound_tells_length"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.emitTells_counts",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_emitTells_counts"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.emitTells_shape",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_emitTells_shape"
     },
     {
       "name": "Workflow.Rows.EnterExact.emit_count",
@@ -2732,11 +2762,6 @@
       "name": "Workflow.Rows.EnterExact.forIn_congr",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_forIn_congr"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.forIn_snoc_length",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_forIn_snoc_length"
     },
     {
       "name": "Workflow.Rows.EnterExact.forIn_yield_foldl",
@@ -3344,31 +3369,6 @@
       "test": "TestLean_Rows_Inputs_Rows_countP_oweFailedFrom"
     },
     {
-      "name": "Workflow.Rows.countRound_keeps",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_countRound_keeps"
-    },
-    {
-      "name": "Workflow.Rows.countRound_tells",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_countRound_tells"
-    },
-    {
-      "name": "Workflow.Rows.count_markFresh",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_count_markFresh"
-    },
-    {
-      "name": "Workflow.Rows.emitTells",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_emitTells"
-    },
-    {
-      "name": "Workflow.Rows.forIn_appends",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_forIn_appends"
-    },
-    {
       "name": "Workflow.Rows.forIn_prefix",
       "module": "Cores.Workflow.Rows.Inputs",
       "test": "TestLean_Rows_Inputs_Rows_forIn_prefix"
@@ -3389,49 +3389,14 @@
       "test": "TestLean_Rows_Inputs_Rows_inputTail_spec"
     },
     {
-      "name": "Workflow.Rows.isDefect_failed",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_isDefect_failed"
-    },
-    {
-      "name": "Workflow.Rows.isDefect_fresh",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_isDefect_fresh"
-    },
-    {
       "name": "Workflow.Rows.isStart_failed",
       "module": "Cores.Workflow.Rows.Inputs",
       "test": "TestLean_Rows_Inputs_Rows_isStart_failed"
     },
     {
-      "name": "Workflow.Rows.isStart_fresh",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_isStart_fresh"
-    },
-    {
       "name": "Workflow.Rows.mem_of_stepAt",
       "module": "Cores.Workflow.Rows.Inputs",
       "test": "TestLean_Rows_Inputs_Rows_mem_of_stepAt"
-    },
-    {
-      "name": "Workflow.Rows.quiet_defect",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_quiet_defect"
-    },
-    {
-      "name": "Workflow.Rows.quiet_start",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_quiet_start"
-    },
-    {
-      "name": "Workflow.Rows.rerunTail_spec",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_rerunTail_spec"
-    },
-    {
-      "name": "Workflow.Rows.rerunTells_quiet",
-      "module": "Cores.Workflow.Rows.Inputs",
-      "test": "TestLean_Rows_Inputs_Rows_rerunTells_quiet"
     },
     {
       "name": "Workflow.Rows.returnInput_eq",
@@ -3629,11 +3594,6 @@
       "test": "TestLean_Rows_Return_Rows_at_ne_zero_of_stepAt"
     },
     {
-      "name": "Workflow.Rows.countRound_key",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_countRound_key"
-    },
-    {
       "name": "Workflow.Rows.firstImpl_spec",
       "module": "Cores.Workflow.Rows.Return",
       "test": "TestLean_Rows_Return_Rows_firstImpl_spec"
@@ -3647,16 +3607,6 @@
       "name": "Workflow.Rows.implements_of_stepAt",
       "module": "Cores.Workflow.Rows.Return",
       "test": "TestLean_Rows_Return_Rows_implements_of_stepAt"
-    },
-    {
-      "name": "Workflow.Rows.markFresh_eq",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_markFresh_eq"
-    },
-    {
-      "name": "Workflow.Rows.markFresh_tasks",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_markFresh_tasks"
     },
     {
       "name": "Workflow.Rows.mem_of_getD_implements",
@@ -3684,11 +3634,6 @@
       "test": "TestLean_Rows_Return_Rows_ofNat_toInt"
     },
     {
-      "name": "Workflow.Rows.rerunTail_tasks",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_rerunTail_tasks"
-    },
-    {
       "name": "Workflow.Rows.returnTarget_eq",
       "module": "Cores.Workflow.Rows.Return",
       "test": "TestLean_Rows_Return_Rows_returnTarget_eq"
@@ -3704,19 +3649,9 @@
       "test": "TestLean_Rows_Return_Rows_returnWork_eq"
     },
     {
-      "name": "Workflow.Rows.setAgentWaitFresh_eq",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_setAgentWaitFresh_eq"
-    },
-    {
       "name": "Workflow.Rows.stepAt_place",
       "module": "Cores.Workflow.Rows.Return",
       "test": "TestLean_Rows_Return_Rows_stepAt_place"
-    },
-    {
-      "name": "Workflow.Rows.tailCode_eq",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_tailCode_eq"
     },
     {
       "name": "Workflow.Rows.tailOf_spec",
@@ -3727,21 +3662,6 @@
       "name": "Workflow.Rows.targetLoop",
       "module": "Cores.Workflow.Rows.Return",
       "test": "TestLean_Rows_Return_Rows_targetLoop"
-    },
-    {
-      "name": "Workflow.Rows.tellsLoop_tasks",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_tellsLoop_tasks"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.capSeen_lift",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_capSeen_lift"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.countRound_cap",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_countRound_cap"
     },
     {
       "name": "Workflow.Rows.ReturnRule.count_ite_emit",
@@ -3762,16 +3682,6 @@
       "name": "Workflow.Rows.ReturnRule.count_ite_ge_id",
       "module": "Cores.Workflow.Rows.ReturnRule",
       "test": "TestLean_Rows_ReturnRule_count_ite_ge_id"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.counts_iff",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_counts_iff"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.forIn_append_mem",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_forIn_append_mem"
     },
     {
       "name": "Workflow.Rows.ReturnRule.holdsStart_told",
@@ -3799,16 +3709,6 @@
       "test": "TestLean_Rows_ReturnRule_return_rule"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.tellsLoop_cons",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_tellsLoop_cons"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.tells_loop_mem",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_tells_loop_mem"
-    },
-    {
       "name": "Workflow.Rows.ReturnRule.told_enter",
       "module": "Cores.Workflow.Rows.ReturnRule",
       "test": "TestLean_Rows_ReturnRule_told_enter"
@@ -3834,159 +3734,9 @@
       "test": "TestLean_Rows_ReturnRule_working_dest"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.capTellsDoc_ids",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_capTellsDoc_ids"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.capTells_doc",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_capTells_doc"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.capWords_congr",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_capWords_congr"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.docCapAgents_congr",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_docCapAgents_congr"
-    },
-    {
       "name": "Workflow.Rows.ReturnRule.enteredAs_put",
       "module": "Cores.Workflow.Rows.ReturnWhole",
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_enteredAs_put"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.filter_cap_map",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_filter_cap_map"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.getD_mem_of_lt",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_getD_mem_of_lt"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.isCap_id",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_isCap_id"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.isStart_id",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_isStart_id"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.isStart_quiet",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_isStart_quiet"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_emit",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_emit"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_enter",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_enter"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_enterReady",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_enterReady"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_forget",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_forget"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_holdsStart",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_holdsStart"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_ite",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_ite"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_mootAgentTask",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_mootAgentTask"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_mootOwed",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_mootOwed"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_owe",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_owe"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_remember",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_remember"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_rememberHeld",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_rememberHeld"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_takeMerge",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_takeMerge"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_tellEnded",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_tellEnded"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.limitIs_waitAgent",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_limitIs_waitAgent"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.markFresh_past",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_markFresh_past"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.mark_kind",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_mark_kind"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.mark_open",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_mark_open"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.mark_owe",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_mark_owe"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.marked_effects",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_marked_effects"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.marked_exact",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_marked_exact"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.mootOf_kind",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_mootOf_kind"
     },
     {
       "name": "Workflow.Rows.ReturnRule.mootOf_put",
@@ -3997,21 +3747,6 @@
       "name": "Workflow.Rows.ReturnRule.opensAfter_append_right",
       "module": "Cores.Workflow.Rows.ReturnWhole",
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensAfter_append_right"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.opensAfter_markFresh",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensAfter_markFresh"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.opensAfter_rerunTail",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensAfter_rerunTail"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.opensAfter_tellsLoop",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensAfter_tellsLoop"
     },
     {
       "name": "Workflow.Rows.ReturnRule.opensPast_append",
@@ -4104,49 +3839,9 @@
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_tellEnded"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.opensSince_tellsLoop",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_tellsLoop"
-    },
-    {
       "name": "Workflow.Rows.ReturnRule.opensSince_waitAgent",
       "module": "Cores.Workflow.Rows.ReturnWhole",
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_waitAgent"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.oweFreshFrom_at",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_oweFreshFrom_at"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.oweFreshFrom_mid",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_oweFreshFrom_mid"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.oweFreshFrom_one",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_oweFreshFrom_one"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.promptedFrom_congr",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_promptedFrom_congr"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.quiet_wrong",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_quiet_wrong"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.rerunTells_congr",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_rerunTells_congr"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.rerunTells_fresh",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_rerunTells_fresh"
     },
     {
       "name": "Workflow.Rows.ReturnRule.returnExactR3_r2",
@@ -4174,19 +3869,9 @@
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_return_whole"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.tail_quiet",
+      "name": "Workflow.Rows.ReturnRule.entered_exact",
       "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_tail_quiet"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.tellsLoop_added",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_tellsLoop_added"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.wrongStart_id",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_wrongStart_id"
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_entered_exact"
     },
     {
       "name": "Workflow.Rows.beq_of_one",
@@ -4197,11 +3882,6 @@
       "name": "Workflow.Rows.claimOf_working",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_claimOf_working"
-    },
-    {
-      "name": "Workflow.Rows.countP_oweFreshFrom",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_countP_oweFreshFrom"
     },
     {
       "name": "Workflow.Rows.countP_set_same",
@@ -4319,11 +3999,6 @@
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_oweFailedFrom"
     },
     {
-      "name": "Workflow.Rows.opensAfter_oweFreshFrom",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_oweFreshFrom"
-    },
-    {
       "name": "Workflow.Rows.opensAfter_remember",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_remember"
@@ -4424,16 +4099,6 @@
       "test": "TestLean_Rows_StartsExact_Rows_wrong_waitAgent"
     },
     {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.bad_caps",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_bad_caps"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.bad_counts",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_bad_counts"
-    },
-    {
       "name": "Workflow.Faults.ReviewReturnExactRefused.childrenInstead_meets_r3",
       "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
       "test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_meets_r3"
@@ -4467,31 +4132,6 @@
       "name": "Workflow.Faults.ReviewReturnExactRefused.opensRight_prepend",
       "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
       "test": "TestLean_Faults_ReviewReturnExactRefused_opensRight_prepend"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.original_eight",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_original_eight"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.original_order",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_original_order"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.postFirst_fixture",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_postFirst_fixture"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.postFirst_meets_r3",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_postFirst_meets_r3"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.postFirst_other",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_postFirst_other"
     },
     {
       "name": "Workflow.Faults.ReviewReturnExactRefused.ready_head",
@@ -4534,24 +4174,9 @@
       "test": "TestLean_Faults_ReviewReturnSol_two_return_starts"
     },
     {
-      "name": "Workflow.Faults.ReviewReturnSol.wrong_cap",
-      "module": "Cores.Workflow.Faults.ReviewReturnSol",
-      "test": "TestLean_Faults_ReviewReturnSol_wrong_cap"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnSol.wrong_counts",
-      "module": "Cores.Workflow.Faults.ReviewReturnSol",
-      "test": "TestLean_Faults_ReviewReturnSol_wrong_counts"
-    },
-    {
       "name": "Workflow.Faults.ReviewReturnSol.wrong_ends",
       "module": "Cores.Workflow.Faults.ReviewReturnSol",
       "test": "TestLean_Faults_ReviewReturnSol_wrong_ends"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnSol.wrong_start_and_cap_payloads",
-      "module": "Cores.Workflow.Faults.ReviewReturnSol",
-      "test": "TestLean_Faults_ReviewReturnSol_wrong_start_and_cap_payloads"
     },
     {
       "name": "Workflow.Faults.ReviewReturnSol.wrong_starts_satisfy_return_rule",
@@ -4559,29 +4184,29 @@
       "test": "TestLean_Faults_ReviewReturnSol_wrong_starts_satisfy_return_rule"
     },
     {
+      "name": "Workflow.Faults.ReviewReturnSol.wrong_count",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_wrong_count"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.wrong_start_payloads",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_wrong_start_payloads"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.duplicate_count",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_duplicate_count"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.duplicate_keeps",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_duplicate_keeps"
+    },
+    {
       "name": "Workflow.Faults.ReviewReturnWholeSol.corrupt_open_payload_present",
       "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
       "test": "TestLean_Faults_ReviewReturnWholeSol_corrupt_open_payload_present"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_cap_count",
-      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
-      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_cap_count"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_cap_identity",
-      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
-      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_cap_identity"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_cap_seen",
-      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
-      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_cap_seen"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_counts",
-      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
-      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_counts"
     },
     {
       "name": "Workflow.Faults.ReviewReturnWholeSol.poison_ends",
@@ -4592,11 +4217,6 @@
       "name": "Workflow.Faults.ReviewReturnWholeSol.poison_episode",
       "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
       "test": "TestLean_Faults_ReviewReturnWholeSol_poison_episode"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_non_open",
-      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
-      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_non_open"
     },
     {
       "name": "Workflow.Faults.ReviewReturnWholeSol.poison_opens",
@@ -4624,64 +4244,139 @@
       "test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_satisfies_whole"
     },
     {
-      "name": "Workflow.held_starts_need_ids_below",
-      "module": "Cores.Workflow.C5Starts",
-      "test": "TestLean_C5Starts_held_starts_need_ids_below"
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_count",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_count"
     },
     {
-      "name": "Workflow.held_starts_need_no_wrap",
-      "module": "Cores.Workflow.C5Starts",
-      "test": "TestLean_C5Starts_held_starts_need_no_wrap"
+      "name": "Workflow.Faults.AttestingApprovalRefused.adjacent",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_adjacent"
     },
     {
-      "name": "Workflow.returns_need_ids_below",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_returns_need_ids_below"
+      "name": "Workflow.Faults.AttestingApprovalRefused.adjacent_reject",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_adjacent_reject"
     },
     {
-      "name": "Workflow.returns_need_no_wrap",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_returns_need_no_wrap"
+      "name": "Workflow.Faults.AttestingApprovalRefused.refutes",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_refutes"
     },
     {
-      "name": "Workflow.returns_old_keeps_reruns",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_returns_old_keeps_reruns"
+      "name": "Workflow.Faults.AttestingApprovalRefused.refutes_reject",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_refutes_reject"
     },
     {
-      "name": "Workflow.returnsFrom_old_keeps_reruns",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_returnsFrom_old_keeps_reruns"
+      "name": "Workflow.Faults.AttestingFail.cases",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_cases"
     },
     {
-      "name": "Workflow.defected_old_leaves_open_defects",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_defected_old_leaves_open_defects"
+      "name": "Workflow.Faults.AttestingFail.empty_case",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_empty_case"
     },
     {
-      "name": "Workflow.movesOn_old_keeps_reruns",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_movesOn_old_keeps_reruns"
+      "name": "Workflow.Faults.AttestingFail.refutes_empty",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_refutes_empty"
     },
     {
-      "name": "Workflow.startFrom_old_unmarked",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_startFrom_old_unmarked"
+      "name": "Workflow.Faults.AttestingFail.refutes_inputs",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_refutes_inputs"
     },
     {
-      "name": "Workflow.SettleAttest.movesFrom_reruns_bound",
-      "module": "Cores.Workflow.SettleAttest",
-      "test": "TestLean_SettleAttest_movesFrom_reruns_bound"
+      "name": "Workflow.Faults.AttestingFail.refutes_normal",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_refutes_normal"
     },
     {
-      "name": "Workflow.SettleAttest.rejoined_reruns_bound",
-      "module": "Cores.Workflow.SettleAttest",
-      "test": "TestLean_SettleAttest_rejoined_reruns_bound"
+      "name": "Workflow.Faults.AttestingMoves.cases",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_cases"
     },
     {
-      "name": "Workflow.SettleAttest.heldMove_reruns_bound",
-      "module": "Cores.Workflow.SettleAttest",
-      "test": "TestLean_SettleAttest_heldMove_reruns_bound"
+      "name": "Workflow.Faults.AttestingMoves.refutes_defer",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_refutes_defer"
+    },
+    {
+      "name": "Workflow.Faults.AttestingMoves.refutes_still",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_refutes_still"
+    },
+    {
+      "name": "Workflow.Faults.AttestingMoves.refutes_stuck",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_refutes_stuck"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPassThrough.drops_a_pass_let_through",
+      "module": "Cores.Workflow.Faults.AttestingPassThrough",
+      "test": "TestLean_Faults_AttestingPassThrough_drops_a_pass_let_through"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPassThrough.refutes",
+      "module": "Cores.Workflow.Faults.AttestingPassThrough",
+      "test": "TestLean_Faults_AttestingPassThrough_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPass.drops_a_valid_pass",
+      "module": "Cores.Workflow.Faults.AttestingPass",
+      "test": "TestLean_Faults_AttestingPass_drops_a_valid_pass"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPass.refutes",
+      "module": "Cores.Workflow.Faults.AttestingPass",
+      "test": "TestLean_Faults_AttestingPass_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestingReviewGate.adjacent",
+      "module": "Cores.Workflow.Faults.AttestingReviewGate",
+      "test": "TestLean_Faults_AttestingReviewGate_adjacent"
+    },
+    {
+      "name": "Workflow.Faults.AttestingReviewGate.refutes",
+      "module": "Cores.Workflow.Faults.AttestingReviewGate",
+      "test": "TestLean_Faults_AttestingReviewGate_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestingSilent.refutes_held",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "test": "TestLean_Faults_AttestingSilent_refutes_held"
+    },
+    {
+      "name": "Workflow.Faults.AttestingSilent.refutes_merger",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "test": "TestLean_Faults_AttestingSilent_refutes_merger"
+    },
+    {
+      "name": "Workflow.Faults.AttestingSilent.silences",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "test": "TestLean_Faults_AttestingSilent_silences"
+    },
+    {
+      "name": "Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report",
+      "module": "Cores.Workflow.Faults.RefusalReceipt",
+      "test": "TestLean_Faults_RefusalReceipt_refusal_changes_a_later_report"
+    },
+    {
+      "name": "Workflow.Faults.RefusalReceipt.refutes",
+      "module": "Cores.Workflow.Faults.RefusalReceipt",
+      "test": "TestLean_Faults_RefusalReceipt_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ResetAllocator.refutes",
+      "module": "Cores.Workflow.Faults.ResetAllocator",
+      "test": "TestLean_Faults_ResetAllocator_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ResetAllocator.reset_allocator_reuses_an_effect_id",
+      "module": "Cores.Workflow.Faults.ResetAllocator",
+      "test": "TestLean_Faults_ResetAllocator_reset_allocator_reuses_an_effect_id"
     }
   ],
   "faults": [
@@ -5683,16 +5378,6 @@
       "valid_test": "TestLean_Faults_LateReviewAnyTask_control"
     },
     {
-      "id": "fail-returns-defect-stays",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.FailReturns",
-      "refutes": "Workflow.valid_report_advances_rule",
-      "witness": "Workflow.Faults.FailReturns.defect_stays_refuted",
-      "test": "TestLean_Faults_FailReturns_defect_stays_refuted",
-      "valid": "Workflow.Faults.FailReturns.defect_facts",
-      "valid_test": "TestLean_Faults_FailReturns_defect_facts"
-    },
-    {
       "id": "fail-returns-returns-here",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.FailReturns",
@@ -5701,16 +5386,6 @@
       "test": "TestLean_Faults_FailReturns_returns_here_refuted",
       "valid": "Workflow.Faults.FailReturns.return_facts",
       "valid_test": "TestLean_Faults_FailReturns_return_facts"
-    },
-    {
-      "id": "fail-returns-uncounted",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.FailReturns",
-      "refutes": "Workflow.valid_report_advances_rule",
-      "witness": "Workflow.Faults.FailReturns.uncounted_refuted",
-      "test": "TestLean_Faults_FailReturns_uncounted_refuted",
-      "valid": "Workflow.Faults.FailReturns.self_facts",
-      "valid_test": "TestLean_Faults_FailReturns_self_facts"
     },
     {
       "id": "acc-pull-request-silent",
@@ -5883,16 +5558,6 @@
       "valid_test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_meets_r3"
     },
     {
-      "id": "mr-review-return-post-first",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "refutes": "Workflow.Rows.ReturnRule.return_whole",
-      "witness": "Workflow.Faults.ReviewReturnExactRefused.postFirst_refused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_postFirst_refused",
-      "valid": "Workflow.Faults.ReviewReturnExactRefused.postFirst_meets_r3",
-      "valid_test": "TestLean_Faults_ReviewReturnExactRefused_postFirst_meets_r3"
-    },
-    {
       "id": "mr-review-return-wrong-starts",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ReviewReturnRefused",
@@ -5921,16 +5586,6 @@
       "test": "TestLean_Faults_ReviewReturnRefused2_poisoned_refused",
       "valid": "Workflow.Faults.ReviewReturnWholeSol.poisoned_satisfies_whole",
       "valid_test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_satisfies_whole"
-    },
-    {
-      "id": "mr-review-return-wrong-claims",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.ReviewReturnSol",
-      "refutes": "Workflow.Rows.ReturnRule.return_rule",
-      "witness": "Workflow.Faults.ReviewReturnSol.wrong_required_claims_are_refused",
-      "test": "TestLean_Faults_ReviewReturnSol_wrong_required_claims_are_refused",
-      "valid": "Workflow.Rows.ReturnRule.return_rule",
-      "valid_test": "TestLean_Rows_ReturnRule_return_rule"
     }
   ]
 }
