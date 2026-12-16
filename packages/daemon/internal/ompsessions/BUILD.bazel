@@ -1,4 +1,18 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# The tests that start PostgreSQL and PgBouncer servers with docker, from the images their sources
+# pin by digest (searchpath_test.go). The left-setting matrix is ompsessions_left_settings_test's
+# and the rest ompsessions_docker_test's; ompsessions_test skips them all.
+_LEFT_SETTINGS = ["TestTheClientHoldsUnderEveryLeftSetting"]
+
+_DOCKER = [
+    "TestEveryPoolPinsItsSearchPath",
+    "TestOpeningSelectionFollowsAReopenedConnection",
+    "TestTheOpeningRunsTheTimerStopFirst",
+    "TestTheOpeningStopsALeftTransactionTimeoutThroughAPool",
+    "TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand",
+]
 
 go_library(
     name = "ompsessions",
@@ -43,18 +57,20 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
+        anchored(_LEFT_SETTINGS + _DOCKER),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        ":ompsessions_go_srcs",  # keep
+    ],
     deadline = 900,  # keep
     embed = [":ompsessions"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # Its tests use a Postgres server of the target's own (services) and the declared go (tools):
+    # statements_test.go's type checks run go list -deps -export over this package and store, whose
+    # sources ompsessions_go_srcs declares. So it runs in the sandbox under block-network, reaches no
+    # server a job runs, and its passes are cached.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
@@ -68,16 +84,55 @@ go_test(
 )
 
 # The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
-# -test.v for its summary line.
+# -test.v for its summary line. Docker starts its servers, outside the sandbox (no-sandbox), whose
+# linux-sandbox blocks /run/docker.sock, so it stays external and starts no server of
+# ompsessions_test's (services = []).
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
     of = "ompsessions_test",
     args = [
         "-test.run",
-        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
+        anchored(_LEFT_SETTINGS),
         "-test.v",
     ],
     deadline = 900,
-    env_inherit = ["LEGION_E2E_PG_DSN"],
+    services = [],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The other tests that start their servers with docker (_DOCKER), external as
+# ompsessions_left_settings_test is; TestEveryPoolPinsItsSearchPath reads the job's Postgres
+# (LEGION_TEST_PG_DSN), which an external test inherits.
+# keep
+go_test_part(
+    name = "ompsessions_docker_test",
+    of = "ompsessions_test",
+    args = [
+        "-test.run",
+        anchored(_DOCKER),
+    ],
+    deadline = 900,
+    services = [],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The sources of this package and of store, and of every package of this repository either
+# imports, which the declared go reads when statements_test.go's type checks run go list -deps
+# -export over them (testtypes.CompiledDependencies).
+# keep
+go_srcs(
+    name = "ompsessions_go_srcs",
+    deps = [
+        ":ompsessions",
+        "//packages/daemon/internal/store",
+    ],
 )
