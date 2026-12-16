@@ -68,7 +68,7 @@ var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 // a test runs is quick to answer; the retry and its ceiling are production's, which the test of a
 // failed read reads back.
 var checkStatesTestSchedule = checkStatesSchedule{
-	minGap: 50 * time.Millisecond, sweep: time.Minute, retry: 30 * time.Second, retryMax: 10 * time.Minute,
+	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
 	fenceWait: 30 * time.Second, fencePoll: 20 * time.Millisecond, batch: 20, rounds: 5,
 }
 
@@ -702,28 +702,6 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	})
 	testcleanup.Add(t, stop)
 	return stop
-}
-
-// awaitEvents polls for up to within until the check.state_changed events above after hold one
-// that matches, and answers them; a read begun at or past within fails the test with what it read.
-// Each read runs on the test's own context, not on one that within ends: a read that within's end
-// cut short would fail the test with the read's error in place of this one.
-func awaitEvents(t *testing.T, database *store.Store, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		late := !time.Now().Before(deadline)
-		events := checkStateEventsAfterOn(t, testwait.Context(t), database, after)
-		if late {
-			t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
-		}
-		if matches(events) {
-			return events
-		}
-		<-tick.C
-	}
 }
 
 // revision is the revision of the key of pull request number of owner/repo at sha in the CI
