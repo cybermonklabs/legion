@@ -2293,9 +2293,9 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 	}
 }
 
-// A line of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, that a hook dropped
+// A line of claude-envoy 7.3.0 to 10.0.6, which marks no line rehand_uuid, that a hook dropped
 // from Claude Code's queue for good, goes to Claude Code again: a person's own line ({id, content,
-// blocks, message}, 9.0.x's here with a picture), which its client settled at its refusal, and a
+// blocks, message}, here also one with a picture), which its client settled at its refusal, and a
 // card whose envelope names its Dispatch message, which the bridge refused plainly while it was
 // undecided and holds as that message's own line, as the bridge hands it over once more itself
 // (offerAgain), and any other card as its relay brings it again. Such a client acknowledges no
@@ -2317,7 +2317,7 @@ func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *tes
 		own      bool
 	}{
 		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: releasedSendLine("dispatch-f", body), own: true},
-		{name: "a 9.0.x line of a person's Send with a picture", id: "dispatch-f", line: map[string]any{"id": "dispatch-f", "message": "dispatch-f", "content": body, "blocks": picture}, own: true},
+		{name: "a line of a person's Send with a picture", id: "dispatch-f", line: map[string]any{"id": "dispatch-f", "message": "dispatch-f", "content": body, "blocks": picture}, own: true},
 		{name: "a card of a person's Send", id: releasedCardEvent, line: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, body)), own: true},
 		{name: "a card of an agent's Dispatch message", id: agentDispatchEvent, own: true,
 			line: releasedCardLine(agentDispatchEvent, header+"  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: "+agentDispatchEvent+"\n  dispatch:\n    type: message.created\n    actor:\n      kind: session\n      id: 0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b\n    payload:\n      id: "+releasedCardMessage+"\n      body: "+body)},

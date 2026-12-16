@@ -452,8 +452,8 @@ func (b *bridge) passUndecided(uuid string, h *handedFrame) {
 // keeps that told for the bridge's life (untold), so neither a later drop of it nor a later line
 // of it hands it over again (goesAgain, answeredUntold): its person may have sent it again. A
 // marked line, which its client holds on its undecided answer, gets a transcript_unread receipts
-// line, with which its client posts the cannot-tell reply (recordUntold). claude-envoy 7.3.0 and
-// 9.0.x post no such reply: their Send keeps the undecided input's held line, which says the
+// line, with which its client posts the cannot-tell reply (recordUntold). claude-envoy 7.3.0 to
+// 10.0.6 post no such reply: their Send keeps the undecided input's held line, which says the
 // same. An agent's message or a notice has no card to tell, and stays owed.
 func (b *bridge) tellUntold(d delivery) {
 	if d.message == "" {
@@ -476,7 +476,7 @@ var untoldReason = fmt.Sprintf("whether Claude Code took this Send was not known
 // be told (untold), where no frame of it waits undecided and Claude Code took none: evidence
 // decided Claude Code did not take it, and it is never written again, since its person may have
 // sent it again. A marked line is answered codeTranscriptUnread, as the receipts line of its frame
-// was, and a line of claude-envoy 7.3.0 or 9.0.x is refused plainly, as each of its lines was
+// was, and a line of claude-envoy 7.3.0 to 10.0.6 is refused plainly, as each of its lines was
 // while its frame was undecided (refuseHeld).
 func (b *bridge) answeredUntold(d delivery) bool {
 	if _, told := b.untold[d.uuid]; !told || b.native == nil {
@@ -559,8 +559,8 @@ func (b *bridge) decideTaken(uuid, evidence string) {
 
 // decideNotTaken answers not taken every delivery of uuid the bridge holds, on evidence that
 // Claude Code refused it: why, and drop, the lasting drop that evidence shows (InboxAnswer.Drop).
-// The drop counts once toward the give-up of a Send of claude-envoy 7.3.0 or 9.0.x whose frame it
-// is (countDrop), however many of its lines wait on that frame. A card answered as the frame's
+// The drop counts once toward the give-up of a Send of claude-envoy 7.3.0 to 10.0.6 whose frame
+// it is (countDrop), however many of its lines wait on that frame. A card answered as the frame's
 // attempt (answeredAsCard) is answered after the frame's own lines, since it waits for the offer
 // that the answer of the frame's line may queue (answerNotTaken).
 func (b *bridge) decideNotTaken(uuid, drop, why string) {
@@ -628,8 +628,8 @@ func (b *bridge) readStepUndecided(reads uint64) {
 // holdUndecided keeps d, a delivery of an undecided frame, owned, records its undecided mark, and
 // reports it held as the undecided input itself (hold; a card's delivery excepted, whose frame's
 // own line holds it): a marked line is answered so, once the mark is durable or the journal fails
-// it. A line of a person's Send that names no UUID of its own and reads no receipts codes,
-// claude-envoy 7.3.0's or 9.0.x's, is refused plainly at once (refuseHeld), never left pending,
+// it. A line of a person's Send from claude-envoy 7.3.0 to 10.0.6, which names no UUID of its own
+// and reads no receipts codes, is refused plainly at once (refuseHeld), never left pending,
 // since that client writes none of its later deliveries while one waits: it stays owned, and later
 // evidence takes it, or hands it over once more where it decides Claude Code did not take it
 // (offerAgain). So is that client's card of a Send, held as a line of the message its envelope
@@ -709,8 +709,8 @@ func (b *bridge) answerNotTaken(d delivery, drop string) {
 		durable: func() {}, unwritable: keepTrying})
 }
 
-// goesAgain is whether the bridge hands d, a line of a person's Send of claude-envoy 7.3.0 or
-// 9.0.x that Claude Code did not take, over once more itself (offerAgain), until that Send is
+// goesAgain is whether the bridge hands d, a line of a person's Send of claude-envoy 7.3.0 to
+// 10.0.6 that Claude Code did not take, over once more itself (offerAgain), until that Send is
 // given up (givenUp). That holds where the bridge owns the line (delivery.owned), whose client
 // sends no other line of it, and where its client still waits for its answer and Claude Code
 // dropped it for good (drop): that answer then waits for the new offer's evidence. Answered not
