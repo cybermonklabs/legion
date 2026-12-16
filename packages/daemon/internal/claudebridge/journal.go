@@ -108,8 +108,9 @@ const (
 	// where Line carries a row id of the bridge's own in place of UUID: Claude Code skips a line
 	// whose uuid it has read, so a frame it dropped at a stop's cancel goes to it again under a new
 	// id, whose rows, echo, lifecycle rows and results stand for the attempt (rehand). It may name
-	// ClaudePID, ClaudeStart (boot id and /proc stat starttime) and ClaudeVersion; the journal uses
-	// none of these as evidence, and leaves each out when zero.
+	// ClaudePID, ClaudeStart (processStart: the boot id and /proc stat starttime on Linux, the
+	// fork's time on macOS) and ClaudeVersion; the journal uses none of these as evidence, and
+	// leaves each out when zero.
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
 	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
