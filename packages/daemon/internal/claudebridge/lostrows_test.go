@@ -284,6 +284,78 @@ func TestAStartWritesBackTheRowsALostWriteTookFromTheTranscript(t *testing.T) {
 	}
 }
 
+// neverShownRow is a row of the shape Claude Code writes and never shows on its stdout, of type
+// kind ("attachment" or "system"), after parent.
+func neverShownRow(kind, uuid, parent, at string) string {
+	body := `"attachment":{"type":"prompt_snapshot"}`
+	if kind == "system" {
+		body = `"subtype":"local_command","content":"<local-command-stdout></local-command-stdout>"`
+	}
+	return `{"parentUuid":"` + parent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"` + kind + `",` + body + `,"uuid":"` + uuid + `","timestamp":"` + at + `"}` + "\n"
+}
+
+const (
+	neverShownAttachment = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a73"
+	neverShownSystem     = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a74"
+)
+
+// Claude Code writes rows it never shows on its stdout after the row it showed before a lost turn,
+// an attachment at the end of a turn and a local system row among them, and continues the
+// conversation from the newest. The start writes the lost turn's first row on that newest row, so
+// the turn continues Claude Code's own branch rather than forking it at the row shown before it,
+// and a resume holds the turn.
+func TestAStartWritesALostTurnAfterTheRowsClaudeCodeNeverShowedPastItsPredecessor(t *testing.T) {
+	restored := claudeRow(repairParent, "") + neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z") +
+		neverShownRow("system", neverShownSystem, neverShownAttachment, "2026-12-16T09:00:02.000Z")
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	started := startedOn(r)
+	want := []string{repairParent + " - -", neverShownAttachment + " " + repairParent + " -", neverShownSystem + " " + neverShownAttachment + " -",
+		dispatchUUID + " " + neverShownSystem + " echo"}
+	want = append(want, startedOnTurn[1:]...)
+	if !slices.Equal(started, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+	}
+	if leaf := resumedLeaf(t, rigTranscript(r)); leaf != observedAnswer {
+		t.Fatalf("a resume starts from row %s, want the written answer %s", leaf, observedAnswer)
+	}
+}
+
+// Where the chain from the row Claude Code showed before a lost turn forks, which row the turn
+// continues cannot be told: the start writes nothing, the repair stays owed and is not done, and
+// the next start tries again. A start whose transcript holds one chain from that row writes each
+// row of the turn once, on the chain's newest row, and records the repair done.
+func TestALostTurnWhoseChainForksStaysOwedUntilAStartReadsOneChain(t *testing.T) {
+	attachment := neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z")
+	forked := claudeRow(repairParent, "") + attachment + neverShownRow("system", neverShownSystem, repairParent, "2026-12-16T09:00:02.000Z")
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), forked) })
+	startedOn(r)
+	for _, want := range []string{"the conversation forks at row " + repairParent, "the repair stays owed, and the next start tries again"} {
+		if !strings.Contains(r.log.String(), want) {
+			t.Fatalf("the bridge did not log %q:\n%s", want, r.log)
+		}
+	}
+	for _, row := range lostRowsAt(t, rigTranscript(r)) {
+		if row.Legion != nil {
+			t.Fatalf("the start wrote %+v on a forked chain", row)
+		}
+	}
+	if owed, done := r.journalOf(repairOwedKind), r.journalOf(repairDoneKind); len(owed) != 1 || len(done) != 0 {
+		t.Fatalf("the journal holds owed repairs %+v and done ones %+v, want one owed and none done", owed, done)
+	}
+	second := r.restartedWith(func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+attachment)
+	})
+	started := startedOn(second)
+	want := append([]string{repairParent + " - -", neverShownAttachment + " " + repairParent + " -", dispatchUUID + " " + neverShownAttachment + " echo"}, startedOnTurn[1:]...)
+	if !slices.Equal(started, want) {
+		t.Fatalf("the next start began Claude Code on rows %q, want %q; the bridge logged:\n%s", started, want, second.log)
+	}
+	if done := second.journalOf(repairDoneKind); len(done) != 1 {
+		t.Fatalf("the journal holds done repairs %+v, want one", done)
+	}
+}
+
 // A crash during the repair leaves the next start to finish it, writing each row once: after some
 // of the rows, the rest; after a row cut short with no newline, that row whole on a line of its own
 // and those after it; after every row, the repair's record alone.

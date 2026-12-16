@@ -26,18 +26,23 @@ import (
 //
 // A row keeps the uuid its line carries, and its exact message. Its parent is the one Claude Code
 // gives a tool result, the answer that holds its call, where the journal or the transcript holds
-// that answer; otherwise it is the row Claude Code showed before it, which the label says is no
-// claim of the native parent: Claude Code also writes rows it never shows, reminders, attachments
-// and markers among them, and a lost one leaves nothing to rebuild it from. A fold, whose own uuid
-// no line carries, gets a uuid of Legion's own, derived from its delivery. An answer whose line
-// names no message id gets a stable display identity in its label, never a made-up message id.
-// Claude Code resumes from the newest childless row, and each written row keeps the time its line
-// carries, so no written row takes the place of a later one. A row whose place no source shows,
-// and each row of the transcript whose parent no source keeps, is logged with what wrote it, what
-// was read and what the person loses. The rules of the stopped-turn repair hold: no write while a
-// Claude Code a hand-over names may run; the repair is owed before it writes (JournalRepairOwed)
-// and done only once a read of the synced file holds every row after its parent
-// (JournalRepairDone); a crash between leaves the next start to finish it, writing each row once.
+// that answer; otherwise it is the newest row that chains, in the restored transcript, from the
+// row Claude Code showed before it through rows Claude Code never shows (chainEnd), which the
+// label says is no claim of the native parent. Claude Code writes rows it never shows, an
+// attachment at a turn's end and local system rows among them, and continues the conversation
+// from the newest; a row resting on the one shown before it would fork the conversation there,
+// and a resume follows Claude Code's own branch. Where that chain forks or a line on it cannot be
+// read, the start writes nothing and leaves the repair owed for the next start. A lost row Claude
+// Code never showed leaves nothing to rebuild it from. A fold, whose own uuid no line carries,
+// gets a uuid of Legion's own, derived from its delivery. An answer whose line names no message id
+// gets a stable display identity in its label, never a made-up message id. Each written row keeps
+// the time its line carries, so no written row takes the place of a later one. A row whose place
+// no source shows, and each row of the transcript whose parent no source keeps, is logged with
+// what wrote it, what was read and what the person loses. The rules of the stopped-turn repair
+// hold: no write while a Claude Code a hand-over names may run; the repair is owed before it
+// writes (JournalRepairOwed) and done only once a read of the synced file holds every row after
+// its parent (JournalRepairDone); a crash between leaves the next start to finish it, writing each
+// row once.
 
 // What an observed row's line shows.
 const (
@@ -264,7 +269,11 @@ func (b *bridge) repairLostRows(j *Journal) {
 		return slices.ContainsFunc(r.Handovers, func(a JournalAttempt) bool { return stopped[a] })
 	})
 	lost := newLostRows(files, observed)
-	targets, file := lost.plan(b, observed)
+	targets, file, blocked := lost.plan(b, observed)
+	if blocked != "" {
+		lost.holdOwed(b, j, observed, owing, files[file].path, blocked)
+		return
+	}
 	if file < 0 {
 		lost.reportOrphans(b)
 		return
@@ -348,8 +357,8 @@ func orderedKeys(set map[string]bool) []string {
 }
 
 // lostRows is what a repair knows of the transcript and the observed rows: where each row lies, by
-// uuid; the fold each delivery's uuid names; the answer that holds each tool call; the rows it
-// plans to write; and the rows it could not place.
+// uuid; the fold each delivery's uuid names; the answer that holds each tool call; the rows
+// Claude Code showed (observed); the rows it plans to write; and the rows it could not place.
 type lostRows struct {
 	files    []transcriptFileRows
 	present  map[string]int
@@ -357,6 +366,7 @@ type lostRows struct {
 	rowOf    map[string]repairRow
 	folds    map[string]string
 	answers  map[string]string
+	observed map[string]bool
 	written  map[string]lostRowTarget
 	placed   map[string]int
 	unplaced map[string]bool
@@ -364,7 +374,7 @@ type lostRows struct {
 
 func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows {
 	l := &lostRows{files: files, present: make(map[string]int), prefixes: make(map[string]bool), rowOf: make(map[string]repairRow), folds: make(map[string]string),
-		answers: make(map[string]string), written: make(map[string]lostRowTarget), placed: make(map[string]int), unplaced: make(map[string]bool)}
+		answers: make(map[string]string), observed: make(map[string]bool), written: make(map[string]lostRowTarget), placed: make(map[string]int), unplaced: make(map[string]bool)}
 	for i, f := range files {
 		for _, r := range f.rows {
 			l.present[r.UUID], l.rowOf[r.UUID] = i, r
@@ -377,6 +387,7 @@ func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows
 		}
 	}
 	for _, o := range observed {
+		l.observed[o.RowUUID] = true
 		var row stdoutRow
 		if o.Reason != observedAssistant || json.Unmarshal(o.Line, &row) != nil {
 			continue
@@ -422,14 +433,32 @@ func (l *lostRows) missing(o JournalRecord) bool {
 	return o.Reason != observedAssistant || len(o.RowUUID) != 36 || !l.prefixes[o.RowUUID[:24]]
 }
 
+// shown is whether Claude Code showed the transcript row of uuid on its stdout, by the journal's
+// observed rows: the row of an observed uuid, a fold of an observed delivery, or a block of an
+// observed answer of several blocks (missing).
+func (l *lostRows) shown(uuid string) bool {
+	if l.observed[uuid] {
+		return true
+	}
+	if r := l.rowOf[uuid]; r.Type == "attachment" && r.Attachment.SourceUUID != "" && l.observed[r.Attachment.SourceUUID] {
+		return true
+	}
+	for o := range l.observed {
+		if len(o) == 36 && len(uuid) == 36 && o[:24] == uuid[:24] {
+			return true
+		}
+	}
+	return false
+}
+
 // plan is the rows the repair writes, in the order Claude Code showed them, and the file they go
 // into, -1 where it writes none. Each row goes after the parent it resolves; one whose parent
 // resolves to no row, or to a row of another file than the first one's, is not written and is
-// reported.
-func (l *lostRows) plan(b *bridge, observed []JournalRecord) ([]lostRowTarget, int) {
+// reported. Where the chain from a row's observed predecessor forks or cannot be read (chainEnd),
+// it plans nothing and says why (blocked), with that predecessor's file.
+func (l *lostRows) plan(b *bridge, observed []JournalRecord) (targets []lostRowTarget, target int, blocked string) {
 	slices.SortStableFunc(observed, func(x, y JournalRecord) int { return int(x.Seq) - int(y.Seq) })
-	target := -1
-	var targets []lostRowTarget
+	target = -1
 	seen := make(map[string]bool)
 	for _, o := range observed {
 		if seen[o.RowUUID] || !l.missing(o) {
@@ -442,8 +471,10 @@ func (l *lostRows) plan(b *bridge, observed []JournalRecord) ([]lostRowTarget, i
 			l.report(b, o, "its line cannot be read: "+err.Error())
 			continue
 		}
-		parent, source, file, ok := l.parentOf(o, row)
+		parent, source, file, ok, why := l.parentOf(o, row)
 		switch {
+		case why != "":
+			return nil, file, fmt.Sprintf("the parent of row %s cannot be told: %s", o.RowUUID, why)
 		case !ok:
 			l.report(b, o, "the row Claude Code showed before it, "+cmpOr(o.Row, "none")+", is in no source: not the transcript, not the journal's observed rows")
 			continue
@@ -465,7 +496,27 @@ func (l *lostRows) plan(b *bridge, observed []JournalRecord) ([]lostRowTarget, i
 		// that holds the rows it owed.
 		target = 0
 	}
-	return targets, target
+	return targets, target, ""
+}
+
+// holdOwed records, where no open repair names them yet, the repair a start owes for each observed
+// row the transcript lacks, and writes nothing (why): a later start whose read of the transcript
+// tells every parent writes them, and only its own write and a good read of the result close the
+// repair (JournalRepairDone).
+func (l *lostRows) holdOwed(b *bridge, j *Journal, observed []JournalRecord, owing map[string]bool, path, why string) {
+	var due []string
+	for _, o := range observed {
+		if l.missing(o) && !owing[o.RowUUID] && !slices.Contains(due, o.RowUUID) {
+			due = append(due, o.RowUUID)
+		}
+	}
+	if len(due) > 0 {
+		if err := j.Append(JournalRecord{Kind: JournalRepairOwed, Rows: due, Path: path}); err != nil {
+			b.log.Printf("the start writes no lost row: %s; and the repair it owes cannot be recorded: %v", why, err)
+			return
+		}
+	}
+	b.log.Printf("the start writes no lost row: %s; the repair stays owed, and the next start tries again", why)
 }
 
 func cmpOr(s, or string) string {
@@ -476,19 +527,25 @@ func cmpOr(s, or string) string {
 }
 
 // parentOf is the parent of o's row, what it rests on, and its file: for a tool result, the answer
-// that holds its call, where that answer resolves; otherwise the row Claude Code showed before it.
-func (l *lostRows) parentOf(o JournalRecord, row stdoutRow) (parent, source string, file int, ok bool) {
+// that holds its call, where that answer resolves; otherwise the newest row that chains from the
+// row Claude Code showed before it through rows Claude Code never showed (chainEnd), where the
+// transcript holds that row. why says where that chain forks or cannot be read.
+func (l *lostRows) parentOf(o JournalRecord, row stdoutRow) (parent, source string, file int, ok bool, why string) {
 	if o.Reason == observedToolResult {
 		for _, block := range repairBlocksIn(row.Message) {
 			if answer, known := l.answers[block.ToolUseID]; block.Type == "tool_result" && known {
 				if parent, file, ok := l.resolve(answer); ok {
-					return parent, "tool_use", file, true
+					return parent, "tool_use", file, true, ""
 				}
 			}
 		}
 	}
 	parent, file, ok = l.resolve(o.Row)
-	return parent, "observed", file, ok
+	if _, planned := l.written[o.Row]; !ok || planned {
+		return parent, "observed", file, ok, ""
+	}
+	end, why := l.files[file].chainEnd(parent, l.shown)
+	return end, "observed", file, why == "", why
 }
 
 // lostRowOut is a lost row as the repair writes it, in the layout of Claude Code's rows.
