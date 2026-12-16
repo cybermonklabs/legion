@@ -103,12 +103,11 @@ go_test(
     ],
 )
 
-# The forward-merge test a check names, under one name at every head. Its tests link storetest, so
-# it requires the transaction-id gap judgment, as the native envoy-go legs and its check-states job
-# did (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its data is mergewindow_test's and the
-# check.state_changed contract, so a change to the contract selects it. These tags are
-# mergewindow_test's without native-envoy-go, so the graph selects it, while the native envoy-go legs
-# still run the package's every test, this one too.
+# The forward-merge test a check names, under one name at every head, and its one run in a CI run:
+# the native envoy-go legs skip it (.github/workflows/ci-job-envoy-go.yaml). Its tests link
+# storetest, so it requires the transaction-id gap judgment (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its
+# data is mergewindow_test's and the check.state_changed contract, so a change to the contract
+# selects it. These tags are mergewindow_test's without native-envoy-go, so the graph selects it.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",

@@ -60,6 +60,11 @@ The native command's anchored `--skip` leaves the following rows out of the unit
 - the rows whose bound is on time, which run as targets of their own (each package's
   `go_test_part` of its alone rows);
 
+- the check-state tests of `cicase`, `internal/dispatch/model` and `internal/dispatch/mergewindow`,
+  which run as targets of their own (each package's `*_check_states_test`, a `go_test_part` that
+  holds the `check.state_changed` contract in its data), so each runs once in a run
+  ([the check-state targets](ci-job-targets.md#the-check-state-targets));
+
 - the two released-client tests of `cmd/cipherd`.
   `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs an actual released scalar introspection client against this checkout's broker.
   `TestThePreviousScalarProducerResponse` runs that client against the same release's own broker and captures its answers.

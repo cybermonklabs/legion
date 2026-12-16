@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# The dedicated check-states unit runs these tests; the leg runs every other test.
+CHECK_STATES_TESTS = [
+    "TestTheIntakeDecodesACheckStateChangedEvent",
+]
+
 go_library(
     name = "intake",
     srcs = [
@@ -157,6 +162,10 @@ go_test(
         "withdrawn_decode_test.go",
         "write_id_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = _INTAKE_TEST_DATA,  # keep
     deadline = 900,  # keep
     embed = [":intake"],
@@ -221,15 +230,15 @@ go_test(
 )
 
 # The decode test a check names, under one name at every head, under race as the check asks (a part
-# does not take its base's race). intake_test runs it too. Its data is intake_test's and the
-# check.state_changed contract, so a change to the contract selects it.
+# does not take its base's race), and its one run in a CI run: intake_test skips it. Its data is
+# intake_test's and the check.state_changed contract, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "intake_check_states_test",
     of = "intake_test",
     args = [
         "-test.run",
-        anchored(["TestTheIntakeDecodesACheckStateChangedEvent"]),
+        anchored(CHECK_STATES_TESTS),
     ],
     data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
     race = "on",

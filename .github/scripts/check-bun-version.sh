@@ -594,7 +594,7 @@ for dockerfile in dockerfiles:
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
                     f"{CI_IMAGES} holds — the row is the one place that says which Bun a base "
                     f"image carries, so a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"its rows, which image-publish.yaml's ci-images job copies"
                 )
             elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
                 problems.append(

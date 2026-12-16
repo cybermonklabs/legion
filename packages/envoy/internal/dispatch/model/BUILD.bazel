@@ -40,10 +40,10 @@ go_test(
     deps = ["//packages/envoy/internal/contracts"],
 )
 
-# The payload tests a check names, under one name at every head. Its data is the check.state_changed
-# contract, the two files model_test names, so a change to the contract selects it. Its empty tags
-# replace model_test's native-envoy-go, so the graph selects it, while the native envoy-go legs still
-# run the package's every test, these too.
+# The payload tests a check names, under one name at every head, and their one run in a CI run: the
+# native envoy-go legs skip them (.github/workflows/ci-job-envoy-go.yaml). Its data is the
+# check.state_changed contract, the two files model_test names, so a change to the contract selects
+# it. Its empty tags replace model_test's native-envoy-go, so the graph selects it.
 # keep
 go_test_part(
     name = "model_check_states_test",

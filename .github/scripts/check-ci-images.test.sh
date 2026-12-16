@@ -967,6 +967,35 @@ for variant in moved-early left-behind moved-together; do
   check "$variant: and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
 done
 
+# Rule 7 reads a FROM alone: a stage builds with its row's Go. A job's container outside a
+# Dockerfile builds nothing, so a bump's second commit, which moves the ARG and every FROM and keeps
+# the row they leave, leaves such a container on the kept row passing; and the FROM left behind on
+# that same row, the control, still fails.
+for variant in container-on-kept-row from-on-kept-row; do
+  root=$(fixture "golang-$variant")
+  golang_next_row "$root"
+  sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile" \
+    "$root/packages/envoy/docker/merge-window.Dockerfile"
+  sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|" "$root/packages/daemon/docker/worker.Dockerfile"
+  if [ "$variant" = container-on-kept-row ]; then
+    browser_job "$root" "$GOLANG"
+  else
+    sed -i "1s|$GOLANG_NEXT|$GOLANG|" "$root/packages/envoy/docker/Dockerfile"
+  fi
+  run_check tree "$root"
+  case "$variant" in
+    container-on-kept-row)
+      check "a container on the golang row the ARG left passes" "$(is "$status" 0)"
+      check "and rule 7 names nothing" "$(is "$(contains "$out" 'which copies Go')" false)"
+      ;;
+    from-on-kept-row)
+      check "a FROM on the golang row the ARG left fails" "$(is "$status" 1)"
+      check "naming the row and the ARG" \
+        "$(contains "$out" "packages/envoy/docker/Dockerfile:1: .*which copies Go 1.25.0-alpine, and .* pins ARG GO_VERSION=1.26.3")"
+      ;;
+  esac
+done
+
 # The same rows, with Docker Hub's implicit `library/` left out of the golang upstreams:
 # docker.io/golang:1.25.0-alpine and docker.io/library/golang:1.25.0-alpine are one image. Rule
 # 3 and rule 7 read a repository of one path element under `library/`, so both rules read the
@@ -1016,6 +1045,17 @@ run_check package "$root"
 check "a pin the package holds passes" "$(is "$status" 0)"
 check "and is counted" "$(contains "$out" "1 pinned digest(s) no row holds, each of them in the package")"
 
+# Only a 404 says the package lacks a pin's manifest. A refusal says nothing about it, so the pin
+# is one the check could not read, never one the package lacks.
+root=$(fixture pin-refused)
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
+run_flaky "$root" "$UNKNOWN" 403
+check "a pin ghcr.io refuses with 403 fails" "$(is "$status" 1)"
+check "as a pin it could not read" \
+  "$(contains "$out" "nats-server.ts:1: this string names $REGISTRY@$UNKNOWN, which could not be read: a manifest HEAD answered 403")"
+check "naming the check to run again" "$(contains "$out" "Run //.github/scripts:check_ci_images_package again")"
+check "and never as a pin the package lacks" "$(is "$(contains "$out" 'which the package does not hold')" false)"
+
 # The package mode reads the pins of every file of CI's reach. A file it cannot read is a pin it
 # did not check, so it says so rather than pass.
 root=$(fixture pin-file-gone)
@@ -1023,6 +1063,12 @@ rm "$root/packages/envoy-client/test/nats-server.ts"
 run_check package "$root"
 check "a reach file that is gone fails the package mode" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" "packages/envoy-client/test/nats-server.ts:1: CI's reach names this file, and it is gone")"
+
+root=$(fixture pin-file-not-yaml)
+printf 'jobs: [unclosed\n' >> "$root/.github/workflows/ci.yaml"
+run_check package "$root"
+check "a reach workflow that is not valid YAML fails the package mode too" "$(is "$status" 1)"
+check "naming it" "$(contains "$out" ".github/workflows/ci.yaml:1: this file is not valid YAML")"
 
 echo "case: a matrix flag can select one literal service image or no service"
 for variant in pinned third-party opaque; do

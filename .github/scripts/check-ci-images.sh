@@ -26,8 +26,9 @@
 #            change reaches its data, which hold every file that decides what these reads do:
 #            .github/ci-images.yaml, this script,
 #            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
-#            Dockerfiles it registers), each registered build context (rule 10 hashes it),
-#            .github/workflows/ci-image-build.yaml (rule 10 hashes it too),
+#            Dockerfiles it registers), .github/scripts/workflow_paths.py (which lists the
+#            workflows), .bun-version (which rule 3 reads), each registered build context (rule 10
+#            hashes it), .github/workflows/ci-image-build.yaml (rule 10 hashes it too),
 #            .github/actions/install-crane, and every file of CI's reach, whose pins rule 9
 #            reads. The package can also change under a run that touches none of them, and a
 #            re-run reads it again.
@@ -84,15 +85,15 @@
 #      so a FROM on a digest no row holds would build with a release no check read: the package
 #      still serves copies whose rows are gone. A bump keeps the row its FROMs leave for this
 #      reason, and a kept row may go once no pin or FROM names it,
-#   7. a reference in CI's reach whose row copies library/golang at a version other than
-#      ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
+#   7. a FROM of a Dockerfile in CI's reach whose row copies library/golang at a version other
+#      than ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
 #      other row: that stage would build with the other Go, and the worker's toolchain stage
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
 #      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
-#      here. A reference outside a Dockerfile whose digest no row holds says no Go version, and
-#      this rule passes it. .github/scripts/check-bun-version.sh holds a Bun FROM to
-#      .bun-version this way.
+#      here. A reference outside a Dockerfile builds no stage, so this rule passes it on any
+#      digest of the package (rule 5), a kept golang row's among them.
+#      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
 #   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
 #      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
 #      a row built from anything else is a row nothing builds and nothing pushes: no image of
@@ -1152,11 +1153,11 @@ def judge(path: str, line: int, text: str, how: str) -> None:
         )
         return
     # Rule 7. Rule 3 admits a library/golang row beside the one the ARG names, which is what a
-    # bump's first commit lands, so the row a Go FROM names is read here against that ARG. A
-    # digest no row holds outside a Dockerfile says no Go version, and a built row is an image
-    # this repository builds and never a copy of library/golang, so neither carries an upstream
-    # tag to read one out of.
-    if row is None or row.kind != UPSTREAM:
+    # bump's first commit lands, so the row a Go FROM names is read here against that ARG. Only a
+    # FROM builds a stage with the row's Go: a job that runs a golang copy outside a Dockerfile
+    # pins a digest of the package, as rule 5 allows, whatever rows the image list keeps. A built
+    # row is an image this repository builds and never a copy of library/golang.
+    if row is None or row.kind != UPSTREAM or not is_dockerfile(Path(path)):
         return
     _, row_repository, carried, _ = upstream_parts(row.source)
     if row_repository == GOLANG_REPOSITORY and carried.partition("-")[0] != go_pin:
@@ -1354,7 +1355,10 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
-        problems.append(f"{path}:1: this file is not valid YAML: {one_line(error)}")
+        # A file of CI's reach this check could not read: the package mode refuses it too, since
+        # it read none of the file's pins.
+        unread_reach.append(f"{path}:1: this file is not valid YAML: {one_line(error)}")
+        problems.append(unread_reach[-1])
         return
     if not isinstance(parsed, dict):
         return
@@ -1570,18 +1574,21 @@ if MODE == PACKAGE:
                 continue
             if read.status == "200":
                 pinned += 1
-            elif read.unread:
+            elif read.unread or read.status != "404":
+                # Only a 404 says the package lacks the manifest; another answer, a refusal among
+                # them, says nothing about it.
+                why = read.unread or f"a manifest HEAD answered {read.status}"
                 problems.append(
                     f"{path}:{line}: {how} names {REGISTRY}@{digest}, which could not be read: "
-                    f"{read.unread}, so this check cannot tell whether the package holds it. "
-                    f"Re-run {MIRROR_JOB} once ghcr.io answers."
+                    f"{why}, so this check cannot tell whether the package holds it. Run "
+                    f"//.github/scripts:check_ci_images_package again once ghcr.io answers."
                 )
             else:
                 problems.append(
                     f"{path}:{line}: {how} names {REGISTRY}@{digest}, which the package does not "
-                    f"hold: a manifest HEAD answered {read.status}. A job that pulls it fails "
-                    f"whenever it runs, in this change's run, after the merge, on a schedule or "
-                    f"by hand. Name a digest the package holds, such as a row's of {CI_IMAGES}."
+                    f"hold: a manifest HEAD answered 404. A job that pulls it fails whenever it "
+                    f"runs, in this change's run, after the merge, on a schedule or by hand. Name a "
+                    f"digest the package holds, such as a row's of {CI_IMAGES}."
                 )
     verdict(
         f"between {CI_IMAGES}, CI's reach and the package",

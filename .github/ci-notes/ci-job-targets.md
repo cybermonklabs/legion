@@ -116,13 +116,16 @@ The repository-cache fill still fetches it, and no target carries it yet.
 
 ## The check-state targets
 
-A Verification check that CI proves can name a check-state target: it needs the target in the run's selection (artifact `ci-targets`) and passed in its leg (artifact `bazel-bep-<job>-<leg>`).
-Before the graph chose CI's work, these tests ran in check-state jobs whose rows in the catalog gave their flags, and the catalog ran each job's every target once a change reached one of them.
-On the graph legs, each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
+A Verification check whose proof is `ci-ok` can require that a check-state target ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
+Dispatch reads the check run, not those artifacts.
+Each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
 So a change to the contract reaches each of them through the graph, with no rule of the selector's own.
 The targets are `//packages/daemon/internal/record:record_check_states_test`, `//packages/daemon/internal/intake:intake_check_states_test`, `//packages/envoy/cicase:cicase_check_states_test`, `//packages/envoy/internal/dispatch/model:model_check_states_test` and `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`.
-The old rows are attributes of the targets: the daemon parts carry `x86_64`, the intake part runs under `race = "on"`, the record part under the 300 s deadline its job gave it, and the merge-window part with `DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1`, which its storetest reads; the envoy parts run in the arm64 class.
-The model and merge-window parts carry no `native-envoy-go`, so the graph selects them, while the native envoy-go legs still run their packages, these tests among them ([the overlap rule](ci-job-envoy-go.md)).
+The daemon parts carry `x86_64`; the intake part runs under `race = "on"`, the record part under a 300 s deadline, and the merge-window part with `DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1`, which its storetest reads; the envoy parts run in the arm64 class.
+
+Each check-state test runs once in a run.
+`record_test` and `intake_test` skip the tests their part runs (`-test.skip` of the package's `CHECK_STATES_TESTS`).
+The model, merge-window and cicase parts carry no `native-envoy-go`, so the graph selects them, and the native envoy-go legs skip their tests ([the rows the native command leaves out](ci-job-envoy-go.md#what-the-unit-step-counts-and-skips)); `cicase_test` carries `native-envoy-go`, since those legs run the rest of its package.
 
 ## The graph checks
 
