@@ -70,10 +70,17 @@ var prepushAdded = []string{
 
 // prepushCheck is the body of the shared public leak check of every push (PUBLIC_LEAK_CHECK,
 // written by leakguardtest.Write): the guard runs it with git's update lines on its standard
-// input, as the leak check read them, and it appends them to the file prepushCheckLog names and
-// clears the push. That file is the leak check's log of the update lines it read, which
-// TestPushStepSkipsADeletion and TestPushStepRunsNothingWhenTheLeakCheckRefuses read back.
-const prepushCheck = "cat >>\"$" + prepushCheckLog + "\"\n"
+// input, as the leak check read them, and it appends them to the file prepushCheckLog names. It
+// refuses a push to the branch prepushRefusedBranch, exit 3, and clears every other. That file is
+// the leak check's log of the update lines it read, which TestPushStepSkipsADeletion and
+// TestPushStepRunsNothingWhenTheLeakCheckRefuses read back.
+const prepushCheck = "cat >>\"$" + prepushCheckLog + "\"\n" +
+	"if grep -q ' refs/heads/" + prepushRefusedBranch + " ' \"$" + prepushCheckLog + "\"; then\n" +
+	"  echo 'LEAK CHECK: refusing: the stand-in refuses a push to " + prepushRefusedBranch + "'\n  exit 3\nfi\n"
+
+// prepushRefusedBranch is the branch a push to which the stand-in shared check refuses
+// (prepushCheck).
+const prepushRefusedBranch = "refused-by-the-check"
 
 // prepushZero is the object id git writes for a ref that is not there.
 var prepushZero = strings.Repeat("0", 40)

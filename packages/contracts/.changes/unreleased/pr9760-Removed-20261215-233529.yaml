@@ -1,0 +1,5 @@
+kind: Removed
+body: 'The daemon API''s state no longer carries `settings.private_name_rules_file`, and `LegionRepositoryVisibilityResponse` is gone with its fixture: `POST /legion/v1/repositories/visibility` now answers every call 410 `ROUTE_REMOVED` (daemon contract entry 20261215222208 private-name-rules-removed).'
+time: 2026-12-15T23:35:29Z
+custom:
+    Issue: pr9760

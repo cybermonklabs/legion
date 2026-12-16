@@ -112,7 +112,7 @@ func ghVisibilityReadChild(environ []string, wrapper string, repo ghrepo.Reposit
 // token though environ sets one of them, a caller's token that is the airlock's placeholder under
 // the airlock, and environ itself otherwise. gh sends a token it is handed in place of any
 // directory's, so the read is handed none, and it is routed and recorded as a read under no
-// caller's token is (ghRecordReadChild, ghCallRecord.guardRepository, leakCheckPrePush).
+// caller's token is (ghRecordReadChild, ghCallRecord.guardRepository).
 func ghGuardReadEnviron(environ []string) []string {
 	if leakguard.VisibilityTokenOf(environ) == leakguard.TokenOf(environ) {
 		return environ
@@ -179,26 +179,22 @@ func ghRecordReadChild(environ []string, wrapper string, repo ghrepo.Repository,
 	return leakguard.GhReadChild{Program: gh, Env: childEnv}, nil
 }
 
-// ghGuardRead is leakguard.Options.GhRead for the guard `legion gh` runs over a call, the one that
-// answers the shared check's own visibility read (answerVisibilityRead) and the one `legion
-// leak-check` runs over a write, in a process whose environment is env. It is nil where env names
-// no LEGION_GH_PATH, or where PATH's first gh is not the wrapper that runs `legion gh`
+// ghGuardRead is leakguard.Options.GhRead for the guard that answers the shared check's own
+// visibility read (answerVisibilityRead), in a process whose environment is env. It is nil where
+// env names no LEGION_GH_PATH, or where PATH's first gh is not the wrapper that runs `legion gh`
 // (ghWrapperPath), and the guard then runs `gh` from PATH: a `legion gh` that read reaches
 // refuses it as it refuses every call with no real gh named, and a machine's own gh first on PATH
-// answers it, as it answers every other run of gh there. Of the guards that run in such an
-// environment, only `legion leak-check pre-push`'s, run as git's hook, and the one answering the
-// shared check's read come to read so: runGh refuses every other call there before its guard runs
-// (ghRunnable). For the read of slug it answers what a `legion gh` started for that read would
-// have run: ghVisibilityReadChild of the environment the guard hands it, after the refusals runGh
-// makes before it reads anything of a call (ghUnsetRefusal, ghRunnable). It checks no
-// leakguard.RunByRealGhVar: the guard blanks it in the environment it hands, as for every child
-// of its own, and the real gh is given it again. So the guard's read runs one gh process, the read
-// itself, and no `legion gh` before it, whose start would cost a loaded pod about 0.6 s before its
-// real gh started.
+// answers it, as it answers every other run of gh there. For the read of slug it answers what a
+// `legion gh` started for that read would have run: ghVisibilityReadChild of the environment the
+// guard hands it, after the refusals runGh makes before it reads anything of a call
+// (ghUnsetRefusal, ghRunnable). It checks no leakguard.RunByRealGhVar: the guard blanks it in the
+// environment it hands, as for every child of its own, and the real gh is given it again. So the
+// guard's read runs one gh process, the read itself, and no `legion gh` before it, whose start
+// would cost a loaded pod about 0.6 s before its real gh started.
 //
-// The enclosing record counts these reads directly. The shared check's read and pre-push each
-// own one record for their whole guard, so curl fallbacks and public-parent reads stay with it.
-// Guard-route upstream failures never write into the output the guard parses.
+// The enclosing record counts these reads directly: the shared check's read owns one record for
+// its whole guard, so curl fallbacks stay with it. Guard-route upstream failures never write into
+// the output the guard parses.
 func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Repository, []string)) func(slug string, environ []string) (leakguard.GhReadChild, error) {
 	if env["LEGION_GH_PATH"] == "" {
 		return nil
@@ -267,7 +263,7 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 }
 
 // answerVisibilityRead answers the shared public leak check's own visibility read of repo
-// (sharedCheckVisibilityRead) by the guard's one rule, read fresh (Guard.FreshVisibility): the
+// (sharedCheckVisibilityRead) by the guard's one rule, read fresh (Guard.Visibility): the
 // REST read, and where GitHub refuses it for a rate limit, GraphQL with the same token or git's
 // ls-remote with no credential, which can answer only public, and where this command refuses the
 // REST read because the bundle holds no directory for the repository's owner, that same
@@ -281,10 +277,10 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 // hour: the check reads the visibility of every example-org repository itself, before the guard's
 // own read runs.
 //
-// The read takes no kept answer and keeps none. The check keeps answers of its own, and reads each
-// other remote of a push fresh: a remote it reads public widens the commits it counts as held,
-// which it does not scan. For that read a false public is the leak, so a public the guard kept
-// for a repository made private since must not answer it.
+// The read keeps no answer. The check keeps answers of its own, and reads each other remote of a
+// push fresh: a remote it reads public widens the commits it counts as held, which it does not
+// scan. For that read a false public is the leak, so no public kept for a repository made private
+// since may answer it.
 //
 // It prints what `gh api ... --jq .visibility` prints, the word public, private or internal and a
 // newline, and exits 0. Where no read answers, it prints nothing on standard output, says why on
@@ -309,7 +305,7 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 	visibility, err := leakguard.New(leakguard.Options{
 		Curl: leakguardCurl, OnCurl: call.curlRead(ghKindGuardRead),
 		GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
-	}).FreshVisibility(bounded, repo.String())
+	}).Visibility(bounded, repo.String())
 	if status, ok := signalled(ctx); ok {
 		return status
 	}
@@ -323,10 +319,9 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 
 // answerParentLookup answers the shared public leak check's fork-parent lookup of repo
 // (sharedCheckParentLookup) with one run of the real gh, handed argv, the call's own, unchanged:
-// no shared check, no visibility read and no private-name pass runs for it. A guard would read it
-// whole, since no read grammar takes its --hostname (ghroute.Target.WritesNothing): it would run
-// the shared check again inside the check's own scan, and a private-name rule naming the push's
-// destination would refuse the check's own read of it. Its gh is ghRecordReadChild's for repo and
+// no shared check and no visibility read runs for it. A guard would read it, since no read
+// grammar takes its --hostname: it would run the shared check again inside the check's own scan.
+// Its gh is ghRecordReadChild's for repo and
 // this process's environment as it is, the gh the guard's own visibility reads run too, but under a
 // caller's token whatever that token holds, and a refusal of that function is printed, exit 1, and
 // no gh starts. Nothing else reads the repository in its place, neither GH_CONFIG_DIR's token nor

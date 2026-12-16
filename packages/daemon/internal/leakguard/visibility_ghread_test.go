@@ -54,11 +54,8 @@ func TestAVisibilityReadRunsTheGhTheCallerAnswersWithTheEnvironmentItAnswers(t *
 	answered := []string{"PATH=" + os.Getenv("PATH"), "INVENTED_ANSWERED_NAME=invented-value"}
 	var slugs []string
 	var environs [][]string
-	var sources []VisibilitySource
 	guard := New(Options{
-		RoleState:    t.TempDir(),
-		OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-		Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+		Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		GhRead: func(slug string, environ []string) (GhReadChild, error) {
 			slugs, environs = append(slugs, slug), append(environs, slices.Clone(environ))
 			return GhReadChild{Program: real, Env: answered}, nil
@@ -67,9 +64,6 @@ func TestAVisibilityReadRunsTheGhTheCallerAnswersWithTheEnvironmentItAnswers(t *
 	visibility, err := guard.Visibility(bound(t), theRepo)
 	if err != nil || visibility != Private {
 		t.Fatalf("read %q, %v; want the GraphQL read's private", visibility, err)
-	}
-	if want := []VisibilitySource{VisibilityFromGraphQL}; !slices.Equal(sources, want) {
-		t.Errorf("the guard reported the sources %q, want %q", sources, want)
 	}
 	if got := countLines(t, onPath); got != 0 {
 		t.Errorf("the gh on the guard's PATH ran %d times, want never", got)
@@ -153,8 +147,7 @@ func TestAVisibilityReadTheCallerRefusesForAnUnservedOwnerIsReadWithNoCredential
 			writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
 			var asked []string
 			visibility, err := New(Options{
-				RoleState: t.TempDir(),
-				Env:       append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), env...),
+				Env: append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), env...),
 				GhRead: func(slug string, _ []string) (GhReadChild, error) {
 					asked = append(asked, slug)
 					return GhReadChild{}, tc.refused

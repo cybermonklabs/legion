@@ -63,14 +63,11 @@ const (
 	// its own marked visibility_read. As a relay's kind, it marks the guard's reads made in the
 	// call's own process, whose requests count as the guard's (countRequest).
 	ghKindGuardRead
-	// ghKindPrePush owns the pre-push process's guard and parent reads. It writes no gh call
-	// log, and no container line unless it made a request.
-	ghKindPrePush
 )
 
-// The guard field beside ghCheckedOnlyVisibility and ghNoRulesVisibility, how much of the leak
-// guard ran over the call: none for a call no guard read (the rate-limit read, the guard's own
-// read, a call refused before the guard), whole, and refused for a call the guard did not clear.
+// The guard field, how much of the leak guard ran over the call: none for a call no guard read
+// (the rate-limit read, the guard's own read, a call refused before the guard), whole for a call
+// the guard cleared, and refused for a call the guard did not clear.
 const (
 	ghGuardNone    = "none"
 	ghGuardWhole   = "whole"
@@ -88,9 +85,8 @@ type ghCallRecord struct {
 	relays *ghRelays
 
 	command, owner, repository, appSlug string
-	// guard is how much of the leak guard ran, and guardSource where its visibility answer came
-	// from (leakguard.VisibilitySource).
-	guard, guardSource string
+	// guard is how much of the leak guard ran.
+	guard string
 	// Guard requests stay separate from gh's own attempts, but share its outcome totals/routes.
 	guardREST, guardGraphQL         int
 	sentGuardREST, sentGuardGraphQL int
@@ -129,7 +125,6 @@ type ghCallLine struct {
 	Counted        bool   `json:"counted"`
 	ghRequests
 	Guard        string  `json:"guard,omitempty"`
-	GuardSource  string  `json:"guard_source,omitempty"`
 	GuardREST    int     `json:"guard_rest,omitempty"`
 	GuardGraphQL int     `json:"guard_graphql,omitempty"`
 	Unwritten    int     `json:"unwritten,omitempty"`
@@ -285,12 +280,10 @@ func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status 
 	c.gh.addRoute(ghRESTKey(path), outcome)
 }
 
-// countRequest assigns visibility attempts to the guard unless this record is the read itself.
-// A pre-push's later parent reads belong to its own requests, after visibility has answered.
-// c.mu is held.
+// countRequest assigns the guard's reads to the guard unless this record is the read itself. c.mu
+// is held.
 func (c *ghCallRecord) countRequest(kind ghCallKind, graphql bool) {
-	guard := c.kind != ghKindGuardRead &&
-		(kind == ghKindGuardRead || (kind == ghKindPrePush && c.guardSource == ""))
+	guard := c.kind != ghKindGuardRead && kind == ghKindGuardRead
 	switch {
 	case guard && graphql:
 		c.guardGraphQL++
@@ -323,33 +316,12 @@ func (c *ghCallRecord) cacheError() {
 	c.gh.CacheErrors++
 }
 
-// guardAnswered records only the answer's source. Curl attempts and outcomes come from curlRead,
-// never from a successful visibility callback.
-func (c *ghCallRecord) guardAnswered(source leakguard.VisibilitySource) {
-	c.guardSource = string(source)
-}
-
-// guardRan notes how much of the guard ran over a call it answered with read and err.
-func (c *ghCallRecord) guardRan(read leakguard.GhRead, err error) {
-	switch {
-	case err != nil:
+// guardRan notes how much of the guard ran over a call it answered with err.
+func (c *ghCallRecord) guardRan(err error) {
+	c.guard = ghGuardWhole
+	if err != nil {
 		c.guard = ghGuardRefused
-	case read == leakguard.GhReadCheckedOnly:
-		c.guard = ghCheckedOnlyVisibility
-	case read == leakguard.GhReadNoRules:
-		c.guard = ghNoRulesVisibility
-	default:
-		c.guard = ghGuardWhole
 	}
-}
-
-// visibility is the call log's visibility field: checked-only or no-rules where the guard read
-// none, else the source of the answer it read.
-func (c *ghCallRecord) visibility() string {
-	if c.guard == ghCheckedOnlyVisibility || c.guard == ghNoRulesVisibility {
-		return c.guard
-	}
-	return c.guardSource
 }
 
 // forkReads carries the credential helper's repository/owner attribution through ctx.
@@ -480,9 +452,9 @@ func (c *ghCallRecord) end(status int) {
 	}
 	switch c.kind {
 	case ghKindRun:
-		appendGhCallLog(c.env, c.repository, c.command, c.visibility(), status)
+		appendGhCallLog(c.env, c.repository, c.command, status)
 	case ghKindCredential:
-		appendGhCallLog(c.env, c.repository, c.command, c.visibility(), status)
+		appendGhCallLog(c.env, c.repository, c.command, status)
 		c.mu.Lock()
 		made := c.gh.REST
 		c.mu.Unlock()
@@ -491,13 +463,6 @@ func (c *ghCallRecord) end(status int) {
 		}
 	case ghKindGuardRead:
 		if c.handGuardCounts() {
-			return
-		}
-	case ghKindPrePush:
-		c.mu.Lock()
-		made := c.gh.REST + c.gh.GraphQL + c.guardREST + c.guardGraphQL
-		c.mu.Unlock()
-		if made == 0 {
 			return
 		}
 	}
@@ -517,7 +482,7 @@ func (c *ghCallRecord) report(final bool, status int) {
 		Role: ghLineValue(c.env["LEGION_ROLE"]), Issue: ghLineValue(c.env["LEGION_ISSUE"]), Session: agentSession(c.env),
 		Owner: ghLineValue(c.owner), Repository: ghLineValue(c.repository), Command: ghLineValue(c.command),
 		VisibilityRead: c.kind == ghKindGuardRead, Counted: true, ghRequests: gh.minus(c.sent),
-		Guard: c.guard, GuardSource: c.guardSource, Unwritten: c.unwritten,
+		Guard: c.guard, Unwritten: c.unwritten,
 		GuardREST: guardREST - c.sentGuardREST, GuardGraphQL: guardGraphQL - c.sentGuardGraphQL,
 		Seconds: time.Since(c.start).Seconds(),
 	}
@@ -597,7 +562,7 @@ const ghCallLogBytes = 1 << 20
 // the environment the call ran in (xdgstate.StateHome): a pane told no XDG_STATE_HOME, or a
 // relative one, keeps its log under the operator's own `.local/state`, and only a call told
 // neither an absolute XDG_STATE_HOME nor a HOME writes nothing.
-func appendGhCallLog(env map[string]string, repo, commandPath, visibility string, status int) {
+func appendGhCallLog(env map[string]string, repo, commandPath string, status int) {
 	state := xdgstate.StateHome(func(name string) string { return env[name] })
 	if state == "" {
 		return
@@ -625,13 +590,12 @@ func appendGhCallLog(env map[string]string, repo, commandPath, visibility string
 		return
 	}
 	if err := log.Chmod(0o600); err == nil {
-		_, _ = fmt.Fprintf(log, "time=%s role=%s issue=%s repository=%s path=%s visibility=%s status=%d\n",
+		_, _ = fmt.Fprintf(log, "time=%s role=%s issue=%s repository=%s path=%s status=%d\n",
 			time.Now().UTC().Format(time.RFC3339Nano),
 			ghCallLogValue(env["LEGION_ROLE"]),
 			ghCallLogValue(env["LEGION_ISSUE"]),
 			ghCallLogValue(repo),
 			ghCallLogValue(commandPath),
-			ghCallLogValue(visibility),
 			status,
 		)
 	}
@@ -764,8 +728,6 @@ func ghOpenPipe(path string) *os.File {
 // ghCallOwner is the owner whose installation's token the call runs with: the owner of the bundle's
 // directory dir is, where it is one of LEGION_GH_OWNERS_DIR's, which a repository a configured
 // rename moved is answered from too; else the owner the call names, as under a caller's token.
-// leakCheckPrePush hands this the environment of the guard's visibility read (ghGuardReadEnviron)
-// and the directory ghroute.DirFor routes the pushed repository to, else GH_CONFIG_DIR.
 func ghCallOwner(env map[string]string, dir, named string) string {
 	owners := env["LEGION_GH_OWNERS_DIR"]
 	if ghroute.CallerToken(env) == "" && owners != "" && dir != "" && filepath.Dir(filepath.Clean(dir)) == filepath.Clean(owners) {

@@ -12,44 +12,38 @@ import (
 type RefusedBy string
 
 const (
-	byRules           RefusedBy = "the deployment's private-name rules match it"
 	bySharedCheck     RefusedBy = "the shared public leak check refused it"
 	byCredentialRules RefusedBy = "the credential rules match it"
 	byMovedRef        RefusedBy = "the source ref moved during the checks"
 )
 
-// Refusal is a write refused because of its text or a moved source ref. The other two answers are
-// *SetupFailure and *NotFound. All three refuse the write, and a call site tells them apart with
-// errors.As.
+// Refusal is a write refused because of its text or a moved source ref. The other answer is a
+// *SetupFailure. Both refuse the write, and a call site tells them apart with errors.As.
 type Refusal struct {
 	// What is the write, in the entry point's words: "the push to origin", "the gh call".
 	What string
 	// By names the check or condition that refused the write.
 	By RefusedBy
-	// Lines is the report. The rule pass writes one line for each distinct finding, to
-	// maxLinesShown lines and one more that counts the matches past them (shownReport), naming the
-	// record, the class the deployment's rule gives it, the text that matched and the line it
-	// stands on, within the bounds RuleSet.scan names, with a record about a file named by its
-	// path, each label as shownText shows it. A refusal by the shared check carries that check's own report
-	// instead, which is the only account of it anyone gets. A refusal by the credential rules
-	// names each line and rule id alone, within the same bounds, and last the id of every rule that
-	// matched (CheckCredentials). A moved-ref refusal names the ref and the two object IDs.
+	// Lines is the report. A refusal by the shared check carries that check's own report, which
+	// is the only account of it anyone gets. A refusal by the credential rules names each line and
+	// rule id alone, to maxLinesShown lines and one more that counts the findings past them
+	// (shownReport), and last the id of every rule that matched (CheckCredentials). A moved-ref
+	// refusal names the ref and the two object IDs.
 	Lines []string
 }
 
-// Error, and the Error of a *SetupFailure and a *NotFound, write each part of the answer that is
-// not this file's own words as shown writes it: through the URL rule (redact.URLCredentials), so
-// every URL in it keeps no userinfo and no query, and then escaped (termsafe.Escaped), so no
-// control byte in it reaches a log or a terminal raw. An answer's What can hold a URL with a
-// credential: git hands a pre-push hook the remote's URL as its name too for a push to a URL rather
-// than to a named remote, and PushName writes that name into What. It can hold a local path, which
-// the push's author chose, as can a refusal's line, which names a path. A SetupFailure's Why can
-// quote a caller's argument (a gh call's --body-file, readGhFile), and a failure underneath what
-// git wrote on its standard error, which can quote a URL or a path. `legion` passes every
-// command's stderr through the URL rule too (cmd/legion's newRoot), but an in-process caller can
-// write an answer anywhere, so each answer applies both itself. A backslash is written as it is,
-// so the shared check's report lines, already escaped by its own printer, pass unchanged. A
-// remote's name that is no URL ("origin") reads as written.
+// Error, and the Error of a *SetupFailure, write each part of the answer that is not this file's
+// own words as shown writes it: through the URL rule (redact.URLCredentials), so every URL in it
+// keeps no userinfo and no query, and then escaped (termsafe.Escaped), so no control byte in it
+// reaches a log or a terminal raw. An answer's What can hold a URL with a credential: git hands a
+// pre-push hook the remote's URL as its name too for a push to a URL rather than to a named
+// remote, and PushName writes that name into What. It can hold a local path, which the push's
+// author chose. A SetupFailure's failure underneath can be what git wrote on its standard error,
+// which can quote a URL or a path. `legion` passes every command's stderr through the URL rule
+// too (cmd/legion's newRoot), but an in-process caller can write an answer anywhere, so each
+// answer applies both itself. A backslash is written as it is, so the shared check's report lines,
+// already escaped by its own printer, pass unchanged. A remote's name that is no URL ("origin")
+// reads as written.
 func (r *Refusal) Error() string {
 	var b strings.Builder
 	b.WriteString("LEAK CHECK: refusing ")
@@ -64,12 +58,10 @@ func (r *Refusal) Error() string {
 }
 
 // SetupFailure is a write refused because a check could not be made to run: no shared check
-// resolved, the shared check exited 2 or some status it does not document, the rule engine failed,
-// the rule file the deployment named could not be used, or a destination's visibility could not be
-// read, other than a read GitHub answered 404, which is a *NotFound. It refuses the write exactly
-// as a *Refusal does — a check that did not run has cleared nothing — and says so in the shared
-// check's own words, so that a person reading a log can tell a broken pod from a write that names
-// something private.
+// resolved, the shared check exited 2 or some status it does not document, or a source ref could
+// not be reread. It refuses the write exactly as a *Refusal does — a check that did not run has
+// cleared nothing — and says so in the shared check's own words, so that a person reading a log
+// can tell a broken pod from a write the check refused.
 type SetupFailure struct {
 	// What is the write, in the entry point's words, as a Refusal's is.
 	What string
@@ -99,24 +91,8 @@ func (f *SetupFailure) Unwrap() error {
 	return f.Err
 }
 
-// NotFound is a write refused because GitHub answered the destination's visibility read with 404:
-// no repository of that name exists, or the read's credential cannot see it. The guard read no
-// visibility, so it refuses the write as it does for a *SetupFailure, but it says what GitHub
-// answered and holds neither marker: the write named nothing private, and no check failed to run,
-// so a person who read either marker would look for the wrong fault.
-type NotFound struct {
-	// What is the write, in the entry point's words, as a Refusal's is.
-	What string
-	// Repo is the destination, "owner/name", as shownText shows a text the caller wrote.
-	Repo string
-}
-
-func (f *NotFound) Error() string {
-	return shown(f.What) + ": " + notFoundText(f.Repo)
-}
-
-// notFoundText is what a *NotFound and the read's own *notFoundError say of repo, a repository
-// GitHub answered 404 for, repo already shown as shownText shows it.
+// notFoundText is what a visibility read's *notFoundError says of repo, a repository GitHub
+// answered 404 for, repo already shown as shownText shows it.
 func notFoundText(repo string) string {
 	return "GitHub answers 404 for " + repo + ", so the repository does not exist or this credential cannot read it"
 }

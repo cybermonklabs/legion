@@ -22,7 +22,7 @@ const stderrToken = "FAKEtok3nZQ9x"
 func TestLegionGhPrintsNoCredentialARemotesURLCarries(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
-	stub, _ := visibilityReadGh(t, ":\n")
+	stub := ghHelpStandIn(t)
 	repository := t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	tmpRemote := "https://x-access-token:" + stderrToken + "@github.com/sjawhar/legion.git"

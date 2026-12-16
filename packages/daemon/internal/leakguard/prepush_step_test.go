@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -225,13 +224,12 @@ func TestPushStepSkipsADeletion(t *testing.T) {
 	})
 }
 
-// Two refs at two clean commits, the second of which adds a line that names the fixture rule
-// file's invented host (leakguardtest.RulesHost), are refused by the leak check, which names the
-// host, and no ref reaches Q. The leak check's log holds both update lines byte for byte as git
-// wrote them, so the command handed the leak check every line it read, and the step starts no
-// program: the recorder's programs, with their arguments, equal those of the same push with the
-// step taken out of the hook, which is the same push with Q off the trusted list, so that the
-// hook's command runs no step for it.
+// Two refs at two clean commits, the second pushed to the branch the stand-in shared check refuses
+// (prepushRefusedBranch), are refused by the leak check, and no ref reaches Q. The leak check's
+// log holds both update lines byte for byte as git wrote them, so the command handed the leak
+// check every line it read, and the step starts no program: the recorder's programs, with their
+// arguments, equal those of the same push with the step taken out of the hook, which is the same
+// push with Q off the trusted list, so that the hook's command runs no step for it.
 func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -239,31 +237,31 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 		r := newPrepushRig(t, kit)
 		repo := r.repo(t, "repo", r.qURL, true)
 		first := r.commit(t, repo, r.tree(nil), "a clean commit", r.main[2])
-		second := r.commit(t, repo, r.tree(map[string]string{"notes.txt": "the box answers at " + leakguardtest.RulesHost + "\n"}), "a commit that names the host", first)
+		second := r.commit(t, repo, r.tree(map[string]string{"notes.txt": "a line of no interest\n"}), "another clean commit", first)
 		r.branch(t, repo, "h1", first)
-		r.branch(t, repo, "h2", second)
+		r.branch(t, repo, prepushRefusedBranch, second)
 		before := r.refs(t, r.q)
 		refused := func(t *testing.T, res prepushResult) {
 			t.Helper()
 			if res.code == 0 {
 				t.Fatal("the push exited 0, want the leak check's refusal")
 			}
-			saysLine(t, res, "LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it")
-			if !strings.Contains(res.out, leakguardtest.RulesHostClass+`: matched "`+leakguardtest.RulesHost+`"`) {
-				t.Errorf("the refusal does not name the invented host %s by the rule's class", leakguardtest.RulesHost)
+			saysLine(t, res, "LEAK CHECK: refusing the push to origin: the shared public leak check refused it")
+			if !strings.Contains(res.out, "the stand-in refuses a push to "+prepushRefusedBranch) {
+				t.Errorf("the refusal does not carry the stand-in check's report")
 			}
 			noStep(t, res)
 			if after := r.refs(t, r.q); after != before {
 				t.Errorf("Q's refs moved from\n%s\nto\n%s\nfor a refused push", before, after)
 			}
-			if want := client.line("h1", first, prepushZero) + client.line("h2", second, prepushZero); res.lines != want {
+			if want := client.line("h1", first, prepushZero) + client.line(prepushRefusedBranch, second, prepushZero); res.lines != want {
 				t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
 			}
 		}
-		res := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true})
+		res := r.push(t, repo, prepushPush{args: client.push("h1", prepushRefusedBranch), record: true})
 		refused(t, res)
 		kit.setTrusted(t, false, r.qURL)
-		without := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true})
+		without := r.push(t, repo, prepushPush{args: client.push("h1", prepushRefusedBranch), record: true})
 		kit.setTrusted(t, true, r.qURL)
 		refused(t, without)
 		samePrograms(t, res.programs, without.programs)

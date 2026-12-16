@@ -37,8 +37,8 @@ const saveDate = "20261214"
 
 // saveFixture is the world `legion project save-workspaces` reads in these tests: a daemon that
 // answers its state, a bare repository standing in for GitHub's acme/widgets, and the project's
-// pods, each a directory that holds the disk its pod mounts at /legion. Its environment names the
-// leak guard's fixture rule file, so every push the run makes passes the guard's rule pass.
+// pods, each a directory that holds the disk its pod mounts at /legion. Its environment names a
+// stand-in shared check that refuses only a commit that names saveRefusedMarker (saveCheck).
 // remote, where a test sets it, is the stand-in for GitHub of each repository in place of origin;
 // gitEnv, the environment of the run's git in place of env; and aroundBundle runs in place of the
 // bundle script, which it runs by calling bundle, as another pod's fetch that stored objects
@@ -62,16 +62,25 @@ func newSaveFixture(t *testing.T) *saveFixture {
 	return newSaveFixtureOf(t, "sha1")
 }
 
+// saveRefusedMarker is the text the fixture's stand-in shared check refuses (saveCheck).
+const saveRefusedMarker = "a line the stand-in check refuses"
+
+// saveCheck is the fixture's stand-in shared check: it reads git's update lines, refuses a push
+// whose tip commit's change names saveRefusedMarker, and clears every other.
+const saveCheck = "while read -r _ local _ _; do\n" +
+	"  if git show \"$local\" 2>/dev/null | grep -q '" + saveRefusedMarker + "'; then\n" +
+	"    echo 'LEAK CHECK: refusing: the stand-in refuses its marker'\n    refused=1\n  fi\n" +
+	"done\n[ -z \"$refused\" ] || exit 3\nexit 0\n"
+
 // newSaveFixtureOf is newSaveFixture with a stand-in for GitHub whose objects are of format, as
 // git init's --object-format names one.
 func newSaveFixtureOf(t *testing.T, format string) *saveFixture {
 	t.Helper()
 	base := realDir(t, t.TempDir())
 	checkDir := t.TempDir()
-	check := leakguardtest.Write(t, checkDir, leakguardtest.Passes)
+	check := leakguardtest.Write(t, checkDir, saveCheck)
 	leakguardtest.Companions(t, checkDir, leakguardtest.Program)
-	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()),
-		leakguard.CheckVar+"="+check)
+	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.CheckVar+"="+check)
 	f := &saveFixture{t: t, env: env, origin: filepath.Join(base, "origin.git"), check: check, checker: ghManifestOf(t, check),
 		work: realDir(t, t.TempDir()), pods: &fakeProjectPods{t: t}}
 	f.git(base, "init", "-q", "--bare", "--object-format="+format, "-b", "main", f.origin)

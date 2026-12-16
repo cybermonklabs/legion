@@ -6,13 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 // The tests of how the guard reads a child's two streams: gh's REST read of a visibility
@@ -82,9 +78,6 @@ func TestTheGhReadAnswersTheVisibilityWhateverGhWritesOnStandardError(t *testing
 			if err != nil || visibility != Public {
 				t.Fatalf("read %q, %v; want gh's public", visibility, err)
 			}
-			if want := []VisibilitySource{VisibilityFromGitHub}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
-			}
 			if rest, graphql, curl, git := rig.runs(t); rest != 1 || graphql != 0 || curl != 0 || git != 0 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, 0 and 0", rest, graphql, curl, git)
 			}
@@ -96,7 +89,7 @@ func TestTheGhReadAnswersTheVisibilityWhateverGhWritesOnStandardError(t *testing
 // error alone: a proxy that refused the connection, as gh 2.98.0 printed it (the transport
 // fixture), and a TLS handshake that never finished, the failure of the busy one-CPU pod. Each
 // takes ghTransportFailure's one path: the read goes on to curl, and then to ls-remote, and where
-// both of those fail too, the setup error names gh's line.
+// both of those fail too, the failure names gh's line.
 func TestTheGhReadNamesATransportFailureFromStandardError(t *testing.T) {
 	tlsLine := `Get "https://api.github.com/repos/` + theRepo + `": net/http: TLS handshake timeout`
 	for _, tc := range []struct {
@@ -108,10 +101,11 @@ func TestTheGhReadNamesATransportFailureFromStandardError(t *testing.T) {
 		{name: "a TLS handshake timeout", slug: theRepo, rest: printsToStderr(tlsLine) + "exit 1\n", line: tlsLine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, asksForACredential,
-				CheckVar+"="+leakguardtest.Write(t, t.TempDir(), passes), RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
-			_, err := rig.guard.GhCall(bound(t), GhRequest{Args: []string{"api", "-X", "PATCH", "repos/" + tc.slug + "/pulls/1", "-f", "title=x"}, Repo: tc.slug})
-			says(t, setupFailure(t, err), "the visibility of "+tc.slug+" could not be read: gh could not reach GitHub: "+tc.line+", curl could not reach GitHub")
+			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, asksForACredential)
+			_, err := rig.guard.Visibility(bound(t), tc.slug)
+			if want := "gh could not reach GitHub: " + tc.line + ", curl could not reach GitHub"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the read = %v, want it refused saying %q", err, want)
+			}
 			if rest, graphql, curl, git := rig.runs(t); rest != 1 || graphql != 0 || curl != 1 || git != 1 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, 1 and 1", rest, graphql, curl, git)
 			}
@@ -152,9 +146,6 @@ func TestTheGhReadReadsLegionGhsRefusalFromStandardError(t *testing.T) {
 			if err != nil || visibility != Public {
 				t.Fatalf("read %q, %v; want public from ls-remote", visibility, err)
 			}
-			if want := []VisibilitySource{VisibilityFromLsRemote}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
-			}
 			if rest != 1 || graphql != 0 || curl != 0 || git != 1 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, 0 and 1", rest, graphql, curl, git)
 			}
@@ -187,80 +178,6 @@ func TestTheGhReadReadsANotFoundFromStandardOutput(t *testing.T) {
 	}
 }
 
-// A push read under a caller's GIT_TRACE=1, which makes every git the guard runs write a trace of
-// its commands on standard error, gets the verdict the same push gets without it (the case
-// INFRA-3456's tester met): the guard reads each record from git's standard output alone
-// (Guard.git), so no line of a trace is read as a remote's name or a commit's id. A push whose
-// commit names a host the rules refuse, in its message and in a line it adds, is refused with the
-// same report, and a push whose commit names nothing is passed; neither says `invalid object
-// name`, git's words for a trace line read as a commit.
-func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
-	home, root := t.TempDir(), t.TempDir()
-	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
-	// The fixture's own git runs under an environment that reaches no repository, remote,
-	// credential or configuration but the test's (docs/testing.md), and with no GIT_TRACE.
-	fixture := fixturegit.Isolated(t, home)
-	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
-	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
-	noAutoMaintenance(fixture, "git", remote, repo)
-	commit := func(t *testing.T, branch, from, content, message string) string {
-		t.Helper()
-		if from != "" {
-			fixture.Run(repo, "git", "checkout", "--quiet", "-B", branch, from)
-		}
-		return commitFiles(t, fixture, repo, map[string]string{"README.md": content}, message)
-	}
-	base := commit(t, "main", "", "one\n", "the commit the destination holds")
-	// The destination, the local bare repository remote, advertises the base on main, and each push
-	// below is to remote by its path: the guard reads what remote holds through the real git
-	// (Guard.advertised), under the push's GIT_TRACE too, and that and each push's remote commit,
-	// base, bound the push.
-	fixture.Run(repo, "git", "push", "--quiet", remote, "main")
-	refused := commit(t, "refused", base, "one\nthe runner answers at "+leakguardtest.RulesHost+"\n", "moved the run to "+leakguardtest.RulesHost)
-	clean := commit(t, "clean", base, "one\ntwo\n", "a message of no interest")
-	push := func(t *testing.T, head string, extra ...string) error {
-		t.Helper()
-		return guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, extra...).Push(bound(t), PushRequest{
-			Dir:     repo,
-			Remote:  "origin",
-			URL:     remote,
-			Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: base}},
-		})
-	}
-	for _, tc := range []struct {
-		name, head string
-		// refused is whether the push is refused without GIT_TRACE.
-		refused bool
-	}{
-		{name: "a push whose records the rules refuse", head: refused, refused: true},
-		{name: "a push whose records the rules clear", head: clean},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			without := push(t, tc.head)
-			traced := push(t, tc.head, "GIT_TRACE=1")
-			for _, err := range []error{without, traced} {
-				if err != nil && strings.Contains(err.Error(), "invalid object name") {
-					t.Errorf("the push = %v, which reads a line of git's trace as a commit", err)
-				}
-			}
-			if !tc.refused {
-				if without != nil || traced != nil {
-					t.Fatalf("the push = %v without GIT_TRACE and %v under it; want it passed both ways", without, traced)
-				}
-				return
-			}
-			plain, underTrace := refusal(t, without), refusal(t, traced)
-			if plain.By != byRules || len(plain.Lines) == 0 {
-				t.Fatalf("the push without GIT_TRACE was refused by %q with the report %q, want the rules' report", plain.By, plain.Lines)
-			}
-			if underTrace.By != plain.By || !slices.Equal(underTrace.Lines, plain.Lines) {
-				t.Errorf("the push under GIT_TRACE was refused by %q with the report %q, want %q with %q as without it",
-					underTrace.By, underTrace.Lines, plain.By, plain.Lines)
-			}
-		})
-	}
-}
-
 // A caller's GH_DEBUG=api changes nothing of a REST read that failed on gh's connection to
 // GitHub: the guard runs gh with GH_DEBUG empty (ghReadEnv), so gh writes its one line, and the
 // read goes on to curl, whose private is the answer, as it does without GH_DEBUG. The stand-in gh
@@ -287,9 +204,6 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 			visibility, err := rig.guard.Visibility(bound(t), capturedRepo)
 			if err != nil || visibility != Private {
 				t.Fatalf("read %q, %v; want curl's private", visibility, err)
-			}
-			if want := []VisibilitySource{VisibilityFromCurl}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
 			}
 			if rest, graphql, curl, git := rig.runs(t); rest != 1 || graphql != 0 || curl != 1 || git != 0 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, 1 and 0", rest, graphql, curl, git)

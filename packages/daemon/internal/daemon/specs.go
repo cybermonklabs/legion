@@ -241,8 +241,8 @@ func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
 	return s.appOwners(app, role)
 }
 
-// SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
-// rule file and the NATS nkey seed, each when the daemon has one), its prompt — the role prompt
+// SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the git origin's CA bundle
+// and the NATS nkey seed, each when the daemon has one), its prompt — the role prompt
 // parts, the addressing sentence, an owner's plan guidance (OwnsPlan), the deployment instructions
 // and the instructions of each arm the claim's unit was drawn into, each file read again first
 // (copies), so a launch carries what the operator's files hold now — and its repository with that

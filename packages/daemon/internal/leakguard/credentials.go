@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/spf13/viper"
 	"github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
 	"github.com/zricethezav/gitleaks/v8/regexp"
@@ -15,18 +16,15 @@ import (
 // CredentialRules is gitleaks' own default rule set, the gitleaks.toml that the linked release of
 // gitleaks embeds (config.DefaultConfig), the rules `gitleaks detect` runs when no configuration
 // names others, and one rule of this package's own beside them, for Dispatch's agent token
-// (dispatchAgentTokenRule). Those rules detect credentials and private keys and nothing else: no
-// private name, no customer, none of the deployment's rules and no shared check. Nobody here keeps
-// a list of gitleaks' credential shapes; the release packages/daemon/go.mod pins, which
-// .github/scripts/check-gitleaks-version.sh holds, decides what the default set holds. The values
-// it allows that a rule matches are three shapes no secret has (credentialAllowlists): a Dispatch
-// document token, a personal token's id in a Dispatch act, and an SSH key's fingerprint.
+// (dispatchAgentTokenRule). Those rules detect credentials and private keys and nothing else.
+// Nobody here keeps a list of gitleaks' credential shapes; the release packages/daemon/go.mod
+// pins decides what the default set holds. The values it allows that a rule matches are three
+// shapes no secret has (credentialAllowlists): a Dispatch document token, a personal token's id in
+// a Dispatch act, and an SSH key's fingerprint.
 //
-// It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
-// never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
-// cannot exempt one of its own lines.
+// It is compiled as compileRules compiles a rule file, with the allowlists added after.
 func CredentialRules() (*RuleSet, error) {
-	rules, err := LoadRules([]byte(config.DefaultConfig + dispatchAgentTokenRule))
+	rules, err := compileRules(config.DefaultConfig + dispatchAgentTokenRule)
 	if err != nil {
 		return nil, err
 	}
@@ -37,6 +35,31 @@ func CredentialRules() (*RuleSet, error) {
 		rules.detector.Config.Allowlists = append(rules.detector.Config.Allowlists, allowlist)
 	}
 	return rules, nil
+}
+
+// compileRules compiles content, a gitleaks rule file, into a rule set. It is read through a viper
+// of this package's own, never the package-level one: the global viper is a process's single
+// configuration, and a process that read its own configuration through viper would share it with
+// this. The engine's inline escape is turned off: a `gitleaks:allow` anywhere on a line makes the
+// engine drop every finding of that line, and left on it would let a text exempt one of its own
+// lines from every rule.
+func compileRules(content string) (*RuleSet, error) {
+	vp := viper.New()
+	vp.SetConfigType("toml")
+	if err := vp.ReadConfig(strings.NewReader(content)); err != nil {
+		return nil, fmt.Errorf("the rules are not TOML: %w", err)
+	}
+	var raw config.ViperConfig
+	if err := vp.UnmarshalExact(&raw); err != nil {
+		return nil, fmt.Errorf("the rules are not gitleaks' rule format: %w", err)
+	}
+	cfg, err := raw.Translate()
+	if err != nil {
+		return nil, fmt.Errorf("the rules did not compile: %w", err)
+	}
+	detector := detect.NewDetector(cfg)
+	detector.IgnoreGitleaksAllow = true
+	return &RuleSet{detector: detector}, nil
 }
 
 // dispatchAgentTokenRule is the rule CredentialRules adds to gitleaks' default set, as a table of
@@ -123,7 +146,7 @@ type CredentialFinding struct {
 // nil where no rule matches. It keeps nothing of what matched. A text carries no path, so no path
 // rule of the set matches it. Its error is a scan that did not finish: the context ended under it,
 // which stops the engine's own loop and leaves it answering no finding, so the error is answered
-// rather than a text that holds nothing (RuleSet.scan).
+// rather than a text that holds nothing.
 //
 // It scans the text in fragments (credentialFragments) of at most credentialFragmentBytes, each
 // after the first starting at least credentialOverlapBytes before the end of the one before it: the
@@ -151,7 +174,7 @@ const (
 // and the overlap of two at least overlap bytes.
 func (r *RuleSet) credentials(ctx context.Context, text string, bound, overlap int) ([]CredentialFinding, error) {
 	var found []CredentialFinding
-	for _, fragment := range credentialFragments(newRecordText(text), bound, overlap) {
+	for _, fragment := range credentialFragments(newTextLines(text), bound, overlap) {
 		findings := r.detector.DetectContext(ctx, detect.Fragment{Raw: fragment.text})
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -159,9 +182,9 @@ func (r *RuleSet) credentials(ctx context.Context, text string, bound, overlap i
 		if len(findings) == 0 {
 			continue
 		}
-		lines := newRecordText(fragment.text)
+		lines := newTextLines(fragment.text)
 		for i := range findings {
-			line := fragment.firstLine + r.place(lines, &findings[i]).line + 1
+			line := fragment.firstLine + lines.line(&findings[i]) + 1
 			found = append(found, CredentialFinding{Rule: findings[i].RuleID, Line: line})
 		}
 	}
@@ -193,7 +216,7 @@ type textFragment struct {
 // it would scan the lines before the long line again from each line of the overlap in turn. So
 // each fragment ends past the one before it. A text of at most bound bytes is one fragment, the
 // whole text.
-func credentialFragments(whole *recordText, bound, overlap int) []textFragment {
+func credentialFragments(whole *textLines, bound, overlap int) []textFragment {
 	lines := len(whole.newlines) + 1
 	// past is the offset past line k, its newline included.
 	past := func(k int) int {
@@ -225,8 +248,8 @@ func credentialFragments(whole *recordText, bound, overlap int) []textFragment {
 
 // CheckCredentials is the check of text, a write of what, by gitleaks' default rule set and the rule
 // of Dispatch's agent token, with the allowlists of a Dispatch document token, a personal token's
-// id and an SSH key's fingerprint (CredentialRules):
-// no shared check, no private-name rule, no visibility read and no read of any environment.
+// id and an SSH key's fingerprint (CredentialRules): no shared check, no visibility read and no
+// read of any environment.
 // `legion leak-check credentials` runs it over a text that may stay inside the company but must
 // hold no secret, such as a rebuilt case a build bucket holds for its runs.
 //

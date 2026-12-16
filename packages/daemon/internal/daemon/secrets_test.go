@@ -261,7 +261,7 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 
 // launchWrites writes, through the writers a launch calls, each file a tmux launch of token leaves
 // under the secrets directory of stateDir: the boot token's file and the file of each launch
-// secret, named for it lowercased (launchSecretNames of a deployment that names all three), the
+// secret, named for it lowercased (launchSecretNames of a deployment that names both), the
 // system prompt (runtime.WriteSystemPrompt), the copy of the prompt of a role of a plan
 // (writePlanRolePrompt) and the gh directory with its two files. It answers what each file it wrote
 // holds, by path. It writes no file whose path, or whose directory's path, an entry already takes:
@@ -276,8 +276,7 @@ func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]s
 		},
 		planRolePromptName(token): func() (string, error) { return writePlanRolePrompt(stateDir, token, text, paneuser.Modes{}) },
 	}
-	deployment := config.Config{EnvoyTokenFile: "/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED",
-		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file"}
+	deployment := config.Config{EnvoyTokenFile: "/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED"}
 	files := []string{string(token)}
 	for _, secret := range launchSecretNames(deployment, lookup(nil)) {
 		files = append(files, runtime.ClaimFile(token, strings.ToLower(secret)))

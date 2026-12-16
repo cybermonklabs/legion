@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -19,13 +18,11 @@ import (
 // A signal the terminal sends `legion gh`'s process group stops everything `legion gh` started
 // before gh too, though each of those runs in a process group of its own, which no such signal
 // reaches: the git reads of the repository's configuration and remotes, the resolver's help read,
-// the shared check the leak guard runs, and the guard's read of the destination's visibility,
-// which the guard runs with the real gh itself (ghGuardRead), the pane's wrapper being first on
-// PATH. `legion gh pr create` is started here as the leader of a group of its own, with -R
-// acme/widgets but in the row of the remotes read, which is what reads the repository from the
-// remotes, and in each row one stand-in holds that work (signalWhileHeld): gh, the shared check,
-// or a git ahead of the real one on PATH that holds the one read and runs the real git for every
-// other.
+// and the shared check the leak guard runs. `legion gh pr create` is started here as the leader of
+// a group of its own, with -R acme/widgets but in the row of the remotes read, which is what reads
+// the repository from the remotes, and in each row one stand-in holds that work
+// (signalWhileHeld): gh, the shared check, or a git ahead of the real one on PATH that holds the
+// one read and runs the real git for every other.
 //
 // A SIGINT to the group, a Ctrl-C, cancels the command's context (main's signal.NotifyContext),
 // which stops the held work's group, and `legion gh` ends with 130. A SIGHUP
@@ -33,8 +30,7 @@ import (
 // held work's group the same way, and `legion gh` ends with 129.
 //
 // Every row runs with a role volume of its own (testRoleStateEnv), so `legion gh` keeps the helps
-// gh prints there (ghHelpKeep), and with the fixture's rule file named, since the guard reads the
-// destination's visibility only where the deployment names one. The help read's stand-in prints
+// gh prints there (ghHelpKeep). The help read's stand-in prints
 // gh's whole help before it holds the read, and the read the signal stopped leaves no copy: a
 // stopped read is an error, whatever gh printed before the stop, so it is never kept and no later
 // call is answered with it.
@@ -105,16 +101,6 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 			name: "the shared check", seconds: "86396", check: ghroutetest.HoldsStandIn,
 			gh: answersHelp,
 		},
-		{
-			// The stand-in gh answers the outer `legion gh`'s help reads, and holds the guard's
-			// read, which reads no help of its own. It tells that read by its argv
-			// (ghVisibilityReadArgv): gh is handed no Legion variable naming it (ghChildEnviron).
-			name: "the guard's visibility read", seconds: "86395", check: passes,
-			gh: func(pidFile, seconds string) string {
-				return ghStandInHelp(help) +
-					"case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" + ghroutetest.HoldsStandIn(pidFile, seconds) + ";;\nesac\nexit 0\n"
-			},
-		},
 	} {
 		for _, tc := range []struct {
 			name   string
@@ -133,10 +119,9 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 				state, roleState := t.TempDir(), t.TempDir()
 				env := map[string]string{
 					"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-					"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), held.check(pidFile, held.seconds)),
-					"XDG_STATE_HOME":       state,
-					testRoleStateEnv:       roleState,
-					leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+					"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), held.check(pidFile, held.seconds)),
+					"XDG_STATE_HOME":    state,
+					testRoleStateEnv:    roleState,
 				}
 				if held.git != nil {
 					bin := t.TempDir()

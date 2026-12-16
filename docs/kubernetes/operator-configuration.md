@@ -9,6 +9,9 @@ each issue's pod (every role of it alike) and the image probe's.
   The loader accepts the key with a warning, and the next release refuses it as an unknown key, so remove it from `legion.yaml`.
   [No limit on a session's GitHub REST calls](../deployment.md#no-limit-on-a-sessions-github-rest-calls) says what a pod of an earlier release still refuses.
 
+- **`private_name_rules_file`** changes nothing: the leak guard runs no private-name rule file, only the shared public leak check the deployment names and the credential rules, and the daemon reads no rule file, ignores `LEGION_PRIVATE_NAME_RULES_FILE` in its environment and hands no launch `LEGION_PRIVATE_NAME_RULES`.
+  The loader accepts the key with a warning, which the daemon logs at boot and `legion config check` prints after its OK line, and a later release may refuse it as an unknown key, so remove it from `legion.yaml`.
+
 - **The project's repositories** come from Dispatch: each issue's repository is the one Dispatch resolves for it (its own, else its nearest ancestor's in its own project, else the project's default repository, which is set in Dispatch);
   `legion.yaml`'s `projects.<KEY>` names none and refuses `repo`.
   The daemon boots for any project, and at boot fills a record without its repository columns (one read each, bounded at 15 s; a failure leaves the record for the refresher);

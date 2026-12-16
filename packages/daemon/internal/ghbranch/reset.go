@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
 // Outcome is what Reset did with an issue's branch.
@@ -62,22 +61,13 @@ type Result struct {
 // Stands), so a push in that window stays on the branch. A create is no such risk: GitHub refuses
 // the create of a ref that exists.
 //
-// The ref name passes the deployment's private-name rules first, rules, the set the daemon
-// compiled at boot, as Create's does (leakguard.RuleSet.Check), and nothing is read or written for
-// a name they refuse. Nil rules are a deployment that names no rule file.
-//
 // An error the same call meets again is a *Refusal naming its kind (refusalKind,
 // PermanentRefusal): GitHub's refusal of the mutation, a repository read that names no node id,
 // and a base and a fallback GitHub has neither of among them. Every other error may pass on a
 // retry and is returned as it was met.
-func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, base, fallback, mergedHead string, rules *leakguard.RuleSet) (_ Result, err error) {
+func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, base, fallback, mergedHead string) (_ Result, err error) {
 	defer func() { err = withRefusal(err) }()
 	ref := "refs/heads/" + branch
-	if rules != nil {
-		if err := rules.Check(ctx, "the write", leakguard.RefRecord(ref)); err != nil {
-			return Result{}, fmt.Errorf("reset a branch of %s: %w", repo, err)
-		}
-	}
 	result := Result{Base: base}
 	head, found, err := refCommit(ctx, github, repo, base)
 	if err != nil {

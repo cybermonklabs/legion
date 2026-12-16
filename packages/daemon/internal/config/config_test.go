@@ -2711,6 +2711,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
 			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 		},
+		{
+			key: "private_name_rules_file", line: "private_name_rules_file: /etc/legion/private-names.toml", class: warned,
+			want: "setting private_name_rules_file changes nothing: the leak guard runs no private-name rule file any more: every role's guard runs the shared public leak check the deployment names and the credential rules, and the daemon reads no rule file and hands none to a launch; remove private_name_rules_file from legion.yaml",
+		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
 

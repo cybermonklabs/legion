@@ -36,28 +36,15 @@ func loggingGhWrapper(t *testing.T) (dir, log string) {
 }
 
 // A guarded call, run as a pane runs it, through its `gh` wrapper, starts `legion gh` once: the
-// call itself. The guard of that `legion gh` runs its own visibility read of the call's repository
-// with the real gh itself, routed as `legion gh` routes the read (ghVisibilityReadChild), and not
-// `gh` from PATH, the wrapper, since a second `legion gh` would cost a loaded pod about 0.6 s
-// before its real gh started. For a private repository of an owner the bundle holds, with no kept
-// answer, the stand-in real gh runs gh's help, the read and then the call. For a repository of an
-// owner the bundle holds no directory for, a read that writes nothing and that `legion gh` runs
-// with GH_CONFIG_DIR, the read is refused before any gh runs and the guard reads the visibility
-// with git's ls-remote instead, once: the real gh runs gh's help and the call alone. The stand-in
-// check is no copy of the one the read rule was proven against and the deployment names a rule
-// file (the fixture's), so the guard runs whole and reads the visibility of both.
-func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *testing.T) {
+// call itself. Its guard runs the shared check and reads no visibility of its own: the stand-in
+// real gh runs gh's help and then the call, and git's ls-remote never runs, for a repository of an
+// owner the bundle holds and for one of an owner the bundle holds no directory for.
+func TestAGuardedGhCallStartsOneLegionGhAndReadsNoVisibility(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
-	for _, tc := range []struct {
-		name, slug string
-		// read is whether the real gh runs the guard's REST read of slug, lsRemotes how many times
-		// git's ls-remote runs.
-		read      bool
-		lsRemotes int
-	}{
-		{name: "a private repository of an owner the bundle holds", slug: "acme/widgets", read: true},
-		{name: "a repository of an owner the bundle holds no directory for", slug: "other-owner/invented-repo", lsRemotes: 1},
+	for _, tc := range []struct{ name, slug string }{
+		{name: "a private repository of an owner the bundle holds", slug: "acme/widgets"},
+		{name: "a repository of an owner the bundle holds no directory for", slug: "other-owner/invented-repo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub, log := loggingGh(t)
@@ -76,7 +63,7 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"PATH": wrappers + ":" + bin + ":" + os.Getenv("PATH"), "GH_STANDIN_VISIBILITY": "private",
 				"XDG_STATE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
-				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 			}, args...)
 			// The call starts at the pane's wrapper, as a role's `gh` does, so that its own start
 			// is the first line of the log.
@@ -90,15 +77,11 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 			if got, want := processes(t, starts), []string{"gh " + strings.Join(args, " ")}; !slices.Equal(got, want) {
 				t.Errorf("the call started `legion gh` %d times:\n%q\nwant once, the call itself:\n%q", len(got), got, want)
 			}
-			want := []string{"--help", "api --help", strings.Join(args, " ")}
-			if tc.read {
-				want = slices.Insert(want, 2, strings.Join(leakguard.VisibilityReadWithHeadersArgs(tc.slug), " "))
-			}
-			if got := processes(t, log); !slices.Equal(got, want) {
+			if got, want := processes(t, log), []string{"--help", "api --help", strings.Join(args, " ")}; !slices.Equal(got, want) {
 				t.Errorf("the real gh ran as\n%q\nwant\n%q", got, want)
 			}
-			if got := strings.Count(readRecord(t, lsRemote), "\n"); got != tc.lsRemotes {
-				t.Errorf("git's ls-remote ran %d times, want %d", got, tc.lsRemotes)
+			if got := strings.Count(readRecord(t, lsRemote), "\n"); got != 0 {
+				t.Errorf("git's ls-remote ran %d times, want never", got)
 			}
 		})
 	}
@@ -139,26 +122,25 @@ func TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh(t *testing.T) {
 	}
 }
 
-// The real gh that runs a visibility read of the guard's is handed one environment, whichever of
-// the three callers of ghVisibilityReadChild makes the read: the guard over a guarded call and the
-// guard that answers the shared check's own visibility read (answerVisibilityRead), which both run
-// it through ghGuardRead, and runGh's ghVisibilityCall mode, which runs the read a guard that runs
-// `gh` from PATH, such as one a `legion` of another build runs, sends to `legion gh`. The stand-in
-// real gh writes its whole environment for the guard's REST read of the repository, and three
-// runs of `legion gh` make that read, under one environment of theirs and in one working
-// directory: a guarded call on that repository; the shared check's own visibility read of it,
-// whose call names PUBLIC_LEAK_CHECK_VISIBILITY_READ; and the guard's REST read itself
-// (leakguard.VisibilityReadWithHeadersArgs), with the names a guard puts on top of its own
-// environment for that read, as it starts `gh` from PATH (leakguard's Guard.env and ghReadEnv:
+// The real gh that runs a visibility read of a guard's is handed one environment, whichever of the
+// two callers of ghVisibilityReadChild makes the read: the guard that answers the shared check's
+// own visibility read (answerVisibilityRead), which runs it through ghGuardRead, and runGh's
+// ghVisibilityCall mode, which runs the read a guard that runs `gh` from PATH, such as one a
+// `legion` of another build runs, sends to `legion gh`. The stand-in real gh writes its whole
+// environment for the guard's REST read of the repository, and two runs of `legion gh` make that
+// read, under one environment of theirs and in one working directory: the shared check's own
+// visibility read of it, whose call names PUBLIC_LEAK_CHECK_VISIBILITY_READ; and the guard's REST
+// read itself (leakguard.VisibilityReadWithHeadersArgs), with the names a guard puts on top of its
+// own environment for that read, as it starts `gh` from PATH (leakguard's Guard.env and ghReadEnv:
 // GIT_TERMINAL_PROMPT=0, GIT_ASKPASS, SSH_ASKPASS and SSH_ASKPASS_REQUIRE=force, an empty
 // LEGION_GH_RUN_BY_REAL_GH, PUBLIC_LEAK_CHECK_VISIBILITY_READ, GH_HOST=github.com, NO_COLOR=1 and
-// CLICOLOR_FORCE=0). The last two hand the real gh what the first does. Read off the code, that
-// is the gh directory the repository routes to (ghroute.DirFor), the `to` owner's for a
-// repository a configured rename moved and the owner's own for its sibling; the wrapper as
-// GH_PATH; the real gh as LEGION_GH_RUN_BY_REAL_GH; cat as GH_PAGER; the names the guard gives
-// each read of its own that gh's allowlist keeps (leakguard's ghReadEnv and promptsNothing):
-// NO_COLOR=1, CLICOLOR_FORCE=0 and GIT_TERMINAL_PROMPT=0; and no PUBLIC_LEAK_CHECK_VISIBILITY_READ.
-func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRealGhOneEnvironment(t *testing.T) {
+// CLICOLOR_FORCE=0). Read off the code, that is the gh directory the repository routes to
+// (ghroute.DirFor), the `to` owner's for a repository a configured rename moved and the owner's
+// own for its sibling; the wrapper as GH_PATH; the real gh as LEGION_GH_RUN_BY_REAL_GH; cat as
+// GH_PAGER; the names the guard gives each read of its own that gh's allowlist keeps (leakguard's
+// ghReadEnv and promptsNothing): NO_COLOR=1, CLICOLOR_FORCE=0 and GIT_TERMINAL_PROMPT=0; and no
+// PUBLIC_LEAK_CHECK_VISIBILITY_READ.
+func TestTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRealGhOneEnvironment(t *testing.T) {
 	t.Parallel()
 	root := pairRoutedBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
@@ -184,7 +166,7 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 			env := map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": ghconfig.Dir(root, "cybermonklabs"), "LEGION_GH_OWNERS_DIR": root,
 				"PATH": wrappers + ":" + os.Getenv("PATH"), "XDG_STATE_HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
-				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 			}
 			// readBy is the environment the real gh wrote for one call of args under env, which
 			// prints want.
@@ -206,7 +188,6 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 				entries := strings.Split(strings.TrimSuffix(written, "\n"), "\n")
 				return slices.DeleteFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "GH_CONFIG_DIR=") })
 			}
-			guardedCall := readBy(env, "gh ran\n", "api", "repos/"+tc.slug, "--jq", ".full_name")
 			shared := map[string]string{leakguard.VisibilityReadVar: tc.slug}
 			maps.Copy(shared, env)
 			sharedCheckRead := readBy(shared, "private\n", leakguard.VisibilityReadArgs(tc.slug)...)
@@ -222,29 +203,22 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 			}
 			maps.Copy(fromPath, env)
 			readThroughLegionGh := readBy(fromPath, "private\n", leakguard.VisibilityReadWithHeadersArgs(tc.slug)...)
-			for _, arm := range []struct {
-				name   string
-				handed []string
-			}{
-				{"the shared check's read", sharedCheckRead},
-				{"the guard's read through `legion gh`", readThroughLegionGh},
-			} {
-				if !slices.Equal(guardedCall, arm.handed) {
-					t.Errorf("the guarded call's guard handed the real gh\n%s\n%s handed it\n%s", strings.Join(guardedCall, "\n"), arm.name, strings.Join(arm.handed, "\n"))
-				}
+			if !slices.Equal(sharedCheckRead, readThroughLegionGh) {
+				t.Errorf("the shared check's read handed the real gh\n%s\nthe guard's read through `legion gh` handed it\n%s",
+					strings.Join(sharedCheckRead, "\n"), strings.Join(readThroughLegionGh, "\n"))
 			}
 			for _, want := range []string{
 				"LEGION_GH_ROUTED_DIR=" + ghconfig.Dir(root, tc.owner), "GH_PATH=" + filepath.Join(wrappers, "gh"),
 				leakguard.RunByRealGhVar + "=" + stub, "GH_PAGER=cat",
 				"NO_COLOR=1", "CLICOLOR_FORCE=0", "GIT_TERMINAL_PROMPT=0",
 			} {
-				if !slices.Contains(guardedCall, want) {
-					t.Errorf("the guarded call's guard handed the real gh no %s:\n%s", want, strings.Join(guardedCall, "\n"))
+				if !slices.Contains(sharedCheckRead, want) {
+					t.Errorf("the shared check's read handed the real gh no %s:\n%s", want, strings.Join(sharedCheckRead, "\n"))
 				}
 			}
-			for _, entry := range guardedCall {
+			for _, entry := range sharedCheckRead {
 				if strings.HasPrefix(entry, leakguard.VisibilityReadVar+"=") {
-					t.Errorf("the guarded call's guard handed the real gh %s, which no read hands it", entry)
+					t.Errorf("the shared check's read handed the real gh %s, which no read hands it", entry)
 				}
 			}
 		})

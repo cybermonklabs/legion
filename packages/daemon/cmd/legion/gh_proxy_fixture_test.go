@@ -49,20 +49,11 @@ type capturedConnect struct {
 // CA, so a real gh or git told HTTPS_PROXY and that CA sends it every request it means for GitHub,
 // which it records and refuses (401 to an unauthenticated git request, so git asks its credential
 // helper, 403 or 404 otherwise). Nothing reaches GitHub.
-//
-// It answers one request of each command rather than refusing it: the leak guard `legion gh`
-// runs before gh reads the destination repository's visibility first, through a gh of its own,
-// and a visibility it cannot read refuses the call. That read is the first repository read a
-// command makes, so the first `GET /repos/<owner>/<name>` after each take is answered with a
-// visibility and every later one is refused as before — the command's own read of the same path
-// included, which is what keeps each case's exit status what it was.
 type captureProxy struct {
 	url, caFile string
 	mu          sync.Mutex
 	requests    []capturedRequest
 	connects    []capturedConnect
-	// visibility is whether the next repository read is the guard's, to be answered.
-	visibility bool
 	// answers are the bodies a row has the proxy answer with, by `<METHOD> <path>` for a REST
 	// request and `graphql <operation>` for a GraphQL one (answer), so a command reaches the git
 	// it runs after them.
@@ -74,7 +65,6 @@ type captureProxy struct {
 
 var capturedRESTOwner = regexp.MustCompile(`^/repos/([^/]+)/`)
 var capturedGitOwner = regexp.MustCompile(`^/([^/]+)/[^/]+/info/refs$`)
-var capturedRepository = regexp.MustCompile(`^/repos/[^/]+/[^/]+$`)
 
 // capturedOperation finds a GraphQL request's operation in its JSON body, where the query's text
 // is escaped, so `\tquery Name(` has no word boundary before `query`.
@@ -186,7 +176,6 @@ func startCaptureProxy(t *testing.T) *captureProxy {
 		}
 	}()
 	p.url = "http://" + ln.Addr().String()
-	p.visibility = true
 	return p
 }
 
@@ -219,11 +208,6 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 			capturedRequest: request, method: r.Method, uri: r.URL.RequestURI(), headers: r.Header.Clone(), body: string(body),
 		})
 	}
-	// The guard's visibility read, answered once per command (captureProxy's doc).
-	guardsRead := p.visibility && r.Method == http.MethodGet && r.Host == "api.github.com" && capturedRepository.MatchString(r.URL.Path)
-	if guardsRead {
-		p.visibility = false
-	}
 	key := r.Method + " " + r.URL.Path
 	if match := capturedOperation.FindStringSubmatch(string(body)); r.URL.Path == "/graphql" && match != nil {
 		key = "graphql " + match[1]
@@ -231,11 +215,6 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	answer, answered := p.answers[key]
 	p.mu.Unlock()
 	if p.answerRelay(w, r, body) {
-		return
-	}
-	if guardsRead {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"visibility":"private"}`)
 		return
 	}
 	if answered {
@@ -261,15 +240,13 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// take is every request recorded since the last take. It arms the answer to the next command's
-// visibility read, since a take is where one command's requests end and the next command's
-// begin.
+// take is every request recorded since the last take, which is where one command's requests end
+// and the next command's begin.
 func (p *captureProxy) take() []capturedRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	requests := p.requests
 	p.requests = nil
-	p.visibility = true
 	return requests
 }
 

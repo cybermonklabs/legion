@@ -585,8 +585,8 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
 //
-// `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
-// private-name rules, refused in a way a retry meets again, so the row ended rather than retried
+// `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub refused in a way a
+// retry meets again, so the row ended rather than retried
 // (internal/daemon's permanentRefusal, finishRefused, branchRefusedNotice): its Role is the
 // issue's architect, and its Reason names the branch, whether the row created or moved it, the
 // refusal's kind and the write's error, with GitHub's answer quoted as data. It is told once for

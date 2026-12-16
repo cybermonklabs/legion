@@ -9,8 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -34,26 +32,19 @@ const (
 )
 
 // write is one call of Create or Reset against g: Create of legion/WIDGETS-12 at main, or Reset of
-// legion/ACME-1 from base to the head of main's fallback, from the merged head, each under rules.
-type write func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error
+// legion/ACME-1 from base to the head of main's fallback, from the merged head.
+type write func(t *testing.T, g *github) error
 
 // creating and resetting are the two writes a case makes.
 var (
-	creating write = func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error {
+	creating write = func(t *testing.T, g *github) error {
 		t.Helper()
-		if branch == "" {
-			branch = "legion/WIDGETS-12"
-		}
-		err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), branch, "main", rules)
-		return err
+		return Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main")
 	}
-	resetting write = func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error {
+	resetting write = func(t *testing.T, g *github) error {
 		t.Helper()
-		if branch == "" {
-			branch = resetBranch
-		}
 		api := g.serve(t)
-		_, err := Reset(context.Background(), widgets(api), graphQL(api), ghrepo.MustParse("acme/widgets"), branch, "release/v7.1", "main", mergedCommit, rules)
+		_, err := Reset(context.Background(), widgets(api), graphQL(api), ghrepo.MustParse("acme/widgets"), resetBranch, "release/v7.1", "main", mergedCommit)
 		return err
 	}
 )
@@ -63,13 +54,8 @@ var (
 // GitHub's documented refusals of the calls the two make: a 403 that is no rate limit, a 404, a
 // 409 and a 422 of the REST API; a 403 or a 404 of the GraphQL endpoint, and an updateRefs error of
 // type FORBIDDEN or NOT_FOUND; an answer that lacks what the call needs (no commit, no node id, a
-// compare status nobody reads); a base and a fallback GitHub has neither of; and a name the
-// deployment's rules match.
+// compare status nobody reads); and a base and a fallback GitHub has neither of.
 func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
-	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
-	if err != nil {
-		t.Fatalf("compile the fixture rules: %v", err)
-	}
 	created := func() (int, string) { return http.StatusCreated, `{}` }
 	refusedCreate := func(status int, body string) func() (int, string) {
 		return func() (int, string) { return status, body }
@@ -80,15 +66,9 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		name   string
 		write  write
 		g      *github
-		rules  *leakguard.RuleSet
-		branch string
 		want   RefusalKind
 		prefix string
 	}{
-		{name: "a create of a name the rules match", write: creating, g: &github{refs: map[string]string{"main": baseCommit}, create: created},
-			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName, prefix: "create a branch of acme/widgets: "},
-		{name: "a move of a name the rules match", write: resetting, g: &github{refs: atMerge()},
-			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName, prefix: "reset a branch of acme/widgets: "},
 		{name: "a create GitHub forbids", write: creating, g: &github{refs: map[string]string{"main": baseCommit},
 			create: refusedCreate(http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`)}, want: RefusedForbidden,
 			prefix: "create refs/heads/legion/WIDGETS-12 on acme/widgets at "},
@@ -148,7 +128,7 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 			prefix: "compare " + laterCommit + " with " + baseHead + " on acme/widgets: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.write(t, tc.g, tc.rules, tc.branch)
+			err := tc.write(t, tc.g)
 			if err == nil {
 				t.Fatal("the write succeeded, want a refusal")
 			}
@@ -180,36 +160,36 @@ func TestAFailureARetryMayPassIsNoRefusal(t *testing.T) {
 	}{
 		{name: "a 502 of the create", cause: "with 502", call: func(t *testing.T) error {
 			return creating(t, &github{refs: map[string]string{"main": baseCommit},
-				create: func() (int, string) { return http.StatusBadGateway, `{"message":"Server Error"}` }}, nil, "")
+				create: func() (int, string) { return http.StatusBadGateway, `{"message":"Server Error"}` }})
 		}},
 		{name: "the secondary limit's 403 of the create", cause: "secondary rate limit", call: func(t *testing.T) error {
 			return creating(t, &github{refs: map[string]string{"main": baseCommit}, create: func() (int, string) {
 				return http.StatusForbidden, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
-			}}, nil, "")
+			}})
 		}},
 		{name: "a 503 of the base read", cause: "with 503", call: func(t *testing.T) error {
-			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodGet, mainRefPath, http.StatusServiceUnavailable, `{"message":"Unavailable"}`)}, nil, "")
+			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodGet, mainRefPath, http.StatusServiceUnavailable, `{"message":"Unavailable"}`)})
 		}},
 		{name: "a 401 of the repository read", cause: "with 401", call: func(t *testing.T) error {
-			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodGet, repositoryPath, http.StatusUnauthorized, `{"message":"Bad credentials"}`)}, nil, "")
+			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodGet, repositoryPath, http.StatusUnauthorized, `{"message":"Bad credentials"}`)})
 		}},
 		{name: "a 429 of the GraphQL endpoint", cause: "with 429", call: func(t *testing.T) error {
-			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodPost, graphQLPath, http.StatusTooManyRequests, `{"message":"Too Many Requests"}`)}, nil, "")
+			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodPost, graphQLPath, http.StatusTooManyRequests, `{"message":"Too Many Requests"}`)})
 		}},
 		{name: "a 502 of the GraphQL endpoint", cause: "with 502", call: func(t *testing.T) error {
 			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodPost, graphQLPath, http.StatusBadGateway,
-				`{"message":"We couldn't respond to your request in time. Sorry about that."}`)}, nil, "")
+				`{"message":"We couldn't respond to your request in time. Sorry about that."}`)})
 		}},
 		{name: "GraphQL's own rate limit", cause: "RATE_LIMITED", call: func(t *testing.T) error {
 			return resetting(t, &github{refs: atMerge(), answer: answering(http.MethodPost, graphQLPath, http.StatusOK,
-				`{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`)}, nil, "")
+				`{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`)})
 		}},
 		{name: "an updateRefs error of no type", cause: "Something went wrong", call: func(t *testing.T) error {
-			return resetting(t, &github{refs: atMerge(), refuse: "Something went wrong while executing your query."}, nil, "")
+			return resetting(t, &github{refs: atMerge(), refuse: "Something went wrong while executing your query."})
 		}},
 		{name: "no answer at all", cause: "connection refused", call: func(t *testing.T) error {
 			err := Create(context.Background(), githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI("http://"+testport.Refused(t), ghrepo.MustParse("acme/widgets"))},
-				ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", nil)
+				ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main")
 			return err
 		}},
 	} {

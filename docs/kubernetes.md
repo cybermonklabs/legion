@@ -383,10 +383,6 @@ Moved to [`docs/kubernetes/contract-discipline.md`](kubernetes/contract-discipli
 
 Moved to [`docs/kubernetes/configuration.md`](kubernetes/configuration.md#configuration).
 
-### The deployment's private-name rules
-
-Moved to [`docs/kubernetes/the-deployments-private-name-rules.md`](kubernetes/the-deployments-private-name-rules.md#the-deployments-private-name-rules).
-
 ### The leak check's credentials form
 
 Moved to [`docs/kubernetes/the-leak-checks-credentials-form.md`](kubernetes/the-leak-checks-credentials-form.md#the-leak-checks-credentials-form).

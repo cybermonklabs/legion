@@ -264,23 +264,22 @@ var bytecodeShapes = []struct {
 	write      func(ctx context.Context, g *Guard) error
 }{
 	{"a text", "check-public-text", func(ctx context.Context, g *Guard) error {
-		return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(ctx, "a title\n")
 	}},
 	{"a gh call", "gh-guard", func(ctx context.Context, g *Guard) error {
-		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}})
 		return err
 	}},
 }
 
 // bytecodeGuard is a role's guard under the deployment's manifest digest manifest and the pair
 // bytecode ("" for none told, over whatever the test process carries), whose check is the one at
-// check, whose private copy is made under base, whose stand-in records into record, and whose
-// destinations are private, so a write the check clears is cleared whole.
+// check, whose private copy is made under base, and whose stand-in records into record.
 func bytecodeGuard(t *testing.T, check, manifest, bytecode, record, base string, extra ...string) *Guard {
 	t.Helper()
 	env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+manifest, BytecodeCheckerVar+"="+bytecode,
 		"LEAK_CHECK_RECORD="+record)
-	return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), PrivateCopyBase: base, Env: append(env, extra...)})
+	return New(Options{PrivateCopyBase: base, Env: append(env, extra...)})
 }
 
 // resolved is path with its symbolic links followed, as the stand-in names its own directory.

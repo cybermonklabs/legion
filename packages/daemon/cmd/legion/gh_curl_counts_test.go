@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 func TestGhCurlCountsUseTheObservedStatusRatherThanTheExit(t *testing.T) {
@@ -36,25 +35,16 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanTheExit(t *testing.T) {
 				name    string
 				kind    ghCallKind
 				request ghCallKind
-				parent  bool
 				guard   bool
 			}{
 				{name: "enclosing gh", kind: ghKindRun, request: ghKindGuardRead, guard: true},
 				{name: "standalone visibility", kind: ghKindGuardRead, request: ghKindGuardRead},
-				{name: "pre-push visibility", kind: ghKindPrePush, request: ghKindPrePush, guard: true},
-				{name: "pre-push parent", kind: ghKindPrePush, request: ghKindPrePush, parent: true},
 				{name: "credential", kind: ghKindCredential, request: ghKindCredential},
 			} {
 				t.Run(owner.name, func(t *testing.T) {
 					record := ghCallForTest(t, nil)
 					record.kind = owner.kind
-					if owner.parent {
-						record.guardAnswered(leakguard.VisibilityFromGitHub)
-					}
 					record.curlRead(owner.request)("repos/acme/widgets", row.response)
-					if !owner.parent {
-						record.guardAnswered(leakguard.VisibilityFromCurl)
-					}
 					line := ghReportLine(t, record, true)
 					wantREST, wantGuard := row.attempts, 0
 					if owner.guard {
@@ -78,7 +68,7 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanTheExit(t *testing.T) {
 
 func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"shared visibility", "pre-push visibility", "pre-push parent", "credential", "direct credential helper"} {
+	for _, kind := range []string{"shared visibility", "credential", "direct credential helper"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
@@ -91,18 +81,6 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
 				run = ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
-			case "pre-push visibility", "pre-push parent":
-				dir, _, update := aPushFixture(t, "a fixture commit")
-				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
-				env["PATH"] = gitWithNoAdvertisedTips(t) + ":" + ghWrapperDir(t) + ":" + os.Getenv("PATH")
-				guardREST = 1
-				if kind == "pre-push visibility" {
-					env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
-				} else {
-					charged = 2
-					proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets", ghRelayReply{Status: http.StatusOK, Body: `{"visibility":"public","full_name":"acme/widgets","fork":false}`})
-				}
-				run = ghRelayPrePushRun(t, dir, env, update)
 			case "credential":
 				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
 				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")

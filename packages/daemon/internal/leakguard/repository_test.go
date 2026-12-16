@@ -1,9 +1,24 @@
 package leakguard
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
-// TestReadRepositoryAnswerReadsEachCapture checks the fields and errors both callers rely on.
-// In the fork-of-a-fork capture, the parent and source differ, so the test catches a swapped field.
+// readForkCapture reads a response verbatim. The curl stand-in prints those bytes, including CRLF.
+func readForkCapture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "fork-read", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestReadRepositoryAnswerReadsEachCapture checks the fields and errors the credential helper's
+// fork read relies on. In the fork-of-a-fork capture, the parent and source differ, so the test
+// catches a swapped field.
 func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
 	const forkSlug = "outside-author/sample-project"
 	const missingSlug = "outside-author/no-such-repository"

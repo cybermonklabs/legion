@@ -157,8 +157,8 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 // Under `agent-secrets NAME=GH_TOKEN -- git push`, HTTPS_PROXY and https_proxy name the secrets
 // broker's airlock, a proxy that reads TLS with a CA of its own (here the capture proxy), every
 // trust-bundle variable names that CA's bundle, and the caller's GH_TOKEN is the airlock's
-// placeholder. The guard's own visibility read of a repository, which the guards of `legion
-// leak-check pre-push` and `legion gh` run through ghGuardRead (ghVisibilityReadChild), then takes
+// placeholder. The guard's own visibility read of a repository, which the guard that answers the
+// shared check's read runs through ghGuardRead (ghVisibilityReadChild), then takes
 // no caller's token (leakguard.VisibilityTokenOf): gh is handed neither GH_TOKEN nor GITHUB_TOKEN,
 // its directory is the one ghroute.DirFor picks for the repository, and it keeps neither the
 // airlock's proxy, nor ALL_PROXY or all_proxy, nor a trust store, so the relay that carries its

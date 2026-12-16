@@ -167,14 +167,14 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 		write func(t *testing.T, ctx context.Context, g *Guard) error
 	}{
 		{"a text", func(t *testing.T, ctx context.Context, g *Guard) error {
-			return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+			return g.Text(ctx, "a title\n")
 		}},
 		{"a push", func(t *testing.T, ctx context.Context, g *Guard) error {
 			return g.Push(ctx, PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
 				Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
 		}},
 		{"a gh call", func(t *testing.T, ctx context.Context, g *Guard) error {
-			_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+			_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}})
 			return err
 		}},
 	} {
@@ -184,10 +184,8 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 			marks := t.TempDir()
 			goFile, ranFile := filepath.Join(marks, "go"), filepath.Join(marks, "ran")
 			env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_GO="+goFile, "SWAP_RAN="+ranFile)
-			// Private, so a write the check clears is cleared whole: no rule pass, and no git read
-			// of a push's commits, stands between the check's answer and the call's.
 			guard := func() *Guard {
-				return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), Env: env})
+				return New(Options{Env: env})
 			}
 
 			fd := watchInstall(t, dir)
@@ -242,29 +240,6 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 					cleared, rounds, refused, CheckerVar, digest)
 			}
 		})
-	}
-}
-
-// `legion gh`'s checked-only read is decided by the program the digest covered, hashed from the
-// bytes the guard read before the check ran: a writer that changes the install's program while the
-// check runs changes neither the program that runs nor the one the read was proven against.
-func TestAReadIsProvenByTheProgramTheDigestCovered(t *testing.T) {
-	// The launcher rewrites the install's program, then runs its own: from the private copy, the
-	// program the digest covered, which clears the read.
-	launcher := "#!/bin/sh\nprintf '# rewritten while the check ran\\nexit 0\\n' >\"$SWAP_INSTALL/public_leak_check.py\"\n" +
-		"exec /bin/sh \"$(dirname \"$(readlink -f \"$0\")\")/public_leak_check.py\" \"$@\"\n"
-	program := "# stands for the shared check a read rule was proven against\ncat >/dev/null 2>&1\nexit 0\n"
-	check, digest := swapInstall(t, launcher, program)
-	env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_INSTALL="+filepath.Dir(check))
-	var asked []string
-	guard := New(Options{Visibility: answers(Public, &asked), Env: env})
-	answer, err := guard.GhCall(bound(t), GhRequest{Args: []string{"search", "code", "x"}, Repo: "invented-org/invented-repo", Sent: &GhSent{},
-		WritesNothing: true, ProvenCheck: hexSHA256(program)})
-	if now, _ := os.ReadFile(filepath.Join(filepath.Dir(check), checkProgram)); string(now) == program {
-		t.Fatalf("the launcher did not rewrite the install's program, so this row proves nothing")
-	}
-	if err != nil || answer.Read != GhReadCheckedOnly || len(asked) != 0 {
-		t.Fatalf("GhCall = %+v, %v, visibility asked of %q; want the read cleared by the check alone, proven by the program the digest covered", answer, err, asked)
 	}
 }
 
@@ -336,7 +311,7 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 		t.Fatalf("the copy's base is the TMPDIR of this test, so this row proves nothing")
 	}
 	text := func(t *testing.T, g *Guard) error {
-		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(bound(t), "a title\n")
 	}
 	push := func(t *testing.T, g *Guard) error {
 		return g.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
@@ -360,14 +335,13 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 		{"a push the check clears", passes, push, cleared, 1},
 		{"a push the check refuses", refuses, push, func(t *testing.T, err error) { refusal(t, err) }, 1},
 		{"a gh call the check asks twice", leakguardtest.Reading(0, ""), func(t *testing.T, g *Guard) error {
-			_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body-file", "-"}, Stdin: strings.NewReader("a body\n"),
-				Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+			_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body-file", "-"}, Stdin: strings.NewReader("a body\n")})
 			return err
 		}, cleared, 2},
 	}
 	guard := func(t *testing.T, check, record string, extra ...string) *Guard {
 		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, "LEAK_CHECK_RECORD="+record, "TMPDIR="+tmpdir)
-		return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), Env: append(env, extra...)})
+		return New(Options{Env: append(env, extra...)})
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
@@ -438,7 +412,7 @@ func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(unwritable, 0o755) })
 	text := func(g *Guard) error {
-		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(bound(t), "a title\n")
 	}
 	guard := func(t *testing.T, check, digest, record, base string) *Guard {
 		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "LEAK_CHECK_RECORD="+record)

@@ -6,33 +6,27 @@ import (
 	"strings"
 )
 
-// ReadsProvenCheckTag and ReadsProvenCheckSHA256 are the shared check the read rule
-// (writesNothing, which Target.WritesNothing answers) was proven against: its tag, which is the
-// tag the worker image pins (`ARG LEAK_CHECK_TAG` in packages/daemon/docker/worker.Dockerfile,
-// which TestGhReadsAreProvenAgainstThePinnedCheck holds to this one), and the sha256 of that
-// tag's leak-check/public_leak_check.py. A caller's guard lets the shared check alone read a call
-// that writes nothing only where the public_leak_check.py beside the check it resolved hashes to
-// this (leakguard.GhRequest.ProvenCheck), so a pod under another pin, a tmux pane's check of
-// another version, and a check edited under the same tag get the whole guard. A bump of the pin
-// fails that test until the tag, the sha256 and the tests' port of the check all move: read the
-// new check's gh_guard, is_read, READ_ALL, READ_TWO, collect and api_read, and every definition
-// they reach (graphql_endpoint, API_VALUE_OPTS and FIELD_ARGS among them), against the old tag's;
-// port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new
-// sha256 into ghroutetest.PinnedCheckPortSHA256; read the new check's fork_parent and vis_of, and
-// what they build their gh calls of (PARENT_LOOKUP_JQ, _read_visibility, and the environment each
-// sets and removes), against leakguard.ParentLookupArgs and leakguard.VisibilityReadArgs and the
-// variables cmd/legion's sharedCheckParentLookup and sharedCheckVisibilityRead ask of the call
-// (parentLookupUnset, GH_HOST, PUBLIC_LEAK_CHECK_VISIBILITY_READ), and move them with any change:
-// `legion gh` answers those two reads by their exact words and variables, every test builds the
-// call from those functions, and a call that differs in one word or one variable is guarded whole,
-// where a private-name rule naming the push's destination refuses the check's own read; read the
-// time each of those two gives one try of its gh call (PARENT_LOOKUP_SECONDS, _read_visibility's
-// timeout) against cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every
-// gh it starts for them before the check stops waiting, and move docs/deployment.md's lines that
-// spell the lookup out with any change of its words, its variables or that time; run
-// the xcheck4069 harness against it with 0 mismatching rows; then write its tag here and
-// the sha256 of its public_leak_check.py, `git show <tag>:leak-check/public_leak_check.py |
-// sha256sum` in the shared check's own repository.
+// ReadsProvenCheckTag and ReadsProvenCheckSHA256 are the shared check whose two reads `legion gh`
+// answers by their exact words were proven against: its tag, which is the tag the worker image
+// pins (`ARG LEAK_CHECK_TAG` in packages/daemon/docker/worker.Dockerfile, which
+// TestGhReadsAreProvenAgainstThePinnedCheck holds to this one), and the sha256 of that tag's
+// leak-check/public_leak_check.py. A bump of the pin fails that test until the tag and the sha256
+// move: read the new check's fork_parent and vis_of, and what they build their gh calls of
+// (PARENT_LOOKUP_JQ, _read_visibility, and the environment each sets and removes), against
+// leakguard.ParentLookupArgs and leakguard.VisibilityReadArgs and the variables cmd/legion's
+// sharedCheckParentLookup and sharedCheckVisibilityRead ask of the call (parentLookupUnset,
+// GH_HOST, PUBLIC_LEAK_CHECK_VISIBILITY_READ), and move them with any change: `legion gh` answers
+// those two reads by their exact words and variables, every test builds the call from those
+// functions, and a call that differs in one word or one variable runs the shared check as any
+// other call does, the check's own call running the check again; read the time each of those two
+// gives one try of its gh call (PARENT_LOOKUP_SECONDS, _read_visibility's timeout) against
+// cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every gh it starts for
+// them before the check stops waiting, and move docs/deployment.md's lines that spell the lookup
+// out with any change of its words, its variables or that time; then write its tag here and the
+// sha256 of its public_leak_check.py, `git show <tag>:leak-check/public_leak_check.py | sha256sum`
+// in the shared check's own repository. The read rule (writesNothing) is no part of this proof:
+// it only picks the gh directory a read runs with, and the shared check runs on every call
+// whatever it answers.
 const (
 	ReadsProvenCheckTag    = "leak-check-v49"
 	ReadsProvenCheckSHA256 = "2fa92072dc0eb60a857d56597da5867bca8d1ce159a2c1ccef5ecd074bae0770"
@@ -43,20 +37,19 @@ const (
 // options a call of it may be given and still count as a read (readGrammar): every option its
 // help lists, by each of its spellings, but --help and --web. A call is read with the help of
 // the gh its caller reads (TargetOf's help: for `legion gh`, the gh LEGION_GH_PATH names) and
-// matched to this list by that path, so under another gh a leaf of the same name counts; the gate
-// is the shared check alone (ReadsProvenCheckSHA256), not gh's version, whose read would cost a
-// gh process on every call. The path is also the spelling a call must be typed with to count as
-// a read (writesNothing: `pr ls` resolves to `pr list` and is guarded whole). Each reads and
-// prints, or polls until a run or the checks end (`run watch`, `pr checks --watch`), and no
-// option named here sends GitHub a write. One writes a file of gh's own: `run view --log` keeps
-// the run's log zip in gh's cache directory, which sends GitHub nothing. Those that can open the
-// page in a browser do it only under --web, which no leaf names here, so a call giving it in any
-// spelling is guarded whole. A test (TestGhReadGrammarNamesEachOptionAsItsHelpDoes) holds every
-// option named here to its help, and fails for one whose help names a browser. A leaf not here is
-// guarded whole, every leaf a later gh adds among them, and so is a leaf that reads GitHub to
-// write somewhere else of the role's: `pr checkout` and `repo clone` write the working directory,
-// `run download` and `release download` the files they name, `browse` hands a URL to whatever
-// browser runs.
+// matched to this list by that path, so under another gh a leaf of the same name counts; gh's
+// version is not read, which would cost a gh process on every call. The path is also the
+// spelling a call must be typed with to count as a read (writesNothing: `pr ls` resolves to
+// `pr list` and counts as no read). Each reads and prints, or polls until a run or the checks end
+// (`run watch`, `pr checks --watch`), and no option named here sends GitHub a write. One writes a
+// file of gh's own: `run view --log` keeps the run's log zip in gh's cache directory, which sends
+// GitHub nothing. Those that can open the page in a browser do it only under --web, which no leaf
+// names here, so a call giving it in any spelling counts as no read. A test
+// (TestGhReadGrammarNamesEachOptionAsItsHelpDoes) holds every option named here to its help, and
+// fails for one whose help names a browser. A leaf not here counts as no read, every leaf a later
+// gh adds among them, and so does a leaf that reads GitHub to write somewhere else of the role's:
+// `pr checkout` and `repo clone` write the working directory, `run download` and
+// `release download` the files they name, `browse` hands a URL to whatever browser runs.
 var readLeaves = map[string]map[string]bool{
 	"pr view": readOptions(
 		readRepo+readJSON,
@@ -171,7 +164,7 @@ func apiReadValue(option, value string) bool {
 
 // methodOverrideHeaders are the request headers, lowercased, that some servers read as the
 // request's method in place of the one it was sent with. This cannot know that GitHub reads none
-// of them, so a call that sets one is guarded whole.
+// of them, so a call that sets one counts as no read.
 var methodOverrideHeaders = map[string]bool{"x-http-method-override": true, "x-http-method": true, "x-method-override": true}
 
 // headerName is the name of the request header value sets, as gh's -H/--header takes one,
@@ -196,31 +189,33 @@ func readOptions(values, switches string) map[string]bool {
 	return options
 }
 
-// writesNothing is the rule for a call that writes nothing, held here once and pointed to from
-// everywhere else (Target.WritesNothing): whether the call, argv as typed and path the leaf its
-// words resolved to, sends GitHub nothing that writes, runs no browser, and is read as a read by
-// the shared check too, so that the check spends no visibility read on it either and refuses a
-// credential in it.
+// writesNothing is the rule for a call that writes nothing, held here once: whether the call,
+// argv as typed and path the leaf its words resolved to, sends GitHub nothing that writes and runs
+// no browser. Its one use is the gh directory: TargetOf runs such a call with GH_CONFIG_DIR's
+// directory where it names only owners the bundle holds no directory for (selectors.dir). It
+// decides nothing of the guard: `legion gh` runs the shared check on every call but its own few
+// exempt ones, whatever this answers.
 //
-// The shared check counts a call as a read by the words it is typed with (the gh_guard of the
-// check ReadsProvenCheckTag names): its first two, which must be a pair of its READ_TWO or a first
-// word of its READ_ALL (is_read), every leaf of readLeaves among them when spelled by its
-// canonical path; or, for `gh api`, its own parse of the call's options (collect) and api_read
-// over it. It refuses a credential in every call this counts as a read, and returns for such a
-// call before it looks up any target. A call it does not count as a read goes on, after a match
-// of a rule other than a credential's, to look up its target's visibility, a REST request in an
-// hour that may have none to spare.
+// The grammar was written to agree with what the shared check counts as a read, so that a read
+// admitted here costs the check no visibility read either. The check counts a call as a read by
+// the words it is typed with (its gh_guard): its first two, which must be a pair of its READ_TWO
+// or a first word of its READ_ALL (is_read), every leaf of readLeaves among them when spelled by
+// its canonical path; or, for `gh api`, its own parse of the call's options (collect) and api_read
+// over it. It refuses a credential in every call it counts as a read, and returns for such a call
+// before it looks up any target. A call it does not count as a read goes on, after a match of a
+// rule other than a credential's, to look up its target's visibility, a REST request in an hour
+// that may have none to spare. ghroutetest.PinnedCheckReads ports that reading from the check
+// ghroutetest.PinnedCheckPortSHA256 names, and the tests hold this rule to it.
 //
 // So this admits a read by a grammar of the words as typed, which gh's parse and the check's
 // read alike, and never by refusing the shapes the two were found to read otherwise: argv begins
 // with the leaf's canonical path, with no cobra alias (`pr ls`) and no option before the command
 // (`-R o/r pr view`, which the check also reads as a read, and this does not, to keep one rule);
-// the leaf is on readLeaves or is `gh api`; and the
-// words after the path are in that leaf's grammar (readGrammar). Every other call writes, and is
-// guarded whole: a read typed in another shape costs the visibility read and nothing more, which
-// a role avoids by typing the shape admitted here. TargetOf asks this only of a command it read
-// whole, and never of a help call. The rule holds for the check it was proven against, and the
-// guard trusts it under that check alone (ReadsProvenCheckSHA256).
+// the leaf is on readLeaves or is `gh api`; and the words after the path are in that leaf's
+// grammar (readGrammar). Every other call counts as one that writes: a read typed in another
+// shape runs with the repository's own directory, and costs the shared check's visibility read,
+// which a role avoids by typing the shape admitted here. TargetOf asks this only of a command it
+// read whole, and never of a help call.
 func writesNothing(argv, path []string) bool {
 	if len(argv) < len(path) || !slices.Equal(argv[:len(path)], path) {
 		return false
@@ -239,9 +234,7 @@ var graphQLReadOptions = readOptions("-f --raw-field -F --field -H --header -q -
 
 // graphQLQueryRead says whether argv, a call as typed, is a query of GitHub's GraphQL API that
 // writes nothing. Such a query runs with GH_CONFIG_DIR's directory where it names only owners the
-// bundle holds no directory for, as a call writesNothing admits does (selectors.dir). It is no
-// rule of the guard's: writesNothing admits no `gh api graphql`, so a caller's guard reads such a
-// call whole (Target.WritesNothing).
+// bundle holds no directory for, as a call writesNothing admits does (selectors.dir).
 //
 // gh sends a call to its GraphQL API where the endpoint is exactly the word `graphql` (cli/cli
 // v2.98.0 pkg/cmd/api/api.go, `isGraphQL := opts.RequestPath == "graphql"`), as a POST of its

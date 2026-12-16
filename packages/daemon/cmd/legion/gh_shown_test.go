@@ -97,7 +97,6 @@ var ghFormattedValues = map[string]string{
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ISSUE\"])":     "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ROLE\"])":      "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(repo)":                      "the call log's field, quoted by ghCallLogValue",
-	"appendGhCallLog: %s ghCallLogValue(visibility)":                "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s time.Now().UTC().Format(time.RFC3339Nano)": "a clock reading",
 	"ghConfigShape: %s key":                                         "a key of ghRoutingKeys, a table",
 	"ghConfigShape: %s path (8 places)":                             "a file of the gh directory GH_CONFIG_DIR names, a configured path",

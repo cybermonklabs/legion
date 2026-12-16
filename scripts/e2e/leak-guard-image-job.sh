@@ -1,27 +1,22 @@
 #!/usr/bin/env bash
-# The live proof that the published worker image's own `git` and `jj` refuse a push that names
-# something private, clear a push that can only write to a local path, and change nothing else:
-# one Kubernetes Job on the image digest the caller names, driving the image's wrappers, its
-# `legion leak-check` and the gitleaks engine linked into that binary over the private-name rule
-# file named in `LEGION_PRIVATE_NAME_RULES_FILE`, the variable through which a daemon hands each
-# launch the deployment's rule file; the binary carries no rule file of its own. It is check k1 of
-# dispatch://INFRA-1527, part of k7 for the four setup failures at k1's own call sites, and check
-# c5 of dispatch://INFRA-3524 for the push that can only write to a local path; the tester runs it
-# before the merge and the production check runs it again after the rollout, so this recipe is the
-# one all of them read. It is two files: this harness, which renders the Job and reads its verdict,
-# and `leak-guard-image-probe.sh` beside it, the text the Job runs inside the image. A Job holds no
-# checkout, so the harness writes that text into the Job's command itself; neither file is run or
-# changed without the other.
+# The live proof that the published worker image's own `git` and `jj` hand a push to the shared
+# public leak check and refuse what it refuses, clear a push that can only write to a local path,
+# and change nothing else: one Kubernetes Job on the image digest the caller names, driving the
+# image's wrappers and its `legion leak-check`. It is check k1 of dispatch://INFRA-1527, part of k7
+# for the setup failures at k1's own call sites, and check c5 of dispatch://INFRA-3524 for the push
+# that can only write to a local path; the tester runs it before the merge and the production
+# check runs it again after the rollout, so this recipe is the one all of them read. It is two
+# files: this harness, which renders the Job and reads its verdict, and `leak-guard-image-probe.sh`
+# beside it, the text the Job runs inside the image. A Job holds no checkout, so the harness writes
+# that text into the Job's command itself; neither file is run or changed without the other.
 #
-# The Job holds no Kubernetes credential and runs no launcher, so it is given neither the private
-# shared public leak check, which the daemon reads and pushes to a pod's launcher, nor the
-# deployment's private-name rule file, which the daemon hands each launch. It writes a stand-in of
-# each into its `emptyDir` instead. The shared-check stand-in, named in `PUBLIC_LEAK_CHECK`, clears
-# every call, so the private-name rules alone decide each verdict that keeps it. The rule file
-# holds one rule, for the invented Tailscale MagicDNS host every refusable case carries, and k1's
-# cases name it in `LEGION_PRIVATE_NAME_RULES_FILE`; every one of k1's five cases turns on that
-# host, which is why one rule is enough here. The real shared check and the deployment's real rule
-# file are driven after the rollout, in a real pod, to whose launch the daemon hands both.
+# The Job holds no Kubernetes credential and runs no launcher, so it is not given the private
+# shared public leak check, which the daemon reads and pushes to a pod's launcher. It writes a
+# stand-in into its `emptyDir` instead, named in `PUBLIC_LEAK_CHECK`, which reads a push as the
+# real check does, its update lines and its repository, and refuses one whose ref name, or whose
+# tip commit's message, author or added lines, names the invented Tailscale MagicDNS host every
+# refusable case carries; it clears every other call. The real shared check is driven after the
+# rollout, in a real pod, to whose launcher the daemon pushes it.
 #
 # What the Job drives, inside the image, against bare scratch repositories on its `emptyDir`. The
 # hook clears a push that can only write to a local path, so every case that a guard is to read
@@ -30,40 +25,32 @@
 # URL before and after every push. Two cases push to a bare repository by its path, on purpose:
 # `local-path` and `jj-push-author-from-trailer`.
 #
-#   - k1's five cases, with the Job's rule file named — a commit whose message carries the
-#     refusable host, one whose author identity carries it, one whose only hit is an added line of
-#     a tracked file, one whose only hit is the branch name, and a clean one — under `git push`
-#     and under `jj git push` in each shape jj's own help enumerates: bare, `--all`, `--change`,
-#     `--named` and `--deleted`, the last a ref change with no commit. The added-line case and the
-#     branch-name case are reported as checks of their own, because a wrapper that passed only
-#     commit messages and identities would refuse the other three and still let through the one
-#     push this repository was measured leaking. Each refusal must name the record, the class, the
-#     text the rule matched and the line of the record it stands on.
+#   - k1's five cases, under the stand-in — a commit whose message carries the refusable host,
+#     one whose author identity carries it, one whose only hit is an added line of a tracked file,
+#     one whose only hit is the branch name, and a clean one — under `git push` and under
+#     `jj git push` in each shape jj's own help enumerates: bare, `--all`, `--change`, `--named`
+#     and `--deleted`, the last a ref change with no commit. The added-line case and the
+#     branch-name case are reported as checks of their own, because a wrapper that handed the
+#     check only commit messages and identities would refuse the other three and still let through
+#     the one push this repository was measured leaking. Each refusal must say the shared check
+#     refused it and name the record the host stands in.
 #
-#   - No rule file named, as in a pod whose daemon hands it none: the added-line case under
-#     `git push` and under each jj shape that sends a commit, and the branch-name case under
-#     `--deleted`. The guard then runs no private-name rule, so each push lands, and no command
-#     prints a `LEAK CHECK` line: the daemon says once, at its boot, that no rule file is named,
-#     and nothing says it again on each write.
-#
-#   - k7's four setup failures at those same call sites, each on the clean case, so the only
-#     reason to refuse is the failure itself: the shared-check stand-in removed, so no check
-#     resolves at all; a stand-in that exits 2 for an internal error; and
-#     `LEGION_PRIVATE_NAME_RULES_FILE` naming a path at which no file is, or a file that is no
-#     TOML. Each must refuse every one of `git push` and `jj git push` as a setup failure
-#     (`LEAK CHECK SETUP ERROR`) and name the failure it met.
+#   - k7's two setup failures at those same call sites, each on the clean case, so the only
+#     reason to refuse is the failure itself: the stand-in removed, so no check resolves at all,
+#     and a stand-in that exits 2 for an internal error. Each must refuse every one of `git push`
+#     and `jj git push` as a setup failure (`LEAK CHECK SETUP ERROR`) and name the failure it met.
 #
 #   - `local-path`: the added-line case, from a repository whose every remote is a local bare
 #     repository, pushed to that repository by its path with `git push` and with
-#     `jj git push --bookmark`, with the Job's rule file named and no shared check. The head's hook
-#     clears a push that can only write to a local path, so on the head's image each lands and
-#     prints no `LEAK CHECK` line. This is the one case the control refuses (below).
+#     `jj git push --bookmark`, with the stand-in named. The head's hook clears a push that can
+#     only write to a local path, so on the head's image each lands and prints no `LEAK CHECK`
+#     line. This is the one case the control refuses (below).
 #
 #   - the push step of `legion jj`, as the case `jj-push-author-from-trailer`, in a repository of
 #     its own whose one remote is a local bare repository: one identity makes a commit with
 #     `jj new`, the implementer's identity describes it with `jj commit -m` and a
 #     `Legion-Role: implementer` trailer, and `jj git push --bookmark` sends it with
-#     LEGION_ROLE_IDENTITIES set for that push alone and no shared check or rule file named. The
+#     LEGION_ROLE_IDENTITIES set for that push alone and no shared check named. The
 #     remote commit's author must be the implementer's identity, which the step sets, and the push
 #     must print the step's `legion jj: implementer: ` line and no `LEAK CHECK` line: the head's
 #     hook clears the push, and the control's guard finds nothing to say of it.
@@ -90,9 +77,9 @@
 # ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of the commit>@sha256:<digest>`:
 # `gh run list --workflow release.yaml --commit <commit>` names the run, and
 # `gh run view <run> --log` prints the line. The control carries the wrappers and the hook, and
-# its `legion` runs the rule file the Job names, as the head's does, but its hook reads every
-# push. So every case gets the head's verdict on it but `local-path`, which its rules refuse,
-# naming the record, the class, what matched and its line.
+# its `legion` hands every push it reads to the stand-in, as the head's does, but its hook reads
+# every push. So every case gets the head's verdict on it but `local-path`, which the stand-in
+# refuses, naming the record the host stands in.
 # That case is the change: a control that lands it was built with the change, and a head that
 # refuses it was built without it. The harness tells the probe which arm it drives by the probe's
 # one argument, `head` or `control`, which it writes as the last argument of the Job's command
@@ -168,13 +155,12 @@
 # Exit statuses:
 #
 #   0  every check of every arm held: on each arm's image the four refusable cases were refused
-#      under the Job's rule file, each naming its class, what matched and its line, the clean case
-#      landed, the refusable push landed with no rule file named and no command printed a
-#      `LEAK CHECK` line, all four setup failures refused under both commands, the gerrit upload
-#      was refused, the remote commit of `jj-push-author-from-trailer` had the implementer's
-#      identity as its author and its push printed no `LEAK CHECK` line, and the push outside the
-#      guard landed; and `local-path` landed with no `LEAK CHECK` line on the head's image and, if
-#      a control was given, was refused by the rules on the control's.
+#      by the stand-in check, each naming the record the host stands in, the clean case landed,
+#      both setup failures refused under both commands, the gerrit upload was refused, the remote
+#      commit of `jj-push-author-from-trailer` had the implementer's identity as its author and its
+#      push printed no `LEAK CHECK` line, and the push outside the guard landed; and `local-path`
+#      landed with no `LEAK CHECK` line on the head's image and, if a control was given, was
+#      refused by the stand-in on the control's.
 #   1  the Job ran and a check did not hold. Its log, printed above the verdict, says which.
 #   2  the harness could not run: a usage error, a missing input, no Kubernetes credential or a
 #      namespace that refuses a Job, a Job that started no pod, a Job that a MultiKueue manager
@@ -246,7 +232,7 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
                   build` job (`pushing manifest for <image>:sha-<12 hex>@sha256:<digest>`). It is
                   driven as the negative control: every case gets the head's verdict on it but
                   local-path, a refusable push to a local bare repository, which the head's hook
-                  clears and the control's rules refuse; the second positional argument too. A run
+                  clears and the control's guard hands to the stand-in check, which refuses it; the second positional argument too. A run
                   without it proves only the head: it says nothing about whether local-path would
                   have gone otherwise without the change.
   --node-selector the deployment's compute class, which the namespace's admission requires. Read
@@ -432,7 +418,7 @@ trap 'exit 129' HUP
 # every check prints `CHECK <name>: got [x] want [y]`, and the last line is `JOB-RESULT pass` or
 # `JOB-RESULT fail`. Its one argument is the arm, `head` for the image under test and `control` for
 # main's image at the base, which render_manifest writes as the last argument of the Job's
-# command: both images run the rule file the Job names, and the arm tells the probe whether
+# command: both images hand every push their guard reads to the stand-in check, and the arm tells the probe whether
 # `local-path` must land (head) or be refused (control), so one probe serves both and the
 # expectations are stated once.
 #

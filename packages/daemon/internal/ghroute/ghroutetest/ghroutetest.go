@@ -7,7 +7,7 @@
 // (NoGitRepository); the resolver tables that read no git remote and the bundle some of them are
 // routed over (targets.go), which ghroute's tests hold TargetOf to; the calls that write nothing
 // and the calls that do, and the GraphQL calls (calls.go), which ghroute's tests hold its read
-// rules (ghroute.Target.WritesNothing, graphQLQueryRead) to and `legion gh`'s tests run end to end,
+// rules (writesNothing, graphQLQueryRead) to and `legion gh`'s tests run end to end,
 // but for the gh api cross products and the GraphQL calls, which ghroute's tests alone read; a port
 // of the pinned shared check's own read of a call (PinnedCheckReads), which ghroute's tests prove
 // the rule against and `legion gh`'s stand-in check answers with; the helper processes ghroute's

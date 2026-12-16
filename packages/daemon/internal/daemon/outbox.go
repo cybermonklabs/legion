@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -254,13 +253,6 @@ type outbox struct {
 	// it makes (serving). Nil in a test that configures neither, where a recorded repository is
 	// served under its own name.
 	repositories *repositories
-	// privateNameRules is the deployment's private-name rule file as boot compiled it
-	// (plan.privateNameRules), which every branch write of the outbox runs before it writes: an
-	// issue branch's or a task branch's create over its ref name (ghbranch.Create), and each merge
-	// of a task branch's join over its commit message (ghbranch.Merge). Set by attach after
-	// newOutbox. Nil where the deployment names no rule file, and in a test that builds the outbox
-	// by hand: the write then runs no private-name rule.
-	privateNameRules *leakguard.RuleSet
 	// limits is every GitHub rate limit a row met, by the budget it exhausted, held until its
 	// deadline: a row that spends one of those budgets waits for the latest deadline among them
 	// (standingLimit) rather than meet a limit again. The lanes run rows on many goroutines, so
@@ -7833,9 +7825,7 @@ func (r *outbox) branchWritten(ctx context.Context, issue string) error {
 }
 
 // createBranch creates issue's branch on GitHub, at the default branch the record names, unless
-// GitHub already has it, as branchClient makes each write of a branch. The ref name passes the
-// deployment's private-name rules first, the ones boot compiled (privateNameRules), so the create
-// runs the same file every role runs.
+// GitHub already has it, as branchClient makes each write of a branch.
 func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
@@ -7843,7 +7833,7 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 	if err != nil {
 		return err
 	}
-	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
+	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch)
 }
 
 // startBranchAtBase moves the branch of issue's next change to the head of the base the merge it
@@ -7866,7 +7856,7 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 		return err
 	}
 	graphql := githubrest.Client{Token: github.Token, API: githubrest.GraphQLEndpoint(r.githubAPI)}
-	result, err := ghbranch.Reset(moving, github, graphql, repo, workspace.Bookmark(issue.Key), base, issue.DefaultBranch, from.MergedHead, r.privateNameRules)
+	result, err := ghbranch.Reset(moving, github, graphql, repo, workspace.Bookmark(issue.Key), base, issue.DefaultBranch, from.MergedHead)
 	if err != nil {
 		return fmt.Errorf("move the branch of %s to %s for its next change, which its roles' starts wait for: %w", issue.Key, base, err)
 	}

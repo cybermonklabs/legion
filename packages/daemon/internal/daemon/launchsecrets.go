@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -22,18 +21,13 @@ type launchSecret struct {
 // launchSecrets are the secrets every launch's spec carries, in name order: the Envoy bearer, when
 // the daemon has one; the CA bundle git trusts for the deployment's git base URL
 // (workspace.GitOriginCASecret), when the configuration names one (config.Config.GitOrigin), as its
-// bytes verbatim (readGitOriginCA), which a role's leak guard and the clones it provisions name
-// for that base alone; the deployment's private-name rule file (leakguard.RulesSecret), when the
-// configuration or the daemon's environment names one (config.Config.PrivateNameRulesFile), as
-// its bytes verbatim, which every role's leak guard runs behind the secret's `_FILE` pointer,
-// leakguard.RulesFileVar; and the pane NATS nkey seed, when the configuration or the daemon's
-// environment (lookup) names one (natsauth.Seed). The rule file is read here and nowhere else:
-// readBoot compiles these same bytes, so the rules a role runs are the rules boot accepted, and a
-// file named or changed later reaches no launch before the daemon restarts. The daemon's own NATS
-// connection authenticates with the pane seed only when the daemon has neither a service token nor
-// a seed of its own (natsauth.DaemonCredential, chooseNATSConnection), which no launch carries.
-// Which of them there are is known from the configuration and the environment alone, so
-// checkOperatorConfig names them without reading a file.
+// bytes verbatim (readGitOriginCA), which the clones a role provisions name for that base alone;
+// and the pane NATS nkey seed, when the configuration or the daemon's environment (lookup) names
+// one (natsauth.Seed). The daemon's own NATS connection authenticates with the pane seed only when
+// the daemon has neither a service token nor a seed of its own (natsauth.DaemonCredential,
+// chooseNATSConnection), which no launch carries. Which of them there are is known from the
+// configuration and the environment alone, so checkOperatorConfig names them without reading a
+// file.
 func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []launchSecret {
 	var secrets []launchSecret
 	if cfg.EnvoyTokenFile != "" {
@@ -44,11 +38,6 @@ func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []laun
 	if cfg.GitOrigin.CAFile != "" {
 		secrets = append(secrets, launchSecret{workspace.GitOriginCASecret, func() (string, error) {
 			return readGitOriginCA(cfg.GitOrigin.CAFile)
-		}})
-	}
-	if cfg.PrivateNameRulesFile != "" {
-		secrets = append(secrets, launchSecret{leakguard.RulesSecret, func() (string, error) {
-			return readPrivateNameRulesFile(cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile)
 		}})
 	}
 	if natsauth.Configured(cfg.NatsNkeySeedFile, lookup) {

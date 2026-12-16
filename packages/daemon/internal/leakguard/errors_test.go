@@ -7,7 +7,6 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -16,25 +15,23 @@ import (
 // chose, and a setup failure carries what git wrote on its standard error, which can quote such a
 // path. An escape sequence and a byte 0x7f in the name, in the reason and in the failure beneath
 // are each escaped (termsafe.Escaped); the failure beneath keeps its own line breaks, each of its
-// lines escaped. A *NotFound writes its name the same way.
+// lines escaped.
 func TestAWritesNameAndASetupFailureWriteNoControlByteRaw(t *testing.T) {
 	const name = "the push to /tmp/a\x1b[2Kb.git"
 	written := map[string]string{
-		"a refusal": (&Refusal{What: name, By: byRules, Lines: []string{"notes.md: " + leakguardtest.RulesHostClass}}).Error(),
+		"a refusal": (&Refusal{What: name, By: bySharedCheck, Lines: []string{"LEAK CHECK: refusing a line"}}).Error(),
 		"a setup failure": (&SetupFailure{
 			What: name,
-			Why:  "the push's commits could not be read\x7f",
-			Err:  errors.New("git diff-tree exited 128: warning: one\nfatal: bad path 'x\x1b]0;title\x07y'"),
+			Why:  "the source ref could not be reread\x7f",
+			Err:  errors.New("git for-each-ref exited 128: warning: one\nfatal: bad path 'x\x1b]0;title\x07y'"),
 		}).Error(),
-		"a not-found answer": (&NotFound{What: name, Repo: "invented-org/invented-repo"}).Error(),
 	}
 	wants := map[string][]string{
 		"a refusal": {"LEAK CHECK: refusing the push to /tmp/a\\x1b[2Kb.git: "},
 		"a setup failure": {
-			"LEAK CHECK SETUP ERROR: the push to /tmp/a\\x1b[2Kb.git: the push's commits could not be read\\x7f: ",
-			"git diff-tree exited 128: warning: one\nfatal: bad path 'x\\x1b]0;title\\x07y'",
+			"LEAK CHECK SETUP ERROR: the push to /tmp/a\\x1b[2Kb.git: the source ref could not be reread\\x7f: ",
+			"git for-each-ref exited 128: warning: one\nfatal: bad path 'x\\x1b]0;title\\x07y'",
 		},
-		"a not-found answer": {"the push to /tmp/a\\x1b[2Kb.git: GitHub answers 404 for "},
 	}
 	for kind, text := range written {
 		for _, want := range wants[kind] {
@@ -52,8 +49,7 @@ func TestAWritesNameAndASetupFailureWriteNoControlByteRaw(t *testing.T) {
 
 // A push to a URL rather than to a named remote has git hand its hook that URL as the remote's
 // name too, so the push's name (PushName) can hold a credential, in the URL's userinfo or in its
-// query; a setup failure's Why can quote a caller's argument, such as the path a gh call's
-// --body-file names (readGhFile); and a failure underneath or a refusal's line can quote such a
+// query; and a setup failure's reason, a failure underneath or a refusal's line can quote such a
 // URL. No answer's Error(), which is what every consumer prints, holds the credential, and each
 // still names the push by its URL with no credential: the authority of one with userinfo as the
 // URL rule's mark (redact.URLWithCredentials), a query left out. A remote's name that is no URL
@@ -71,8 +67,7 @@ func TestNoAnswerPrintsACredentialThePushsNameCarries(t *testing.T) {
 		what := PushName(tc.remote)
 		for _, answer := range []error{
 			&Refusal{What: what, By: bySharedCheck, Lines: []string{"the remote " + tc.remote + " refused"}},
-			&SetupFailure{What: what, Why: "--body-file " + tc.remote + " could not be read", Err: errors.New("fatal: unable to access '" + tc.remote + "/'")},
-			&NotFound{What: what, Repo: "acme/widgets"},
+			&SetupFailure{What: what, Why: "the source " + tc.remote + " could not be reread", Err: errors.New("fatal: unable to access '" + tc.remote + "/'")},
 		} {
 			t.Run(tc.name+": "+fmt.Sprintf("%T", answer), func(t *testing.T) {
 				printed := answer.Error()
@@ -94,9 +89,8 @@ func TestAnAnswerWritesNeitherACredentialNorAControlByte(t *testing.T) {
 	const token = "FAKEtok3nZQ9x"
 	what := PushName("https://x-access-token:" + token + "@github.com/acme/wid\x1b[2Kgets.git")
 	for _, answer := range []error{
-		&Refusal{What: what, By: byRules, Lines: []string{"notes.md: " + leakguardtest.RulesHostClass}},
+		&Refusal{What: what, By: bySharedCheck, Lines: []string{"LEAK CHECK: refusing a line"}},
 		&SetupFailure{What: what, Why: "the read failed", Err: errors.New("fatal: unable to access 'https://u:" + token + "@github.com/x\x07y/'")},
-		&NotFound{What: what, Repo: "acme/widgets"},
 	} {
 		t.Run(fmt.Sprintf("%T", answer), func(t *testing.T) {
 			printed := answer.Error()
