@@ -41,7 +41,11 @@ declares its specs, their import closure and the fixtures they open, so a change
 reaches its group's two targets and no other. The real-stack groups are the lists of
 `packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
 runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
-to, so a pull request that adds a spec changes one group and edits no list. The stub specs, the
+to, so a pull request that adds a spec changes one group and edits no list of them. Until the
+import manifest (`e2e/browser-imports.bzl`) is generated again, that group takes the whole
+harness as its inputs, and the manifest's drift test fails. The files no group holds are
+`e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
+holds the groups' union to the files each lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
 real-stack group starts its own file store, database and servers. The concurrent-edit witness,
 the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target carries
@@ -160,7 +164,8 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 ## Bazel units
 
 Each leg of the shard job runs one suite, `//packages/dispatch:e2e_full_leg_<n>`: the full-lane
-groups `packages/dispatch/browser-legs.bzl` places on that leg by their measured cold seconds,
+groups `packages/dispatch/browser-legs.bzl` places on that leg by the seconds the BUILD file
+passes it (`browser-groups.bzl`'s packing estimates, each group's measured spec seconds summed),
 longest first onto the least loaded leg, which the leg runs one after another. Each alone leg runs
 its project's target. The nightly selects nothing: every job runs every leg. ci.yaml's test legs
 run the same group targets as the graph places them, each `exclusive`, so Bazel runs each alone in
@@ -226,14 +231,15 @@ The publish took 20 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read
 
 ## Shard container
 
-One leg of the lane's rows. Each leg runs the lane's projects with `--shard=N/M`, M the job's leg
-count, over four Playwright workers, and the run's `globalSetup` starts one stack per worker, each
+One group target of a lane's rows. Each runs its group's specs in its stack's projects of the
+lane, as `--shard=1/1` (the witness's two parts as `1/2` and `2/2`), over four Playwright
+workers, and the run's `globalSetup` starts one stack per worker, each
 with a Postgres, a harness and a file-store bucket of its own (packages/dispatch/e2e/
 harness-pool.ts), so this job has no `postgres:` service and no job-level DATABASE_URL:
 one database cannot serve stacks that truncate it per row, and a run of more than one
 stack starts a server per stack and hands each its own (e2e/harness-postgres.ts).
 
-A leg's share is a share of the lane's row time, not of its rows. Playwright's own
+A split group's part is a share of its rows' time, not of its rows. Playwright's own
 `--shard` cuts the rows into runs of equal count, and rows do not cost the same: at main
 f02514268a it gave the full lane's heaviest leg 1.115 to 1.225 times the mean row time.
 packages/dispatch/e2e/shard-reporter.ts, which the browser step names beside the failure

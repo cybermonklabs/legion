@@ -22,9 +22,11 @@
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/shard-lanes";
 import {
+  clockSpecNames,
   type ListedRow,
   pullRequestLaneProjects,
   rowsOfListing,
@@ -162,3 +164,89 @@ test(
   },
   rowLimit("listing")
 );
+
+/** A list of strings that a Starlark file assigns to `name`, read as JSON once its comment lines
+ *  and trailing commas are dropped. */
+function starlarkList(text: string, name: string): string[] {
+  const start = text.indexOf(`${name} = [`);
+  if (start < 0) throw new Error(`the file assigns no ${name}`);
+  const body = text.slice(text.indexOf("[", start));
+  const literal = body
+    .slice(0, body.indexOf("\n]") + 2)
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n")
+    .replace(/,(\s*\])/gu, "$1");
+  return JSON.parse(literal) as string[];
+}
+
+/** Each difference between the files a lane's projects select and the spec groups' union, a
+ *  sentence apiece: a selected file no group runs loses its rows, and a grouped file the lane does
+ *  not select fails its group's target ("selected no full-lane rows"). `exact` holds the two equal,
+ *  as the full lane must be; otherwise only the first kind is a fault, since the pull-request lane
+ *  selects the `@pr` rows alone and a group may hold none of them. */
+function groupLaneFaults(
+  selected: ReadonlySet<string>,
+  groups: readonly string[],
+  exact: boolean
+): string[] {
+  const grouped = new Set(groups);
+  return [
+    ...[...selected]
+      .filter((file) => !grouped.has(file))
+      .sort()
+      .map((file) => `the lane selects ${file}, which no spec group runs`),
+    ...(exact
+      ? groups
+          .filter((file) => !selected.has(file))
+          .sort()
+          .map((file) => `a spec group holds ${file}, which the lane's projects do not select`)
+      : []),
+  ];
+}
+
+const stepSpecs = readFileSync(new URL("../browser-step-specs.bzl", import.meta.url), "utf8");
+const clockSpecs = starlarkList(stepSpecs, "E2E_CLOCK_SPECS");
+const otherStepSpecs = starlarkList(stepSpecs, "E2E_OTHER_STEP_SPECS");
+const e2eDir = fileURLToPath(new URL("..", import.meta.url));
+/** The spec groups' union, as packages/dispatch/BUILD.bazel globs it: every spec file but the
+ *  step targets' (e2e/browser-step-specs.bzl) and the two-process files. */
+const groupedSpecs = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })]
+  .map((path) => `e2e/${path}`)
+  .filter(
+    (path) =>
+      !path.endsWith(".multiprocess.e2e.ts") &&
+      !clockSpecs.includes(path) &&
+      !otherStepSpecs.includes(path)
+  )
+  .sort();
+const filesOf = (rows: readonly ListedRow[]) =>
+  new Set(rows.map((row) => (row.file.startsWith("e2e/") ? row.file : `e2e/${row.file}`)));
+
+test("the clock specs the spec groups leave to the alone targets are configurations.ts's", () => {
+  expect([...clockSpecs].sort()).toEqual(clockSpecNames.map((name) => `e2e/${name}.e2e.ts`).sort());
+});
+
+test(
+  "the spec groups hold exactly the files the full lane's projects select, and every file the pull-request lane does",
+  async () => {
+    expect(groupedSpecs.length).toBeGreaterThan(300);
+    expect(
+      groupLaneFaults(filesOf(rowsOfListing(await fullSelection)), groupedSpecs, true)
+    ).toEqual([]);
+    expect(groupLaneFaults(filesOf(rowsOfListing(await lane)), groupedSpecs, false)).toEqual([]);
+  },
+  rowLimit("listing")
+);
+
+test("a file one side holds and the other lacks is named, and equal sides have no fault", () => {
+  const selected = new Set(["e2e/a.e2e.ts", "e2e/b.e2e.ts"]);
+  expect(groupLaneFaults(selected, ["e2e/a.e2e.ts", "e2e/c.e2e.ts"], true)).toEqual([
+    "the lane selects e2e/b.e2e.ts, which no spec group runs",
+    "a spec group holds e2e/c.e2e.ts, which the lane's projects do not select",
+  ]);
+  expect(
+    groupLaneFaults(new Set(["e2e/a.e2e.ts"]), ["e2e/a.e2e.ts", "e2e/c.e2e.ts"], false)
+  ).toEqual([]);
+  expect(groupLaneFaults(selected, ["e2e/a.e2e.ts", "e2e/b.e2e.ts"], true)).toEqual([]);
+});

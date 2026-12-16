@@ -227,66 +227,61 @@ bep_edit() {
   mv "$dir/edited.json" "$dir/bep.json"
 }
 
-for lane in full pull-request; do
-  case "$lane" in
-    full) real=7 stub=301 ;;
-    pull-request) real=5 stub=201 ;;
-  esac
-  for kind in executed local remote; do
-    echo "case: a $lane leg of a real and a stub group restores the $kind BEP fixture's outputs"
-    dir=$(outputs_fixture "$lane-$kind" "$lane" "$kind" "$real+" "$stub")
-    mkdir -p "$dir/restored/leg-report" "$dir/restored/dispatch-e2e-record" "$dir/restored/test-results"
-    echo "another lane" > "$dir/restored/leg-report/stale"
-    echo "another lane" > "$dir/restored/dispatch-e2e-record/stale"
-    echo "another lane" > "$dir/restored/test-results/stale"
-    echo "unrelated" > "$dir/restored/keep"
-    run_outputs "$dir" 3 "$lane"
-    check "restores successfully" "$(is "$status" 0)"
-    check "writes the leg's manifest, one identity for each label, in order" \
-      "$(is "$(cat "$dir/restored/leg-report/rows/shard-3.targets")" "$(printf '%s\n' "$lane-shard-$real" "$lane-shard-$stub")")"
-    for identity in "$lane-shard-$real" "$lane-shard-$stub"; do
-      for file in "blob-report/report-$identity.zip" "rows/$identity.txt" \
-        "rows/$identity.selection.jsonl" "rows/$identity.ran.jsonl"; do
-        check "restores $identity's leg-report/$file byte for byte" \
-          "$(same "$dir/source/$identity/leg-report/$file" "$dir/restored/leg-report/$file")"
-      done
-      for file in workers/worker-0/postgres.log memory-samples.txt; do
-        check "restores $identity's record $file under its identity" \
-          "$(same "$dir/source/$identity/dispatch-e2e-record/$file" "$dir/restored/dispatch-e2e-record/$identity/$file")"
-      done
-      check "restores $identity's trace under its identity" \
-        "$(same "$dir/source/$identity/test-results/trace.zip" "$dir/restored/test-results/$identity/trace.zip")"
+lane=full real=7 stub=301
+for kind in executed local remote; do
+  echo "case: a $lane leg of a real and a stub group restores the $kind BEP fixture's outputs"
+  dir=$(outputs_fixture "$lane-$kind" "$lane" "$kind" "$real+" "$stub")
+  mkdir -p "$dir/restored/leg-report" "$dir/restored/dispatch-e2e-record" "$dir/restored/test-results"
+  echo "another lane" > "$dir/restored/leg-report/stale"
+  echo "another lane" > "$dir/restored/dispatch-e2e-record/stale"
+  echo "another lane" > "$dir/restored/test-results/stale"
+  echo "unrelated" > "$dir/restored/keep"
+  run_outputs "$dir" 3 "$lane"
+  check "restores successfully" "$(is "$status" 0)"
+  check "writes the leg's manifest, one identity for each label, in order" \
+    "$(is "$(cat "$dir/restored/leg-report/rows/shard-3.targets")" "$(printf '%s\n' "$lane-shard-$real" "$lane-shard-$stub")")"
+  for identity in "$lane-shard-$real" "$lane-shard-$stub"; do
+    for file in "blob-report/report-$identity.zip" "rows/$identity.txt" \
+      "rows/$identity.selection.jsonl" "rows/$identity.ran.jsonl"; do
+      check "restores $identity's leg-report/$file byte for byte" \
+        "$(same "$dir/source/$identity/leg-report/$file" "$dir/restored/leg-report/$file")"
     done
-    for file in weed.log file-store-prepared.txt file-store-check.txt; do
-      check "restores the real group's $file" \
-        "$(same "$dir/source/$lane-shard-$real/dispatch-e2e-record/$file" "$dir/restored/dispatch-e2e-record/$lane-shard-$real/$file")"
+    for file in workers/worker-0/postgres.log memory-samples.txt; do
+      check "restores $identity's record $file under its identity" \
+        "$(same "$dir/source/$identity/dispatch-e2e-record/$file" "$dir/restored/dispatch-e2e-record/$identity/$file")"
     done
-    check "and requires no file store of the stub group" \
-      "$(is "$(test -e "$dir/restored/dispatch-e2e-record/$lane-shard-$stub/weed.log" && echo kept || echo none)" none)"
-    check "does not retain the preceding lane's files" \
-      "$([ ! -e "$dir/restored/leg-report/stale" ] && [ ! -e "$dir/restored/dispatch-e2e-record/stale" ] &&
-        [ ! -e "$dir/restored/test-results/stale" ] && echo true || echo false)"
-    check "leaves unrelated runner files alone" "$(is "$(cat "$dir/restored/keep")" unrelated)"
+    check "restores $identity's trace under its identity" \
+      "$(same "$dir/source/$identity/test-results/trace.zip" "$dir/restored/test-results/$identity/trace.zip")"
   done
+  for file in weed.log file-store-prepared.txt file-store-check.txt; do
+    check "restores the real group's $file" \
+      "$(same "$dir/source/$lane-shard-$real/dispatch-e2e-record/$file" "$dir/restored/dispatch-e2e-record/$lane-shard-$real/$file")"
+  done
+  check "and requires no file store of the stub group" \
+    "$(is "$(test -e "$dir/restored/dispatch-e2e-record/$lane-shard-$stub/weed.log" && echo kept || echo none)" none)"
+  check "does not retain the preceding lane's files" \
+    "$([ ! -e "$dir/restored/leg-report/stale" ] && [ ! -e "$dir/restored/dispatch-e2e-record/stale" ] &&
+      [ ! -e "$dir/restored/test-results/stale" ] && echo true || echo false)"
+  check "leaves unrelated runner files alone" "$(is "$(cat "$dir/restored/keep")" unrelated)"
 done
 
-for file in report-pull-request-shard-5.zip pull-request-shard-5.txt \
-  pull-request-shard-5.selection.jsonl pull-request-shard-5.ran.jsonl; do
+for file in report-full-shard-5.zip full-shard-5.txt \
+  full-shard-5.selection.jsonl full-shard-5.ran.jsonl; do
   case "$file" in report-*) file="blob-report/$file" ;; *) file="rows/$file" ;; esac
   echo "case: a result missing required leg-report/$file is refused"
-  dir=$(outputs_fixture "missing-${file//\//-}" pull-request remote 5+ 201)
+  dir=$(outputs_fixture "missing-${file//\//-}" full remote 5+ 201)
   # shellcheck disable=SC2016 # $name is the jq program's own variable
   bep_edit "$dir" '.testResult.testActionOutput |= map(select(.name != $name))' \
     --arg name "test.outputs/leg-report/$file"
-  run_outputs "$dir" 2 pull-request
+  run_outputs "$dir" 2 full
   check "fails" "$(is "$status" 1)"
   check "names the target, its identity and the missing output" \
-    "$(contains "$out" "//packages/dispatch:e2e_pull_request_shard_5 (pull-request-shard-5): missing required cached output leg-report/$file")"
+    "$(contains "$out" "//packages/dispatch:e2e_full_shard_5 (full-shard-5): missing required cached output leg-report/$file")"
   check "while the manifest still names both groups" \
-    "$(is "$(cat "$dir/restored/leg-report/rows/shard-2.targets")" "$(printf '%s\n' pull-request-shard-5 pull-request-shard-201)")"
+    "$(is "$(cat "$dir/restored/leg-report/rows/shard-2.targets")" "$(printf '%s\n' full-shard-5 full-shard-201)")"
   check "and the other group's report is restored" \
-    "$(same "$dir/source/pull-request-shard-201/leg-report/blob-report/report-pull-request-shard-201.zip" \
-      "$dir/restored/leg-report/blob-report/report-pull-request-shard-201.zip")"
+    "$(same "$dir/source/full-shard-201/leg-report/blob-report/report-full-shard-201.zip" \
+      "$dir/restored/leg-report/blob-report/report-full-shard-201.zip")"
 done
 
 for file in blob-report/report-full-shard-7.zip rows/full-shard-7.txt \
@@ -300,18 +295,15 @@ for file in blob-report/report-full-shard-7.zip rows/full-shard-7.txt \
     "$(contains "$out" "//packages/dispatch:e2e_full_shard_7 (full-shard-7): empty required cached output leg-report/$file")"
 done
 
-echo "case: a pull-request group with no @pr row writes a count of 0 and two empty lists"
-dir=$(outputs_fixture pr-group-empty pull-request executed 5+ 201)
-echo 0 > "$dir/source/pull-request-shard-201/leg-report/rows/pull-request-shard-201.txt"
-: > "$dir/source/pull-request-shard-201/leg-report/rows/pull-request-shard-201.selection.jsonl"
-: > "$dir/source/pull-request-shard-201/leg-report/rows/pull-request-shard-201.ran.jsonl"
-run_outputs "$dir" 4 pull-request
-check "restores successfully" "$(is "$status" 0)"
-check "and restores both empty lists" \
-  "$([ -f "$dir/restored/leg-report/rows/pull-request-shard-201.selection.jsonl" ] &&
-    [ ! -s "$dir/restored/leg-report/rows/pull-request-shard-201.selection.jsonl" ] &&
-    [ -f "$dir/restored/leg-report/rows/pull-request-shard-201.ran.jsonl" ] &&
-    [ ! -s "$dir/restored/leg-report/rows/pull-request-shard-201.ran.jsonl" ] && echo true || echo false)"
+echo "case: a group whose row lists are empty fails by name, since a full-lane group selects rows"
+dir=$(outputs_fixture group-empty full executed 5+ 201)
+echo 0 > "$dir/source/full-shard-201/leg-report/rows/full-shard-201.txt"
+: > "$dir/source/full-shard-201/leg-report/rows/full-shard-201.selection.jsonl"
+: > "$dir/source/full-shard-201/leg-report/rows/full-shard-201.ran.jsonl"
+run_outputs "$dir" 4 full
+check "fails" "$(is "$status" 1)"
+check "names the group and its empty selection list" \
+  "$(contains "$out" "//packages/dispatch:e2e_full_shard_201 (full-shard-201): empty required cached output leg-report/rows/full-shard-201.selection.jsonl")"
 
 echo "case: a group that left no output is owed by the manifest and fails by name"
 dir=$(outputs_fixture left-nothing full executed 7+ 301)
@@ -380,19 +372,19 @@ check "keeps available diagnostic logs" \
   "$(is "$(cat "$dir/restored/dispatch-e2e-record/full-shard-7/weed.log")" "full-shard-7 store log")"
 
 echo "case: a missing BEP cannot reuse a preceding lane's report"
-dir=$(outputs_fixture missing-bep pull-request remote 5+ 201)
+dir=$(outputs_fixture missing-bep full remote 5+ 201)
 mkdir -p "$dir/restored/leg-report"
 echo "old lane" > "$dir/restored/leg-report/old"
 rm "$dir/bep.json"
-run_outputs "$dir" 1 pull-request
+run_outputs "$dir" 1 full
 check "fails" "$(is "$status" 1)"
 check "names each target and the missing result file" \
-  "$(contains "$out" '//packages/dispatch:e2e_pull_request_shard_5 (pull-request-shard-5): no Bazel result file')"
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_5 (full-shard-5): no Bazel result file')"
 check "  the second target too" \
-  "$(contains "$out" '//packages/dispatch:e2e_pull_request_shard_201 (pull-request-shard-201): no Bazel result file')"
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_201 (full-shard-201): no Bazel result file')"
 check "removes the old lane's report" "$([ ! -e "$dir/restored/leg-report/old" ] && echo true || echo false)"
 check "and still writes the manifest of what the leg owed" \
-  "$(is "$(cat "$dir/restored/leg-report/rows/shard-1.targets")" "$(printf '%s\n' pull-request-shard-5 pull-request-shard-201)")"
+  "$(is "$(cat "$dir/restored/leg-report/rows/shard-1.targets")" "$(printf '%s\n' full-shard-5 full-shard-201)")"
 
 echo "case: a missing label list leaves the leg's targets unknown"
 dir=$(outputs_fixture no-label-list full executed 7+)
@@ -429,9 +421,9 @@ check "and restores it" "$([ -s "$dir/restored/leg-report/blob-report/report-ful
 
 echo "case: the arguments are checked"
 dir=$(outputs_fixture arguments full executed 7+)
-run_outputs "$dir" 1 references
-check "a removed lane fails" "$(is "$status" 1)"
-check "naming the invalid lane" "$(contains "$out" 'invalid browser lane: references')"
+run_outputs "$dir" 1 pull-request
+check "the pull-request lane, which no nightly leg runs, fails" "$(is "$status" 1)"
+check "naming the invalid lane" "$(contains "$out" 'invalid browser lane: pull-request')"
 run_outputs "$dir" 0 full
 check "a leg that is no positive number fails" "$(is "$status" 1)"
 check "naming the invalid leg" "$(contains "$out" 'invalid browser leg: 0')"
@@ -440,7 +432,7 @@ out=$(RUNNER_TEMP="$dir/restored" "$outputs_script" 1 full "$dir/bep.json" extra
 status=$?
 set -e
 check "any other shape of call fails" "$(is "$status" 1)"
-check "saying what it takes" "$(contains "$out" 'takes <leg> <full|pull-request> <bep.json>')"
+check "saying what it takes" "$(contains "$out" 'takes <leg> full <bep.json>')"
 
 # Bazel places undeclared outputs beneath the test's own test.outputs directory. Only the
 # file URI is escaped; the declared output name and restored destination stay literal.

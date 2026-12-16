@@ -1459,16 +1459,22 @@ _E2E_STUB_ROOTS = ["e2e/stub/static-server.ts"]
 _E2E_REAL_ROOTS = ["e2e/round-robin-proxy.ts","e2e/pg-notify-relay.ts","e2e/fake-envoy.ts","e2e/fake-github.ts","e2e/fake-model.ts","e2e/fake-broker.ts","e2e/fake-embedder.ts","e2e/plain-http-proxy.ts"]
 
 def e2e_modules(specs, stack):
-    """Return source modules for these specs and the stub or real stack."""
+    """Return source modules for these specs and the stub or real stack.
+
+    A spec this manifest does not name yet (one added since it was last generated) gets the whole
+    harness, //packages/dispatch:e2e_shared_inputs, beside itself: the package still loads, and its
+    group's inputs hold everything the spec could read, so a cached pass cannot stand on an edit
+    it reads. e2e/__tests__/browser-imports.test.ts fails until the manifest is generated again
+    (bun packages/dispatch/e2e/browser-imports.ts), which narrows the group to the spec's imports.
+    """
     if stack not in ["stub", "real"]:
         fail("Unknown browser stack: " + stack)
     seen = {}
     pending = []
-    for spec in specs:
-        if spec not in E2E_SPECS:
-            fail("Unknown browser spec: " + spec)
+    known = [spec for spec in specs if spec in E2E_SPECS]
+    unknown = [spec for spec in specs if spec not in E2E_SPECS]
     roots = _E2E_STUB_ROOTS if stack == "stub" else _E2E_REAL_ROOTS
-    for root in ["e2e/playwright.config.ts"] + roots + specs:
+    for root in ["e2e/playwright.config.ts"] + roots + known:
         if root not in seen:
             seen[root] = True
             pending.append(root)
@@ -1486,4 +1492,6 @@ def e2e_modules(specs, stack):
         pending = following
     if pending:
         fail("Browser import graph did not converge")
+    if unknown:
+        return sorted(seen.keys()) + sorted(unknown) + ["//packages/dispatch:e2e_shared_inputs"]
     return sorted(seen.keys())

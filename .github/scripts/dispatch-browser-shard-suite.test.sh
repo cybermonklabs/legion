@@ -339,6 +339,8 @@ for lane in full pull-request; do
   check 'keeps worker diagnostics' "$(is "$(cat "$dir/outputs/dispatch-e2e-record/workers/worker-0/dispatch.log")" 'worker diagnostic')"
   check 'keeps the blob' "$([ -s "$dir/outputs/leg-report/blob-report/report-$lane-shard-1.zip" ] && echo true || echo false)"
   check 'keeps the count' "$(is "$(cat "$dir/outputs/leg-report/rows/$lane-shard-1.txt")" 4)"
+  check 'keeps the whole seconds Playwright ran' \
+    "$(grep -qxE '[0-9]+' "$dir/outputs/leg-report/rows/$lane-shard-1.seconds" && echo true || echo false)"
   check 'keeps traces' "$(is "$(cat "$dir/outputs/test-results/trace.zip")" trace)"
   check 'removes only its private runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && [ -d "$dir/temp" ] && echo true || echo false)"
   bucket=dispatch-e2e-files

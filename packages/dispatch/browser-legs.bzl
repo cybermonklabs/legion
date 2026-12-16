@@ -3,14 +3,14 @@
 def browser_legs(seconds, names, legs):
     """Places the groups on the legs so that the legs end close together.
 
-    Longest measured group first, each onto the leg with the least measured time so far, the lower
+    Longest group first, each onto the leg with the least seconds so far, the lower
     leg on a tie. The nightly (.github/workflows/dispatch-browser.yaml) runs leg k's groups one after
     another as the suite e2e_full_leg_<k>. A run of ci.yaml places the same targets itself
     (.github/scripts/ci-targets/targets.py), so this places nothing there.
 
     Args:
-      seconds: each group's measured full-lane seconds, cold. A group with no measurement counts as
-        the mean of the measured ones.
+      seconds: each group's seconds: browser-groups.bzl's packing estimates, its specs' measured
+        full-lane seconds summed. A group with none counts as the mean of the others.
       names: the groups' names.
       legs: how many legs the shard job runs.
 

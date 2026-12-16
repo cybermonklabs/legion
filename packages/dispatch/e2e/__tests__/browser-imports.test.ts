@@ -136,5 +136,11 @@ test("comments and strings do not become imports", () => {
 
 test("the checked-in browser import manifest matches the source graph", () => {
   const e2e = fileURLToPath(new URL("..", import.meta.url));
-  expect(readFileSync(`${e2e}/browser-imports.bzl`, "utf8")).toBe(renderManifest(e2e));
+  const checkedIn = readFileSync(`${e2e}/browser-imports.bzl`, "utf8");
+  expect(
+    checkedIn === renderManifest(e2e),
+    "packages/dispatch/e2e/browser-imports.bzl is not the import graph of this tree: a spec was " +
+      "added, removed or renamed, or a harness or web module's imports changed. Write it again " +
+      "from the repository root with `bun packages/dispatch/e2e/browser-imports.ts` and commit it."
+  ).toBe(true);
 });

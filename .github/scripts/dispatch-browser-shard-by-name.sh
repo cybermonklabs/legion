@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run one leg of the nightly's browser shard job by name, without affected-target selection: the
-# group targets of the test suite //packages/dispatch:e2e_<lane_>_leg_<leg>, where <lane_> is the
-# lane with `-` read as `_`.
+# group targets of the test suite //packages/dispatch:e2e_full_leg_<leg>. The nightly runs the full
+# lane only, so `full` is the one lane it takes.
 #
-# From the repository root: dispatch-browser-shard-by-name.sh <job> <leg> <full|pull-request>
+# From the repository root: dispatch-browser-shard-by-name.sh <job> <leg> full
 #
 # Before Bazel runs, it writes the suite's test labels, one a line, to targets.txt in
 # $RUNNER_TEMP/bazel-test/<job>-shard-<leg>/, beside the BEP file bep.json, and then tests exactly
@@ -18,15 +18,15 @@
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
-  echo "::error::dispatch-browser-shard-by-name.sh takes <job> <leg> <full|pull-request>" >&2
+  echo "::error::dispatch-browser-shard-by-name.sh takes <job> <leg> full" >&2
   exit 1
 fi
 job=$1
 leg=$2
 lane=$3
 [[ $leg =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid browser leg: $leg" >&2; exit 1; }
-case "$lane" in full | pull-request) ;; *) echo "::error::invalid browser lane: $lane" >&2; exit 1 ;; esac
-suite="//packages/dispatch:e2e_${lane//-/_}_leg_${leg}"
+[ "$lane" = full ] || { echo "::error::invalid browser lane: $lane (the nightly's legs run the full lane only)" >&2; exit 1; }
+suite="//packages/dispatch:e2e_full_leg_${leg}"
 out="$RUNNER_TEMP/bazel-test/$job-shard-$leg"
 mkdir -p "$out"
 bazel query "tests($suite)" --output=label > "$out/targets.txt"

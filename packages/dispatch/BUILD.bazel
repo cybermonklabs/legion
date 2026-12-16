@@ -7,6 +7,7 @@ load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWS
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-imports.bzl", "e2e_modules")
 load(":e2e/browser-reads.bzl", "E2E_READS")
+load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
@@ -513,7 +514,6 @@ filegroup(
         "bunfig.toml",
         "e2e/dispatch-browser-ports.py",
         "e2e/package.json",
-        "e2e/shard-weights.json",
         "e2e/tsconfig.json",
         "package.json",
         "tsconfig.base.json",
@@ -619,36 +619,21 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # about six minutes of tests in the full lane and its start (its file store, database and servers,
 # about 90 s) once; the stub specs are one group, the layout rows among them; the concurrent-edit
 # witness, the lane's longest spec, runs in parts of its own with Playwright's --shard.
-_CLOCK_BROWSER_SPECS = glob([
-    "e2e/agent-workspace-budget.e2e.ts",
-    "e2e/agent-workspace-timing.e2e.ts",
-    "e2e/block-places.e2e.ts",
-    "e2e/conversation-large.e2e.ts",
-    "e2e/deep-documents.e2e.ts",
-    "e2e/heavy-bodies.e2e.ts",
-    "e2e/inbox-dismissed-timing.e2e.ts",
-    "e2e/nested-directive.e2e.ts",
-    "e2e/priority-page-lab.e2e.ts",
-    "e2e/selection-in-view-cost.e2e.ts",
-])
+_CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
-# Every spec the parallel projects run: all but those the step targets below run (the wall-clock
-# files of the alone legs, the bus file, the two-process files, the verified GitHub snippet file,
-# the visual file), the ask card's pictures, which run only where their project is named, and the
-# view-switch timings, which run only on demand.
+# Every spec the parallel projects run: all but those the step targets below run
+# (e2e/browser-step-specs.bzl, which pull-request-lane.test.ts holds to each lane's selection).
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
-    exclude = _CLOCK_BROWSER_SPECS + [
-        "e2e/**/*.multiprocess.e2e.ts",
-        "e2e/answer-parties.bus.e2e.ts",
-        "e2e/ask-card-pictures.e2e.ts",
-        "e2e/github-line-snippets.e2e.ts",
-        "e2e/issue-page-view-ack.e2e.ts",
-        "e2e/visual.e2e.ts",
-    ],
+    exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
 )
 
-_STUB_BROWSER_SPECS = glob(["e2e/**/*.stub.e2e.ts"])
+# A stub spec split in parts runs in its parts alone, not in the stub group as well.
+_STUB_BROWSER_SPECS = [
+    spec
+    for spec in glob(["e2e/**/*.stub.e2e.ts"])
+    if spec not in BROWSER_SPLIT_SPECS
+]
 
 _REAL_BROWSER_SPECS = [
     spec
@@ -739,13 +724,16 @@ _E2E_READ_INPUTS = {
     for module, entries in E2E_READS.items()
 }
 
-# What each group's closure opens by path, once each, but a file the closure holds already.
+# What each group's closure opens by path, once each, but a file the closure holds already. The
+# shard reporter reads the row-time table only to place a run of more than one shard
+# (e2e/shard-reporter.ts), which only a split spec's parts are.
 _BROWSER_GROUP_READS = {
     group["id"]: sorted({
         path: None
         for module in _BROWSER_GROUP_MODULES[group["id"]]
         for path in _E2E_READ_INPUTS.get(module, [])
-        if path not in _BROWSER_GROUP_MODULES[group["id"]]
+        if path not in _BROWSER_GROUP_MODULES[group["id"]] and
+           (group["split"] or path != "e2e/shard-weights.json")
     })
     for group in _BROWSER_GROUPS_RUN
 }
@@ -759,6 +747,16 @@ _NIGHTLY_LEG = browser_legs(
     [group["id"] for group in _BROWSER_GROUPS_RUN],
     _NIGHTLY_LEGS,
 )
+
+# An empty test_suite runs every test of the package, so a leg with no group would run them all.
+[
+    fail("nightly leg %d holds no browser group: _NIGHTLY_LEGS is more than the groups" % leg)
+    for leg in range(
+        1,
+        _NIGHTLY_LEGS + 1,
+    )
+    if leg not in _NIGHTLY_LEG.values()
+]
 
 # The command every group target runs from this directory of the checkout, after the tool wrapper:
 # the run identity reader, then the group runner (.github/scripts/dispatch-browser-shard-suite.sh

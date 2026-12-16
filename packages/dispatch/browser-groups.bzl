@@ -150,6 +150,9 @@ BROWSER_REAL_GROUPS = [
             "e2e/delivery-groups.e2e.ts",
             "e2e/delivery-queued.e2e.ts",
             "e2e/dialog-owned-panel-focus.e2e.ts",
+            # Unmeasured (it came after run 49665275330): in the shortest measured group, 16
+            # (322 s cold in run 49682871017), not group 21 (502 s), where its path hashes.
+            "e2e/github-snippet-places.e2e.ts",
             "e2e/header-only-table.e2e.ts",
             "e2e/held-sends.e2e.ts",
             "e2e/inbox-phone.e2e.ts",

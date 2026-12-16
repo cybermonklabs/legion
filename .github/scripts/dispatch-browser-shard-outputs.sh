@@ -2,16 +2,16 @@
 # Restore the test outputs of the browser group targets one leg of the nightly's shard job ran,
 # for the leg's artifact uploads.
 #
-#   dispatch-browser-shard-outputs.sh <leg> <full|pull-request> <bep.json>
+#   dispatch-browser-shard-outputs.sh <leg> full <bep.json>
 #
-# targets.txt beside <bep.json> holds the labels dispatch-browser-shard-by-name.sh recorded before
-# Bazel ran, each a group target //packages/dispatch:e2e_<lane_>_shard_<n> of <lane>, where <lane_>
-# is the lane with `-` read as `_`. The group's runner names its outputs with the identity
-# <lane>-shard-<n>. Before it reads the BEP, this writes the leg's manifest,
+# The nightly runs the full lane only, so `full` is the one lane it takes. targets.txt beside
+# <bep.json> holds the labels dispatch-browser-shard-by-name.sh recorded before Bazel ran, each a
+# group target //packages/dispatch:e2e_full_shard_<n>. The group's runner names its outputs with
+# the identity full-shard-<n>. Before it reads the BEP, this writes the leg's manifest,
 # $RUNNER_TEMP/leg-report/rows/shard-<leg>.targets, one identity a line for each label, so a group
 # that left nothing is still owed: the merge job's readings refuse a blob report no manifest names
 # and name each identity whose report did not arrive. A label list that is missing, names no
-# label, names a label twice or names a label that is no group target of <lane> fails the leg.
+# label, names a label twice or names a label that is no full-lane group target fails the leg.
 #
 # For each label the BEP must hold exactly one test result, with no Bazel shard but the first.
 # From that result it copies:
@@ -20,8 +20,8 @@
 #     leg uploads for the merge job;
 #   dispatch-e2e-record/* to $RUNNER_TEMP/dispatch-e2e-record/<identity>/, and test-results/* to
 #     $RUNNER_TEMP/test-results/<identity>/.
-# Those four leg-report files are required and not empty, except that the two lists may be empty
-# where the count is 0 (a pull-request group with no @pr row). A group that starts no file store
+# Those four leg-report files are required and not empty: a full-lane group selects rows, or its
+# runner fails it. A group that starts no file store
 # leaves no weed.log or file-store check, and none is required. A required file missing, an output
 # the BEP names that Bazel did not materialize, a leg-report output of another identity, a second
 # copy of one output, no result or more than one, and a result other than PASSED each fail the leg
@@ -36,23 +36,23 @@
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
-  echo "::error::dispatch-browser-shard-outputs.sh takes <leg> <full|pull-request> <bep.json>" >&2
+  echo "::error::dispatch-browser-shard-outputs.sh takes <leg> full <bep.json>" >&2
   exit 1
 fi
 leg=$1
 lane=$2
 bep=$3
 [[ $leg =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid browser leg: $leg" >&2; exit 1; }
-case "$lane" in full | pull-request) ;; *) echo "::error::invalid browser lane: $lane" >&2; exit 1 ;; esac
+[ "$lane" = full ] || { echo "::error::invalid browser lane: $lane (the nightly's legs run the full lane only)" >&2; exit 1; }
 targets="$(dirname "$bep")/targets.txt"
 retained="$(dirname "$bep")/testlogs"
-label_pattern="^//packages/dispatch:e2e_${lane//-/_}_shard_([1-9][0-9]*)$"
+label_pattern="^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$"
 
 # collect <label> <identity>: copy one group target's outputs, as the head says. Returns 1 on any
 # failure, having copied what it could.
 collect() {
   local label=$1 identity=$2 shape results shard status files failed=0
-  local name uri log relative source testdir destination required count
+  local name uri log relative source testdir destination required
   if [ ! -s "$bep" ]; then
     echo "::error::$label ($identity): no Bazel result file at $bep" >&2
     return 1
@@ -149,13 +149,12 @@ collect() {
     cp -L -- "$source" "$destination" || failed=1
   done <<< "$files"
 
-  count=$(cat "$RUNNER_TEMP/leg-report/rows/$identity.txt" 2>/dev/null || true)
   for required in "leg-report/blob-report/report-$identity.zip" "leg-report/rows/$identity.txt" \
     "leg-report/rows/$identity.selection.jsonl" "leg-report/rows/$identity.ran.jsonl"; do
     if [ ! -f "$RUNNER_TEMP/$required" ]; then
       echo "::error::$label ($identity): missing required cached output $required" >&2
       failed=1
-    elif [ ! -s "$RUNNER_TEMP/$required" ] && { [[ $required != *.jsonl ]] || [ "$count" != 0 ]; }; then
+    elif [ ! -s "$RUNNER_TEMP/$required" ]; then
       echo "::error::$label ($identity): empty required cached output $required" >&2
       failed=1
     fi
@@ -181,8 +180,8 @@ identities=()
 declare -A listed=()
 while IFS= read -r label || [ -n "$label" ]; do
   if [[ ! $label =~ $label_pattern ]]; then
-    echo "::error::leg $leg: $targets names '$label', which is no $lane group target" \
-      "(//packages/dispatch:e2e_${lane//-/_}_shard_<n>)" >&2
+    echo "::error::leg $leg: $targets names '$label', which is no full group target" \
+      "(//packages/dispatch:e2e_full_shard_<n>)" >&2
     failed_all=1
   elif [ -n "${listed[$label]:-}" ]; then
     echo "::error::leg $leg: $targets names $label twice" >&2
@@ -190,11 +189,11 @@ while IFS= read -r label || [ -n "$label" ]; do
   else
     listed[$label]=1
     labels+=("$label")
-    identities+=("$lane-shard-${BASH_REMATCH[1]}")
+    identities+=("full-shard-${BASH_REMATCH[1]}")
   fi
 done < "$targets"
 if [ "${#labels[@]}" -eq 0 ]; then
-  echo "::error::leg $leg: $targets names no $lane group target, so what the leg owed is unknown" >&2
+  echo "::error::leg $leg: $targets names no full group target, so what the leg owed is unknown" >&2
   exit 1
 fi
 mkdir -p "$RUNNER_TEMP/leg-report/rows"
