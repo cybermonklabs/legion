@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
+	"github.com/zricethezav/gitleaks/v8/regexp"
 )
 
 // plantedGitHubToken is a GitHub token of the shape gitleaks' rule github-pat matches, `ghp_` and 36
@@ -798,6 +799,7 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *
 	for _, form := range []string{
 		"user:changeme", "deploy:test", "deploy:xxxx", `"deploy:password"`, "'deploy:token'", `"deploy:****"`,
 		"$GITHUB_TOKEN:x-oauth-basic", `"${GITHUB_TOKEN}:x-oauth-basic"`,
+		"deploy:$DEPLOY_PASSWORD", `"deploy:${DEPLOY_PASSWORD}"`, "'deploy:$1'",
 	} {
 		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u "+form+" https://api.example/v1\n"); err != nil {
 			t.Errorf("CheckCredentials of curl -u %s = %v, want it cleared", form, err)
@@ -806,6 +808,56 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *
 	oauth := "curl -u $DEPLOY_USER:x-oauth-basic" + hashRun("a password after the OAuth word") + " https://api.example/v1\n"
 	if err := CheckCredentials(bound(t), "the rebuilt case", oauth); err == nil {
 		t.Error("CheckCredentials cleared a curl -u password that only starts with x-oauth-basic, want it refused")
+	}
+}
+
+// gitleaks' rule curl-auth-user ships an allowlist for a password that is a variable reference
+// ($NAME, ${NAME}, a positional $1) with no anchor after it, so it allows any password that starts
+// with $ and a word character, such as `$3cr3t…`. The credential rules refuse such a password,
+// bare and in single quotes, as gitleaks' default rules alone pass it.
+func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsLikeAVariable(t *testing.T) {
+	defaults, rules := defaultRulesAlone(t), credentialRules(t)
+	password := "$3cr3t" + hashRun("a curl password that starts like a variable")
+	for _, form := range []string{"admin:" + password, "'admin:" + password + "'"} {
+		t.Run(form[:min(len(form), 10)], func(t *testing.T) {
+			// The flag and its word are split, so no line of this file gives curl a credential
+			// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
+			text := "curl -u" + " " + form + " https://api.example/v1\n"
+			alone, err := defaults.Credentials(bound(t), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(alone) != 0 {
+				t.Fatalf("gitleaks' default rules alone found %v, want none: the row does not reach the variable allowlist", alone)
+			}
+			found, err := rules.Credentials(bound(t), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []CredentialFinding{{Rule: "curl-auth-user", Line: 1}}; !slices.Equal(found, want) {
+				t.Errorf("the credentials form found %v, want %v", found, want)
+			}
+		})
+	}
+}
+
+// An allowlist regex the credential rules anchor is anchored wherever the release holds it: a
+// release that repeats gitleaks' true, false or null regex in a second global allowlist keeps no
+// copy of it.
+func TestTheCredentialRulesAnchorEveryCopyOfARegex(t *testing.T) {
+	unanchored := func() *config.Allowlist {
+		return &config.Allowlist{Regexes: []*regexp.Regexp{regexp.MustCompile(globalBooleanValue)}}
+	}
+	cfg := config.Config{Allowlists: []*config.Allowlist{unanchored(), unanchored()}}
+	if err := anchorGlobalBooleanValue(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	for i, allowlist := range cfg.Allowlists {
+		for _, re := range allowlist.Regexes {
+			if re.String() == globalBooleanValue {
+				t.Errorf("global allowlist %d still holds %s", i, globalBooleanValue)
+			}
+		}
 	}
 }
 
@@ -826,22 +878,61 @@ func TestTheCredentialRulesKeepGitleaksGlobalStopwords(t *testing.T) {
 	}
 }
 
-// A release that holds no allowlist of either unanchored regex, the global true, false or null
-// value or curl-auth-user's placeholder password, is an error of the credential rules, not a set
-// with that allowlist left as the release wrote it. The control is the release this module links,
-// which holds both.
+// A release that holds none of an unanchored regex, the global true, false or null value or
+// curl-auth-user's placeholder or variable password, is an error of the credential rules, not a
+// set with that allowlist left as the release wrote it. The control is the release this module
+// links, which holds all three.
 func TestTheCredentialRulesFailWhereTheReleaseHoldsNoAllowlistTheyAnchor(t *testing.T) {
 	if err := anchorGlobalBooleanValue(&config.Config{}); err == nil {
 		t.Error("anchoring the true, false or null value of a release with no global allowlist answered no error")
 	}
-	if err := anchorCurlPlaceholderPassword(map[string]config.Rule{"curl-auth-user": {RuleID: "curl-auth-user"}}); err == nil {
+	if err := anchorCurlAuthUserPasswords(map[string]config.Rule{"curl-auth-user": {RuleID: "curl-auth-user"}}); err == nil {
 		t.Error("anchoring a curl-auth-user with no allowlist answered no error")
+	}
+	placeholderOnly := map[string]config.Rule{"curl-auth-user": {RuleID: "curl-auth-user", Allowlists: []*config.Allowlist{
+		{Regexes: []*regexp.Regexp{regexp.MustCompile(curlPlaceholderPassword)}},
+	}}}
+	if err := anchorCurlAuthUserPasswords(placeholderOnly); err == nil {
+		t.Error("anchoring a curl-auth-user with no variable password allowlist answered no error")
 	}
 	release := defaultRulesAlone(t).detector.Config
 	if err := anchorGlobalBooleanValue(&release); err != nil {
 		t.Errorf("anchoring the linked release's true, false or null value = %v, want it anchored", err)
 	}
-	if err := anchorCurlPlaceholderPassword(release.Rules); err != nil {
+	if err := anchorCurlAuthUserPasswords(release.Rules); err != nil {
 		t.Errorf("anchoring the linked release's curl-auth-user = %v, want it anchored", err)
+	}
+}
+
+// The credential rules refuse each of credentialCanaries before they answer, so a set in which
+// one of the regexes they anchor is left unanchored, as a release that holds it where the
+// anchoring does not reach would leave it, is an error rather than a set that passes it; the
+// command exits 2. The control is the set CredentialRules builds, which refuses every canary.
+func TestTheCredentialRulesFailWhereAnUnanchoredRegexLetsACanaryPass(t *testing.T) {
+	if err := credentialRules(t).refuseCredentialCanaries(); err != nil {
+		t.Fatalf("the credential rules: %v, want every canary refused", err)
+	}
+	for _, tc := range []struct{ name, rule, regex string }{
+		{"the global true, false or null value", "", globalBooleanValue},
+		{"curl-auth-user's placeholder password", "curl-auth-user", curlPlaceholderPassword},
+		{"curl-auth-user's variable password", "curl-auth-user", curlVariablePassword},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := credentialRules(t)
+			unanchored := &config.Allowlist{Regexes: []*regexp.Regexp{regexp.MustCompile(tc.regex)}}
+			if err := unanchored.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.rule == "" {
+				rules.detector.Config.Allowlists = append(rules.detector.Config.Allowlists, unanchored)
+			} else {
+				rule := rules.detector.Config.Rules[tc.rule]
+				rule.Allowlists = append(slices.Clone(rule.Allowlists), unanchored)
+				rules.detector.Config.Rules[tc.rule] = rule
+			}
+			if err := rules.refuseCredentialCanaries(); err == nil {
+				t.Errorf("a set with %s unanchored answered no error, want a canary it passes", tc.name)
+			}
+		})
 	}
 }
