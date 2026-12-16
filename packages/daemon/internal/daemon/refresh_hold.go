@@ -77,7 +77,7 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 		if eventID == "" {
 			return nil, nil
 		}
-		if !hold.ToldAt.IsZero() && s.plan.processed != nil {
+		if !hold.ToldAt.IsZero() {
 			named, err := s.plan.processed(ctx, tx, eventID)
 			if err != nil || named {
 				return nil, err

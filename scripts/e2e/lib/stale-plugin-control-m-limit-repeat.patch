@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 9f3fdb6..b82b7cb 100644
+index 3581f58322..fd953ae980 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -170,6 +170,11 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
+@@ -178,6 +178,11 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
  // that the claim the teller was handed does not show can be older than the telling.
  func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, []string, *supervise.Delivery) {
  	task := waitingTask(c)

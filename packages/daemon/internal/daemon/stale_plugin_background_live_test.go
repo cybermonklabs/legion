@@ -38,7 +38,7 @@
 //
 // The main run ends with the limit case (stale_plugin_background_limit_live_test.go): a hold past
 // the run's short `worker_background_hours` tells its owner, once for the hold and once more for a
-// task that comes to wait after that telling, and the held work goes on.
+// waiting task that no telling named once it has waited past the limit, and the held work goes on.
 //
 // The proof prints one line `check <name>: pass|fail <detail>` for each check, in the order its
 // test calls them, and stops at the first check that fails: a control arm of

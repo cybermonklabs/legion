@@ -464,8 +464,8 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // (supervise.ReplacementHold) has deferred for longer than `worker_background_hours`, told to the
 // owner of the held role's issue. The daemon queues it on that issue (internal/daemon's
 // refreshHeld) once for each launch of the held claim, once the hold of that launch has stood past
-// the limit, and once more for each task that began to wait after that telling and has waited past
-// the limit. HeldSince is when the hold of that launch began, which the store keeps across
+// the limit, and once more for each waiting task that no telling named, once that task has waited
+// past the limit. HeldSince is when the hold of that launch began, which the store keeps across
 // restarts (store.StartStaleRefreshHold), and Reason names the held role and its issue, the
 // hold's class, the last report of the process, the waiting task, the limit and the acts that end
 // the hold. The owner walk starts at the issue (NoticeStartsAtParent), so a held architect is told

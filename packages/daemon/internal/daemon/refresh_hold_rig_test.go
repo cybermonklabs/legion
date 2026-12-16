@@ -94,9 +94,9 @@ func (r *heldRig) engineChecking(check claim.Role) *workflow.Engine {
 		Linger: time.Hour, ProductionCheckRole: check, ProductionCheckBound: 48 * time.Hour}, quietLogger())
 }
 
-// daemon is a supervision over the rig's store and clock with the teller's two answers of the
-// workflow, as a daemon started over that store builds it: a second call is a restarted daemon,
-// which keeps nothing of the first one's memory.
+// daemon is a supervision over the rig's store and clock with the teller's three answers of the
+// workflow (enqueueOnceWith, processed and leaveKeeps), as a daemon started over that store builds
+// it: a second call is a restarted daemon, which keeps nothing of the first one's memory.
 func (r *heldRig) daemon() *supervision {
 	r.t.Helper()
 	return r.daemonWith(r.records, r.engine)
@@ -337,13 +337,13 @@ var errHeldFault = errors.New("the store refused the statement")
 // heldFaults is which read or write of a telling's transaction the fault stand-in refuses: the
 // read of the hold's start, the write of the start, the told mark (store's stale_refresh_holds
 // statements), the read of the launch's report (the claim's row), the once-only marks, every one
-// (onceMark) or only the mark of tellerTask the launch's telling covers (coverMark), and the outbox
-// row (the record store's writes of a refresh-held telling), and the read of whether a backlog
-// move keeps the claim (the workflow's answer). readErr is what a refused read answers,
-// errHeldFault where it is nil.
+// (onceMark) or only the mark of tellerTask the launch's telling covers (coverMark), the read of
+// a once-only mark (processedRead), and the outbox row (the record store's statements of a
+// refresh-held telling), and the read of whether a backlog move keeps the claim (the workflow's
+// answer). readErr is what a refused read answers, errHeldFault where it is nil.
 type heldFaults struct {
-	holdRead, holdWrite, toldMark, claimRead, onceMark, coverMark, outboxRow, keptRead bool
-	readErr                                                                            error
+	holdRead, holdWrite, toldMark, claimRead, onceMark, coverMark, processedRead, outboxRow, keptRead bool
+	readErr                                                                                           error
 }
 
 // faultyDaemon is daemon with faults refused: in the statements of the telling's transaction
@@ -406,7 +406,7 @@ type heldFaultRow struct{ err error }
 
 func (r heldFaultRow) Scan(...any) error { return r.err }
 
-// heldFaultRecords is the record store with the once-only mark and the outbox row of a
+// heldFaultRecords is the record store with the once-only mark, its read and the outbox row of a
 // refresh-held telling refused, as faults names.
 type heldFaultRecords struct {
 	record.Store
@@ -419,6 +419,13 @@ func (f heldFaultRecords) MarkProcessed(ctx context.Context, tx pgx.Tx, source, 
 		return false, errHeldFault
 	}
 	return f.Store.MarkProcessed(ctx, tx, source, eventID)
+}
+
+func (f heldFaultRecords) Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
+	if f.faults.processedRead && strings.HasPrefix(eventID, "refresh-hold:") {
+		return false, errHeldFault
+	}
+	return f.Store.Processed(ctx, tx, source, eventID)
 }
 
 func (f heldFaultRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
