@@ -112,13 +112,6 @@ case "$#:${1:-}" in
   2:--hold) ;;
   *) echo "usage: edited-migrations-base.sh [--require-ancestor | --hold <sha>]" >&2; exit 2 ;;
 esac
-if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
-  echo "edited-migrations base: none: this run is outside GitHub Actions and names no event, so it has no base (CI_COMPARISON_KIND=none)" >&2
-  echo "CI_COMPARISON_KIND=none"
-  exit 0
-fi
-event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 # Retry only while the predicate says more history could answer the question. files is
 # with-files, or without-files for a fetch that leaves the files out (the header says which).
@@ -181,7 +174,10 @@ ancestor_ready() {
   fi
 }
 
+# --hold runs whatever the event, so it comes before the no-event exit below: a hold that took that
+# exit would print the no-base fact for a base it never checked, and its caller would read a pass.
 if [ "${1:-}" = --hold ]; then
+  sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
   held=$2
   held_name="the change base"
   [[ $held =~ ^[0-9a-f]{40}$ ]] || { echo "::error::--hold takes one 40-hex commit id, not \"$held\"" >&2; exit 2; }
@@ -193,6 +189,14 @@ if [ "${1:-}" = --hold ]; then
   echo "$held"
   exit 0
 fi
+
+if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "edited-migrations base: none: this run is outside GitHub Actions and names no event, so it has no base (CI_COMPARISON_KIND=none)" >&2
+  echo "CI_COMPARISON_KIND=none"
+  exit 0
+fi
+event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
+sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
