@@ -19,8 +19,15 @@ import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
-import { machineID } from "./machine";
+import { machineID, machineLabel } from "./machine";
 import type { TmuxPlace } from "./tmux-place";
+
+/** A registration's `machine_label` member: machineLabel() where the launch names one, else no
+ *  key, so a registration from a launch that names none is the body an older listener reads. */
+function machineLabelField(): { machine_label?: string } {
+  const label = machineLabel();
+  return label === undefined ? {} : { machine_label: label };
+}
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
  *  configuration refuses such a URL before a client is made (`envoy-config.ts`). */
@@ -120,6 +127,9 @@ const SessionWireSchema = z.object({
   // Optional here only for a listener predating the field — the live listener always fills it in,
   // falling back to machine_id itself (session.SessionEntry.HostOrMachine).
   host: z.string().optional(),
+  // The machine a person finds the session under, as its registration named it (machineLabel());
+  // absent for a session whose launch named none, and from a listener predating the field.
+  machine_label: z.string().optional(),
   dir: z.string(),
   port: z.number().int(),
   title: z.string(),
@@ -1589,6 +1599,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // subscription names, else the one it registered through; only the owner relays the
     // session's consumer, and any other listener leaves inbox messages to it silently.
     host: machineID(),
+    // The machine a person finds this session under, where its launch names one (machineLabel():
+    // ENVOY_MACHINE_LABEL), beside host; omitted where it names none, so a list shows the session
+    // under its host. No delivery reads it.
+    ...machineLabelField(),
     // The pane this session sits in (`readTmuxPlace`), beside the machine holding it. Omitted
     // when the caller reports none, which clears the place the listener holds for this session
     // rather than keeping it: the listener's entry is built fresh from this body, so a session

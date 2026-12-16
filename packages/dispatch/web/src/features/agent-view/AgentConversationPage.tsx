@@ -34,6 +34,7 @@ import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
 import { useSessionSends } from "../conversation/useSessionSends";
+import { sessionMachine } from "../machines/machine-model";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentStates } from "../refs/agent-registry";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -711,9 +712,9 @@ export function AgentConversationPage({
                 <span
                   className={`min-w-0 truncate ${textMutedOnCanvas}`}
                   data-testid="agent-footer-machine"
-                  title={`The machine this session runs on: ${agent.host}`}
+                  title={`The machine this session runs on: ${sessionMachine(agent)}`}
                 >
-                  {agent.host}
+                  {sessionMachine(agent)}
                 </span>
                 {/* The flex item the ellipsis applies to is the span inside, not this one
                     (`packages/dispatch/AGENTS.md`): a flex container never draws one on its own

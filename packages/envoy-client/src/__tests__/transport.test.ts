@@ -26,7 +26,7 @@ import {
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
-import { machineID } from "../machine";
+import { machineID, machineLabel } from "../machine";
 import { RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import type { TmuxPlace } from "../tmux-place";
@@ -88,6 +88,13 @@ function recordFetch(responses: readonly Response[]): RecordedFetch {
 
 const PLUGIN = { name: "@sjawhar/pi-envoy", version: "11.0.0" };
 
+/** The machine label this process's registration carries, read as the client reads it, so a body
+ *  compared whole holds in a session pod whose launch named a label as on a machine with none. */
+function machineLabelField(): { machine_label?: string } {
+  const label = machineLabel();
+  return label === undefined ? {} : { machine_label: label };
+}
+
 function jsonResponse(body: unknown): Response {
   return Response.json(body);
 }
@@ -148,6 +155,7 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       client_instance_id: "0f8c2b1a4d6e7f90",
       host: machineID(),
+      ...machineLabelField(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
@@ -188,9 +196,50 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       host: machineID(),
+      ...machineLabelField(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("a subscription carries the launch's machine label beside its host, and no key without one", async () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const register = () =>
+      client.subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: ["notifications.agent.ses_sender"],
+        port: 0,
+        title: "Envoy QA",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+      });
+    const saved = process.env.ENVOY_MACHINE_LABEL;
+    try {
+      process.env.ENVOY_MACHINE_LABEL = "example-devpods";
+      await register();
+      delete process.env.ENVOY_MACHINE_LABEL;
+      await register();
+    } finally {
+      if (saved === undefined) delete process.env.ENVOY_MACHINE_LABEL;
+      else process.env.ENVOY_MACHINE_LABEL = saved;
+    }
+
+    const [labelled, unlabelled] = (await Promise.all(
+      recorded.requests.map((request) => request.json())
+    )) as Record<string, unknown>[];
+    expect(labelled?.machine_label).toBe("example-devpods");
+    expect(labelled?.host).toBe(machineID());
+    expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
   });
 
   test("a subscription carries the session's tmux place, and no key when it has none", async () => {

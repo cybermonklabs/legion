@@ -76,6 +76,10 @@ type SessionEntry struct {
 	// (its registration had no "host"), and HostOrMachine falls back to MachineID so every display
 	// caller sees a populated value.
 	Host string `json:"host,omitempty"`
+	// MachineLabel is the machine a person finds the session under, as its registration named it
+	// (listenerwire.SubscribeRequest.MachineLabel), or empty where it named none: a session list
+	// groups the session under it, else under Host. No delivery reads it.
+	MachineLabel string `json:"machine_label,omitempty"`
 	// TmuxPlace is where the session's process sits in tmux, as its own client read it and sent
 	// it with this registration. Nil for a session that is in no pane — one started outside
 	// tmux, or one whose tmux server has gone — and for a session whose plugin predates the

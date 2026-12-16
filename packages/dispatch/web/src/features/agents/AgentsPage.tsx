@@ -69,6 +69,7 @@ import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../deliver
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
+import { sessionMachine } from "../machines/machine-model";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -614,7 +615,8 @@ function AgentRow({
   const text = useAgentText(agent.session_id);
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
-  const machineAndDir = `${agent.host} · ${agent.dir}`;
+  const machine = sessionMachine(agent);
+  const machineAndDir = `${machine} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
   // work and the whole path is the hover its `title` is. Below `md` it has a line of its own
   // under the name and a phone has no hover to ask that `title` with, so it shows the path
@@ -702,21 +704,17 @@ function AgentRow({
             segment that names the session's work, with the machine before it and the whole
             path one hover away; it stays on the line while 160 px are left there
             (`md:basis-40`). Below `md` it takes a line of its own under the others
-            (`order-last basis-full`, the shape the page drew before INFRA-812) and shows the
-            whole path: a phone has no hover to ask with, and on one line a 390 px row squeezed
-            both this and the name button to nothing, which left the name untappable - the live
-            link beside it took the press - and the directory unpainted. */}
+            (`order-last basis-full`) and shows the whole path: a phone has no hover to ask
+            with, and on one line a 390 px row squeezed both this and the name button to
+            nothing, which left the name untappable - the live link beside it took the press -
+            and the directory unpainted. */}
         <span
           className={`order-last basis-full text-xs [overflow-wrap:anywhere] md:order-none md:min-w-0 md:flex-1 md:basis-40 md:truncate ${textMutedOnCanvas}`}
           data-agent-dir=""
           title={machineAndDir}
         >
-          <Link
-            className={machineLink}
-            data-agent-machine={agent.host}
-            to={buildMachinePath(agent.host)}
-          >
-            {agent.host}
+          <Link className={machineLink} data-agent-machine={machine} to={buildMachinePath(machine)}>
+            {machine}
           </Link>
           {` · ${shownDir}`}
         </span>

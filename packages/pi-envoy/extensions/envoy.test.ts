@@ -57,7 +57,7 @@ import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatc
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
-import { machineID } from "@legion/envoy-client/machine";
+import { machineID, machineLabel } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
@@ -6752,6 +6752,7 @@ describe("envoy OMP extension", () => {
           // The relay subject is open, so the registration asks for consumer delivery.
           delivery: { consumer: true, epoch: expect.any(String) },
           host: machineID(),
+          ...(machineLabel() === undefined ? {} : { machine_label: machineLabel() }),
           plugin: "@sjawhar/pi-envoy",
           plugin_version: packageVersion,
         },
@@ -16816,6 +16817,7 @@ describe("envoy OMP extension", () => {
         // The relay subject is open, so the registration asks for consumer delivery.
         delivery: { consumer: true, epoch: expect.any(String) },
         host: machineID(),
+        ...(machineLabel() === undefined ? {} : { machine_label: machineLabel() }),
         plugin: "@sjawhar/pi-envoy",
         plugin_version: packageVersion,
       },

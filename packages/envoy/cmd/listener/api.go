@@ -2045,6 +2045,7 @@ func sessionInfoWith(entry session.ListEntry, held []string) listenerwire.Sessio
 		State:            entry.State,
 		MachineID:        entry.MachineID,
 		Host:             entry.HostOrMachine(),
+		MachineLabel:     entry.MachineLabel,
 		TmuxPlace:        entry.TmuxPlace,
 		Dir:              entry.Dir,
 		Port:             entry.Port,

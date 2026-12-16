@@ -17,9 +17,18 @@ import type { Agent, TmuxPlace } from "../../api/types";
  */
 export const DRAWING_STALE_AFTER_MS = 3 * 60_000;
 
+/**
+ * The machine a page names for a session: the label its launch named, where it named one, else
+ * the host it runs on. A session pod's host is the pod's own name, new with every pod, so its
+ * launch names the machine it stands for in `machine_label`.
+ */
+export function sessionMachine(agent: Pick<Agent, "host" | "machine_label">): string {
+  return agent.machine_label ?? agent.host;
+}
+
 /** One machine on `/machines`. */
 export interface MachineSummary {
-  /** `Agent.host`: the session's own machine, which is what the pages key a machine by. */
+  /** `sessionMachine` of each of the machine's sessions: what the pages key a machine by. */
   readonly host: string;
   readonly sessions: number;
   /** How many of those sessions reported a tmux place. */
@@ -61,9 +70,14 @@ export interface MachineTmuxSession {
 }
 
 export interface MachineTmuxServer {
+  /** `Agent.host` of the sessions in the server's panes. */
+  readonly host: string;
   readonly socket: string;
   readonly serverPid: string;
-  /** True where another server on this machine answers on the same socket, so the heading must
+  /** True where this machine's servers run on more than one host, as the pods under one label
+   *  do, so the heading must name each server's host. */
+  readonly showHost: boolean;
+  /** True where another server of the same host answers on the same socket, so the heading must
    *  name the process id to tell the two apart; a socket that names one server needs no pid. */
   readonly showPid: boolean;
   readonly sessions: readonly MachineTmuxSession[];
@@ -86,10 +100,10 @@ export interface MachineGrouping {
   readonly noneInTmux: boolean;
   /**
    * True when the machine's sessions report more than one directory, which says the name is a
-   * logical one covering many hosts rather than one box: `host` is `ENVOY_MACHINE_ID` wherever a
-   * deployment sets it, and 454 live sessions share one such name today. It is a hint, not proof
-   * — one person's two sessions in two repositories look the same — so the page marks the name
-   * rather than drawing a different machine.
+   * logical one covering many hosts rather than one box: a machine label is one, and `host` is
+   * `ENVOY_MACHINE_ID` wherever a deployment sets it. It is a hint, not proof — one person's two
+   * sessions in two repositories look the same — so the page marks the name rather than drawing
+   * a different machine.
    */
   readonly sharedName: boolean;
 }
@@ -134,19 +148,21 @@ function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[
 }
 
 /**
- * A tmux server is the pair (socket, server pid), never the socket alone: a socket path is reused
- * when a server is started again, and a pane id names a pane only on the server that gave it out,
- * so panes of two servers that share a socket must not be matched to each other. A socket path
- * holds no NUL, so joining on one is unambiguous. The page draws each server's part under this
- * same key.
+ * A tmux server is the triple (host, socket, server pid), never the socket alone: a socket path
+ * is reused when a server is started again, and a pane id names a pane only on the server that
+ * gave it out, so panes of two servers that share a socket must not be matched to each other.
+ * The pods under one machine label each run their own tmux, on the same default socket and, each
+ * in a process namespace of its own, often under the same pid, so only the host tells them apart.
+ * A host name and a socket path hold no NUL, so joining on one is unambiguous. The page draws
+ * each server's part under this same key.
  */
-export function serverKey(socket: string, serverPid: string): string {
-  return `${socket}\u0000${serverPid}`;
+export function serverKey(host: string, socket: string, serverPid: string): string {
+  return `${host}\u0000${socket}\u0000${serverPid}`;
 }
 
 /**
  * The address's `?window=` value for one window: the server it is on and its id together, as
- * `<socket>:<server pid>:<window id>`.
+ * `<host>:<socket>:<server pid>:<window id>`.
  *
  * tmux numbers windows per server — `@0`, `@1`, … on each — so a person's own server and a
  * Legion daemon's beside it both hold a `@1`, and a bare id in the address would pick a window
@@ -162,8 +178,13 @@ export function serverKey(socket: string, serverPid: string): string {
  * split at all. `URLSearchParams` percent-encodes every one of those characters and gives them
  * back as they were, so the value round-trips through the address exactly.
  */
-export function windowChoice(socket: string, serverPid: string, windowId: string): string {
-  return `${socket}:${serverPid}:${windowId}`;
+export function windowChoice(
+  host: string,
+  socket: string,
+  serverPid: string,
+  windowId: string
+): string {
+  return `${host}:${socket}:${serverPid}:${windowId}`;
 }
 
 /** The window `choice` names on this server, or undefined where it names another server's
@@ -172,10 +193,11 @@ export function windowChoice(socket: string, serverPid: string, windowId: string
  *  other server to its first. */
 export function chosenWindowId(
   choice: string,
+  host: string,
   socket: string,
   serverPid: string
 ): string | undefined {
-  const prefix = `${socket}:${serverPid}:`;
+  const prefix = `${host}:${socket}:${serverPid}:`;
   return choice.startsWith(prefix) && choice.length > prefix.length
     ? choice.slice(prefix.length)
     : undefined;
@@ -199,9 +221,10 @@ function buildWindow(
   };
 }
 
-function buildServer(reports: PlacedSession[]): Omit<MachineTmuxServer, "showPid"> {
+function buildServer(reports: PlacedSession[]): Omit<MachineTmuxServer, "showHost" | "showPid"> {
   // Every report of the group names the server the group is keyed by (`serverKey`), so the
   // first one names it for all of them.
+  const { host } = reports[0].agent;
   const { server_pid: serverPid, socket } = reports[0].place;
   const freshest = [...reports].sort((left, right) => freshestFirst(left.agent, right.agent));
 
@@ -241,7 +264,7 @@ function buildServer(reports: PlacedSession[]): Omit<MachineTmuxServer, "showPid
       ),
     }))
     .sort((left, right) => left.name.localeCompare(right.name));
-  return { serverPid, sessions, socket };
+  return { host, serverPid, sessions, socket };
 }
 
 /**
@@ -275,9 +298,9 @@ export function machineDrawingAge(
 
 /** Every machine the agent list names, by name, with how many of its sessions are in tmux. */
 export function machineList(agents: readonly Agent[]): MachineSummary[] {
-  return [...groupBy(agents, (agent) => agent.host)]
-    .map(([host, sessions]) => ({
-      host,
+  return [...groupBy(agents, sessionMachine)]
+    .map(([machine, sessions]) => ({
+      host: machine,
       inTmux: sessions.filter((agent) => agent.tmux_place !== undefined).length,
       sessions: sessions.length,
     }))
@@ -288,8 +311,8 @@ export function machineList(agents: readonly Agent[]): MachineSummary[] {
  * One machine's grouping: its servers, each server's tmux sessions and windows, and the counts
  * its pages say. Nothing here reads a clock, so a page rebuilds it only when the rows change.
  */
-export function machineGrouping(agents: readonly Agent[], host: string): MachineGrouping {
-  const onMachine = agents.filter((agent) => agent.host === host);
+export function machineGrouping(agents: readonly Agent[], machine: string): MachineGrouping {
+  const onMachine = agents.filter((agent) => sessionMachine(agent) === machine);
   const placed: PlacedSession[] = [];
   for (const agent of onMachine) {
     const place = agent.tmux_place;
@@ -299,23 +322,31 @@ export function machineGrouping(agents: readonly Agent[], host: string): Machine
   }
 
   const built = [
-    ...groupBy(placed, (report) => serverKey(report.place.socket, report.place.server_pid)),
+    ...groupBy(placed, (report) =>
+      serverKey(report.agent.host, report.place.socket, report.place.server_pid)
+    ),
   ]
     .map(([, reports]) => buildServer(reports))
     .sort(
       (left, right) =>
-        left.socket.localeCompare(right.socket) || left.serverPid.localeCompare(right.serverPid)
+        left.host.localeCompare(right.host) ||
+        left.socket.localeCompare(right.socket) ||
+        left.serverPid.localeCompare(right.serverPid)
     );
-  const bySocket = groupBy(built, (server) => server.socket);
+  const onSocket = (server: Pick<MachineTmuxServer, "host" | "socket">) =>
+    `${server.host}\u0000${server.socket}`;
+  const bySocket = groupBy(built, onSocket);
+  const showHost = new Set(built.map((server) => server.host)).size > 1;
   const servers = built.map((server) => ({
     ...server,
-    showPid: (bySocket.get(server.socket)?.length ?? 0) > 1,
+    showHost,
+    showPid: (bySocket.get(onSocket(server))?.length ?? 0) > 1,
   }));
 
   return {
     noneInTmux: placed.length === 0,
     servers,
     sharedName: new Set(onMachine.map((agent) => agent.dir)).size > 1,
-    summary: { host, inTmux: placed.length, sessions: onMachine.length },
+    summary: { host: machine, inTmux: placed.length, sessions: onMachine.length },
   };
 }
