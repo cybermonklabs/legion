@@ -505,6 +505,45 @@ filegroup(
     ) + _LANE_LABELS,
 )
 
+# What a browser group's closure action may walk (e2e/import-closure.bzl): each file of this package
+# with a module's extension, as e2e/browser-imports.ts resolves them, and the pmdoc files the web
+# app imports by relative path. Not the specs (each group declares its own), the test files, the
+# harness's own tests and their fixtures (e2e/__tests__), the recordings and the screenshots: no
+# harness module imports one, so a change to one of them reaches no group's closure. An import of a
+# file outside this list fails the action. A file a module opens by path is in the group's reads
+# (e2e/browser-reads.bzl). allow_empty: the package has no file of some of these extensions (.cts
+# today), and each pattern of a glob that allows no empty answer must match one.
+filegroup(
+    name = "e2e_closure_srcs",
+    srcs = glob(
+        ["**/*." + extension for extension in [
+            "cjs",
+            "cts",
+            "js",
+            "json",
+            "jsx",
+            "mjs",
+            "mts",
+            "ts",
+            "tsx",
+        ]],
+        allow_empty = True,
+        exclude = [
+            "**/__recordings__/**",
+            "**/__screenshots__/**",
+            "**/*.test.ts",
+            "**/*.test.tsx",
+            ".tsbuild/**",
+            "e2e/**/*.e2e.ts",
+            "e2e/**/*.spec.ts",
+            "e2e/__tests__/**",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+            "web/dist/**",
+        ],
+    ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
+)
+
 # The files a browser spec group reads that are no module of its import graph: the harness's
 # configuration (e2e/tsconfig.json and the three web programs it references, which Playwright's
 # TypeScript loader opens) and the workspace packages it imports. Each group adds its specs' import
@@ -727,14 +766,14 @@ _E2E_READERS = {
 }
 
 # Each group's import closure and what its modules open by path, a directory its two targets take
-# as data, which a build action computes from the whole harness (:e2e_shared_inputs) and the
+# as data, which a build action computes from the harness's modules (:e2e_closure_srcs) and the
 # group's specs (e2e/import-closure.bzl). The shard reporter reads the row-time table only to place
 # a run of more than one shard (e2e/shard-reporter.ts), which only a split spec's parts are.
 [
     e2e_import_closure(
         name = "e2e_%s_closure" % group["id"],
         testonly = True,
-        srcs = [":e2e_shared_inputs"],
+        srcs = [":e2e_closure_srcs"],
         reads = {
             path: modules
             for path, modules in _E2E_READERS.items()
