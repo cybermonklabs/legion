@@ -938,7 +938,8 @@ export function ProofDocument({
   // A parent that draws something else in the document's place, as the deleted page on a 410 read
   // (`DeletedDocumentRoute`), removes the editor's root in that commit, and the effect below tears
   // the editor down only after it. So the editor takes its unread input here, while its root still
-  // stands and an open composition can still end.
+  // stands and an open composition can still end. Nothing can wait in a commit: the teardown that
+  // follows closes the store only after that input's write (`PendingSync.destroy`).
   useLayoutEffect(
     () => () => {
       const construction = constructionRef.current;

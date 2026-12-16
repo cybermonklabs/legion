@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -693,6 +694,33 @@ test.each([
     }
   }
 );
+
+// A save that fails still ends in the teardown and the next admission: the page says why, and
+// does not stay on a closed socket.
+test("ProofDocument tears down and reconnects after a refused socket whose save fails", async () => {
+  const logged = quietConsoleError();
+  const { connections, editors, refuse, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const failure = new Error("the store refused the write");
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.saved = () => Promise.reject(failure);
+
+    act(() => refuse());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(first.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(logged).toHaveBeenCalledWith(
+      "Could not save the editor's unread input before its teardown",
+      failure
+    );
+  } finally {
+    view.unmount();
+  }
+});
 
 // Only a stored history that cannot load is rebuilt: the page offers the rebuild for the code the
 // server answers that state with, and the read after the rebuild admits the editor again.

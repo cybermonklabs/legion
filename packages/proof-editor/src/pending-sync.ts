@@ -498,7 +498,7 @@ export function startPendingSync({
       } finally {
         doc.off("update", count);
       }
-      if (parked.length > 0) {
+      if (!destroyed && parked.length > 0) {
         await edits.park(parked);
       }
       // An applied row goes only once every row it was recorded again as is stored, in one
@@ -609,6 +609,11 @@ export function startPendingSync({
       destroyed = true;
       derived = [];
       doc.off("update", onUpdate);
+      // The close is queued on `ready` after the write of each row recorded so far, so it runs
+      // after their transactions exist and IndexedDB finishes them. A host whose page unmounts
+      // records the editor's last input in this task and waits for nothing (Dispatch's
+      // `ProofDocument`): closing the store here, or a `record` that awaited anything before its
+      // transaction, would lose that input.
       void ready.then((edits) => edits?.close());
     },
   };

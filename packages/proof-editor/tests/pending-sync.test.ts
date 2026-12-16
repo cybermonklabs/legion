@@ -863,6 +863,44 @@ test.each([
   }
 );
 
+// A replay held between its rows, after a row that parks, and torn down meanwhile: the page's
+// store is closed, so the replay marks nothing, logs nothing, and every row stays as it was for
+// the next admission to judge.
+test("a replay torn down during its pause after a row that parks marks none and logs nothing", async () => {
+  const artifact = artifactId();
+  const lost = serverWith("shared", 100);
+  const [one, two] = await savedChanges(
+    artifact,
+    lost,
+    (browser) => typeInto(browser, " stale one"),
+    (browser) => typeInto(browser, " stale two")
+  );
+  const pauses: number[] = [];
+  const held = Promise.withResolvers<void>();
+  pauseReplays(async (rowsApplied) => {
+    pauses.push(rowsApplied);
+    await held.promise;
+  });
+  const logged = spyOn(console, "error");
+  cleanups.push(() => logged.mockRestore());
+  const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(serverWith("shared", 200)));
+
+  sync.authenticated(false);
+  const replay = sync.synced();
+  await eventually("the replay pauses after its parked row", () => expect(pauses).toEqual([0]));
+  sync.destroy();
+  held.resolve();
+  await replay;
+
+  expect(logged).not.toHaveBeenCalled();
+  expect(paragraphText(doc).toString()).toBe("shared");
+  expect(await storedRowsOf(artifact)).toEqual([
+    expect.not.objectContaining({ parked: true }),
+    expect.not.objectContaining({ parked: true }),
+  ]);
+  expect(byClient(await rowsOf(artifact))).toEqual(byClient([one?.key, two?.key]));
+});
+
 // A document takes updates from its socket while a replay is held. The row after the pause is
 // judged against the document as it then stands: a row typed after an update the document took
 // meanwhile applies, rather than parking as a row typed against a history the document lacks.
@@ -1005,6 +1043,20 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
   } finally {
     logged.mockRestore();
   }
+});
+
+// A host that cannot wait for `saved`, as one whose page is unmounted, only starts the save and
+// tears the connection down in the same task (Dispatch's `ProofDocument`). The edit the editor
+// took then is still stored: its write is asked of the store before the teardown closes it.
+test("an edit recorded in the task that tears the sync down is stored", async () => {
+  const { artifact, doc, states, sync, type } = await scripted();
+  // The store is open and the first count given, as it is long before a page tears down.
+  await eventually("the first report", () => expect(states).toHaveLength(1));
+
+  type("typed as the page closes");
+  sync.destroy();
+
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
 // A page about to tear its editor down waits until what the editor last took is a saved row
