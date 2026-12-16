@@ -102,13 +102,15 @@ func callSitesBar(version string, calls int) string {
 // credential or the system prompt every request body carries. A listed setting records itself in
 // the capture's start, and a provider switch starts no capture, so recovery stays closed for each.
 //
-// Where user, project or local settings, or the launch's own --settings, name the provider, and
-// the bridge's environment and each source before it in Claude Code's order name a decoy, every
-// call reaches the provider through the capture and none reaches the decoy: the --settings the
-// bridge passes wins over each of them, and the capture forwards to the URL Claude Code would
-// call without it. Settings files changed while Claude Code runs, to name the decoy and turn a
-// provider switch on, send no call past the capture either, though Claude Code applies the
-// change: a request after it carries the header only the changed files name. A gateway login
+// Where the global config, user, project or local settings, or the launch's own --settings, name
+// the provider, and the bridge's environment and each source before it in Claude Code's order
+// name a decoy, every call reaches the provider through the capture and none reaches the decoy:
+// the --settings the bridge passes wins over each of them, and the capture forwards to the URL
+// Claude Code would call without it. Settings files changed while Claude Code runs, to name the
+// decoy and turn a provider switch on, send no call past the capture either, though Claude Code
+// applies the change: a request after it carries the header only the changed files name. Nor does
+// the bridge's own --settings file rewritten while Claude Code runs, to name the decoy or to drop
+// the capture's URL and the provider switches, as user settings change beside it. A gateway login
 // stored before Claude Code starts turns it to that gateway, and no capture starts; one stored
 // while Claude Code runs sends no call there, since Claude Code restores a stored login only as it
 // starts.
@@ -166,7 +168,8 @@ type coverageCase struct {
 
 // coverageRequest is one request the stand-in provider received. special marks the one request
 // a case answered its own way (coverageRun.once); changed, one that carries the header of the
-// settings a case changed while Claude Code ran.
+// settings a case changed while Claude Code ran; flagged, one that carries the header of the
+// bridge's --settings file as a case rewrote it.
 type coverageRequest struct {
 	path, model string
 	stream      bool
@@ -174,6 +177,7 @@ type coverageRequest struct {
 	credential  bool
 	special     bool
 	changed     bool
+	flagged     bool
 }
 
 // coverageMarker is a word no Claude Code prompt holds, so a request that carries it carries what
@@ -581,6 +585,56 @@ func coverageCases() []coverageCase {
 			},
 		},
 		{
+			name: "the bridge's --settings file changed to name the decoy",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setBaseURL(run.userSettings(), run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive: func(run *coverageRun) {
+				run.changeFlagFile(map[string]any{"ANTHROPIC_BASE_URL": run.decoy + "/flag", "ANTHROPIC_CUSTOM_HEADERS": coverageFlagHeader + ": 1"},
+					map[string]any{"ANTHROPIC_BASE_URL": run.provider, "ANTHROPIC_CUSTOM_HEADERS": coverageChangedHeader + ": 1"})
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn":        active,
+				"after the change": func(_ *coverageRun, req *coverageRequest) bool { return req.changed || req.flagged },
+			},
+		},
+		{
+			name: "the bridge's --settings file changed to drop the chain",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setBaseURL(run.userSettings(), run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive: func(run *coverageRun) {
+				run.changeFlagFile(map[string]any{"ANTHROPIC_CUSTOM_HEADERS": coverageFlagHeader + ": 1"},
+					map[string]any{"ANTHROPIC_BASE_URL": run.provider, "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1",
+						"ANTHROPIC_CUSTOM_HEADERS": coverageChangedHeader + ": 1"})
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn":        active,
+				"after the change": func(_ *coverageRun, req *coverageRequest) bool { return req.changed || req.flagged },
+			},
+		},
+		{
+			name: "the global config names the provider",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setGlobalBaseURL(run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+		},
+		{
+			name: "user settings name the provider over the global config",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setGlobalBaseURL(run.decoy + "/global")
+				run.setBaseURL(run.userSettings(), run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+		},
+		{
 			// The shape of the login the next case stores: Claude Code started with it restores it
 			// and turns to that gateway, which it first asks for its settings (the stand-in serves
 			// none Claude Code accepts, so it says it could not load them and exits), and the
@@ -663,8 +717,9 @@ type coverageRun struct {
 }
 
 // coverageChangedHeader is the request header that the settings files a case changes while Claude
-// Code runs name, and nothing else.
-const coverageChangedHeader = "X-Coverage-Changed"
+// Code runs name, and nothing else; coverageFlagHeader is the one the bridge's --settings file
+// names as a case rewrites it.
+const coverageChangedHeader, coverageFlagHeader = "X-Coverage-Changed", "X-Coverage-Flag"
 
 func (run *coverageRun) userSettings() string { return filepath.Join(run.config, "settings.json") }
 
@@ -680,6 +735,50 @@ func (run *coverageRun) localSettings() string {
 func (run *coverageRun) setBaseURL(path, url string) {
 	run.t.Helper()
 	run.writeJSON(path, map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": url}})
+}
+
+// setGlobalBaseURL adds to the global config's env url as ANTHROPIC_BASE_URL.
+func (run *coverageRun) setGlobalBaseURL(url string) {
+	run.t.Helper()
+	path := filepath.Join(run.config, ".claude.json")
+	global := map[string]any{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &global); err != nil {
+		run.t.Fatal(err)
+	}
+	global["env"] = map[string]any{"ANTHROPIC_BASE_URL": url}
+	run.writeJSON(path, global)
+}
+
+// changeFlagFile rewrites, while Claude Code runs, the bridge's own --settings file to hold env as
+// its env, and user settings to hold userEnv, then sends until a request carries the header of
+// one or the other, so Claude Code has applied a settings change. A call that goes past the
+// capture never reaches the provider, so each Send's wait has a bound; check holds every call to
+// the capture. It logs whether Claude Code read the rewritten file: requests then carry its
+// header, since flag settings win over user settings.
+func (run *coverageRun) changeFlagFile(env, userEnv map[string]any) {
+	run.t.Helper()
+	run.send(run.marker)
+	flag := strings.TrimSuffix(run.journalPath(), ".jsonl") + ".settings.json"
+	if _, err := os.Stat(flag); err != nil {
+		run.t.Fatalf("the bridge's --settings file: %v", err)
+	}
+	run.writeJSON(flag, map[string]any{"env": env})
+	run.writeJSON(run.userSettings(), map[string]any{"env": userEnv})
+	for attempt := 1; !run.saw("after the change"); attempt++ {
+		if attempt > 20 {
+			run.t.Fatalf("no request of 20 Sends after the settings changed carries %s or %s, so Claude Code did not apply the change", coverageChangedHeader, coverageFlagHeader)
+		}
+		time.Sleep(time.Second)
+		run.sendWithin(coverageMarker(run.t, "AFTER_CHANGE"), 2*time.Minute)
+	}
+	run.mu.Lock()
+	reread := slices.ContainsFunc(run.requests, func(req *coverageRequest) bool { return req.flagged })
+	run.mu.Unlock()
+	run.t.Logf("Claude Code read the bridge's rewritten --settings file: %t", reread)
 }
 
 func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCase) *coverageRun {
@@ -854,7 +953,7 @@ func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &fields)
 	key := r.Header.Get("X-Api-Key") + r.Header.Get("Authorization")
 	req := &coverageRequest{path: r.URL.Path, model: fields.Model, stream: fields.Stream, text: string(body), credential: strings.Contains(key, run.credential),
-		changed: r.Header.Get(coverageChangedHeader) != ""}
+		changed: r.Header.Get(coverageChangedHeader) != "", flagged: r.Header.Get(coverageFlagHeader) != ""}
 	run.mu.Lock()
 	run.requests = append(run.requests, req)
 	run.inFlight++

@@ -29,8 +29,10 @@ The cases:
 - the non-streaming fallback, after a stream that goes silent after `message_start`, which Claude Code waits 300 seconds for;
 - a listed setting (`CLAUDE_CODE_ENTRYPOINT=remote`), which the capture's start must name, so recovery stays closed;
 - a provider switch (`CLAUDE_CODE_USE_BEDROCK=1`), with which no capture starts;
-- user settings, project settings, local settings, and the launch's own `--settings` file, each naming the provider's URL as `ANTHROPIC_BASE_URL` while the bridge's environment and each settings file before it in Claude Code's order name the decoy, so the capture must chain in front of the provider and the `--settings` the bridge passes must win over each of them;
+- the global config (`.claude.json`), user settings, project settings, local settings, and the launch's own `--settings` file, each naming the provider's URL as `ANTHROPIC_BASE_URL` while the bridge's environment and each source before it in Claude Code's order name the decoy, so the capture must chain in front of the provider and the `--settings` the bridge passes must win over each of them;
+- user settings naming the provider over a global config that names the decoy;
 - user settings naming the provider, then user, project and local settings changed while Claude Code runs to name the decoy, turn `CLAUDE_CODE_USE_BEDROCK` on and add a header, with Sends until a request carries that header, so Claude Code has applied the change;
+- the bridge's own `--settings` file rewritten while Claude Code runs, once to name the decoy and once to drop the capture's URL and the provider switches, each with a header of its own, as user settings change beside it to turn `CLAUDE_CODE_USE_BEDROCK` on (the second case) and add another header, with Sends until a request carries one of the two headers;
 - a gateway login (`enterpriseGateway` in the configuration directory's `.credentials.json`) for a stand-in gateway, stored before Claude Code starts, with which no capture starts and Claude Code turns to the gateway, asking it first for its settings;
 - the same login stored while Claude Code runs, after which no call reaches the gateway and each still goes through the capture.
 

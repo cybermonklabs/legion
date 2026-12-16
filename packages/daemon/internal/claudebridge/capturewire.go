@@ -82,10 +82,11 @@ type captureRoute struct {
 }
 
 // chainedTiers are the settings sources the capture chains behind, in Claude Code's order, each
-// later one winning: Claude Code 2.1.310 and 2.1.311 apply the env of each in this order, after
-// the global config's and before managed settings' (Oe.applyConfigEnvironmentVariables), and
-// again when a settings file changes while they run.
-var chainedTiers = []settingsTier{userSettings, projectSettings, localSettings, flagSettings}
+// later one winning: Claude Code 2.1.310 and 2.1.311 apply the global config's env over their own
+// environment, then the env of each settings file in this order, and managed settings' last
+// (Oe.applyConfigEnvironmentVariables), and the settings files' again when one changes while they
+// run; the global config's env stays as they read it at their start.
+var chainedTiers = []settingsTier{globalConfig, userSettings, projectSettings, localSettings, flagSettings}
 
 // captureRoute is where the capture forwards Claude Code's model calls: the ANTHROPIC_BASE_URL of
 // the last of chainedTiers whose env sets one, else the bridge's environment's, else Claude Code's
@@ -429,10 +430,8 @@ func (cfg Config) settingsSources() (sources []settingsSource, why string) {
 }
 
 // envBypass is why settings, the text of source, set Claude Code's model calls elsewhere, or "":
-// a provider switch it turns on, or an ANTHROPIC_BASE_URL outside chainedTiers. Managed settings
-// win over the --settings the capture passes (captureRoute.argv), and the capture chains only
-// behind the sources whose order against that --settings the coverage run drives, which the
-// global config is not among.
+// a provider switch it turns on, or an ANTHROPIC_BASE_URL outside chainedTiers, which is one of
+// managed settings: they win over the --settings the capture passes (captureRoute.argv).
 func envBypass(source settingsSource, settings []byte) string {
 	var parsed struct {
 		Env map[string]any `json:"env"`
