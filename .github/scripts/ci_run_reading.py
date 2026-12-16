@@ -51,7 +51,10 @@ Each run, in the order given:
   to build tests)` the tests its summary counts and does not name are printed apart. Longest
   executed test: the largest `in Ns`, which for a test run more than once is its longest run.
   These are UNKNOWN for a run when the log of a job that got a runner cannot be read (GitHub has
-  none, or refuses it); when a summary has no `Executed N out of M tests` line after it (a cut log),
+  none, or refuses it); when a log is not a job's whole log, whatever its steps printed: it does
+  not begin with the runner's `Current runner version` line (an empty answer among them), or does
+  not end with its `Cleaning up orphan processes` (only the orphans it ends may follow); when a
+  summary has no `Executed N out of M tests` line after it (a cut log),
   or its lines disagree with that line (N executed, M in all; after that Skipping line only N is
   held); when a `bazel test` that showed a test running (`[n / m] ... Testing //...`) or said what
   it found (`INFO: Found N test targets`) printed no summary before its step or the log ended, in
@@ -78,8 +81,9 @@ tree, Bazel's version and every test with its tags, between `ci-run-reading exte
 and `ci-run-reading external-query end <tests>`. --external-log reads that block from a saved Job
 log; --external-runner runs `<command> <commit>`, a program that runs --external-query in such a
 Job and prints its log, and reads the block from its output. A block that is cut, whose count
-disagrees with its lines, or whose commit is not the one asked for, is refused and the count is
-UNKNOWN.
+disagrees with its lines, that names no test at all (this repository has tests, so a query that
+names none enumerated nothing, and --external-query prints no block for it), or whose commit is not
+the one asked for, is refused and the count is UNKNOWN.
 
 Exit status: 0 when every number printed; 1 when an item is UNKNOWN (each is named in the report);
 2 for a wrong usage or a pinned copy that is not the pinned one; 3 when the budget stopped the
@@ -147,7 +151,12 @@ NO_FRESH = re.compile(r"^ci-leg: \S+ leg \S+: the part holds no daily-compare ta
 LEG_WORK = re.compile(r"^ci-leg: (\S+) leg (\S+): predicted test work .*?; actual executed test work "
                       r"(?P<work>\d+(?:\.\d+)?|unknown)(?P<partial> \(partial BEP\))? s;")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+# The runner's own first and last lines of a job's whole log, whatever its steps ran: its set-up opens with the first,
+# and its job completion ends with the second, after which only the orphans it ends are named.
+RUNNER_FIRST = "Current runner version"
+RUNNER_LAST = "Cleaning up orphan processes"
+RUNNER_ORPHAN = "Terminate orphan process:"
 TEST_LINE = re.compile(r"^test (\S+) (\[.*\])$")
 
 
@@ -226,6 +235,7 @@ def parse_log(raw):
     results, legs, problems = [], [], []
     summaries, unlisted, summary, skipped_ftb, after_result, in_output = 0, 0, [], False, False, False
     step, part, open_leg, leg, found = None, None, None, "the leg", False
+    began = ended = False
 
     def close(step, summary, found):
         """The problems of a step that ended, of a summary it left open, and of a `bazel test` it left owing one."""
@@ -252,8 +262,13 @@ def parse_log(raw):
                        "summaries")
         return out
 
-    for line in raw:
+    for n, line in enumerate(raw):
         text = STAMP.sub("", ANSI.sub("", line.rstrip("\r\n")))
+        began = began or (n == 0 and text.startswith(RUNNER_FIRST))
+        if text == RUNNER_LAST:
+            ended = True
+        elif text.strip() and not text.startswith(RUNNER_ORPHAN):
+            ended = False
         if in_output:   # a failed test's own log: none of its lines is Bazel's or ci-leg.sh's
             in_output = not RULE.search(text)
             continue
@@ -342,6 +357,11 @@ def parse_log(raw):
         if g and open_leg is not None and open_leg["leg"] == f"{g[1]} leg {g[2]}":
             open_leg["reported"] = None if g["work"] == "unknown" or g["partial"] else float(g["work"])
             open_leg = None
+    if not began:
+        problems.append(f"the log does not begin with the runner's `{RUNNER_FIRST}` line, so it is empty or not a "
+                        "job's whole log")
+    if not ended:
+        problems.append(f"the log does not end with the runner's `{RUNNER_LAST}` (the log is cut)")
     if in_output:
         problems.append("a failed test's own log has no end in the job's log (Bazel's closing rule never came)")
     problems += close(step, summary, found)
@@ -608,6 +628,9 @@ def external_query():
     for rule in root.iter("rule"):
         tags = [s.get("value") for lst in rule.findall("list") if lst.get("name") == "tags" for s in lst.findall("string")]
         tests[rule.get("name")] = sorted(tags)
+    if not tests:   # this repository has tests, so a query that names none enumerated nothing
+        print(f"{BLOCK_FAILED}: bazel query 'tests(//...)' named no test at {commit}, so it enumerated nothing")
+        return 1
     print(BLOCK_BEGIN)
     print(f"commit {commit}")
     print(f"tree {tree}")
@@ -649,6 +672,9 @@ def read_block(text):
     if len(counts) != 1:
         raise Refused(f"the block's counts disagree: its tests line says {head['tests']}, its end line "
                       f"{end[len(BLOCK_END) + 1:]}, and it holds {len(tests)} test lines")
+    if not tests:
+        raise Refused(f"the query named no test of `tests(//...)` at {head['commit']}, so it enumerated nothing, "
+                      "and the repository's tests could not be counted")
     return {"commit": head["commit"], "tree": head["tree"], "bazel": head["bazel"], "tests": tests}
 
 

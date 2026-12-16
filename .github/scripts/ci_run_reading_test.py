@@ -96,8 +96,13 @@ QUERY_XML = """<?xml version="1.1" encoding="UTF-8" standalone="no"?>
 """
 
 
-def stamp(lines):
-    return "".join(f"2026-12-16T03:01:{i % 60:02d}.0000000Z {line}\n" for i, line in enumerate(lines))
+def stamp(lines, whole=True):
+    """A job's log as GitHub serves it: the runner's first line, the lines, and, for a whole log, the runner's last
+    lines."""
+    framed = ["Current runner version: '2.338.2'", *lines]
+    if whole:
+        framed += ["Cleaning up orphan processes", "Terminate orphan process: pid (2536) (java.lang=ALL-UNNAMED)"]
+    return "\ufeff" + "".join(f"2026-12-16T03:01:{i % 60:02d}.0000000Z {line}\n" for i, line in enumerate(framed))
 
 
 def step(name):
@@ -286,10 +291,25 @@ class Reading(unittest.TestCase):
     def test_a_cut_log_is_unknown(self):
         fx = fixture()
         cut = B_LEG[:B_LEG.index(B_ORDINARY[2])]   # inside the ordinary run's summary
-        fx["logs"]["202"] = stamp(cut)
+        fx["logs"]["202"] = stamp(cut, whole=False)
         p, _ = self.read(fx, 1, 2)
         self.assert_unknown(p, "with no `Executed N out of M tests` line after them (the log is cut)")
         self.assertIn("`test-x86_64 leg 1`'s ordinary run has no end in the log (the log is cut)", p.stdout)
+        self.assertIn("the log does not end with the runner's `Cleaning up orphan processes` (the log is cut)", p.stdout)
+
+    def test_an_empty_log_is_unknown_never_zero(self):
+        fx = fixture()
+        fx["logs"]["202"] = ""   # GitHub answered 200 with no byte
+        p, _ = self.read(fx, 1, 2)
+        self.assert_unknown(p, "`test-x86_64 (1)` (202): the log does not begin with the runner's `Current runner "
+                               "version` line, so it is empty or not a job's whole log")
+
+    def test_a_log_cut_before_its_leg_names_its_part_is_unknown_never_zero(self):
+        fx = fixture()
+        fx["logs"]["202"] = stamp(B_LEG[:B_LEG.index(step("validate"))], whole=False)
+        p, _ = self.read(fx, 1, 2)
+        self.assert_unknown(p, "`test-x86_64 (1)` (202): the log does not end with the runner's `Cleaning up orphan "
+                               "processes` (the log is cut)")
 
     def test_a_summary_bazel_counts_otherwise_is_unknown(self):
         fx = fixture()
@@ -309,6 +329,14 @@ class Reading(unittest.TestCase):
         fx["logs"]["202"] = stamp(B_LEG[:B_LEG.index(step("service"))])
         p, _ = self.read(fx, 1, 2)
         self.assert_unknown(p, "`test-x86_64 leg 1` ran its part, and the log holds no ordinary run of it")
+
+    def test_a_prepare_step_that_tested_an_image_and_printed_no_summary_is_unknown(self):
+        fx = fixture()
+        image = B_LEG.index(step("prepare")) + 2   # the image test's summary, after the leg's building line
+        self.assertTrue(B_LEG[image].startswith("//pkg:image "), B_LEG[image])
+        fx["logs"]["202"] = stamp(B_LEG[:image] + B_LEG[image + 2:])
+        p, _ = self.read(fx, 1, 2)
+        self.assert_unknown(p, "`test-x86_64 leg 1`'s prepare step tested 1 images and printed 0 test summaries")
 
     def test_a_leg_with_an_empty_part_owes_no_summary(self):
         fx = fixture()
@@ -542,6 +570,26 @@ class Reading(unittest.TestCase):
         with open(log, "w") as fh:
             fh.write("".join(line for line in text.splitlines(True) if not line.startswith("test //a:plain_test")))
         self.assert_refused(commit, log, "its tests line says 4, its end line 4, and it holds 3 test lines")
+
+    def test_an_empty_enumeration_is_unknown_never_zero(self):
+        _, commit, log = self.external_log()
+        with open(log) as fh:
+            text = fh.read()
+        empty = [line for line in text.splitlines(True) if not line.startswith("test //")]
+        with open(log, "w") as fh:
+            fh.write("".join(empty).replace("tests 4\n", "tests 0\n").replace(f"{ci_run_reading.BLOCK_END} 4",
+                                                                            f"{ci_run_reading.BLOCK_END} 0"))
+        self.assert_refused(commit, log, f"the query named no test of `tests(//...)` at {commit}, so it enumerated "
+                                         "nothing, and the repository's tests could not be counted")
+        xml = os.path.join(self.tmp, "empty.xml")
+        with open(xml, "w") as fh:
+            fh.write('<?xml version="1.1" encoding="UTF-8" standalone="no"?>\n<query version="2">\n</query>\n')
+        p = subprocess.run([sys.executable, "-B", SCRIPT, "--external-query"], capture_output=True, text=True,
+                           cwd=os.path.join(self.tmp, "checkout"),
+                           env={**os.environ, "BAZEL": os.path.join(self.bin, "bazel"), "FAKE_BAZEL_XML": xml})
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertNotIn(ci_run_reading.BLOCK_BEGIN, p.stdout)
+        self.assertIn(f"{ci_run_reading.BLOCK_FAILED}: bazel query 'tests(//...)' named no test at {commit}", p.stdout)
 
     def test_a_failed_query_prints_no_block_and_is_refused(self):
         p, commit, log = self.external_log(env={"FAKE_BAZEL_FAIL": "1"})
