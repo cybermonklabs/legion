@@ -11,9 +11,11 @@ import (
 )
 
 // A reader in a transaction judges whether an architect holds its role by the claim the store
-// records (ArchitectRuns), since it has no machine to ask: a claim that failed, or whose session
-// ended (queued), and an issue with no claim at all, hold no role; a claim that is coming up or at work
-// holds it. The read covers the issues of the tree it is given and no other, so the architect of
+// records (ArchitectRuns), since it has no machine to ask: a claim that failed or retired, and an
+// issue with no claim at all, hold no role; a claim that is coming up, at work, or queued because
+// the daemon ended its session, holds it — ending a session gives up no work, and the desired
+// state's next start brings that role back. The read covers the issues of the tree it is given and
+// no other, so the architect of
 // an issue outside it holds no role for this walk, whatever its claim says.
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
 	ctx := context.Background()
@@ -28,7 +30,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 	}{
 		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed},
 		{name: "no claim", issue: "LEGION-4"},
-		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued},
+		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued, holds: true},
 		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, holds: true},
 		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, holds: true},
 		{name: "a launching claim", issue: "LEGION-10", state: supervise.StateLaunching, holds: true},

@@ -2196,7 +2196,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		removalID = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1})
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""))
 		enqueue(tx, "LEGION-209", LingerClose{Generation: 1})
-		all := []string{"supervise:LEGION-208:suspend", "workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}
+		all := []string{"supervise:LEGION-208:end_session", "workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}
 		if got := due(tx, "", nil); !reflect.DeepEqual(got, all) {
 			t.Fatalf("due rows with nothing leased = %v, want %v", got, all)
 		}
@@ -2882,7 +2882,7 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 		return keys
 	}
 
-	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "issue_branch:LEGION-208", "supervise:LEGION-208:suspend", "supervise:LEGION-209:start"}; !reflect.DeepEqual(got, want) {
+	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "issue_branch:LEGION-208", "supervise:LEGION-208:end_session", "supervise:LEGION-209:start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claimed with the branch unfinished = %v, want %v", got, want)
 	}
 	if got, want := claimed(now.Add(2*time.Minute)), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(got, want) {
@@ -2934,7 +2934,7 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 	}
 
 	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "issue_release:LEGION-208",
-		"supervise:LEGION-208:suspend", "dispatch_status:LEGION-208:testing", "supervise:LEGION-209:start"}; !reflect.DeepEqual(got, want) {
+		"supervise:LEGION-208:end_session", "dispatch_status:LEGION-208:testing", "supervise:LEGION-209:start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claimed with the teardown in the outbox = %v, want %v", got, want)
 	}
 	if got, want := claimed(now.Add(2*time.Minute)), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(got, want) {
@@ -3198,7 +3198,8 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 // Migration 0035 ends phase-end suspension. A transition's suspend queued before it named the phase
 // it ended ("leaves"); the field is gone, and the outbox decodes rows strictly, so each such row is
 // deleted rather than left to fail on every attempt or, read without the field, stop a role its
-// issue still needs. Every other supervise row stays queued and decodes: a close's suspend, a start
+// issue still needs. Every other supervise row stays queued and decodes: a close's end of a
+// session, which 20261215171155 renames from the `suspend` these rows were queued under, a start
 // and a tree close.
 func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) {
 	ctx := context.Background()
@@ -3220,8 +3221,8 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 		})
 	}
 	queued := map[string]string{
-		"phase-end suspend": `{"op":"end_session", "tree": "LEGION-208", "role": "planner", "generation": 1, "leaves": "planning", "reason": "LEGION-208 left planning"}`,
-		"close suspend":     `{"op":"end_session", "tree": "LEGION-208", "role": "implementer", "generation": 1, "reason": "the tree of LEGION-208 lingers"}`,
+		"phase-end suspend": `{"op":"suspend", "tree": "LEGION-208", "role": "planner", "generation": 1, "leaves": "planning", "reason": "LEGION-208 left planning"}`,
+		"close suspend":     `{"op":"suspend", "tree": "LEGION-208", "role": "implementer", "generation": 1, "reason": "the tree of LEGION-208 lingers"}`,
 		"start":             `{"op": "start", "tree": "LEGION-208", "role": "implementer", "generation": 1, "phase": "implementing", "task": "Continue Workflow."}`,
 		"tree close":        `{"op": "tree_close", "tree": "LEGION-208", "role": "tester", "generation": 1, "linger": 1}`,
 	}
