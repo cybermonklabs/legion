@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A failed input that an attester of the type review returns counts a review round on that input,
@@ -24,10 +25,18 @@ func TestAReviewTypeAttestersFailOfAnInputCountsItsRound(t *testing.T) {
 		planTask{id: "c", steps: []string{"critic"}, agents: []claim.Agent{"critic-c"}, needs: []string{"a"}, state: record.TaskWaiting})
 	f.engine = withDeployment(f.engine)
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `update plan_steps set type = 'review' where issue = $1 and task = 'c'`, f.issue.Key)
-		return err
+		ctx, records := t.Context(), record.NewStore()
+		if _, err := tx.Exec(ctx, `update plan_steps set type = 'review' where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		inputs, _ := stored.JoinInputs("c")
+		return recordtest.PutTasks(ctx, tx, records, stepClock, []record.PlanTask{{Issue: f.issue.Key, Generation: 1, Task: "c",
+			State: record.TaskRunning, Place: stepPlace(1), JoinedHead: "head-c", JoinedInputs: inputs}})
 	})
-	startsAt(t, f.pool, f.issue.Key, 1, "c", stepPlace(1))
 	standAsRows(t, f.pool, f.issue.Key)
 	onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return f.engine.start(ctx, tx, s, "critic", record.WaitedStart{}, taskPull{})

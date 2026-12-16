@@ -1368,9 +1368,9 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 			root := stepRoot(t, pool, tc.at)
 			seedTasks(t, pool, root.Key, root.Generation, tc.a, tc.b,
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 			own := claim.TaskBranch(root.Key, "b")
-			seedTaskBranch(t, pool, root.Key, "b", own)
+			assertTaskBranch(t, pool, root.Key, "b", own)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 				Branch: own, HeadSHA: "head-b", Failing: []string{}})
 

@@ -19,24 +19,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedTaskBranch gives task of key's plan at the issue's generation its branch as the daemon gives
-// it (record.Store.AssignTaskBranch): the branch its start gave it, else the first name the
-// generation has not given. It fails the test unless that branch is branch, or where the plan
-// holds no such task.
-func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) {
+// assertTaskBranch fails the test unless task of key's plan at the issue's generation holds branch
+// on its row, as its start gave it (record.Store.StartTask); a plan that holds no such task fails it
+// too.
+func assertTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) {
 	t.Helper()
-	var given string
+	var row record.PlanTask
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		issue, err := records.Issue(t.Context(), tx, key)
 		if err != nil || issue == nil {
-			return fmt.Errorf("read %s to give task %s its branch: %v", key, task, err)
+			return fmt.Errorf("read %s to read the branch of task %s: %v", key, task, err)
 		}
-		given, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, issue.Generation, task))
-		return err
+		stored, err := records.Plan(t.Context(), tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		var ok bool
+		if row, ok = stored.TaskOf(task); !ok {
+			return fmt.Errorf("the plan of %s at generation %d holds no task %s", key, issue.Generation, task)
+		}
+		return nil
 	})
-	if given != branch {
-		t.Fatalf("the daemon gives task %s of %s the branch %s, not %s", task, key, given, branch)
+	if row.Branch != branch {
+		t.Fatalf("task %s of %s holds the branch %q, not %s", task, key, row.Branch, branch)
 	}
 }
 
@@ -102,8 +108,8 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 				planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
-			seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
+			assertTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
+			assertTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
 			if tc.branch == "" {
 				// The row an older release left for a task it started: no branch on it. No write of
 				// this release makes it, and no migration fills it in.
@@ -249,7 +255,7 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 		engine := returnEngine()
 		root := stepRoot(t, pool, standing)
 		seedTasks(t, pool, root.Key, root.Generation, a, b)
-		seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key))
+		assertTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key))
 		return pool, engine, applyFacts(t, pool, engine)
 	}
 	aMerges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}}
@@ -283,7 +289,7 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 		a, b := aMerges, bReviews
 		a.state, a.place, b.state = record.TaskStopped, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone
 		pool, engine, apply := seed(t, a, b, phase.Merging)
-		seedTaskBranch(t, pool, "LEGION-208", "a", "legion/LEGION-208.a")
+		assertTaskBranch(t, pool, "LEGION-208", "a", "legion/LEGION-208.a")
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 45,
 			Branch: "legion/LEGION-208.a", HeadSHA: "head-a", Failing: []string{}})
 		mustTake(t, "the merge of #45", apply("merged-45", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-a", HeadSHA: "head-a"}))
@@ -329,8 +335,8 @@ func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 					planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 					planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			})
-			seedTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
-			seedTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
+			assertTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
+			assertTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
 			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 45,
 				Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
 			var woke []claim.Token
@@ -378,8 +384,8 @@ func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 					planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-a", "reviewer-a"}, state: state, place: stepPlace(2)},
 					planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)})
 			})
-			seedTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
-			seedTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
+			assertTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
+			assertTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
 			for place, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: role, StepTask: "b", StepPlace: place + 1,
 					Claim: agentClaim(t, "LEGION-208", claim.Agent(string(role)+"-b")), Entry: 2})

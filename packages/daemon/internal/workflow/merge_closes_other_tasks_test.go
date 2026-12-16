@@ -55,29 +55,17 @@ func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) inta
 		if err := records.PutReturnCounts(ctx, tx, root.Key, root.Generation, "a", record.ReturnCounts{Pass: 1}); err != nil {
 			return err
 		}
-		for _, task := range []string{"b", "c", "a"} {
-			id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
-			if _, err := records.StartTask(ctx, tx, id, stepPlace(1), stepClock); err != nil {
-				return err
-			}
-			if err := records.EndJoin(ctx, tx, root.Key, root.Generation, task, record.JoinEnd{}); err != nil {
-				return err
-			}
-			at, state := stepPlace(1), record.TaskDone
-			if task == "a" {
-				at, state = record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning
-			}
-			if err := records.MoveTask(ctx, tx, id, at, state); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutTasks(ctx, tx, records, stepClock, []record.PlanTask{
+			{Issue: root.Key, Generation: root.Generation, Task: "b", State: record.TaskDone, Place: stepPlace(1)},
+			{Issue: root.Key, Generation: root.Generation, Task: "c", State: record.TaskDone, Place: stepPlace(1)},
+			{Issue: root.Key, Generation: root.Generation, Task: "a", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+		})
 	})
 	standAsRows(t, pool, root.Key)
-	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 	for task, number := range map[string]int{"b": 45, "c": 46} {
 		branch := claim.IssueBranch(root.Key) + "." + task
-		seedTaskBranch(t, pool, root.Key, task, branch)
+		assertTaskBranch(t, pool, root.Key, task, branch)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: number,
 			Branch: branch, HeadSHA: "head-" + task, Failing: []string{}})
 	}

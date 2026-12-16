@@ -29,9 +29,9 @@ func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(stri
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1), joins: true})
-	seedTaskBranch(t, pool, root.Key, "m", "legion/"+root.Key)
-	seedTaskBranch(t, pool, root.Key, "y", "legion/"+root.Key+".y")
-	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
+	assertTaskBranch(t, pool, root.Key, "m", "legion/"+root.Key)
+	assertTaskBranch(t, pool, root.Key, "y", "legion/"+root.Key+".y")
+	assertTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		since := stepClock.Add(time.Second)
 		return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &since)

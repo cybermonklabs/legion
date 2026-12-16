@@ -22,8 +22,8 @@ import (
 // The child-held case starts from the state the owner migration leaves, because no register_plan
 // reaches it: a owns the review wait, b implements freely, and c still needs a and b. It writes that
 // version, which takes a's implementation steps away, through the store's own writes, so a and b
-// keep their branches and pull requests: the version (record.Store.PutPlan), where b goes on
-// running, then a's start again at its reviewer's step (record.Store.StartTask).
+// keep their branches and pull requests: the version, where b goes on running, then a's start again
+// at its reviewer's step (recordtest.PutPlan).
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -77,22 +77,22 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 						{"b", []string{"implementer", "tester", "reviewer"}, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil},
 						{"c", []string{"implementer"}, []claim.Agent{"impl-c"}, []string{"a", "b"}},
 					} {
-						tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 2, BlockText: "Do " + task.id + ".",
-							Needs: task.needs, State: record.TaskWaiting})
+						row := record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 2, BlockText: "Do " + task.id + ".",
+							Needs: task.needs, State: record.TaskWaiting}
+						if task.needs == nil {
+							row.State, row.Place = record.TaskRunning, stepPlace(1)
+						}
+						tasks = append(tasks, row)
 						for i, role := range task.roles {
 							steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: i + 1, Role: role,
 								Type: roles[role].Type, Agent: task.agents[i]})
 						}
 					}
-					if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-						return err
-					}
-					_, err := records.StartTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(1), stepClock)
-					return err
+					return recordtest.PutPlan(ctx, tx, records, version, tasks, steps)
 				})
 				standAsRows(t, pool, key)
-				seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
-				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
+				assertTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+				assertTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
 				// Apply the held-start entry's effects to the migrated owned wait. The old
@@ -209,6 +209,9 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				for i := range stored.Tasks {
 					task := &stored.Tasks[i]
 					task.PlanVersion = 2
+					if task.Task == "a" || task.Task == "b" {
+						task.State, task.Place = record.TaskRunning, stepPlace(1)
+					}
 					if task.Task == "a" {
 						steps = append(steps, record.PlanStep{Issue: root.Key, Generation: 1, Task: "a", Position: 1,
 							Role: "reviewer", Type: "review", Agent: tc.worker})
@@ -216,21 +219,7 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 						steps = append(steps, stored.Steps[task.Task]...)
 					}
 				}
-				if err := records.PutPlan(t.Context(), tx, version, stored.Tasks, steps); err != nil {
-					return err
-				}
-				for _, task := range []string{"a", "b"} {
-					joins, err := records.StartTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(1), stepClock)
-					if err != nil {
-						return err
-					}
-					if joins > 0 {
-						if err := records.EndJoin(t.Context(), tx, root.Key, root.Generation, task, record.JoinEnd{}); err != nil {
-							return err
-						}
-					}
-				}
-				return nil
+				return recordtest.PutPlan(t.Context(), tx, records, version, stored.Tasks, steps)
 			})
 			standAsRows(t, pool, root.Key)
 			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},

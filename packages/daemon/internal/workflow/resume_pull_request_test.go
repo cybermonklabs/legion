@@ -28,10 +28,10 @@ type exampleStand struct {
 // of a role share one key and one agent in every task, and each key's agent holds the name
 // record.NameAgents gives the first agent of its role, the role's own (claim.RoleAgentName), so
 // each step starts on that name's claim and that agent's completion is the run's worker's. Each
-// task works on the branch the starts of a plan give it, a on the issue's own legion/<KEY>
-// and each other task on legion/<KEY>.<id>, where its own pull request is open at
-// head-<id>: #1 for a (which takes the place of stepRoot's #42 on that branch) to #5 for e, in
-// task order.
+// task that started works on the branch its start gave it, a on the issue's own legion/<KEY> and
+// each other task on legion/<KEY>.<id>, where its own pull request is open at head-<id>: #1 for a
+// (which takes the place of stepRoot's #42 on that branch) to #5 for e, in task order. A task that
+// waits has neither.
 func seedExamplePlan(t *testing.T, pool *pgxpool.Pool, at phase.Phase, stands map[string]exampleStand) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -50,8 +50,11 @@ func seedExamplePlan(t *testing.T, pool *pgxpool.Pool, at phase.Phase, stands ma
 		task("d", []string{"a", "c"}, "implementer:i", "reviewer:r"),
 		task("e", []string{"d"}, "implementer:i", "tester:t"))
 	for number, id := range []string{"a", "b", "c", "d", "e"} {
+		if stands[id].state == record.TaskWaiting {
+			continue
+		}
 		pr := examplePR(root.Key, id, number+1)
-		seedTaskBranch(t, pool, root.Key, id, pr.Branch)
+		assertTaskBranch(t, pool, root.Key, id, pr.Branch)
 		seedPR(t, pool, pr)
 	}
 	return root

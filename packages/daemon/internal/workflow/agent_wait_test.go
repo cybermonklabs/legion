@@ -416,7 +416,7 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
 	assertSupportedPlan(t, pool, root.Key, root.Generation)
-	seedTaskBranch(t, pool, root.Key, "p", claim.IssueBranch(root.Key))
+	assertTaskBranch(t, pool, root.Key, "p", claim.IssueBranch(root.Key))
 	firstStep(t, pool, engine, root.Key)
 	seedTaskPRs(t, pool, root.Key, "m")
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
@@ -590,7 +590,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "w", steps: []string{"implementer:k", back.second}, state: record.TaskRunning, place: stepPlace(2)}, m,
 		keyedTask{id: "z", steps: []string{last}, needs: []string{"m", "w"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "w", "legion/"+root.Key)
+	assertTaskBranch(t, pool, root.Key, "w", "legion/"+root.Key)
 	seedTaskPRs(t, pool, root.Key, "m")
 	if back.report != nil {
 		row := *back.report
@@ -751,7 +751,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -788,7 +788,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -831,7 +831,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -875,7 +875,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {

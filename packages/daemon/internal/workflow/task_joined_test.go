@@ -68,7 +68,7 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1),
 			joins: true})
-	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
+	assertTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	apply := applyFactsRaw(t, pool, engine)
 	unchanged := func(what string) {
 		t.Helper()
@@ -133,7 +133,7 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1), joins: true},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
+	assertTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 
 	joinFactSpent(t, "the end of d's join", applyFactsRaw(t, pool, engine)("task-joined:1", joinedFact(root.Key, root.Generation)))
 
