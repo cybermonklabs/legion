@@ -132,6 +132,11 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		{"PATCH with a parent: a child in todo under a done parent", func(t *testing.T, label string) breakingWrite {
 			parent := seed(t, label+" done parent", "done", "")
 			child := seed(t, label+" child", "todo", "")
+			// The broker token's session takes the child in as the parent's architect, since an agent
+			// session that holds no person scope moves work only into its own tree
+			// (refuseReparentGiveAway).
+			requireTaken(t, "publish the broker token's session as the parent's architect", putRoleHoldersAs(t, rig.handler, parent,
+				map[string]any{"holders": []issueRoleHolder{architectOf(brokerTestSession)}, "actor": daemonSessionOf(brokerTestProject)}), http.StatusOK)
 			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"parent": parent}, parent}
 		}},
 		{"create with a parent: an issue filed under a done parent", func(t *testing.T, label string) breakingWrite {
