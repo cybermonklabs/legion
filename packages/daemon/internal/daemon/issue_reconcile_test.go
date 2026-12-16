@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -753,5 +754,67 @@ func TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
 				t.Fatalf("the pass left %+v owed, want %s owed %t", left, reconcileWaiting, !tc.repaired)
 			}
 		})
+	}
+}
+
+// A stale issue whose record the listing's own catch-up makes level before admission's decision —
+// here the lost backlog's event arrives while the catch-up reads the issue's log for a status write
+// the daemon asked for — is level, not left out: the pass neither owes it again nor says it left it
+// out. Only an issue the listing kept for admission's decision and then left out is owed.
+func TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	event := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+	recordOwnWriteIn(t, rig.w.pool, record.OwnWriteAsker{Issue: reconcileRunning, ReadingSeq: 1, Status: "in_progress", Requester: claim.RoleController,
+		Operation: "legion:set_status:" + reconcileRunning + ":reconcile"})
+	rig.client.onLog = func(key string) {
+		if key == reconcileRunning {
+			rig.deliver(t, "backlog", event)
+		}
+	}
+
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+
+	if _, _, logReads := rig.client.reads(); logReads[reconcileRunning] == 0 {
+		t.Fatalf("the pass read no log of %s, want the catch-up's read of it: the case cannot fail", reconcileRunning)
+	}
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" {
+		t.Fatalf("%s after the pass = %+v, want the delivered backlog", reconcileRunning, got)
+	}
+	if left.issues[reconcileRunning] || left.all {
+		t.Fatalf("the pass left %+v owed, want nothing: the catch-up made %s level", left, reconcileRunning)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine); len(lines) != 0 {
+		t.Fatalf("the pass said it left out %v, want none: the record was level once the catch-up applied", lines)
+	}
+}
+
+// A pass that stopped at a read Dispatch did not answer starts its next pass after the key it
+// stopped on, so one issue whose read never answers does not keep every issue sorted after it
+// unread: the second pass reads and repairs the waiting root, then stops at the running root's
+// read again, which stays owed.
+func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+	rig.client.move(t, reconcileWaiting, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+	rig.client.rowErrs = map[string]error{reconcileRunning: &dispatch.TransientError{Err: errors.New("context deadline exceeded")}}
+	rig.w.wakeIssueReconcile(reconcileRunning)
+	rig.w.wakeIssueReconcile(reconcileWaiting)
+
+	rig.w.reconcileOwed(t.Context())
+	if _, rows, _ := rig.client.reads(); !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
+		t.Fatalf("the first pass read the rows %v, want %s's alone: it stops at the read Dispatch did not answer", rows, reconcileRunning)
+	}
+	rig.w.reconcileOwed(t.Context())
+
+	if _, rows, _ := rig.client.reads(); rows[reconcileWaiting] != 1 {
+		t.Fatalf("after two passes the rows read are %v, want %s's read once: the second pass starts after %s", rows, reconcileWaiting, reconcileRunning)
+	}
+	if got := viewOf(t, rig.w.pool, reconcileWaiting); got.HandedOver {
+		t.Fatalf("%s after two passes = %+v, want its label repaired", reconcileWaiting, got)
+	}
+	if !rig.w.owesIssueReconcile() {
+		t.Fatalf("the reconcile owes nothing after two passes, want %s still owed: its read never answers", reconcileRunning)
 	}
 }

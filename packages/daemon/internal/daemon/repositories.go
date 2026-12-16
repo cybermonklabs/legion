@@ -1420,7 +1420,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			return true
-		}, false)
+		}, false, nil)
 	}
 	if err != nil {
 		w.putBackSilenced(taken)

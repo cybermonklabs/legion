@@ -31,9 +31,8 @@ const issueRepairedLine = "workflow: the issue reconcile repaired the daemon's c
 
 // issueLeftLine is the Info line the issue reconcile writes for a record it found behind Dispatch
 // and whose record its transaction changed nothing of: admission held the summary for the Dispatch
-// consumer to reach the stream (admit's Recover), the listing left the issue out of its decision
-// (reconcileListing), the move's own path keeps the record where it stands, or a newer fact had
-// already moved the record past what the reconcile read.
+// consumer to reach the stream (admit's Recover), the move's own path keeps the record where it
+// stands, or a newer fact had already moved the record past what the reconcile read.
 const issueLeftLine = "workflow: the issue reconcile changed nothing of a record behind what Dispatch showed it"
 
 // leftOutOfAdmissionLine is the Info line the issue reconcile writes for a stale issue its listing
@@ -42,9 +41,13 @@ const leftOutOfAdmissionLine = "workflow: the issue reconcile's listing left a s
 
 // issueReconcileOwed is what the issue reconcile's next pass owes (reconcileOwed): the issues whose
 // Dispatch event the intake gave up, by key, and whether every issue of the project is owed a read.
+// after is the key a pass stopped on at a read Dispatch did not answer, empty for none: the next
+// pass reads the keys sorted after it first, so one issue whose read never answers does not keep
+// every issue sorted after it unread.
 type issueReconcileOwed struct {
 	issues map[string]bool
 	all    bool
+	after  string
 }
 
 // wakeIssueReconcile owes the issue reconcile a read of issue and asks the refresher for its pass
@@ -90,7 +93,8 @@ func (w *workflowRuntime) owesIssueReconcile() bool {
 
 // reconcileOwed is the refresher's ninth job: one pass of the issue reconcile over what it owes,
 // taken whole under issueReconcileMu, so what is owed after is owed to the next pass. A read of
-// every issue covers each owed issue too. A read the pass could not make is owed again.
+// every issue covers each owed issue too. A read the pass could not make is owed again, and the
+// keys are read from the one after the key the last pass stopped on (issueReconcileOwed.after).
 func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	w.issueReconcileMu.Lock()
 	owed := w.issueReconcileOwed
@@ -101,7 +105,15 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	case owed.all:
 		left = w.reconcileIssues(ctx, issueReconcileOnGap, nil)
 	case len(owed.issues) != 0:
-		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, slices.Sorted(maps.Keys(owed.issues)))
+		keys := slices.Sorted(maps.Keys(owed.issues))
+		if owed.after != "" {
+			at, _ := slices.BinarySearch(keys, owed.after)
+			if at < len(keys) && keys[at] == owed.after {
+				at++
+			}
+			keys = slices.Concat(keys[at:], keys[:at])
+		}
+		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, keys)
 	default:
 		return
 	}
@@ -111,6 +123,9 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
 	w.issueReconcileOwed.all = w.issueReconcileOwed.all || left.all
+	if left.after != "" {
+		w.issueReconcileOwed.after = left.after
+	}
 	for issue := range left.issues {
 		if w.issueReconcileOwed.issues == nil {
 			w.issueReconcileOwed.issues = map[string]bool{}
@@ -189,7 +204,7 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // which is to be fixed where it happens.
 //
 // Each record the reading shows stale (issueStale) is applied as a recovery's listing is
-// (applyListing, boot false), scoped to the issues still stale once the catch-up of their own writes
+// (reconcileListing, boot false), scoped to the issues still stale once the catch-up of their own writes
 // has applied: through admission's reconcile (admit's Recover), which runs a status move through
 // the engine's own transition table as the move's event would, the move's author read from the
 // issue's event log (listedWrite), and records a label or parent as that event's observation. That
@@ -214,12 +229,15 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 //
 // It answers what the pass could not read or apply, for the refresher to owe again: every issue,
 // where the listing, the records or the apply failed; each issue whose own read failed, and, where
-// a read answered nothing at all (dispatch.Unreachable of a read that is no answer about that
-// issue), each issue after it, since the reads that follow would meet the same outage and hold the
-// refresher's one goroutine through a bound each; and each stale issue the listing left out of
-// admission's decision, whose own event log it could not read (listedWriteLeftOut) or whose own
-// status write has not settled (outsidePendingOwnWrites), which the transaction therefore holds no
-// record of (listingWatch). cause names what started it.
+// a read answered nothing at all (a dispatch.TransientError, which is no answer about that issue),
+// each issue after it, since the reads that follow would meet the same outage and hold the
+// refresher's one goroutine through a bound each, with the key it stopped on, which the next pass
+// reads the keys after first (issueReconcileOwed.after); and each stale issue the listing kept for
+// admission's decision and then left out of it, whose own event log it could not read
+// (listedWriteLeftOut) or whose own status write has not settled (outsidePendingOwnWrites), which
+// the transaction therefore holds no record of (listingWatch). A stale issue the listing's own
+// catch-up made level before that decision is level, and owed nothing. cause names what started
+// it.
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
@@ -261,6 +279,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			for _, rest := range keys[at+1:] {
 				owe(rest)
 			}
+			left.after = key
 			break
 		}
 		issues = append(issues, summaryOf(issue))
@@ -269,7 +288,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		if keys == nil {
 			return issueReconcileOwed{all: true}
 		}
-		owed := issueReconcileOwed{issues: maps.Clone(left.issues)}
+		owed := issueReconcileOwed{issues: maps.Clone(left.issues), after: left.after}
 		if owed.issues == nil {
 			owed.issues = map[string]bool{}
 		}
@@ -297,10 +316,17 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	}
 	stales := slices.Sorted(maps.Keys(stale))
 	var watch listingWatch
-	if _, _, err := w.applyListing(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
-		_, kept := stale[summary.Key]
+	// kept is each stale issue the listing still found stale once its catch-up had applied, which
+	// is each one it kept for admission's decision.
+	kept := map[string]bool{}
+	if _, _, err := w.reconcileListing(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		_, isStale := stale[summary.Key]
 		recorded := records[summary.Key]
-		return kept && recorded != nil && issueStale(*recorded, summary)
+		keep := isStale && recorded != nil && issueStale(*recorded, summary)
+		if keep {
+			kept[summary.Key] = true
+		}
+		return keep
 	}, false, &watch); err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("workflow: the issue reconcile's apply did not commit; it reads Dispatch again", "cause", cause, "issues", stales, "error", err)
@@ -309,9 +335,13 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	}
 	for _, key := range stales {
 		summary := stale[key]
+		if !kept[key] {
+			w.log.Debug("workflow: the issue reconcile found a stale record level once the listing's catch-up applied", "issue", key, "cause", cause)
+			continue
+		}
 		if _, decided := watch.before[key]; !decided {
-			// The listing left the issue out of admission's decision, so nothing applied what it
-			// showed and no later listing is due: the pass owes it again.
+			// The listing kept the issue for admission's decision and then left it out of it, so
+			// nothing applied what it showed and no later listing is due: the pass owes it again.
 			w.log.Info(leftOutOfAdmissionLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)
 			owe(key)
 			continue

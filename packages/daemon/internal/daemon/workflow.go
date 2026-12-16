@@ -787,7 +787,7 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
-	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true)
+	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true, nil)
 	if err != nil {
 		return err
 	}
@@ -818,23 +818,10 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // out of admission on a read of the write of its listed status that failed on Dispatch's side
 // (listedWriteLeftOut), with what the retry after the boot owes it, for the boot's reconcile and
 // the retry to owe it (oweListedWrites); a recovery's listing takes no recorded issue, so it
-// leaves none out.
-func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool) ([]string, map[string]listedWriteOwed, error) {
-	return w.applyListing(ctx, issues, keep, boot, nil)
-}
-
-// listingWatch is what a caller of applyListing reads, in the listing's own transaction, of each
-// issue admission decides from the listing: its record before admission's reconcile and after the
-// transaction's settle, by key, nil for an issue the workflow does not record. The two differ only
-// by what that transaction changed, never by a fact applied before or after it, since every fact
-// takes the lock the transaction holds. Both stand only once applyListing returns no error.
-type listingWatch struct {
-	before, after map[string]*record.Issue
-}
-
-// applyListing is reconcileListing, which fills watch, where one is given, in the listing's
-// transaction (listingWatch).
-func (w *workflowRuntime) applyListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
+// leaves none out. watch, where one is given, is filled in the listing's own transaction
+// (listingWatch): the issue reconcile's (reconcileIssues), which counts a repair only where that
+// transaction changed the record.
+func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
 	// The transaction performs no I/O: what admission reads of a listed issue's repository, the
 	// Dispatch chain above a todo issue's parent, and who set the label of a labelled triage root
 	// the workflow does not record, are read now, up one walk over the whole listing
@@ -1097,6 +1084,15 @@ func (w *workflowRuntime) applyListing(ctx context.Context, issues []dispatch.Is
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
 	return refused, leftOut, nil
+}
+
+// listingWatch is what a caller of reconcileListing reads, in the listing's own transaction, of each
+// issue admission decides from the listing: its record before admission's reconcile and after the
+// transaction's settle, by key, nil for an issue the workflow does not record. The two differ only
+// by what that transaction changed, never by a fact applied before or after it, since every fact
+// takes the lock the transaction holds. Both stand only once reconcileListing returns no error.
+type listingWatch struct {
+	before, after map[string]*record.Issue
 }
 
 // leftOutOfListing says whether err, the failure of a listed issue's preparation, is an event log
