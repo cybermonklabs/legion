@@ -110,8 +110,7 @@ func requireDetachRefused(t *testing.T, response *httptest.ResponseRecorder) {
 // session named on the shared token, which proves no session, and a personal token that holds
 // issue-create alone, whatever DISPATCH_ISSUE_CREATE_SCOPE says. A close that detaches settles no
 // document before its refusal. The controller, a person at a browser and a personal token that
-// holds person make each write, but the controller detaches no child of another project. The
-// architect takes work in: its close with include_children writes.
+// holds person make each write, but the controller detaches no child of another project.
 func TestOnlyAPersonOrTheProjectsControllerDetachesWork(t *testing.T) {
 	t.Parallel()
 	for _, serving := range []testServerOptions{
@@ -181,15 +180,6 @@ func TestOnlyAPersonOrTheProjectsControllerDetachesWork(t *testing.T) {
 					}
 				})
 			}
-
-			t.Run("the architect's close with include_children", func(t *testing.T) {
-				parent, child := family(t)
-				requireTaken(t, "the close with include_children", architect.send(t, http.MethodPost, legionStatusChangePath(parent),
-					map[string]any{"status": "done", "include_children": true}), http.StatusOK)
-				checker := ruleRig{database: rig.database}
-				checker.requireIssue(t, child, "done", parent)
-				checker.requireIssue(t, parent, "done", "")
-			})
 
 			t.Run("the controller's detach of a child of another project", func(t *testing.T) {
 				parent := rig.issue(t, nil, "", "in_progress")

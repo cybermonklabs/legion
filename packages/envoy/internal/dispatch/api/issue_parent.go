@@ -361,11 +361,15 @@ func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
 }
 
-// detachAuthorityClause ends every DETACH_NOT_PERMITTED message: the command prints the message
-// as it is, so it says who can make the write and how to have it made.
-const detachAuthorityClause = " A person makes this write, at a browser or with a credential that holds the person scope, " +
-	"and so does the child's project controller with its own broker credential. To have it made, " +
-	"ask a person with an ask on the issue, or ask the child's project controller."
+// personOrControllerClause ends every DETACH_NOT_PERMITTED, STATUS_WRITE_NOT_PERMITTED and
+// LEGION_LABEL_NOT_PERMITTED message: the command prints the message as it is, so it says who can
+// make the write and how to have it made. whose is the issue whose project's controller makes it:
+// the child, or the issue.
+func personOrControllerClause(whose string) string {
+	return " A person makes this write, at a browser or with a credential that holds the person scope, " +
+		"and so does the " + whose + "'s project controller with its own broker credential. To have it made, " +
+		"ask a person with an ask on the issue, or ask the " + whose + "'s project controller."
+}
 
 // detachNeedsController reports whether writer may detach work only as the project's controller.
 // A browser's person and Dispatch's own fix write as no session, and a credential that holds person
@@ -395,7 +399,7 @@ func detachAuthorized(ctx context.Context, q queryer, writer issueWriter, statem
 // detachRefusal is the 403 DETACH_NOT_PERMITTED of the detach refused names, under a challenge for
 // person, the scope that would make the write.
 func detachRefusal(refused string) error {
-	refusal := missingScopeError(model.ScopePerson, refused+": an agent session does not detach work from its parent."+detachAuthorityClause)
+	refusal := missingScopeError(model.ScopePerson, refused+": an agent session does not detach work from its parent."+personOrControllerClause("child"))
 	refusal.code = apicode.DetachNotPermitted
 	return refusal
 }
@@ -414,7 +418,7 @@ func refuseReparentGiveAway(ctx context.Context, q queryer, writer issueWriter, 
 	if err != nil || controller {
 		return err
 	}
-	takesIn, err := architectTakesInUnder(ctx, q, writer, newParent, lock)
+	takesIn, err := provenArchitectOver(ctx, q, writer, newParent, lock)
 	if err != nil || takesIn {
 		return err
 	}
@@ -424,16 +428,18 @@ func refuseReparentGiveAway(ctx context.Context, q queryer, writer issueWriter, 
 	return detachRefusal(fmt.Sprintf("%s stays under %s", key, *oldParent))
 }
 
-// architectTakesInUnder holds the published role row through the write when lock is true.
-func architectTakesInUnder(ctx context.Context, q queryer, writer issueWriter, newParent string, lock bool) (bool, error) {
+// provenArchitectOver reports whether writer, a session its own broker credential proves, holds the
+// architect role on issue or on an issue above it. lock holds the published role row through the
+// write.
+func provenArchitectOver(ctx context.Context, q queryer, writer issueWriter, issue string, lock bool) (bool, error) {
 	if !writer.actor.Proven || !credentialProvesSession(writer.actor) {
 		return false, nil
 	}
-	above, err := refs.IssueAncestors(ctx, q, newParent)
+	above, err := refs.IssueAncestors(ctx, q, issue)
 	if err != nil {
 		return false, err
 	}
-	chain := append([]string{newParent}, above...)
+	chain := append([]string{issue}, above...)
 	query := `select exists(select 1 from issue_role_session_holders where issue_key = any($1) and session = $2 and role = 'architect'`
 	if lock {
 		query += ` for share`

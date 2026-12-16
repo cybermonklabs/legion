@@ -150,8 +150,15 @@ For `unlink_children` the controller must be the controller of the issue's proje
 Any other agent session, an issue's architect and a credential that holds `issue-create` alone among them, is refused with `403 DETACH_NOT_PERMITTED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="person"`, whatever `DISPATCH_ISSUE_CREATE_SCOPE` says.
 The refusal comes before the first write: a status change, its dry run included, writes no step, and a close that detaches settles none of the issue's documents.
 Its message says who can make the write and how to ask for it.
-`include_children` takes work in, and needs neither.
+`include_children` detaches nothing and needs neither, though each status it writes on a child is judged as below.
 Dispatch's own parent-status fix writes as its system actor, which is no agent session.
+
+A child's status has its own writers on a child Legion runs, one that carries `legion` or has an issue of its own project above it that does, in a project the parent-status rule holds in.
+A person, a credential that holds `person`, the project's registered controller on its own broker credential and the project's Legion daemon write any status there.
+Any other agent session, the child's architect among them, is refused backlog, icebox, triage and done, and todo unless it is the architect of an issue above the child, on a broker credential that proves its session, and the child is in triage: such a write is `403 STATUS_WRITE_NOT_PERMITTED` under the same challenge for `person`, on every route that writes a status, a status change's dry run included, and writes nothing.
+A release before these rights lets the owning architect end its child with its own status write, so they hold only in a project the rule lists.
+A labels write that leaves out the `legion` label an issue holds takes the issue out of Legion, so an agent session makes one only as the project's controller: any other, the issue's architect and the project's daemon among them, is refused with `403 LEGION_LABEL_NOT_PERMITTED` under that challenge.
+`labels_add` removes no label and needs neither.
 
 A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.

@@ -28,6 +28,17 @@
 #               stack):
 #                 parent-status-conflict                closing a parent with an open child without
 #                                                       include_children answers 409 PARENT_STATUS_CONFLICT
+#               then the status rights on a child of a labelled tree, which hold where the rule
+#               does: `ses-other` on the shared bearer, which proves no session, and the root's
+#               architect `ses-architect` on a broker token that proves its session
+#               (writer-refusals-broker.ts with a SESSION):
+#                 child-done                            ses-other's and the architect's done on the
+#                                                       child: 403 STATUS_WRITE_NOT_PERMITTED, the
+#                                                       child as it was; alice's done
+#                 child-todo                            ses-other's todo on a triage child: refused;
+#                                                       the architect's todo
+#                 child-todo-parked                     the architect's todo on a child alice parked in
+#                                                       backlog: refused; alice's todo
 #   spec        c-spec: for the child's `spec.md` and `verification.md`, each in its own fixture
 #               built before the tree is marked, on /api/v1 and /api/v2:
 #                 v1-{spec,verification}-upload                dispatch artifact --force with doc-read token
@@ -53,14 +64,25 @@
 #                                                              refusal row (plus suggestion
 #                                                              accept/reject/state) is driven or excluded, and
 #                                                              every spec-driven route passed in this run
-#   tree        c-tree: seven rows on a fresh labelled tree as `ses-other`, four writes it makes and
-#               three detaches it is refused, 403 DETACH_NOT_PERMITTED (person) with each issue's
-#               status, parent and last_seq as they were:
+#   tree        c-tree: rows on a fresh labelled tree as `ses-other` on the shared bearer, which proves
+#               no session, and as the root's architect `ses-architect` on a broker token that proves
+#               its session (writer-refusals-broker.ts with a SESSION). Each refusal leaves each
+#               issue's status, parent and last_seq as they were; the shared bearer's refusals come
+#               under a challenge for person:
 #                 create-under-root                     POST /api/v1/issues and POST /api/v2/issues under root
-#                 move-unlabelled-under-root            PATCH /api/v1/issues/{u} parent -> root
-#                 move-child-under-sibling              PATCH /api/v1/issues/{c1} parent -> c2
+#                 move-unlabelled-under-root            PATCH /api/v1/issues/{u} parent -> root:
+#                                                       403 DETACH_NOT_PERMITTED
+#                 move-child-under-sibling              PATCH /api/v1/issues/{c1} parent -> c2:
+#                                                       403 DETACH_NOT_PERMITTED
+#                 architect-takes-in                    the architect's PATCH /api/v1/issues/{u}
+#                                                       parent -> root
+#                 architect-gives-away                  the architect's PATCH /api/v1/issues/{c}
+#                                                       parent -> another root: 403 DETACH_NOT_PERMITTED
 #                 move-child-to-root                    PATCH /api/v1/issues/{c} parent -> null: refused
-#                 remove-legion-label                   PATCH /api/v1/issues/{root} labels -> []
+#                 remove-legion-label                   PATCH /api/v1/issues/{root} labels -> [], by
+#                                                       ses-other and by the architect: 403
+#                                                       LEGION_LABEL_NOT_PERMITTED, the label kept
+#                 remove-legion-label-person            alice's PATCH /api/v1/issues/{root} labels -> []
 #                 close-root-unlink-children            POST /api/v1/issues/{root}/status-change unlink_children:
 #                                                       refused
 #                 close-root-unlink-children-dry-run    same refusal for a dry-run plan
@@ -554,6 +576,16 @@ mint_daemon_token() {
     >"$work/broker.daemon.token" 2>"$work/curl" || fixture_fail "mint the daemon token of $1" "$(<"$work/curl")"
 }
 
+# mint_session_token NAME SESSION: writer-refusals-broker.ts mints the broker token Legion agent
+# session SESSION of $project writes with - named to $project alone, for alice as the entry's
+# person, proving SESSION and holding no scope - bound to a fresh key. The token goes to
+# $work/broker.NAME.token and the key to $work/broker.NAME.key, for `request broker:NAME`. Neither is
+# printed.
+mint_session_token() {
+  bun "$script_dir/writer-refusals-broker.ts" "$work/broker.$1.key" "$project" "$dev_login" "$2" \
+    >"$work/broker.$1.token" 2>"$work/curl" || fixture_fail "mint the broker token of $2" "$(<"$work/curl")"
+}
+
 # check_whoami ROW SCOPES SESSION: the last answer, a GET /api/v1/whoami, takes the credential for
 # an agent of alice's holding exactly the scopes the JSON array SCOPES names and proving SESSION
 # ("" for none). Returns 0 on match, 1 after recording row_fail.
@@ -831,6 +863,12 @@ check_issue_fields() {
 # --- section: close-rule -------------------------------------------------------------------------
 
 run_close_rule() {
+  close_rule_conflict
+  close_rule_rights
+}
+
+# close_rule_conflict: the row parent-status-conflict.
+close_rule_conflict() {
   local row="parent-status-conflict"
   make_tree 1
   send PATCH "/api/v1/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
@@ -857,6 +895,60 @@ run_close_rule() {
     return
   fi
   row_pass "$row"
+}
+
+# close_rule_rights: the rows of the status rights on a child of a labelled tree, which hold where the
+# rule does: ses-other on the shared bearer, and the root's architect on its broker token.
+close_rule_rights() {
+  mint_session_token architect "$architect_session"
+  local row before
+
+  row="child-done"
+  make_tree 1
+  read_issue_states "$tree_root" "$tree_child"
+  before="$issue_states"
+  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" '{status: "done", actor: $a}')"
+  if kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED person "$before" "$tree_root" "$tree_child"; then
+    request broker:architect PATCH "/api/v1/issues/${tree_child}" '{"status":"done"}'
+    if kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED "" "$before" "$tree_root" "$tree_child"; then
+      person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"done"}'
+      if kept_admitted "$row" 200 && kept_holds "$row" "/api/v1/issues/${tree_child}" '.status == "done"'; then
+        row_pass "$row"
+      fi
+    fi
+  fi
+
+  # The root goes into work first, so a child in todo keeps the rule.
+  row="child-todo"
+  make_tree 1
+  person_send PATCH "/api/v1/issues/${tree_root}" '{"status":"in_progress"}'
+  fixture_want_status 200 "alice starts ${tree_root}"
+  read_issue_states "$tree_root" "$tree_child"
+  before="$issue_states"
+  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" '{status: "todo", actor: $a}')"
+  if kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED person "$before" "$tree_root" "$tree_child"; then
+    request broker:architect PATCH "/api/v1/issues/${tree_child}" '{"status":"todo"}'
+    if kept_admitted "$row" 200 && kept_holds "$row" "/api/v1/issues/${tree_child}" '.status == "todo"' &&
+       check_latest_event_actor "$row" "$tree_child" "issue.updated" "$architect_session"; then
+      row_pass "$row"
+    fi
+  fi
+
+  row="child-todo-parked"
+  make_tree 1
+  person_send PATCH "/api/v1/issues/${tree_root}" '{"status":"in_progress"}'
+  fixture_want_status 200 "alice starts ${tree_root}"
+  person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"backlog"}'
+  fixture_want_status 200 "alice parks ${tree_child}"
+  read_issue_states "$tree_root" "$tree_child"
+  before="$issue_states"
+  request broker:architect PATCH "/api/v1/issues/${tree_child}" '{"status":"todo"}'
+  if kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED "" "$before" "$tree_root" "$tree_child"; then
+    person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"todo"}'
+    if kept_admitted "$row" 200 && kept_holds "$row" "/api/v1/issues/${tree_child}" '.status == "todo"'; then
+      row_pass "$row"
+    fi
+  fi
 }
 
 # --- section: close ------------------------------------------------------------------------------
@@ -1047,10 +1139,14 @@ run_close() {
 
   drop_child_db
 
-  if ((child_rc == 0)) && grep -qxF "PASS: close-rule/parent-status-conflict" "$work/close-rule.out"; then
+  local child_row missing=""
+  for child_row in parent-status-conflict child-done child-todo child-todo-parked; do
+    grep -qxF "PASS: close-rule/${child_row}" "$work/close-rule.out" || missing+=" ${child_row}"
+  done
+  if ((child_rc == 0)) && [[ -z "$missing" ]]; then
     row_pass "$row"
   else
-    row_fail "$row" "exit=$child_rc" "CLOSE_RULE_FAILED" "$(sanitize_line <"$work/close-rule.out")"
+    row_fail "$row" "exit=$child_rc" "CLOSE_RULE_FAILED" "rows not passed:${missing}: $(sanitize_line <"$work/close-rule.out")"
   fi
 }
 
@@ -1647,22 +1743,37 @@ read_issue_states() {
   done
 }
 
+# kept_unchanged ROW CODE SCOPE BEFORE KEY...: the last answer is 403 CODE, under a challenge for
+# SCOPE where SCOPE is not empty (a broker token's answer leaves no headers here), and each KEY reads
+# as BEFORE (read_issue_states), so the refusal wrote nothing. Returns 0, or 1 after recording
+# row_fail.
+kept_unchanged() {
+  local row="$1" code="$2" scope="$3" before="$4" answered="$status"
+  shift 4
+  if [[ -n "$scope" ]]; then
+    kept_refused "$row" 403 "$code" "$scope" || return 1
+  else
+    kept_refused "$row" 403 "$code" || return 1
+  fi
+  read_issue_states "$@"
+  if [[ "$issue_states" != "$before" ]]; then
+    row_fail "$row" "$answered" "REFUSAL_WROTE" "the refused write moved ${before} to ${issue_states}"
+    return 1
+  fi
+}
+
 # detach_refused ROW BEFORE KEY...: the last answer refuses ses-other's detach 403
 # DETACH_NOT_PERMITTED under a challenge for person, and each KEY reads as BEFORE
 # (read_issue_states), so the refusal wrote nothing. Records ROW.
 detach_refused() {
-  local row="$1" before="$2" answered="$status"
+  local row="$1" before="$2"
   shift 2
-  kept_refused "$row" 403 DETACH_NOT_PERMITTED person || return 0
-  read_issue_states "$@"
-  if [[ "$issue_states" != "$before" ]]; then
-    row_fail "$row" "$answered" "DETACH_WRITTEN" "the refused detach moved ${before} to ${issue_states}"
-    return 0
-  fi
-  row_pass "$row"
+  kept_unchanged "$row" DETACH_NOT_PERMITTED person "$before" "$@" && row_pass "$row"
 }
 
 run_tree() {
+  mint_session_token architect "$architect_session"
+
   # 1. create an issue under the root (v1 and v2)
   local row="create-under-root"
   make_tree 1
@@ -1687,32 +1798,45 @@ run_tree() {
     fi
   fi
 
-  # 2. move an unlabelled root of the project under the root
+  # 2. move an unlabelled root of the project under the root: refused, since an agent session takes
+  # work in only as the proven architect of the tree it moves the work into
   row="move-unlabelled-under-root"
   make_tree 1
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "Unlabelled root ${tree_seq}" \
-    '{project: $p, title: $t, force: true}')"
-  fixture_want_status 201 "create unlabelled root for move-unlabelled-under-root"
-  local unlabelled
-  unlabelled="$(jq -er '.key' "$work/body")" || fixture_fail "read unlabelled key" "$(body)"
-  send PATCH "/api/v1/issues/${unlabelled}" "$(jq -cn --arg parent "$tree_root" --argjson a "$(actor_json)" \
+  make_issue
+  read_issue_states "$plain_issue" "$tree_root"
+  local before_move="$issue_states"
+  send PATCH "/api/v1/issues/${plain_issue}" "$(jq -cn --arg parent "$tree_root" --argjson a "$(actor_json)" \
     '{parent: $parent, actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_issue_fields "$row" "$unlabelled" "$tree_root" '[]' "triage"; then
+  detach_refused "$row" "$before_move" "$plain_issue" "$tree_root"
+
+  # 3. move a child under another child of the same tree: refused, as above
+  row="move-child-under-sibling"
+  make_tree 2
+  read_issue_states "$tree_root" "$tree_child" "$tree_child2"
+  before_move="$issue_states"
+  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --arg parent "$tree_child2" --argjson a "$(actor_json)" \
+    '{parent: $parent, actor: $a}')"
+  detach_refused "$row" "$before_move" "$tree_root" "$tree_child" "$tree_child2"
+
+  # 3a. the root's architect, on its broker token, takes an unlabelled root of the project in
+  row="architect-takes-in"
+  make_tree 1
+  make_issue
+  request broker:architect PATCH "/api/v1/issues/${plain_issue}" "$(jq -cn --arg parent "$tree_root" '{parent: $parent}')"
+  if kept_admitted "$row" 200 &&
+     kept_holds "$row" "/api/v1/issues/${plain_issue}" '.parent == $p' --arg p "$tree_root" &&
+     check_latest_event_actor "$row" "$plain_issue" "issue.updated" "$architect_session"; then
     row_pass "$row"
   fi
 
-  # 3. move a child under another child of the same tree
-  row="move-child-under-sibling"
-  make_tree 2
-  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --arg parent "$tree_child2" --argjson a "$(actor_json)" \
-    '{parent: $parent, actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_issue_fields "$row" "$tree_child" "$tree_child2" '[]' "triage"; then
-    row_pass "$row"
-  fi
+  # 3b. the architect gives its child away under another root: refused, and nothing moves
+  row="architect-gives-away"
+  make_tree 1
+  make_issue
+  read_issue_states "$tree_root" "$tree_child" "$plain_issue"
+  before_move="$issue_states"
+  request broker:architect PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --arg parent "$plain_issue" '{parent: $parent}')"
+  kept_unchanged "$row" DETACH_NOT_PERMITTED "" "$before_move" "$tree_root" "$tree_child" "$plain_issue" && row_pass "$row"
 
   # 4. move a child out to no parent: refused, since an agent session detaches no work
   row="move-child-to-root"
@@ -1723,14 +1847,26 @@ run_tree() {
     '{parent: null, actor: $a}')"
   detach_refused "$row" "$before_detach" "$tree_root" "$tree_child"
 
-  # 5. take the label `legion` off the root
+  # 5. take the label `legion` off the root: refused to ses-other and to the architect, the label kept
   row="remove-legion-label"
   make_tree 1
+  read_issue_states "$tree_root"
+  local before_label="$issue_states"
   send PATCH "/api/v1/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{labels: [], actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_issue_fields "$row" "$tree_root" "" '[]' "triage"; then
+  if kept_unchanged "$row" LEGION_LABEL_NOT_PERMITTED person "$before_label" "$tree_root"; then
+    request broker:architect PATCH "/api/v1/issues/${tree_root}" '{"labels":[]}'
+    if kept_unchanged "$row" LEGION_LABEL_NOT_PERMITTED "" "$before_label" "$tree_root" &&
+       kept_holds "$row" "/api/v1/issues/${tree_root}" '.labels == ["legion"]'; then
+      row_pass "$row"
+    fi
+  fi
+
+  # 5a. a person takes the label off
+  row="remove-legion-label-person"
+  make_tree 1
+  person_send PATCH "/api/v1/issues/${tree_root}" '{"labels":[]}'
+  if kept_admitted "$row" 200 && kept_holds "$row" "/api/v1/issues/${tree_root}" '.labels == []'; then
     row_pass "$row"
   fi
 

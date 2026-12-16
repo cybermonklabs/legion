@@ -827,8 +827,9 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	})
 }
 
-// TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under the shared token, which holds no scope, each
-// from a fresh seed, a write that makes the written issue, or an issue under it that takes its
+// TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under a personal token that holds person and not
+// p0, which may move work (an agent session that proves no session may not: refuseReparentGiveAway)
+// and holds no p0, each
 // priority from it, go from a resolved priority that is not 0 to 0 is refused 403
 // OAUTH_SCOPE_REQUIRED naming p0 (requireP0Refusal), and leaves each issue's parent, status, own
 // priority, last_seq and resolved priority as they were: an own priority of 0 on C; a move of Y
@@ -844,20 +845,20 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
-	shared := rig.credential(t, legionSharedToken)
-	// refused sends body as the shared token's PATCH of key and fails unless it is the refusal
+	writer := rig.credential(t, "a personal token holding person")
+	// refused sends body as the person token's PATCH of key and fails unless it is the refusal
 	// naming p0 and each issue of kept is as it was.
 	refused := func(t *testing.T, seed resolvedSeed, key string, body map[string]any, kept ...string) {
 		t.Helper()
 		before := rig.readResolvedStates(t, kept...)
-		requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
+		requireP0Refusal(t, writer.send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
 		rig.requireResolvedStatesKept(t, seed.issueNames, before)
 	}
-	// written sends body as the shared token's PATCH of key, which needs no scope, and fails
+	// written sends body as the person token's PATCH of key, which needs no p0, and fails
 	// unless it writes and each issue reads as wants say.
 	written := func(t *testing.T, seed resolvedSeed, key string, body map[string]any, wants ...resolvedWant) {
 		t.Helper()
-		requireTaken(t, "the shared token's PATCH of "+seed.name(key), shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body), http.StatusOK)
+		requireTaken(t, "the person token's PATCH of "+seed.name(key), writer.send(t, http.MethodPatch, "/api/v1/issues/"+key, body), http.StatusOK)
 		for _, want := range wants {
 			read := readResolved(t, rig.handler, want.key)
 			seed.requireResolvedAs(t, "GET /api/v1/issues/{key} after the write", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)

@@ -444,6 +444,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 				return issueWriteResult{}, err
 			}
 		}
+		if detachNeedsController(call.writer) {
+			if err := s.refuseStatusWriteBeforeSettlement(ctx, call.writer, key, status, parentProvided, parent); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
@@ -668,6 +673,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
+	if input.Status != nil {
+		// The share locks keep the controller's binding and the architect's role row until this
+		// write commits.
+		if err := s.refuseStatusWriteWithoutRight(ctx, tx, call.writer, issueWriteStepOfPatch(before, &status, parentProvided, parent), true); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// needs_add and needs_remove merge into the links the issue holds as this write read them
 	// (before), under the dependency locks and its owner lock. Every write of an issue's links
 	// holds both, so the merge starts from the links the last such write committed, never from a
@@ -690,6 +702,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Labels != nil {
 		labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
 		if err != nil {
+			return issueWriteResult{}, err
+		}
+		// The share lock keeps the controller's binding until this write commits.
+		if err := refuseLegionLabelRemoval(ctx, tx, call.writer, before, labels, true); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

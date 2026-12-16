@@ -298,6 +298,16 @@ var (
 	// issue that has one, from an agent session that is not the project's proven controller and
 	// whose credential does not hold person (api's detachNeedsController and detachAuthorized).
 	DetachWithoutAuthority = Condition{"work detached by an agent session that is neither the project's controller nor holds the person scope"}
+	// StatusWriteWithoutRight is a status write on a child from an agent session that is neither
+	// the child's project's proven controller nor its Legion daemon, and whose credential does not
+	// hold person: backlog, icebox, triage or done from any such session, and todo from one that is
+	// not the proven architect of an issue above the child, or on a child that is not in triage
+	// (api's refuseStatusWriteWithoutRight).
+	StatusWriteWithoutRight = Condition{"a child's status written by an agent session that has no right to that status"}
+	// LegionLabelRemovedWithoutAuthority is a labels write that leaves out the legion label an
+	// issue holds, from an agent session that is not the project's proven controller and whose
+	// credential does not hold person (api's refuseLegionLabelRemoval).
+	LegionLabelRemovedWithoutAuthority = Condition{"the legion label removed by an agent session that is neither the project's controller nor holds the person scope"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}

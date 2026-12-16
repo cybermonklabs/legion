@@ -1615,6 +1615,13 @@ export const dispatchToolSpecs = [
       "unlink_children and a parent of null give work away, so Dispatch takes them only from a " +
       "person or the project's controller and refuses any other agent session with 403 " +
       "DETACH_NOT_PERMITTED. " +
+      "On a child Legion runs, in a project where Dispatch keeps the rule above, only a person, the " +
+      "project's controller and the Legion daemon move the child to backlog, icebox, triage or " +
+      "done; the architect of an issue above it sets it to todo, on its own broker credential, " +
+      "only from triage. Dispatch refuses any other such status with 403 " +
+      "STATUS_WRITE_NOT_PERMITTED, changing nothing, and refuses labels that leave out the legion " +
+      "label from any agent session but the controller with 403 LEGION_LABEL_NOT_PERMITTED. To " +
+      "have either made, ask a person with an ask on the issue, or ask the project's controller. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +

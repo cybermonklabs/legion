@@ -271,11 +271,15 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 //     answer and that nothing is written. The create's cases also send no title, which the create
 //     judges after foreignDependencyTargets.
 //
-// The same write with the token that names the private project is taken.
+// The same write with the token that names the private project is taken: its session is the
+// private issue's architect, since an agent session that holds no person scope moves work only into
+// its own tree (refuseReparentGiveAway).
 func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	private := rig.issue(t, privateTestProject, "A private project's issue", map[string]any{"spec": "# Spec"})
+	requireTaken(t, "publish the tokens' session as the private issue's architect", putRoleHoldersAs(t, rig.handler, private,
+		map[string]any{"holders": []issueRoleHolder{architectOf(brokerTestSession)}, "actor": daemonSessionOf(privateTestProject)}), http.StatusOK)
 	// closer files an issue of the token's own project whose spec's decision block a close settles.
 	closer := func(title string) string {
 		return rig.issue(t, brokerTestProject, title, map[string]any{"spec": closeDecision})
