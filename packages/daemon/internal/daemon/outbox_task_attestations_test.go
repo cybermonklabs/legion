@@ -20,10 +20,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
+
+// stepPassedAt is task id of the plan of taskBranchIssue standing in state at its one step, whose
+// step passed at head: recordtest.PutTasks moves it there and writes that pass through the
+// daemon's one write of a pass (record.Store.PassStep), its passed head and its joined head with
+// the inputs its join read.
+func stepPassedAt(id string, state record.TaskState, head string) record.PlanTask {
+	return record.PlanTask{Issue: taskBranchIssue.Key, Generation: taskBranchIssue.Generation, Task: id, State: state,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, PassedHead: head}
+}
 
 func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	t.Parallel()
@@ -34,13 +44,7 @@ func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 			return err
 		}
-		if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
-			return err
-		}
-		if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "a", old); err != nil {
-			return err
-		}
-		return r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "a", old, nil)
+		return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, old)})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,29 +73,23 @@ func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 	first := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "first pass\n"}, "A's first pass")
 	second := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "second pass\n"}, "A's second pass")
 	ctx := context.Background()
-	pass := func(id, head string, inputs map[string]string) {
+	pass := func(id, head string) {
 		t.Helper()
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 				return err
 			}
-			if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
-				return err
-			}
-			if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, id, head); err != nil {
-				return err
-			}
-			return r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, id, head, inputs)
+			return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt(id, record.TaskPassed, head)})
 		}); err != nil {
 			t.Fatalf("record the pass of %s at %s: %v", id, head, err)
 		}
 	}
-	pass("a", second, nil)
+	pass("a", second)
 	r.start(t, "b")
 	git := fixturegit.Isolated(t, t.TempDir())
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "b"), first)
 	reviewed := r.github.Commit(t, r.branch(t, "b"), map[string]string{"review.txt": "B's read of A's first pass\n"}, "B")
-	pass("b", reviewed, map[string]string{"a": first})
+	pass("b", reviewed)
 	r.start(t, "c")
 	err := r.attempt("c")
 	if want := "its resulting head does not contain every input: inputs not contained: a=" + second; err == nil || !strings.HasSuffix(err.Error(), want) {
@@ -119,23 +117,9 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 			return err
 		}
-		for _, task := range []struct {
-			id, head string
-			state    record.TaskState
-		}{{"a", a, record.TaskDone}, {"c", attested, record.TaskDone}, {"d", d, record.TaskPassed}} {
-			if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, task.id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, task.state); err != nil {
-				return err
-			}
-			if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, task.id, task.head); err != nil {
-				return err
-			}
-			var inputs map[string]string
-			if task.id != "a" {
-				inputs = map[string]string{"a": a, "work:a": a}
-			}
-			if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, task.id, task.head, inputs); err != nil {
-				return err
-			}
+		if err := recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskDone, a),
+			stepPassedAt("c", record.TaskDone, attested), stepPassedAt("d", record.TaskPassed, d)}); err != nil {
+			return err
 		}
 		if err := r.startTask(ctx, tx, "e"); err != nil {
 			return err
@@ -226,20 +210,13 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 			aBranch := r.branch(t, "a")
 			a := r.github.Commit(t, aBranch, map[string]string{"a.txt": "input\n"}, "A's passed work")
 			ctx := t.Context()
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 			// A's pass is recorded before C starts and joins, so the join reads A's passed head as
 			// it does in a run with task attestations.
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 					return err
 				}
-				if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"), place, record.TaskDone); err != nil {
-					return err
-				}
-				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "a", a); err != nil {
-					return err
-				}
-				return r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "a", a, nil)
+				return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskDone, a)})
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -260,16 +237,17 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 				prHead = a
 			}
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "c"), place, record.TaskPassed); err != nil {
+				if err := recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("c", record.TaskPassed, head)}); err != nil {
 					return err
 				}
-				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "c", head); err != nil {
-					return err
-				}
-				// C's own pass keeps none of the join's coverage, so only the read's compare can
-				// say that its head contains A.
-				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, nil); err != nil {
-					return err
+				if tc.lacksInput {
+					// The daemon's pass carries the inputs C's join read to the head it passed, and
+					// that claim of A covers a head reset off the join. Here C's pass keeps none of
+					// the join's coverage, which no write of the daemon leaves, so only the read's
+					// compare can say whether its head contains A.
+					if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, nil); err != nil {
+						return err
+					}
 				}
 				return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo,
 					Number: 42, Branch: branch, Base: aBranch, HeadSHA: prHead, State: tc.state})
@@ -377,14 +355,7 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 					return err
 				}
-				if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"),
-					record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
-					return err
-				}
-				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "a", head); err != nil {
-					return err
-				}
-				return r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "a", head, nil)
+				return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, head)})
 			}); err != nil {
 				t.Fatal(err)
 			}

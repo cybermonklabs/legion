@@ -124,20 +124,10 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if _, _, err := records.EndRun(ctx, tx, prior.Ref, ""); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
-			return err
-		}
-		b := storedTaskID(t, tx, records, key, 1, "b")
-		attempt, err := records.StartTask(ctx, tx, b, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, observedAt.Add(time.Second))
-		if err != nil {
-			return err
-		}
-		if attempt > 0 {
-			if err := records.EndJoin(ctx, tx, key, 1, "b", record.JoinEnd{}); err != nil {
-				return err
-			}
-		}
-		if err := records.MoveTask(ctx, tx, b, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+		if err := recordtest.PutTasks(ctx, tx, records, observedAt.Add(time.Second), []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+			{Issue: key, Generation: 1, Task: "b", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+		}); err != nil {
 			return err
 		}
 		issue, err := records.Issue(ctx, tx, key)
