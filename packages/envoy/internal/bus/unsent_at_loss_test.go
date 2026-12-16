@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -99,29 +101,230 @@ func TestACallMadeWhileReconnectingIsNotLostAtAFailedAttempt(t *testing.T) {
 	}
 }
 
+// A watched call that sent nothing is kept past the end of the life it took, and the watch then
+// follows the connection's next life, so the call is lost at the next drop once nats.go accepted
+// a send. The call goes through watchedRequest, as a legacy JetStream context's request does, and
+// is let go only as the row ends. The row holds nats.go's callbacks, and with them the client's
+// event of each drop, so each life's end is the one loss the watch can see (bound's case of the
+// life).
+//
+// The controls: the client's event channel, taken before the drop, is still open when the watch
+// keeps the call, and the call is still unanswered when the row drops the connection again.
+func TestAWatchedCallThatSentNothingIsKeptPastTheEndOfItsLife(t *testing.T) {
+	t.Parallel()
+	h := newHeldDrain(t)
+	h.letDrainGo()
+	holdCallbacks(t, h.conn)
+	events := h.client.ConnectionChanged()
+	answered, _ := h.heldCall(t, watchedRequestAt(h.conn), func() error { return nil })
+	h.proxy.Cut()
+	h.awaitKept(t, answered, "the end of the life it took")
+	select {
+	case <-events:
+		t.Fatal("control: the client's event of the drop came with nats.go's callbacks held, so the life's end was not the one loss the watch read")
+	default:
+	}
+
+	h.proxy.Restore()
+	if err := h.conn.ForceReconnect(); err != nil {
+		t.Fatalf("redial the restored connection: %v", err)
+	}
+	testwait.Until(t, "nats.go to accept a send on the connection that came back", func() (error, bool) {
+		err := h.conn.Publish("unsent.at.loss", nil)
+		return err, err == nil
+	})
+	select {
+	case err := <-answered:
+		t.Fatalf("control: the kept call answered %v before the next drop, want it still waiting", err)
+	default:
+	}
+	h.proxy.Cut()
+	if err := testwait.Receive(t, "the call's answer at the drop after nats.go accepted a send", answered); !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("a kept call answered %v at a drop after nats.go accepted a send, want ErrRequestLostWithConnection: the watch follows the connection's next life", err)
+	}
+}
+
+// A watched call that sent nothing is kept past a client's connection event that finds its
+// connection lost (bound's case of the event, lostAtEvent), and answers nats.go's refusal of its
+// send. The call goes through watchedRequest, as a legacy JetStream context's request does. The
+// row holds the drain at nats.go's report of the drop, so the life the call took stays current
+// and the event is the one loss the watch can see. Once the watch has kept the call, the call
+// sends on the reconnecting connection, which nats.go refuses.
+//
+// The control is the life the call took: it is still current once the watch has kept the call.
+func TestAWatchedCallThatSentNothingIsKeptPastAConnectionEventOfTheDrop(t *testing.T) {
+	t.Parallel()
+	h := newHeldDrain(t)
+	answered, letGo := h.heldCall(t, watchedRequestAt(h.conn), func() error { return h.conn.Publish("unsent.at.loss", nil) })
+	h.cut(t)
+	h.awaitKept(t, answered, "the client's event of the drop")
+	if !lifeCurrent(h.before) {
+		t.Fatal("control: the life the call took ended while the drain held nats.go's report of the drop, so the event was not the one loss the watch read")
+	}
+
+	letGo()
+	if err := testwait.Receive(t, "the answer of the call nats.go refused", answered); !errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("a kept call that nats.go refused answered %v, want nats.go's refusal (nats.ErrReconnectBufExceeded)", err)
+	}
+}
+
+// A KV call made inside BoundedOn or BoundedOnConnection that nats.go refuses after the drop
+// answers that refusal, `bus: NATS is reconnecting`, not the loss: the wrapper's own watch, which
+// ends the wrapper's wait, counts nats.go's accepted publishes before the call, as a watched
+// request's does (connWatch.unsentAtLoss). The row waits for the wrapper's watch to read the drop
+// and keep the call, and only then lets the call make its KV read, while nats.go reconnects.
+//
+// The control is the wrapper's watch: it reads the drop (lossKept) before the call sends anything.
+func TestAKeyValueCallInsideABoundedWaitThatNATSRefusesAfterTheDropFailsByName(t *testing.T) {
+	t.Parallel()
+	for _, place := range []struct {
+		name, bucket string
+		send         func(client *Client, kv KeyValue) func(ctx context.Context, call func() error) error
+	}{
+		{"BoundedOn", "envoy_unsent_bounded_on", func(_ *Client, kv KeyValue) func(context.Context, func() error) error {
+			return func(ctx context.Context, call func() error) error {
+				_, _, err := BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, call() })
+				return err
+			}
+		}},
+		{"BoundedOnConnection", "envoy_unsent_bounded_on_connection", func(client *Client, _ KeyValue) func(context.Context, func() error) error {
+			return func(ctx context.Context, call func() error) error {
+				_, _, err := BoundedOnConnection(ctx, client, func() (struct{}, error) { return struct{}{}, call() })
+				return err
+			}
+		}},
+	} {
+		t.Run(place.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHeldDrain(t)
+			h.letDrainGo()
+			kv := h.bucket(t, place.bucket)
+			answered, letGo := h.heldCall(t, place.send(h.client, kv), func() error {
+				_, err := kv.Get("key")
+				return err
+			})
+			h.proxy.Cut()
+			h.awaitKept(t, answered, "the drop")
+			testwait.Until(t, "nats.go to read the cut connection reconnecting", func() (string, bool) {
+				status := h.conn.Status()
+				return status.String(), status == nats.RECONNECTING
+			})
+
+			letGo()
+			if err := testwait.Receive(t, "the answer of the KV call nats.go refused", answered); !errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) {
+				t.Fatalf("a KV call inside %s that nats.go refused after the drop answered %v, want ErrReconnecting", place.name, err)
+			}
+		})
+	}
+}
+
+func watchedRequestAt(conn *nats.Conn) func(ctx context.Context, call func() error) error {
+	return func(ctx context.Context, call func() error) error {
+		_, err := watchedRequest(namedRequests{conn: conn}, ctx, func() (struct{}, error) { return struct{}{}, call() })
+		return err
+	}
+}
+
+// heldCall starts send, which makes a call at the place under test on h's connection, and returns
+// once the place's wait follows the watch it took beside the call (watchBound): from then on that
+// watch sees each loss of the connection. An earlier call's watch taken after its wait ended runs
+// no bound, so it cannot stand in for this call's. The call does its work, do, only once letGo has
+// run, which the row's end runs too; answered gets send's answer.
+func (h *heldDrain) heldCall(t *testing.T, send func(ctx context.Context, call func() error) error, do func() error) (answered <-chan error, letGo func()) {
+	t.Helper()
+	for _, signal := range []chan struct{}{h.followed, h.kept} {
+		select {
+		case <-signal:
+		default:
+		}
+	}
+	release := make(chan struct{})
+	letGo = sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	answers := make(chan error, 1)
+	go func() {
+		answers <- send(t.Context(), func() error {
+			<-release
+			return do()
+		})
+	}()
+	select {
+	case <-h.followed:
+	case err := <-answers:
+		t.Fatalf("the call answered %v before its wait followed its watch", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("gave up waiting for the call's wait to follow its watch")
+	}
+	return answers, letGo
+}
+
+func (h *heldDrain) awaitKept(t *testing.T, answered <-chan error, loss string) {
+	t.Helper()
+	select {
+	case <-h.kept:
+	case err := <-answered:
+		t.Fatalf("the watch ended a call that sent nothing at %s (%v), want it kept for its own answer", loss, err)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("gave up waiting for the watch to read %s", loss)
+	}
+}
+
+// bucket opens the bucket named name on h's connection, as the listener opens its buckets
+// (lostReplyBucket).
+func (h *heldDrain) bucket(t *testing.T, name string) KeyValue {
+	t.Helper()
+	js, err := h.conn.JetStream(nats.MaxWait(ownWait(t)))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	kv, err := EnsureKeyValue(t.Context(), h.conn, js, &nats.KeyValueConfig{Bucket: name, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	return kv
+}
+
+// signalTo is a hook that runs on the goroutine of a watch or a wait, so it never blocks it.
+func signalTo(ch chan struct{}) func() {
+	return func() {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // heldDrain is a client through a proxy of its own whose connection's lives are followed (lifeOf),
 // with the drain of those lives held at the first report of nats.go's it takes until letDrainGo.
 // The client waits an hour between its rounds of reconnect attempts, so once the proxy cuts the
-// connection nats.go stays RECONNECTING and reports nothing more while the row runs.
+// connection nats.go stays RECONNECTING and reports nothing more while the row runs. Its read of
+// the stream's subjects comes once an hour too, so once the client has started no request of its
+// own begins a wait (watchBound) or keeps a call past a loss (lossKept) while the row runs.
 type heldDrain struct {
-	conn  *nats.Conn
-	proxy *testnats.Proxy
+	client *Client
+	conn   *nats.Conn
+	proxy  *testnats.Proxy
 	// before is the connection's life when the row began, the life the drop ends.
 	before <-chan struct{}
 	// taken is closed once the drain has taken its first report and holds it.
 	taken      chan struct{}
 	letDrainGo func()
+	// followed and kept get a value, when none waits there, as a wait begins to follow a watch
+	// (watchBound) and as a watch keeps its call past a loss (lossKept).
+	followed, kept chan struct{}
 }
 
 func newHeldDrain(t *testing.T) *heldDrain {
 	t.Helper()
-	h := &heldDrain{proxy: testnats.StartProxy(t, testnats.URL(t)), taken: make(chan struct{})}
-	client, err := Connect([]string{h.proxy.URL()}, WithName(t.Name()), WithReconnectWait(time.Hour))
+	h := &heldDrain{proxy: testnats.StartProxy(t, testnats.URL(t)), taken: make(chan struct{}), followed: make(chan struct{}, 1), kept: make(chan struct{}, 1)}
+	client, err := Connect([]string{h.proxy.URL()}, WithName(t.Name()), WithReconnectWait(time.Hour), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
+		o.watchBound, o.lossKept = signalTo(h.followed), signalTo(h.kept)
+	}))
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
-	h.conn = client.Connection()
+	h.client, h.conn = client, client.Connection()
 	life := lifeOf(h.conn)
 	h.before = life.current()
 	release := make(chan struct{})

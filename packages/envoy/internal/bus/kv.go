@@ -690,6 +690,13 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // BoundedOnConnection's: a drop or a reconnect after call sent its request and before the watch
 // took the connection's life and its reconnect count is not seen, and call is then waited for
 // until ctx ends, or, under a ctx that can never end, until its own MaxWait.
+//
+// Before call starts, the caller waits up to ConnLockWait for a read of nats.go's count of the
+// publishes it accepted on kv's own connection, as a watched request does (watchedRequest). A loss
+// the watch sees ends the wait only once that count has moved (connWatch.unsentAtLoss), so a call
+// nats.go refuses while it reconnects answers that refusal however soon the watch sees the drop. A
+// read that has not answered by then counts nothing, and any loss the watch sees then ends the
+// wait.
 func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) (T, bool, error) {
 	conn := kv.Conn()
 	if conn == nil {
@@ -704,10 +711,10 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 			return zero, false, endedUnsent(ctx, conn)
 		}
 	}
+	before, counted := statsWithinLockWait(conn)
 	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, func() connWatch {
 		// A connection no client serves with gets the zero watch, which follows none.
-		watch, _ := watchOwnedConnection(conn)
-		return watch
+		return callWatch(conn, nil, before, counted)
 	}, call)
 	return value, answered, onHandle(err, conn)
 }
@@ -766,6 +773,10 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // sooner (Dispatch's outbox resolving a role's holder, roles.ResolveHolder: one such read of the
 // claim and one of the holder's session). So a loss missed that way costs one read at most 2 s,
 // where a loss seen costs it the wait for the connection to be back.
+//
+// Before call starts, nats.go's count of the publishes it accepted on the client's connection is
+// read within ConnLockWait, as BoundedOn reads it, and a loss the watch of that connection sees
+// ends the wait only once that count has moved (connWatch.unsentAtLoss).
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	if ctx.Done() != nil && client.Connection() != nil {
 		if err := client.connForRequest(ctx); err != nil {
@@ -773,7 +784,14 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 			return zero, false, closedIfStopped(err)
 		}
 	}
-	return boundedBeside(ctx, client.log, client.watchConnection, call)
+	conn := client.Connection()
+	if conn == nil {
+		return boundedBeside(ctx, client.log, client.watchConnection, call)
+	}
+	before, counted := statsWithinLockWait(conn)
+	return boundedBeside(ctx, client.log, func() connWatch {
+		return client.watchConnection().readBefore(conn, nil, before, counted)
+	}, call)
 }
 
 // boundedBeside is the wait of BoundedOn and BoundedOnConnection: call starts at once on a
@@ -973,10 +991,9 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // connection is back (sentNothingWhileDown). A watch whose life ended with that drop would
 // otherwise race nats.go's refusal and could answer a request nothing sent as lost in flight. A
 // request whose connection is up when the send is due follows the watch taken before the send
-// hook, so a reconnect or a
-// close since then is the loss. Watch acquisition and the read of the connection's status still
-// read nats.go's connection lock within ctx, so this is not a guarantee of immediate return while
-// a reconnect handshake holds that lock.
+// hook, so a reconnect or a close since then is the loss. Watch acquisition and the read of the
+// connection's status still read nats.go's connection lock within ctx, so this is not a guarantee
+// of immediate return while a reconnect handshake holds that lock.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {

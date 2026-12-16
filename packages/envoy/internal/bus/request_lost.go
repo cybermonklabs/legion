@@ -93,10 +93,10 @@ type connWatch struct {
 	// reason. Only the one goroutine that waits on the watch reads or replaces it.
 	changed <-chan struct{}
 	// sent is conn's count of the publishes nats.go accepted (nats.Conn.Stats OutMsgs), read before
-	// the request's send when counted is true (watchedBy). It is the one fact that tells, at a loss
-	// the watch sees, a request the loss cut off from one nats.go refused: nats.go returns nothing
-	// to a request at a drop, and the refusal can reach the request's caller after the loss does
-	// (unsentAtLoss).
+	// the request's send when counted is true (watchedBy, BoundedOn, BoundedOnConnection). It is
+	// the one fact that tells, at a loss the watch sees, a request the loss cut off from one
+	// nats.go refused: nats.go returns nothing to a request at a drop, and the refusal can reach
+	// the request's caller after the loss does (unsentAtLoss).
 	sent    uint64
 	counted bool
 }
@@ -208,6 +208,7 @@ func (w *connWatch) lostAtEvent(done <-chan struct{}) bool {
 // send finds that nothing was sent since (unsentAtLoss). After each event it wakes on it takes the
 // next channel before it reads the connection, as lost does, so an event between the two is seen.
 func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFunc) {
+	w.client.watchBoundForTest()
 	bounded, cancel := context.WithCancelCause(ctx)
 	go func() {
 		for {
@@ -243,8 +244,7 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 // decides, and the next life carries the watch on. A count that moved can be another caller's
 // publish, which nothing nats.go reports tells from this request's, so the loss stands; so it does
 // for a watch that counted nothing, for a connection whose following has ended (closed: its last
-// life stays ended), and for a read that has not answered within ConnLockWait, which nats.go's
-// lock held through a reconnect's handshake keeps.
+// life stays ended), and for a read that has not answered within ConnLockWait.
 func (w *connWatch) unsentAtLoss() bool {
 	if !w.counted {
 		return false
@@ -258,12 +258,16 @@ func (w *connWatch) unsentAtLoss() bool {
 		return false
 	}
 	w.life, w.reconnects = life, stats.Reconnects
+	if w.client != nil && w.client.lossKept != nil {
+		w.client.lossKept()
+	}
 	return true
 }
 
-// statsWithinLockWait is conn's statistics, read within ConnLockWait (readWithin): a read that has
-// not answered by then waits for the connection lock nats.go holds through a reconnect's dial and
-// handshake, and answered is false.
+// statsWithinLockWait is conn's statistics, read within ConnLockWait (readWithin), and answered is
+// false for a read that has not answered by then. The read waits for nats.go's connection lock,
+// which nats.go holds through a reconnect's dial and handshake, and through a write to a slow
+// socket, so ConnLockWait bounds what a held lock costs the caller.
 func statsWithinLockWait(conn *nats.Conn) (stats nats.Statistics, answered bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
 	defer cancel()
@@ -276,6 +280,14 @@ func statsWithinLockWait(conn *nats.Conn) (stats nats.Statistics, answered bool)
 func (c *Client) lifeEndGateForTest() {
 	if c != nil && c.lifeEndGate != nil {
 		c.lifeEndGate()
+	}
+}
+
+// watchBoundForTest runs the client's watchBound test hook, when one is set, as a wait begins to
+// follow a watch (bound). A watch of a connection no client owns has a nil client, and runs none.
+func (c *Client) watchBoundForTest() {
+	if c != nil && c.watchBound != nil {
+		c.watchBound()
 	}
 }
 

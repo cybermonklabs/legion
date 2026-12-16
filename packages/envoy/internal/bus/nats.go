@@ -59,6 +59,8 @@ type connectOpts struct {
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
+	lossKept                    func()
+	watchBound                  func()
 	jetStreamWatchTaken         func()
 	beforeStoredSend            func(resend bool)
 	beforeRequestSend           func()
@@ -693,6 +695,18 @@ type Client struct {
 	// nats.go's answer for its connection's close, the order nats.go gives when close clears the
 	// pending requests before its status report.
 	lifeEndGate func()
+	// lossKept, when not nil, runs when a connection watch keeps its request past a loss that cut
+	// off nothing of it (connWatch.unsentAtLoss), on the watch's goroutine. Nothing outside a test
+	// sets it: a test sets it (newHeldDrain, unsent_at_loss_test.go) to know that the watch has
+	// read that loss, where nothing else the watch does shows it.
+	lossKept func()
+	// watchBound, when not nil, runs as a wait begins to follow a connection watch
+	// (connWatch.bound), on the goroutine that called bound, before the wait can end at a loss.
+	// Nothing outside a test sets it: a test sets it (newHeldDrain, unsent_at_loss_test.go) to drop
+	// a connection only once the wait of the call it holds follows that connection. A watch taken
+	// beside a call can be taken after the call has started, and one taken after its wait ended
+	// reaches no bound, so no earlier call's late watch runs it.
+	watchBound func()
 	// jetStreamWatchTaken counts watches taken by a legacy wrapper or RequestOnConnection.
 	// Nothing outside a test sets it.
 	jetStreamWatchTaken func()
@@ -1265,6 +1279,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		lifeEndGate:                 opts.lifeEndGate,
+		lossKept:                    opts.lossKept,
+		watchBound:                  opts.watchBound,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		beforeStoredSend:            opts.beforeStoredSend,
 		beforeRequestSend:           opts.beforeRequestSend,

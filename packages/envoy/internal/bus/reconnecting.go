@@ -178,8 +178,9 @@ func alreadyWatched(ctx context.Context) bool {
 // The count of the publishes nats.go accepted is read before the send too. A loss the watch sees
 // ends the call only once that count has moved (connWatch.unsentAtLoss): nats.go returns nothing to
 // a request at a drop, and the drop's report can reach the watch before nats.go's refusal of the
-// call, made while it reconnects, reaches the call's caller. A count read that a reconnect's
-// handshake holds past ConnLockWait counts nothing, and any loss the watch sees then ends the call.
+// call, made while it reconnects, reaches the call's caller. A count read that has not answered
+// within ConnLockWait (statsWithinLockWait) counts nothing, and any loss the watch sees then ends
+// the call.
 func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
 	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
@@ -205,21 +206,28 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	return value, err
 }
 
-// callWatch is the watch of a call on conn, which a client owns, taken beside the call: it follows
-// life, conn's life taken before the call when something followed conn then, and before, conn's
-// statistics read before the call when counted (watchedRequest).
+// callWatch is taken beside the call, because taking it reads nats.go's state, so the life and the
+// counts the caller read before the call stand in for the watch's own (connWatch.readBefore).
 func callWatch(conn *nats.Conn, life <-chan struct{}, before nats.Statistics, counted bool) connWatch {
 	watch, _ := watchOwnedConnection(conn)
-	if watch.conn != conn {
-		return connWatch{}
+	return watch.readBefore(conn, life, before, counted)
+}
+
+// readBefore is w, a watch taken beside a call on conn, with what the call's caller read before
+// the call: life, conn's life, when something followed conn then (watchedRequest), and before,
+// conn's statistics, when they were read (counted). A watch of another connection is returned as
+// it is: nothing read of conn says anything of it.
+func (w connWatch) readBefore(conn *nats.Conn, life <-chan struct{}, before nats.Statistics, counted bool) connWatch {
+	if w.conn != conn {
+		return w
 	}
 	if life != nil {
-		watch.life = life
+		w.life = life
 	}
 	if counted {
-		watch.reconnects, watch.sent, watch.counted = before.Reconnects, before.OutMsgs, true
+		w.reconnects, w.sent, w.counted = before.Reconnects, before.OutMsgs, true
 	}
-	return watch
+	return w
 }
 
 func namedCall[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
