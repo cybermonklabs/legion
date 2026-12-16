@@ -385,9 +385,9 @@ func curlShapes() []Shape {
 // SMTP_PASS and GPG_PASSPHRASE, names no other rule reads; values shaped like a host name after
 // api_key, client_secret, SECRET_KEY and token; a short or low-entropy value of a bare token
 // assigned with =, and of a name that ends in _key, -key or .key (HMAC_KEY, ACCESS_KEY,
-// ENCRYPTION_KEY); passwords shaped like a Dispatch key or a repository, which only a name that
-// names an issue's or a project's key, or one that ends in key, makes one; and a quoted ssh key
-// after deploy_key, which no repository allowlist reads.
+// ENCRYPTION_KEY); passwords and keys shaped like a Dispatch key or a repository, which only a name
+// that names an issue's or a project's key, or a repository's key (deploy_key), makes one; and a
+// quoted ssh key after deploy_key, which no repository allowlist reads.
 func assignedShapes() []Shape {
 	shortKey := noise(alnum, 8, 49)
 	shortToken := noise(alnum, 9, 51)
@@ -410,6 +410,9 @@ func assignedShapes() []Shape {
 	admin := join("ADM", "IN-", "1234")
 	abcd := join("AB", "CD-", "12345")
 	slugPass := join("ab12", "/cd34")
+	slugKey := join("xyz", "/abc")
+	slugAPI := join("x4BI", "/Pwdk")
+	slugHMAC := join("Zx9Q", "/p2Lm7R")
 	sshKey := join("ssh-ed", "25519 AAAAC3Nza", "C1lZDI1NTE5AAAAI", noise(base64, 43, 13))
 	return []Shape{
 		{"a short SECRET", join("SEC", "RET=", "hunter", "2", " ok"), []string{"hunter2"}, "tests pass: 12 of 12"},
@@ -435,6 +438,10 @@ func assignedShapes() []Shape {
 		{"a DB_PASS shaped like a Dispatch key", join("DB_PA", "SS=", abcd, " ok"), []string{abcd}, ""},
 		{"a DB_PASS shaped like a repository slug", join("DB_PA", "SS=", slugPass, " ok"), []string{slugPass}, "deploy_key: theorem-labs/agent-infra"},
 		{"an ssh key quoted after deploy_key", join("deploy", `_key: "`, sshKey, `"`), []string{sshKey}, ""},
+		{"an api_key shaped like a repository slug", join("api", "_key=", slugPass, " ok"), []string{slugPass}, "repo_key: theorem-labs/agent-infra"},
+		{"a private_key shaped like a repository slug", join("private", "_key=", slugKey, " ok"), []string{slugKey}, ""},
+		{"an API_KEY shaped like a repository slug", join("API", "_KEY=", slugAPI, " ok"), []string{slugAPI}, ""},
+		{"an HMAC_KEY shaped like a repository slug", join("HMAC", "_KEY=", slugHMAC, " ok"), []string{slugHMAC}, ""},
 	}
 }
 

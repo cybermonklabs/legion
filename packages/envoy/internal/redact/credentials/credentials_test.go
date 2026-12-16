@@ -246,6 +246,10 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a DB_PASS shaped like a Dispatch key",
 		"a DB_PASS shaped like a repository slug",
 		"an ssh key quoted after deploy_key",
+		"an api_key shaped like a repository slug",
+		"a private_key shaped like a repository slug",
+		"an API_KEY shaped like a repository slug",
+		"an HMAC_KEY shaped like a repository slug",
 	}
 	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
 		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)

@@ -110,7 +110,7 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // generic-api-key's stopwords match anywhere in a secret and its `^[a-zA-Z_.-]+$` takes a secret of
 // letters alone for a name. So each lets through real secrets, and a writer that leaves credentials
 // out loses nothing when it hides a placeholder too. generic-api-key keeps its entropy gate, so a
-// Dispatch key or a name after a key-like label (issue key: INFRA-4192, auth: theorem-labs-bot)
+// Dispatch key or a name after a key-like label (issue key: ACME-4192, auth: theorem-labs-bot)
 // stays readable; the assigned-secret rule of credentials.toml reads a short or low-entropy value
 // of a name that holds a secret.
 //
@@ -121,10 +121,11 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // host name under such a label. A host after a key that names no host (auth: <host>, token=<host>)
 // is still hidden, which costs a line a host name and nothing more. assigned-secret gets two, each
 // read against its whole match: issueKeyAssignment, a name that names an issue's or a project's key
-// and a value shaped like a Dispatch key (issue_key=INFRA-4192, project_key: INFRA); and
-// repositoryAfterKeyName, a name that ends in key and a value shaped like a GitHub owner and
-// repository (deploy_key: theorem-labs/agent-infra). Neither is a secret. Under any other name of
-// that rule (password=WINTER-2025, DB_PASS=ab12/cd34) such a value is hidden.
+// and a value shaped like a Dispatch key (issue_key=ACME-4192, project_key: ACME); and
+// repositoryAfterRepositoryKey, a name that names a repository's key (deploy_key, repo_key,
+// github_key, git_key, ssh_key) and a value shaped like a GitHub owner and repository (deploy_key:
+// theorem-labs/agent-infra). Neither is a secret. Under any other name of that rule
+// (password=WINTER-2025, api_key=ab12/cd34) such a value is hidden.
 func newDetector(extra string) (*detect.Detector, error) {
 	vp := viper.New()
 	vp.SetConfigType("toml")
@@ -149,7 +150,7 @@ func newDetector(extra string) (*detect.Detector, error) {
 	allow := []struct{ rule, description, target, regex string }{
 		{"generic-api-key", "a lowercase DNS name after a key that names a host", "match", hostAfterHostKey},
 		{"assigned-secret", "a Dispatch key after a name that names one", "match", issueKeyAssignment},
-		{"assigned-secret", "a GitHub owner and repository after a name that ends in key", "match", repositoryAfterKeyName},
+		{"assigned-secret", "a GitHub owner and repository after a name that names a repository's key", "match", repositoryAfterRepositoryKey},
 	}
 	for _, a := range allow {
 		rule, ok := cfg.Rules[a.rule]
@@ -174,12 +175,12 @@ func newDetector(extra string) (*detect.Detector, error) {
 // and a project's key or an issue's key, quoted or not, with nothing after it.
 const issueKeyAssignment = `^[^0-9A-Za-z_.-]?-{0,2}["']?(?i:issue|parent|epic|project)[_.-]?(?i:key)["']?[ \t]*[:=][ \t]*["']?[A-Z][A-Z0-9]*(?:-[0-9]+)?["']?$`
 
-// repositoryAfterKeyName is a match of assigned-secret that is, from its start, at most the one
-// character the rule reads before a name, a name that ends in key after a word and a _, - or .
-// (deploy_key), its assignment, and a GitHub owner and repository, quoted or not, with nothing
-// after it. A password or a secret is never read as one: only a key's name makes a slug a
-// repository's.
-const repositoryAfterKeyName = `^[^0-9A-Za-z_.-]?["']?[\w.-]*[0-9A-Za-z][_.-](?i:key)["']?[ \t]*[:=][ \t]*["']?[A-Za-z0-9-]+/[A-Za-z0-9._-]+["']?$`
+// repositoryAfterRepositoryKey is a match of assigned-secret that is, from its start, at most the
+// one character the rule reads before a name, a name that names a repository's key (deploy_key,
+// repo_key, repository_key, github_key, git_key, ssh_key), its assignment, and a GitHub owner and
+// repository, quoted or not, with nothing after it. Under any other name that ends in key
+// (api_key, private_key, HMAC_KEY) a value of that shape is a secret's.
+const repositoryAfterRepositoryKey = `^[^0-9A-Za-z_.-]?["']?(?i:deploy|repo|repository|github|git|ssh)[_.-](?i:key)["']?[ \t]*[:=][ \t]*["']?[A-Za-z0-9-]+/[A-Za-z0-9._-]+["']?$`
 
 // misanchoredLiteral is the regex of gitleaks' global allowlist that anchors only its first and
 // last words, and anchoredLiteral the regex that takes its place.
