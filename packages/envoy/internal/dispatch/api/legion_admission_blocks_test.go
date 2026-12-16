@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,9 +70,34 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 	assertRankRouteRefusal(t, rig.send(t, scopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
 	assertRankRouteRefusal(t, rig.serve(brokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
 
-	// The read is held until a project is private (sightUntilPrivate): nothing holds its rows to
-	// the projects its caller sees yet, so once one is private it answers every caller that does not
-	// see every row 403 RESTRICTED_MEMBER, the private project's own member among them.
+	// Once a project is private, the read lists the projects its caller sees (sightFiltered,
+	// viewerSeesProject): the private project's owner still reads all three, and a full member not
+	// on its list reads the other two, never the private one, as a project no setting names.
 	rig.makePrivate(t)
-	assertRankRouteRefusal(t, rig.asPerson(t, http.MethodGet, path, nil), http.StatusForbidden, "RESTRICTED_MEMBER")
+	const outsider = "admission-outsider@example.com"
+	seedMember(t, rig.database, rig.deps, outsider, "full", "")
+	for _, reader := range []struct {
+		login string
+		read  func() *httptest.ResponseRecorder
+		want  []string
+	}{
+		{brokerTestPerson, func() *httptest.ResponseRecorder { return rig.asPerson(t, http.MethodGet, path, nil) },
+			[]string{brokerTestProject, "EMPTY", privateTestProject}},
+		{outsider, func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, outsider)
+		},
+			[]string{brokerTestProject, "EMPTY"}},
+	} {
+		response := reader.read()
+		if response.Code != http.StatusOK {
+			t.Fatalf("list admission blocks as %s once %s is private: %d %s", reader.login, privateTestProject, response.Code, response.Body.String())
+		}
+		var listed []string
+		for _, entry := range decodeStrict[legionAdmissionBlocksResponse](t, response).Projects {
+			listed = append(listed, entry.Project)
+		}
+		if !slices.Equal(listed, reader.want) {
+			t.Errorf("admission blocks as %s once %s is private list %v, want %v", reader.login, privateTestProject, listed, reader.want)
+		}
+	}
 }

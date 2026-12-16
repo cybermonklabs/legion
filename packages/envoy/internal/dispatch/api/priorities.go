@@ -9,7 +9,9 @@
 // refused by writeNeedsASignedInPerson, as it is refused every write. No guard of this file's own
 // stands between an agent and a priority: a person signed in, a personal token, the shared token
 // every pod carries, a broker token naming a person and an account entry's broker token naming
-// no person, recorded under its account, each write one.
+// no person, recorded under its account, each write one. The sight gate refuses a restricted
+// member every route of a priority (sightOpenOnly): what work a priority stands for is the whole
+// deployment's, not a project's that such a member is let into.
 package api
 
 import (
@@ -26,7 +28,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -146,8 +151,10 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 // The route's two parameters are the ones declared on it (prioritiesQuery, routes_shapes.go).
 // ?project=, repeatable, narrows the counts and the two fault lists to those projects and leaves
 // the list of priorities whole, since a priority belongs to no project; a blank value names no
-// project and is dropped rather than refused, as it narrows nothing. ?summary=true answers the
-// two fault counts alone, which is what the navigation rail reads.
+// project and is dropped rather than refused, as it narrows nothing. Whatever it names, the counts
+// and the faults hold only the issues of projects the caller sees (readPriorities), so an issue of
+// a project hidden from the caller is neither counted nor listed. ?summary=true answers the two
+// fault counts alone, which is what the navigation rail reads.
 //
 // A store holding no live priority is answered 200 with the empty list and the sentence saying
 // why (priorityNoneWritten): a deployment that has written no priority yet has nothing to list
@@ -652,8 +659,9 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 // retracted on it, with its writer and its moment — and no act of any other node.
 //
 // It is a read, so no write class stands on it (its declaration states no WriteClass) and every
-// authenticated caller makes it, as the listing is read: a priority belongs to no project, so a
-// credential that names one project reads this as it reads the listing.
+// authenticated caller the sight gate serves makes it, as the listing is read: a priority belongs
+// to no project, so a credential that names one project reads this as it reads the listing. Its
+// `advances` acts are held to the caller's sight as the listing's counts are (priorityActsOf).
 //
 // An id no priority row carries is 404 PRIORITY_NOT_FOUND, in the wording the two writes of an
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
@@ -681,7 +689,12 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // priorityActsOf is every act stated about the priority id, newest first (prioritystore.Timeline),
-// as both versions' history of one priority answers it.
+// as both versions' history of one priority answers it, to the caller whose viewer ctx carries
+// (viewerFrom, which the sight gate carried): an act that names an issue of a project that viewer
+// does not see is left out, writer, moment and all, as the act of an issue that does not exist
+// would be, so the history names no such issue and counts none of its acts. A viewer that sees
+// every row, and a context that carries no viewer, which is the server's own read and no route's,
+// read every act.
 func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
@@ -691,7 +704,103 @@ func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.Pr
 	for _, tuple := range tuples {
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
-	return acts, nil
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return acts, nil
+	}
+	keys := make([]string, 0, len(acts))
+	for _, act := range acts {
+		if act.Issue != "" {
+			keys = append(keys, act.Issue)
+		}
+	}
+	seen, err := issueKeysSeenBy(ctx, q, viewer, keys)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]model.PriorityAct, 0, len(acts))
+	for _, act := range acts {
+		if act.Issue == "" || seen[act.Issue] {
+			kept = append(kept, act)
+		}
+	}
+	return kept, nil
+}
+
+// issueKeysSeenBy is which of keys name an issue of a project viewer sees, by the access
+// package's rule (access.IssueProjectClause), in one statement: a key no issue holds is seen by
+// no viewer.
+func issueKeysSeenBy(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
+	seen := map[string]bool{}
+	if len(keys) == 0 {
+		return seen, nil
+	}
+	rows, err := q.Query(ctx, `select distinct asked.key from unnest($1::text[]) as asked (key) where `+
+		access.IssueProjectClause("asked.key", "$2"), keys, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
+	}
+	for _, key := range held {
+		seen[key] = true
+	}
+	return seen, nil
+}
+
+// issueKeysHiddenFrom is which of keys viewer may not read, in one statement, by issueKeyHiddenSQL.
+// It is the one rule of the issue keys a Legion daemon wrote: the board's cards
+// (legionBoardCardsSeen), the admission blocks (admissionBlocksSeen) and the keys inside the
+// observations' values (legionObservationsSeen), whose own issue keys the observations' statement
+// holds with the same predicate.
+func issueKeysHiddenFrom(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
+	hidden := map[string]bool{}
+	if len(keys) == 0 {
+		return hidden, nil
+	}
+	rows, err := q.Query(ctx, `select distinct asked.key from unnest($1::text[]) as asked (key) where `+
+		issueKeyHiddenSQL("asked.key", "$2"), keys, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which issues are hidden from the caller: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which issues are hidden from the caller: %w", err)
+	}
+	for _, key := range held {
+		hidden[key] = true
+	}
+	return hidden, nil
+}
+
+// issueKeyHiddenSQL is whether the issue key keyExpr names what the viewer bound at viewerParam
+// may not read: an issue the database holds in a project that viewer does not see
+// (access.IssueProjectClause), or, where no issue holds the key, a project the database holds and
+// that viewer does not see that the key's prefix names, the text before its last `-` as an issue
+// key reads it (access.ProjectClause), since the key names that project. Any other key no issue
+// holds, the empty key of a project's own observation among them, is hidden from no viewer.
+func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
+	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
+		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
+		else exists (select 1 from projects named
+			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
+}
+
+// priorityFromSeen is a resolved priority and the issue it comes from (refs.IssuePriorityTerms'
+// priority_from) as a caller reads them who sees the issues seen holds (issueKeysSeenBy): both nil
+// where that issue is one seen does not hold, as the issue read answers a priority that comes from
+// an issue the caller does not see, so no reader names that issue or answers what it states; and
+// as they are otherwise. It is the one rule of every read that answers a resolved priority to a
+// caller who may not see every issue above the one it answers it for: the delivery reads
+// (deliveryPopulationSeen), the architecture tree (treeIssuesSeen), the Legion board
+// (legionBoardCardsSeen) and the merge bot's ranks (holdMergeBotPrioritySources).
+func priorityFromSeen(resolved *int, from *string, seen map[string]bool) (*int, *string) {
+	if from != nil && !seen[*from] {
+		return nil, nil
+	}
+	return resolved, from
 }
 
 // priorityActFrom is one tuple of the log as the history answers it. An attribute tuple holds its

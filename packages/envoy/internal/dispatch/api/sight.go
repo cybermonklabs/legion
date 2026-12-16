@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -90,11 +91,60 @@ func (class sightClass) String() string {
 // viewerKey carries the viewer of a request's caller on its context (viewerFrom).
 type viewerKey struct{}
 
+// viewerCellKey carries the promise of that viewer, which the gate of a row viewerOnFirstRead names
+// makes and the first reader keeps (viewerCell).
+type viewerCellKey struct{}
+
+// viewerCell is the viewer of a request's caller, resolved at the first read of it and not before.
+// The gate of a row viewerOnFirstRead names carries one in place of a resolved viewer
+// (holdToSight): such a row's handler judges every row it answers itself and the gate refuses
+// nothing, so a request the handler answers without reading what its caller sees - a 304 of a
+// validator the request sent, which is most polls of the question map - then reads no row for a
+// viewer nobody asks for. Every other row resolves eagerly: a class whose refusal stands ahead of
+// the handler may not depend on whether a handler reads a viewer, and any other sightFiltered
+// handler may first read its viewer inside a transaction or under an open cursor, where a resolve
+// would ask the pool for a second connection, which the pool refuses (store.ErrNestedAcquire).
+//
+// Its answer is one request's: resolved once under the Once, and the same for every reader after.
+// A resolve that fails leaves the empty viewer, which sees nothing, so a reader that asks only for
+// the viewer holds its answer to nothing rather than answer rows unheld; the error stands for
+// requestViewer, which the gate and the answer hold write (answer_hold.go).
+type viewerCell struct {
+	once    sync.Once
+	resolve func() (model.Viewer, bool, error)
+
+	viewer   model.Viewer
+	resolved bool
+	err      error
+}
+
+// read is the cell's viewer, whether its caller resolved one, and the error of a resolve that
+// failed. It resolves at most once, whatever the number of readers.
+func (cell *viewerCell) read() (model.Viewer, bool, error) {
+	cell.once.Do(func() {
+		cell.viewer, cell.resolved, cell.err = cell.resolve()
+		if cell.err != nil {
+			cell.viewer, cell.resolved = model.Viewer{}, true
+		}
+	})
+	return cell.viewer, cell.resolved, cell.err
+}
+
 // viewerFrom is the viewer ctx carries, and false where it carries none: a request the gate did not
-// resolve one for, a caller that did not authenticate, or a context made apart from a request.
+// resolve one for, a caller that did not authenticate, or a context made apart from a request. A
+// context carrying a promise of its caller's viewer (viewerCell) resolves it here, at this first
+// read; a resolve that failed answers the empty viewer, which sees nothing, so every reader of a
+// sight it could not read holds its answer to nothing.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
-	viewer, held := ctx.Value(viewerKey{}).(model.Viewer)
-	return viewer, held
+	if viewer, held := ctx.Value(viewerKey{}).(model.Viewer); held {
+		return viewer, true
+	}
+	cell, promised := ctx.Value(viewerCellKey{}).(*viewerCell)
+	if !promised {
+		return model.Viewer{}, false
+	}
+	viewer, resolved, _ := cell.read()
+	return viewer, resolved
 }
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
@@ -272,16 +322,31 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 }
 
 // seenReferences is a references read without what ctx's viewer does not see: each member whose
-// document it does not see (access.DocumentClause), and each link and backlink whose node is of a
-// project it does not see or of none, such as a conversation's file, whose rule is no project's
-// (referenceSeen). A viewer that sees every row keeps every one.
+// document it does not see (access.DocumentClause), each link and backlink whose node is of a
+// project it does not see, and each whose node is of no project and whose own kind's rule refuses
+// it (seenNodes). A viewer that sees every row keeps every one.
 func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
 		return read, nil
 	}
-	seen := referenceSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
+	nodes := make([][2]string, 0, len(read.Links)+len(read.LinkedFrom))
+	for _, link := range slices.Concat(read.Links, read.LinkedFrom) {
+		if link.Node.Project == "" {
+			nodes = append(nodes, [2]string{link.Node.Kind, link.Node.ID})
+		}
+	}
+	seenNode, err := seenNodes(ctx, q, viewer, nodes, false)
+	if err != nil {
+		return refs.References{}, err
+	}
+	seen := projectSeen(ctx)
+	link := func(link model.ReferenceLink) bool {
+		if link.Node.Project == "" {
+			return !seenNode[[2]string{link.Node.Kind, link.Node.ID}]
+		}
+		return !seen(link.Node.Project)
+	}
 	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
 	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
 	if len(read.Members) == 0 {
@@ -306,30 +371,98 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// referenceSeen is the test a references read holds a row's project to: every project for a
-// request that carries no viewer or a viewer that sees every row, and otherwise the projects it
-// sees and no row of none, since a row of no project (a conversation's file, a session) is held
-// by a rule the read does not bind.
-func referenceSeen(ctx context.Context) func(project string) bool {
+// seenNodes is which of nodes, each the (kind, id) address its read answers a node by, ctx's
+// viewer sees by that node's own kind's rule (refs.SeenNode: a document and its blocks by
+// access.DocumentClause, an item by its owner, a message by its parties, a person, a session, a
+// role and a page by theirs), in one statement whatever their number and kinds. It is the rule of
+// a row that belongs to no project, which the project rule has nothing to judge by: a conversation
+// file and what stands on it, a direct message, and a node only the store holds.
+//
+// byRefKey is how a document among them is addressed, which the read decides and refs.SeenNode
+// reads the artifacts row by: a graph node carries its uuid, whatever the read keyed it by
+// (refs/graph.go's artifact node is built with ID: id), and a graph edge carries the end's
+// ref_key, as graph_edges stores a document's address. A pair addressed the other way matches no
+// row, so every reader would be refused the node, the control among them.
+func seenNodes(ctx context.Context, q store.Queryer, viewer model.Viewer, nodes [][2]string, byRefKey bool) (map[[2]string]bool, error) {
+	seen := map[[2]string]bool{}
+	if len(nodes) == 0 {
+		return seen, nil
+	}
+	kinds, ids := make([]string, 0, len(nodes)), make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		kinds, ids = append(kinds, node[0]), append(ids, node[1])
+	}
+	rows, err := q.Query(ctx, `select distinct asked.kind, asked.id from unnest($1::text[], $2::text[]) as asked (kind, id) where `+
+		refs.SeenNode("asked.kind", "asked.id", byRefKey, "$3"), kinds, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which of the references' rows of no project the caller sees: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var node [2]string
+		if err := rows.Scan(&node[0], &node[1]); err != nil {
+			return nil, fmt.Errorf("read which of the references' rows of no project the caller sees: %w", err)
+		}
+		seen[node] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read which of the references' rows of no project the caller sees: %w", err)
+	}
+	return seen, nil
+}
+
+// seenOutgoing and seenReferencedBy are a document's references without those of a project ctx's
+// viewer does not see — a cited document of such a project, and an item of one — and without
+// those of no project whose own kind's rule refuses it (seenNodes), the conversation files, the
+// items on them and the direct messages among them. An outgoing edge names its end as the graph
+// stores it, a document by its ref_key; a backlink names its source as a graph node, a document by
+// its uuid (refs/graph.go).
+func seenOutgoing(ctx context.Context, q store.Queryer, outgoing []model.OutgoingReference) ([]model.OutgoingReference, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
-		return func(string) bool { return true }
+		return outgoing, nil
 	}
-	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
-}
-
-// seenOutgoing and seenReferencedBy are a document's references without those ctx's viewer does
-// not see by referenceSeen: a cited document, and an item, of a project it does not see or of none.
-func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []model.OutgoingReference {
-	seen := referenceSeen(ctx)
+	nodes := make([][2]string, 0, len(outgoing))
+	for _, edge := range outgoing {
+		if edge.Artifact == nil || edge.Artifact.Project == "" {
+			nodes = append(nodes, [2]string{edge.Kind, edge.ToID})
+		}
+	}
+	seenNode, err := seenNodes(ctx, q, viewer, nodes, true)
+	if err != nil {
+		return nil, err
+	}
+	seen := projectSeen(ctx)
 	return slices.DeleteFunc(outgoing, func(edge model.OutgoingReference) bool {
-		return edge.Artifact != nil && !seen(edge.Artifact.Project)
-	})
+		if edge.Artifact == nil || edge.Artifact.Project == "" {
+			return !seenNode[[2]string{edge.Kind, edge.ToID}]
+		}
+		return !seen(edge.Artifact.Project)
+	}), nil
 }
 
-func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
-	seen := referenceSeen(ctx)
-	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
+func seenReferencedBy(ctx context.Context, q store.Queryer, referencedBy []model.ReferencedBy) ([]model.ReferencedBy, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return referencedBy, nil
+	}
+	nodes := make([][2]string, 0, len(referencedBy))
+	for _, edge := range referencedBy {
+		if edge.Project == "" {
+			nodes = append(nodes, [2]string{edge.Kind, edge.ID})
+		}
+	}
+	seenNode, err := seenNodes(ctx, q, viewer, nodes, false)
+	if err != nil {
+		return nil, err
+	}
+	seen := projectSeen(ctx)
+	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool {
+		if edge.Project == "" {
+			return !seenNode[[2]string{edge.Kind, edge.ID}]
+		}
+		return !seen(edge.Project)
+	}), nil
 }
 
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
@@ -340,14 +473,26 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 }
 
 // requestViewer is r carrying what its caller sees, and that viewer: the one r carries already,
-// else access.Resolve over the caller optionalActor resolves, carried beside that caller
+// the one its promise resolves (viewerCell, which the gate of a row viewerOnFirstRead names
+// carries), else access.Resolve over the caller optionalActor resolves, carried beside that caller
 // (resolvedCallerKey) so no layer behind resolves either again. resolved is false, with r carrying
 // its caller's refusal, for a caller that did not authenticate, whose refusal a layer behind it
-// writes, and for a server with no store, which reads no row at all.
+// writes, and for a server with no store, which reads no row at all. A promise whose resolve
+// failed answers that failure here, as a resolve made here does, so the caller writes it.
 func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if viewer, held := viewerFrom(r.Context()); held {
+	if viewer, held := r.Context().Value(viewerKey{}).(model.Viewer); held {
 		return r, viewer, true, nil
 	}
+	if cell, promised := r.Context().Value(viewerCellKey{}).(*viewerCell); promised {
+		viewer, resolved, err := cell.read()
+		return r, viewer, resolved, err
+	}
+	return s.resolveViewer(r)
+}
+
+// resolveViewer is requestViewer's own read of the caller's viewer, for a request carrying
+// neither a viewer nor a promise of one, and the body of each promise the gate makes.
+func (s *server) resolveViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
@@ -358,6 +503,9 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	if err != nil {
 		return r, model.Viewer{}, false, nil
 	}
+	// The memory's sequence before the read, so a viewer a notification crosses is not kept
+	// (AnswerNames.rememberViewer): the write it announces may be one this read did not see.
+	at := s.deps.AnswerNames.viewerMark()
 	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, actor)
 	switch {
 	case errors.Is(err, access.ErrUnresolvedActor):
@@ -365,7 +513,43 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	case err != nil:
 		return r, model.Viewer{}, false, err
 	}
+	// Kept for the reads that need only what this caller sees and would otherwise resolve it
+	// again, such as the sight a question-map validator binds (questionMapSightAAD), under the
+	// caller as optionalActor answers it, its credential included (callerCredential).
+	s.deps.AnswerNames.rememberViewer(callerCredential(actor), viewer, at)
 	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
+}
+
+// promiseViewer is r carrying the promise of its caller's viewer, which the first reader of that
+// viewer resolves and every reader after it reads (viewerCell). A request that carries one
+// already, or a viewer already resolved, is left as it is.
+func (s *server) promiseViewer(r *http.Request) *http.Request {
+	if _, held := r.Context().Value(viewerKey{}).(model.Viewer); held {
+		return r
+	}
+	if _, promised := r.Context().Value(viewerCellKey{}).(*viewerCell); promised {
+		return r
+	}
+	promise := r
+	cell := &viewerCell{resolve: func() (model.Viewer, bool, error) {
+		_, viewer, resolved, err := s.resolveViewer(promise)
+		return viewer, resolved, err
+	}}
+	return r.WithContext(context.WithValue(r.Context(), viewerCellKey{}, cell))
+}
+
+// viewerOnFirstRead is every sightFiltered row whose gate carries the promise of its caller's
+// viewer (viewerCell) rather than resolving it ahead of the handler: the question map, which
+// answers most polls 304 from its validator and the viewer this process remembers
+// (questionMapSightAAD), and so reads no viewer for them. A row is named here only where its
+// handler reads its caller's viewer before it holds any connection of the pool, as the question
+// map's does (readsHeldToCaller, ahead of its transaction). A promise first read inside a
+// transaction or under an open cursor asks the pool for a second connection, which the pool
+// refuses (store.ErrNestedAcquire): the promise then answers the empty viewer and that error, so
+// a read held to it answers nothing of what its caller sees, its JSON answer is the server's error
+// (answerHoldWriter.heldBody), and a write that answers no body changes nothing.
+var viewerOnFirstRead = map[string]bool{
+	http.MethodGet + " " + questionMapRoute: true,
 }
 
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts
@@ -388,6 +572,19 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 	case sightOwn, sightDeployment:
 		return next
 	case sightFiltered:
+		if viewerOnFirstRead[name] {
+			// The promise alone: such a row's handler judges every row it answers itself, and
+			// this gate refuses nothing, so a request it answers without reading what its caller
+			// sees - the 304 of a validator the request sent - resolves no viewer and reads no
+			// row. A resolve that fails is answered by the first reader of the viewer, which is
+			// the handler or the answer hold, each of which writes it (viewerCell).
+			return func(w http.ResponseWriter, r *http.Request) {
+				next(w, s.promiseViewer(r))
+			}
+		}
+		// Resolved here, ahead of the handler, which may first read the viewer inside a
+		// transaction it holds, where no resolve may take a connection of its own
+		// (viewerOnFirstRead).
 		return func(w http.ResponseWriter, r *http.Request) {
 			r, _, _, err := s.requestViewer(r)
 			if err != nil {

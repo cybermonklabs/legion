@@ -6,8 +6,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,7 +19,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // legionObservationsQuery is the query the row declares for the OpenAPI documents; the handler
@@ -67,9 +73,30 @@ const LegionObservationsPageQuery = `select issue_key, field, value, observed_at
  order by observed_at, id
  limit $8 offset $9`
 
+// legionObservationsHeldFrom is legionObservationsFrom for a caller who does not see every row, the
+// viewer bound at viewerParam: an observation of an issue key that caller may not read
+// (issueKeyHiddenSQL) is no row of the answer, counted or paged, so the total and the pages agree.
+// A project's own observation, of the empty key, is hidden from no caller.
+func legionObservationsHeldFrom(viewerParam string) string {
+	return legionObservationsFrom + `
+   and not ` + issueKeyHiddenSQL("issue_key", viewerParam)
+}
+
+// The count and the page held to a caller who does not see every row (legionObservationsHeldFrom),
+// the viewer bound after the arguments each plain statement takes.
+var (
+	legionObservationsHeldCountQuery = `select count(*)` + legionObservationsHeldFrom("$8")
+	legionObservationsHeldPageQuery  = `select issue_key, field, value, observed_at` + legionObservationsHeldFrom("$10") + `
+ order by observed_at, id
+ limit $8 offset $9`
+)
+
 // listLegionObservations answers both mounts of the row. It reads stored history only: no
 // daemon is called and nothing is written. Its two statements are read-committed statements of
-// their own, so the page and the total are not one snapshot.
+// their own, so the page and the total are not one snapshot. A caller who does not see every row
+// reads no observation of an issue it may not read and no such key inside a value
+// (legionObservationsHeldFrom, legionObservationsSeen); every other caller reads the statements
+// the real-process scenario's plan evidence holds.
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -90,13 +117,25 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	arguments := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo, query.Limit, query.Offset}
-	var total int
-	if err := pool.QueryRow(r.Context(), LegionObservationsCountQuery, arguments[:7]...).Scan(&total); err != nil {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(r.Context(), LegionObservationsPageQuery, arguments...)
+	arguments := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo, query.Limit, query.Offset}
+	count, page, countArguments, pageArguments := LegionObservationsCountQuery, LegionObservationsPageQuery, arguments[:7], arguments
+	held := !viewerSeesEveryRow(viewer)
+	if held {
+		sight := access.VisibilityArgument(viewer)
+		count, page = legionObservationsHeldCountQuery, legionObservationsHeldPageQuery
+		countArguments, pageArguments = append(arguments[:7:7], sight), append(arguments[:9:9], sight)
+	}
+	var total int
+	if err := pool.QueryRow(r.Context(), count, countArguments...).Scan(&total); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, err := pool.Query(r.Context(), page, pageArguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -107,11 +146,69 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		item.ObservedAt = item.ObservedAt.UTC()
 		return item, err
 	})
+	if err == nil && held {
+		err = legionObservationsSeen(r.Context(), pool, viewer, items)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
+}
+
+// legionObservationsSeen holds the issue keys inside the values of items to viewer, by the rule
+// of every key a Legion daemon wrote (issueKeysHiddenFrom), in one read for the page: an admission
+// block answers as the admission blocks answer it (admissionSeen), and a tree root the caller may
+// not read answers null, as a field the daemon never sent. Each value is decoded into a copy and
+// written anew; no other field names an issue.
+func legionObservationsSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, items []legionObservationItem) error {
+	admissions := map[int]legion.Admission{}
+	roots := map[int]string{}
+	named := []string{}
+	for index, item := range items {
+		// A field that left holds no value to decode, and names no issue.
+		if len(item.Value) == 0 || string(item.Value) == "null" {
+			continue
+		}
+		switch item.Field {
+		case legion.FieldAdmission:
+			var admission legion.Admission
+			if err := json.Unmarshal(item.Value, &admission); err != nil {
+				return fmt.Errorf("read the admission block observed at %s: %w", item.ObservedAt, err)
+			}
+			admissions[index] = admission
+			named = append(named, admissionKeys(admission)...)
+		case legion.FieldTree:
+			var root *string
+			if err := json.Unmarshal(item.Value, &root); err != nil {
+				return fmt.Errorf("read the tree of %s observed at %s: %w", item.Issue, item.ObservedAt, err)
+			}
+			if root != nil {
+				roots[index] = *root
+				named = append(named, *root)
+			}
+		}
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	hidden, err := issueKeysHiddenFrom(ctx, q, viewer, named)
+	if err != nil {
+		return err
+	}
+	for index, admission := range admissions {
+		value, err := json.Marshal(admissionSeen(admission, hidden))
+		if err != nil {
+			return fmt.Errorf("write the admission block observed at %s: %w", items[index].ObservedAt, err)
+		}
+		items[index].Value = value
+	}
+	for index, root := range roots {
+		if hidden[root] {
+			items[index].Value = json.RawMessage(`null`)
+		}
+	}
+	return nil
 }
 
 // readLegionObservationsQuery reads the query as the /api/v2 decoder reads it: a query string

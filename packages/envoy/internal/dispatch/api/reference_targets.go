@@ -146,13 +146,19 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // reference this read had rewritten.
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
-// names are read under. trees is the request's own reader, nil for a caller that asked for no
-// tree, which then reads no block's text at all.
+// names are read under. The viewer the sight gate carried on ctx holds them too (readsHeldTo): a
+// target of a project or a conversation that viewer does not see is answered gone, as one nothing
+// addresses is, and an item it does not see is no candidate for a short id, so it makes none
+// ambiguous. A ctx that carries no viewer is held to one that sees nothing, so a caller that
+// reaches this read with no viewer is answered every target gone rather than every target. trees
+// is the request's own reader, nil for a caller that asked for no tree, which then reads no
+// block's text at all.
 //
 // Each reference names its target itself, so a recorded result one names is resolved as one
 // (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
-	ctx = refs.WithResultNodes(ctx)
+	viewer, _ := viewerFrom(ctx)
+	ctx = readsHeldTo(refs.WithResultNodes(ctx), viewer)
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}

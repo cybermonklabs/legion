@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -234,20 +235,23 @@ func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 
 // getHandoff is one handoff by id, with its body: GET /api/v1/handoffs/{id}.
 func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	if !requireUUIDPath(w, r, "handoff", apicode.HandoffIDInput) {
 		return
 	}
 	id := r.PathValue("id")
-	s.writeHandoff(w, r, "handoff "+id+" not found", handoffByIDQuery, id)
+	s.writeHandoff(w, r, "handoff "+id+" not found", handoffByIDQuery, id, access.VisibilityArgument(viewer))
 }
 
-// handoffByIDQuery is the one handoff whose id is $1, with its body, which GET /api/v1/handoffs/{id}
-// and GET /api/v2/handoffs/{id} both read.
-const handoffByIDQuery = `
-		select ` + handoffColumns + `, body from handoffs where id = $1
+// handoffByIDQuery is the one handoff whose id is $1, with its body, where the reader bound at $2
+// sees its issue's project (access.IssueProjectClause): a handoff of an issue the reader does not
+// see is answered as an id no handoff has. GET /api/v1/handoffs/{id} and GET /api/v2/handoffs/{id}
+// both read it.
+var handoffByIDQuery = `
+		select ` + handoffColumns + `, body from handoffs where id = $1 and ` + access.IssueProjectClause("issue_key", "$2") + `
 	`
 
 // writeHandoff answers the one handoff query selects (handoffColumns, then body), or 404

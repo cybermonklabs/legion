@@ -3452,6 +3452,8 @@ A channel is registered only for a loop that will run:
 `dispatch_embeddings` only with an embedder, `dispatch_delivery_settings` only with NATS and the GitHub App, `dispatch_legion_settings` only with NATS, and `dispatch_github_read_attempts` only with a GitHub App configured.
 No loop waits for the listener: each runs its boot pass whether or not it has connected, and keeps its due-time timers while it has no connection.
 Postgres does not replay a notification sent while nothing listened, so the hub signals every loop after each successful LISTEN, the first included, and a change made while it was redialing (backing off 1 to 30 s) is caught up then.
+The answer hold's memory of the names it reads is registered on the same hub (`api.AnswerNames`, `api/answer_names.go`), on `dispatch_answer_names` and `dispatch_access_changed`: each write that moves what a caller sees of one session or one person drops what this process decided of that name, and each connection, the first included, drops everything it holds.
+The memory asks the hub to ping its connection after 2 s of quiet, not 30, and is trusted only within 8 s of the connection's last proven round trip (its LISTEN, a notification, a ping): while it has no connection, and past that window, the hold reads and keeps nothing, and every answer reads the names it holds again, which is slower and answers the same.
 
 **The GitHub intake** (`delivery.Intake`) checks each message's subject before it decodes anything:
 only `notifications.github.<owner>.<repo>.pr.<n>`, with nothing after the number or `.checks` after it, the settlement of the pull request's checks, of every repository, `notifications.github.<owner>.<repo>.workflow.<file>.<action>` and `notifications.github.<owner>.<repo>.push.branch.<branch>` can carry a kind it handles, with the merge window's `pr.<n>.review` and `merge_group` of a repository `DISPATCH_MERGE_WINDOW_REPOS` names, and every other subject
@@ -4506,10 +4508,10 @@ It logs `dispatch: the priority_members fill began` with its cursor and batch si
 A pass that has to wait for older transactions also logs `dispatch: the priority_members fill is waiting for transactions older than the migration` once, and a pass that finds the record done logs `dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership` and reads nothing else.
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
-Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Stored membership requires a reader that may read every row of `priority_members`.
-The reads use the walking statements over visible issues and relations before the fill finishes, at a cut (`as_of`), or for any other reader.
-For a reader of every stored membership, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
+Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`) for a caller who sees every row.
+The reads use the walking statements before the fill finishes and at a cut (`as_of`).
+A caller who does not see every row reads the walk held to what it sees (`priorityReadSeenQuery`, `prioritySummarySeenQuery`) whatever the fill's record reads: the walk starts only from relations stated by issues of projects the caller sees and steps only to such issues, and the second fault's climb stops at an issue of a project the caller does not see, because `priority_members` does not record which issues above a member it is reached through.
+For a caller who sees every row, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.

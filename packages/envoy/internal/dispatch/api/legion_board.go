@@ -456,15 +456,111 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	population, err := s.readLegionBoard(r.Context(), project, now)
+	if errors.Is(err, legion.ErrNoSettings) {
+		writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
+		return
+	}
+	if err == nil {
+		err = s.legionBoardCardsSeen(r, population)
+	}
 	if err != nil {
-		if errors.Is(err, legion.ErrNoSettings) {
-			writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
-			return
-		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, legionBoardCompute(population, now))
+}
+
+// legionBoardCardsSeen holds the cards of p to the caller of r (callerViewer), after the read and
+// before the compute, since the live hub shares both and holds its own subscribers. The sight gate
+// has held the caller to the project; these are the values of a card that name an issue of any
+// project. A card of a key the caller may not read (issueKeysHiddenFrom), which a daemon reports
+// when it runs an issue of another project, goes whole, as the observations leave out its rows
+// (legionObservationsHeldFrom), and so does its stored facts row; a tree root the caller may not
+// read is the card's and the row's own key. A card whose resolved priority comes from an issue of
+// a project the caller does not see answers none, its source with it (priorityFromSeen), as the
+// issue read answers that issue; and the issues that hold a card (blocked_by, needs, and waiting's
+// two lists, which placeCards made from the same blocker links) name no issue of such a project,
+// and no key no issue holds whose project prefix names such a project, as the issue read names
+// none of its blockers, so a card waits on those it names alone. A caller who sees every row reads
+// the cards as they are, and pays no read.
+func (s *server) legionBoardCardsSeen(r *http.Request, p *legionBoardPopulation) error {
+	viewer, err := s.callerViewer(r)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
+	named := []string{}
+	for _, cards := range p.cards {
+		for _, card := range cards {
+			named = append(named, card.Key, card.Tree)
+			if card.PriorityFrom != nil {
+				named = append(named, *card.PriorityFrom)
+			}
+			named = append(append(named, card.BlockedBy...), card.Needs...)
+			if card.Waiting != nil {
+				named = append(append(named, card.Waiting.BlockedBy...), card.Waiting.Needs...)
+			}
+		}
+	}
+	for key, row := range p.facts {
+		named = append(named, key, row.Tree)
+	}
+	hidden, err := issueKeysHiddenFrom(r.Context(), s.deps.Store.Pool, viewer, named)
+	if err != nil {
+		return err
+	}
+	// A priority's source is an issue the database holds, so the caller sees it where it is not
+	// hidden.
+	seen := make(map[string]bool, len(named))
+	for _, key := range named {
+		seen[key] = !hidden[key]
+	}
+	// seenKeys is keys without each hidden from the caller (issueKeysHiddenFrom), a new slice so a
+	// list two fields share is not written through, and nil where keys is. A key no issue holds
+	// whose prefix names no project hidden from the caller, which the daemon may list, stays, as it
+	// stays for every caller.
+	seenKeys := func(keys []string) []string {
+		if keys == nil {
+			return nil
+		}
+		kept := make([]string, 0, len(keys))
+		for _, key := range keys {
+			if !hidden[key] {
+				kept = append(kept, key)
+			}
+		}
+		return kept
+	}
+	for column, cards := range p.cards {
+		cards = slices.DeleteFunc(cards, func(card legionBoardCard) bool { return hidden[card.Key] })
+		for index := range cards {
+			card := &cards[index]
+			// A tree whose root the caller may not read is the card's own, as the tree of an
+			// issue under one of another project is (treeRoot).
+			if hidden[card.Tree] {
+				card.Tree = card.Key
+			}
+			card.ResolvedPriority, card.PriorityFrom = priorityFromSeen(card.ResolvedPriority, card.PriorityFrom, seen)
+			card.BlockedBy, card.Needs = seenKeys(card.BlockedBy), seenKeys(card.Needs)
+			if card.Waiting != nil {
+				waiting := *card.Waiting
+				waiting.BlockedBy, waiting.Needs = seenKeys(waiting.BlockedBy), seenKeys(waiting.Needs)
+				card.Waiting = &waiting
+			}
+		}
+		p.cards[column] = cards
+	}
+	// The stored facts the answer carries keep no row of a key the caller may not read, and a
+	// root it may not read is the row's own, as on the cards.
+	for key, row := range p.facts {
+		switch {
+		case hidden[key]:
+			delete(p.facts, key)
+		case hidden[row.Tree]:
+			row.Tree = key
+			p.facts[key] = row
+		}
+	}
+	return nil
 }
 
 // legionBoardPopulation is every read one board answer makes: the project's Legion setting, the

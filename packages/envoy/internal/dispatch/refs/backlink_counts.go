@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -98,15 +100,15 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 // One address is bound as itself rather than as an array, so the planner knows the read
 // addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
 // generic plan; the issue read forces a custom plan because its backlink counts vary widely.
+//
+// Under a context that holds a viewer (WithViewer), every arm also holds the node its edge comes
+// from to what that viewer sees (SeenNode), bound after the other parameters, so an edge from a
+// node of a project or a conversation the viewer does not see raises no count, as it is no row of
+// the list. A context that holds none sends the statement every count sent before a project could
+// be private, and only that statement is a test's to rewrite (WithCountStatement): main's frozen
+// statements bind no viewer.
 func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
-	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
-	if !ok {
-		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
-	}
-	if rewrite, ok := ctx.Value(countStatementKey{}).(CountStatement); ok {
-		statement = rewrite(statement, toKind, excludeKinds, one)
-	}
 	var addresses any = ids
 	if one {
 		addresses = ids[0]
@@ -114,6 +116,18 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 	args := []any{addresses, nodeKinds, VisibilityArg(who)}
 	if len(excludeKinds) > 0 {
 		args = append(args, excludeKinds)
+	}
+	seen := ""
+	if sees := HeldViewer(ctx); sees != nil {
+		args = append(args, access.VisibilityArgument(*sees))
+		seen = "$" + strconv.Itoa(len(args))
+	}
+	statement, ok := backlinkCountSQL(toKind, excludeKinds, one, seen)
+	if !ok {
+		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
+	}
+	if rewrite, ok := ctx.Value(countStatementKey{}).(CountStatement); ok && seen == "" {
+		statement = rewrite(statement, toKind, excludeKinds, one)
 	}
 	return statement, args, nil
 }
@@ -160,17 +174,18 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 // that can point at a node of toKind, grouped by target, with the arms a caller's excludeKinds
 // rule out left out. It binds the addresses as $1 - one address as itself and two or more as an
 // array, which is what one says (backlinkCountStatement) - the node kinds this build reads as
-// $2, the acting credential as $3 (backlinkSeen) and, when excludeKinds is not empty, those
-// kinds as $4. ok is false for a kind backlinkArms does not declare, the one kind
-// BacklinkCounts refuses; it is a builder of its own so a test can read the statement
-// BacklinkCounts runs and hold its plan to an index on every arm.
+// $2, the acting credential as $3 (backlinkSeen), when excludeKinds is not empty, those kinds as
+// $4, and, where seen names a parameter, the viewer every arm holds its source to there
+// (backlinkTarget.seen); an empty seen adds nothing to the statement. ok is false for a kind
+// backlinkArms does not declare, the one kind BacklinkCounts refuses; it is a builder of its own
+// so a test can read the statement BacklinkCounts runs and hold its plan to an index on every arm.
 //
 // The kind is written into each arm as a literal rather than a parameter because the statement
 // text already differs per kind, and a literal lets the planner know how selective each arm's
 // to_kind predicate is; only a kind backlinkArms declares reaches that, so nothing a caller names
 // is ever written into a statement.
-func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, bool) {
-	arms, ok := backlinkTargetArms(backlinkTarget{kind: toKind, one: one}, excludeKinds)
+func backlinkCountSQL(toKind string, excludeKinds []string, one bool, seen string) (string, bool) {
+	arms, ok := backlinkTargetArms(backlinkTarget{kind: toKind, one: one, seen: seen}, excludeKinds)
 	if !ok {
 		return "", false
 	}
@@ -180,7 +195,7 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 	// so it is refused for the same reason the counted kind's own are.
 	if item := ItemKind(toKind); slices.Contains(itemKinds, item) {
 		tables, _ := item.tables()
-		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one}
+		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one, seen: seen}
 		atBlocks, ok := backlinkTargetArms(target, excludeKinds)
 		if !ok {
 			return "", false
@@ -222,6 +237,31 @@ type backlinkTarget struct {
 	// one says the count is over a single address, bound as itself rather than as an array
 	// of one (backlinkCountStatement), as a read of one node's page does.
 	one bool
+	// seen is the parameter the viewer of a held count is bound at, which every arm holds the
+	// node its edge comes from to (seenFrom, seenOf), and "" for a count held to no viewer.
+	seen string
+}
+
+// seenFrom is the project rule a held count binds beside an arm's own predicate of the node its
+// edge comes from, a node of kind, which the arm's table fixes, whose id the SQL id names (an
+// artifact by its ref_key): that kind's own clause (seenKindSQL). It is "" for a count held to no
+// viewer, whose statement is then the one every count sent before a project could be private.
+func (t backlinkTarget) seenFrom(kind, id string) string {
+	if t.seen == "" {
+		return ""
+	}
+	return ` and ` + seenKindSQL(kind, id, true, t.seen)
+}
+
+// seenOf is seenFrom for a node whose kind is the SQL kindExpr, as a refs row or a tuple of the
+// store names it (SeenNode): a refs row's source spells an artifact by its uuid, a tuple by its
+// ref_key (byRefKey), and a finding of a lens is a block of the store. A literal kindExpr of a kind
+// no finding shares folds to that kind's own clause as the statement is planned.
+func (t backlinkTarget) seenOf(kindExpr, id string, byRefKey bool) string {
+	if t.seen == "" {
+		return ""
+	}
+	return ` and ` + SeenNode(kindExpr, id, byRefKey, t.seen)
 }
 
 // read is how an arm whose rows point at the address toID is written for the target: the address
@@ -520,7 +560,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		where += ` and `
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen)
+		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen) + target.seenFrom(a.fromKind, a.fromID)
 	if a.tupleKind == "" {
 		return read
 	}
@@ -540,7 +580,7 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 		where += ` and r.to_id` + a.addressIs
 	}
 	where += ` and ` + projectionCarries(a.projectedIn, a.fromKind, "r") +
-		` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
+		` and ` + liveVisibleNode(a.fromKind, `r.from_id`) + target.seenOf(`'`+a.fromKind+`'`, `r.from_id`, true)
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.tupleKind+`'`)
 	}, where)
@@ -568,7 +608,7 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 			and ` + graphstore.AddressKindSQL(`t.from_kind`, `t.from_id`) + ` in (` + store.QuoteLiterals(a.storedFrom) + `)`
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, toIDIs, relations)
-	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`))
+	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`)+target.seenOf(`r.from_kind`, `r.from_id`, true))
 }
 
 // authoredByReasoning is the arm that counts, on a person's or a session's node, the authored_by
@@ -819,7 +859,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// the count the moment it leaves the list, with no rewrite of either.
 		arm(`block_refs r`, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
 			and `+rowNamesNoNode(`r.node_kind`),
-			VisibleKind("block", `r.from_node`, backlinkSeen)),
+			VisibleKind("block", `r.from_node`, backlinkSeen)+target.seenFrom(BlockNodeKind, `r.from_node`)),
 		blockTupleArm(target, excludeKinds),
 	}
 	// An answered ask's shaped, its tie to a block of its issue, which the store states from the
@@ -840,7 +880,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			continue
 		}
 		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
-			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
+			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)+target.seenFrom(item.BlockKind(), `r.from_node`)))
 	}
 	return arms
 }
@@ -873,7 +913,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+target.seenOf(`r.from_kind`, `r.from_id`, false))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
@@ -928,7 +968,7 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 	if target.blocks != "" {
 		return target.readOnce(func(toIDIs string) string {
 			return currentRelationsFrom(target.kind, toIDIs, fromKind, relations+exclude)
-		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`))
+		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`)+target.seenOf(`'`+fromKind+`'`, `r.from_id`, true))
 	}
 	return carriedInOnePass(target, fromKind, relations+exclude, kept)
 }
@@ -970,7 +1010,7 @@ func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) stri
 			select null, live.id, null, false, false, true
 			from graph_nodes live
 			where live.kind = '` + fromKind + `' and live.id = any (array(select related.from_id from related))
-				and live.state <> '` + graphstore.StateGone + `' and ` + VisibleKindRow(fromKind, "live", backlinkSeen) + `
+				and live.state <> '` + graphstore.StateGone + `' and ` + VisibleKindRow(fromKind, "live", backlinkSeen) + target.seenOf(`'`+fromKind+`'`, `live.id`, true) + `
 		) side
 		group by side.from_id collate "C", side.to_id, side.kind
 	) edge where edge.stands and edge.live`

@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/handoffs/{id}", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/handoffs/{id}"),
 		Description: "One handoff by id with its body, the text as stored, and check_states_serial where the " +
 			"handoff stores one (a test handoff's, the serial of its issue's newest check.state_changed event before it); " +
