@@ -16,7 +16,6 @@ go_test(
     srcs = ["alertline_test.go"],
     deadline = 900,  # keep
     embed = [":alertline"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = ["@org_golang_google_api//option"],
 )
