@@ -207,9 +207,8 @@ func cutScript(t *testing.T, c storeCase) string {
 }
 
 // replaceOnce answers text, which is file's, with old replaced by replacement, and fails t unless
-// old occurs in it exactly once: a case's cut or a planted fault whose text the file no longer
-// holds, or holds twice, would test something other than what it names. It is the one place that
-// rule is kept, for the cases here and the planted faults of storesteps_test.go.
+// old occurs in it exactly once: a case's cut whose text the file no longer holds, or holds twice,
+// would test something other than what it names.
 func replaceOnce(t *testing.T, file, text, old, replacement string) string {
 	t.Helper()
 	if n := strings.Count(text, old); n != 1 {

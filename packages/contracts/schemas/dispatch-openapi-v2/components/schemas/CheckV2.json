@@ -1,0 +1,124 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "ci": {
+      "$ref": "#/components/schemas/CheckCI"
+    },
+    "ci_check": {
+      "type": "string"
+    },
+    "ci_repo": {
+      "type": "string"
+    },
+    "compared_nothing": {
+      "enum": [
+        "no_pull_request",
+        "no_repository",
+        "repository_unreadable",
+        "read_failed"
+      ],
+      "type": "string"
+    },
+    "compared_with": {
+      "items": {
+        "$ref": "#/components/schemas/CheckBasis"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "negative_control": {
+      "type": "string"
+    },
+    "pass_stands": {
+      "$ref": "#/components/schemas/CheckPassStands"
+    },
+    "program": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "results": {
+      "items": {
+        "$ref": "#/components/schemas/CheckResult"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run": {
+      "type": "string"
+    },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "subject": {
+      "enum": [
+        "code",
+        "production",
+        "graph"
+      ],
+      "type": "string"
+    },
+    "surface": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "text_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "when": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id",
+    "ref",
+    "issue_key",
+    "artifact_id",
+    "text",
+    "when",
+    "surface",
+    "run",
+    "negative_control",
+    "version",
+    "sha256",
+    "results",
+    "compared_with",
+    "pass_stands"
+  ],
+  "type": "object"
+}

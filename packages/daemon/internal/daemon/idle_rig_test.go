@@ -124,6 +124,7 @@ type idleWakeRig struct {
 	logs        *syncBuffer
 	built       *built
 	api         *daemon
+	clock       supervise.Clock
 	// issues are the rig's issues, in the order they were seeded.
 	issues []idleRigIssue
 	// daemonLog is where a copy of the daemon's log is kept.
@@ -133,6 +134,10 @@ type idleWakeRig struct {
 	baseline map[string]int
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
+	// streamSocket is the worker stream's listening socket, which every boot of the rig serves on
+	// (heldSocketListen, cfg.WorkerStreamPort), so the launchers of a pod built before a restart
+	// reach the daemon after it, as they reach a deployment's restarted daemon at its one address.
+	streamSocket *os.File
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -192,6 +197,9 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // claim freed within the test.
 type idleRigOptions struct {
 	ListenerEnv []string
+	BeforeBoot  func(*idleWakeRig)
+	Clock       supervise.Clock
+	Parents     map[string]string
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -211,6 +219,10 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
 	// daemon has not admitted is one its boot lingers closed.
 	cfg.AdmissionCap = len(issues) + 4
+	// The worker stream listens on one port the rig holds through every restart (restart), so the
+	// address each launcher was handed stays the daemon's.
+	streamSocket, streamPort := heldSocket(t)
+	cfg.WorkerStreamPort = streamPort
 	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
 	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
 	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
@@ -240,7 +252,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -258,19 +270,36 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
 
+	rig.clock = opts.Clock
+	if rig.clock == nil {
+		rig.clock = stillClock{}
+	}
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
-		if root, child := idleRigChildOf[name]; child {
-			tree = rig.issue(root).key
+		parent, child := opts.Parents[name]
+		if !child {
+			parent, child = idleRigChildOf[name]
+		}
+		if child {
+			tree = rig.issue(parent).key
 		}
 		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
+	}
+	if opts.BeforeBoot != nil {
+		opts.BeforeBoot(rig)
 	}
 	for name, plan := range plans {
 		issue := rig.issue(name)
 		rig.agents.setPlan(issue.key, string(issue.role), plan)
 	}
+	// The boot starts the role process of every pod of the rig at once, while awaitListenerReady
+	// may start the listener again. A process that registered with the listener then would meet
+	// a refused connection or the starting listener's 503 "service starting", and end. So every
+	// role process waits before the listener until the daemon has read the listener ready.
+	rig.agents.holdEnvoy(true)
 	rig.boot()
 	rig.awaitListenerReady()
+	rig.agents.holdEnvoy(false)
 	for _, issue := range rig.issues {
 		rig.launch(issue)
 	}
@@ -299,7 +328,9 @@ func (r *idleWakeRig) listenerReports() map[string]string {
 // awaitListenerReady waits until the daemon has read a `listener_ready` report of the Envoy
 // listener, which is R7's gate: it releases nothing until it has. The listener publishes one at
 // its start and every five minutes after, so a listener that came up before this daemon's durable
-// consumer existed is started again rather than waited out.
+// consumer existed is started again rather than waited out. No role process may register with the
+// listener meanwhile: newIdleWakeRig holds them before it (idleRigAgents.holdEnvoy). A later call,
+// after a restart of the daemon, finds the report the first daemon recorded and starts nothing.
 func (r *idleWakeRig) awaitListenerReady() {
 	r.t.Helper()
 	// The listener's own log is printed by its cleanup when the test fails
@@ -396,12 +427,14 @@ func (r *idleWakeRig) address() string {
 	return r.built.address
 }
 
-// podReady starts the pod's launchers, for the roles the rig gave the issue a claim, and records
-// where each launcher writes its generations so the role process can be handed its boot token.
-// Every issue of the rig has its implementer's claim; the root architect has a claim only where a
-// subtest starts it (the wakes of a closed tree's root architect, INFRA-5602's s16 and s21, whose
-// woken process must get the message sent to its role topic), so its launcher is started too.
-// The seeded issues hold no architect claim, so no other subtest's pod runs a second launcher.
+// podReady starts the pod's launchers, for the roles the rig gave the issue a claim — the
+// implementer, and each role the rig's configuration defines (cfg.Roles), which no other test of
+// the rig defines — and records where each launcher writes its generations so the role process
+// can be handed its boot token. Every issue of the rig has its implementer's claim; the root
+// architect has a claim only where a subtest starts it (the wakes of a closed tree's root
+// architect, INFRA-5602's s16 and s21, whose woken process must get the message sent to its role
+// topic), so its launcher is started too. The seeded issues hold no architect claim, so no other
+// subtest's pod runs a second launcher.
 func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	key := pod
 	for _, issue := range r.issues {
@@ -411,7 +444,8 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	}
 	wanted := map[string]string{}
 	for role, token := range roles {
-		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) {
+		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) ||
+			slices.ContainsFunc(r.cfg.Roles, func(defined config.Role) bool { return string(defined.Name) == role }) {
 			wanted[role] = token
 		}
 	}
@@ -515,10 +549,11 @@ func (r *idleWakeRig) boot() {
 	// shutdown begins, or none at all when the stop is what failed.
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	go func() {
-		done <- run(ctx, r.cfg, logger, overrides{
-			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
-		})
+		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
+			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
+			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
+		}))
 	}()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
@@ -632,9 +667,10 @@ func (r *idleWakeRig) stopDaemon() {
 	}
 }
 
-// restart stops the daemon and boots it again on the same store, as a deployment's restart does.
-// The wakes the listener reported while it was down are on its durable consumer, which is what
-// makes them wait for it rather than be lost.
+// restart stops the daemon and boots it again on the same store and the same worker stream port,
+// as a deployment's restart does: the launchers of a pod built before it reach the new daemon at
+// the address they were handed (streamSocket). The wakes the listener reported while it was down
+// are on its durable consumer, which is what makes them wait for it rather than be lost.
 func (r *idleWakeRig) restart() {
 	r.t.Helper()
 	r.stopDaemon()
@@ -643,10 +679,10 @@ func (r *idleWakeRig) restart() {
 }
 
 // newRuntime is the runtime factory the daemon boots with: the real Sandbox runtime
-// (sandbox.New) over the rig's Kubernetes API, with the worker stream, store and connection
-// directory the boot hands it, and the rig's own tools — a `legion` that is the role process
-// stand-in, and an agent command it never has to run.
-func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source,
+// (sandbox.New) over the rig's Kubernetes API, with the worker stream, the boot's reader of a
+// claim's App, the store and connection directory the boot hands it, and the rig's own tools — a
+// `legion` that is the role process stand-in, and an agent command it never has to run.
+func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 ) (legionruntime.Runtime, error) {
 	r.built.mu.Lock()
@@ -658,17 +694,16 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.Conns, opts.StreamURL, opts.Store = listener, address, st
+	// The boot's one reader of a role's App, as the daemon's own factory hands it to the runtime
+	// it builds (sandboxRuntime): the issue roles of each pod and the gh files below read it.
+	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps = listener, address, st, roleApps
 	opts.Tokens = idleRigTokens{}
-	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, nil)
-		if err != nil {
-			return ghconfig.Bundle{}, err
-		}
-		rendered := ghconfig.Render("ghs_idle_rig", string(app), time.Now().Add(time.Hour))
-		owner := strings.ToLower(repo.Owner())
-		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
-	})
+	// Every role's gh bundle built as the daemon builds it over the boot's reader of a role's App
+	// (appauth.GitHubBundles, opts.RoleApps): the review App's or the implement App's over
+	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
+	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
+	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
+		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
 	// liveRepo's owner, the rig's one.
@@ -735,6 +770,23 @@ type idleRigTokens struct{}
 
 func (idleRigTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 	return "idle-rig-provision", nil
+}
+
+// idleRigBundleTokens is the App token source the rig's gh bundles are built over
+// (appauth.GitHubBundles): each App installed on liveRepo's owner alone, leasing a placeholder
+// token for an hour.
+type idleRigBundleTokens struct{}
+
+func (idleRigBundleTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+	return appauth.Lease{Token: "ghs_idle_rig", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func (t idleRigBundleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return t.Token(ctx, role, owner)
+}
+
+func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
+	return []string{strings.Split(liveRepo, "/")[0]}, nil
 }
 
 // launch waits until the issue's pod runs its role: its process registered, and its claim ready,
@@ -1094,7 +1146,8 @@ func (r *idleWakeRig) retry(issue idleRigIssue, fresh bool) {
 	}
 }
 
-// publish puts one Envoy envelope from source on the stream the daemon consumes.
+// publish puts one Envoy envelope from source on the stream the daemon consumes. A Dispatch event
+// of an issue goes through publishDispatch, which numbers it as Dispatch does.
 func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
 	r.t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -1108,6 +1161,16 @@ func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
 	if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
+}
+
+// publishDispatch puts Dispatch's event on the stream the daemon consumes as Dispatch's publisher
+// does, once the rig's board stores it (liveDispatch.storeNext): under the board's next event id,
+// which the event takes as its id, and the event id dispatch-<id>, which the daemon reads it back
+// by.
+func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
+	r.t.Helper()
+	stored, eventID := r.board.storeNext(event)
+	r.publish(subject, "dispatch", eventID, string(stored))
 }
 
 // publishSettlement publishes the CI settlement of the issue's pull request head, as Envoy relays

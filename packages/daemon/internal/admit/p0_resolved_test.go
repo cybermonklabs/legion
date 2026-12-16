@@ -124,6 +124,7 @@ func issueView(t *testing.T, body map[string]any, key string) map[string]any {
 // null is no priority, and a level comes with the issue `priority_from` names; `changed` naming the
 // resolved priority alone marks the event as one that changed nothing else.
 func TestAnIssueEventCarriesTheResolvedPriorityApartFromItsOwn(t *testing.T) {
+	t.Parallel()
 	if got := resolvedEvent(t, "LEGION-9", "todo", "C", 2, record.Resolved{}, "title"); got.Resolved.Known || got.ResolvedOnly {
 		t.Fatalf("an event with no resolved_priority decoded to %+v, resolved only %t; want it unknown and not resolved only", got.Resolved, got.ResolvedOnly)
 	}
@@ -146,6 +147,7 @@ func TestAnIssueEventCarriesTheResolvedPriorityApartFromItsOwn(t *testing.T) {
 // read applies as a view only to an issue the workflow records nothing of (intake's
 // settleObserved), so its case records the issue from it.
 func TestEveryPathFromDispatchStoresEachResolvedPriority(t *testing.T) {
+	t.Parallel()
 	for _, priority := range p0Priorities {
 		before := record.Resolved{Priority: record.P2, From: "OTHER-9", Known: true}
 		if priority == record.P2 {
@@ -201,6 +203,7 @@ func TestEveryPathFromDispatchStoresEachResolvedPriority(t *testing.T) {
 // with none of its own under a P0 tree root waits at a full cap, its event carrying no
 // `resolved_priority`, while a root whose own priority is P0 starts outside the cap.
 func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
@@ -222,6 +225,7 @@ func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
 // boot listing: the holder that inherited P0 counts against the cap from then on, and the waiting
 // issue that inherited it no longer starts outside it.
 func TestAPresentNullReplacesAnInheritedP0(t *testing.T) {
+	t.Parallel()
 	t.Run("a holder's event", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -264,6 +268,7 @@ func TestAPresentNullReplacesAnInheritedP0(t *testing.T) {
 // with an engine whose clock stands an hour past that mark: the store moves a mark forward only
 // (record's MarkIssueMoved), so a clock behind it could not show a mark the update wrote.
 func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
+	t.Parallel()
 	t.Run("into", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -305,6 +310,7 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 // listing records with nothing else of it changed, leaves the cap's count and gives its slot to the
 // line below P0; neither needs an edit of its own.
 func TestTheFirstBootListingAfterDispatchResolvesTakesAnInheritedP0AtItsOwnSequence(t *testing.T) {
+	t.Parallel()
 	t.Run("a root that never ran", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -350,6 +356,7 @@ func TestTheFirstBootListingAfterDispatchResolvesTakesAnInheritedP0AtItsOwnSeque
 // listing at sequence 5 gave an inherited P0, and the event at sequence 4 that the stream delivers
 // after it, with P2, changes nothing.
 func TestAnOlderEventLeavesANewerReadsResolvedPriority(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
@@ -369,6 +376,7 @@ func TestAnOlderEventLeavesANewerReadsResolvedPriority(t *testing.T) {
 // resolved 0 from the issue it comes from; an issue Dispatch resolved nothing for carries no
 // resolved key at all; and an inherited P0 holder is a P0 holder.
 func TestTheStateGivesTheOwnAndTheResolvedPriorityApart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	inheritedHolder(t, pool, "LEGION-1", "A", resolvedFrom(record.P0))
 	p0Holder(t, pool, "LEGION-2", "B", record.P1)
@@ -398,17 +406,18 @@ func TestTheStateGivesTheOwnAndTheResolvedPriorityApart(t *testing.T) {
 // P0, a member whose own P1 Dispatch resolves to P1 waits in the P1 band, behind no P0 issue, and
 // takes no slot.
 func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, "LEGION-A", "B", record.P2, true)
-	p0Member(t, pool, "LEGION-A", "LEGION-A1", "B1", phase.Admitted, "todo", record.NoPriority)
-	p0Tree(t, pool, "LEGION-B", "C", record.P0, true)
-	p0Member(t, pool, "LEGION-B", "LEGION-B1", "C1", phase.Admitted, "todo", record.P1)
+	p0Tree(t, pool, "LEGION-980", "B", record.P2, true)
+	p0Member(t, pool, "LEGION-980", "LEGION-981", "B1", phase.Admitted, "todo", record.NoPriority)
+	p0Tree(t, pool, "LEGION-982", "C", record.P0, true)
+	p0Member(t, pool, "LEGION-982", "LEGION-983", "C1", phase.Admitted, "todo", record.P1)
 	inTx(t, pool, func(tx pgx.Tx) {
 		for key, resolved := range map[string]record.Resolved{
-			"LEGION-A": {Priority: record.P2, Known: true}, "LEGION-A1": resolvedFrom(record.P0),
-			"LEGION-B": {Priority: record.P0, Known: true}, "LEGION-B1": {Priority: record.P1, Known: true},
+			"LEGION-980": {Priority: record.P2, Known: true}, "LEGION-981": resolvedFrom(record.P0),
+			"LEGION-982": {Priority: record.P0, Known: true}, "LEGION-983": {Priority: record.P1, Known: true},
 		} {
 			stored, err := record.NewStore().Issue(context.Background(), tx, key)
 			if err != nil || stored == nil {
@@ -424,25 +433,32 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 
-	if !holdsSlot(t, pool, "LEGION-A1") {
-		t.Fatal("LEGION-A1, which Dispatch resolves to P0 from outside its P2 tree, holds no slot at a full cap")
+	if !holdsSlot(t, pool, "LEGION-981") {
+		t.Fatal("LEGION-981, which Dispatch resolves to P0 from outside its P2 tree, holds no slot at a full cap")
 	}
+	if holdsSlot(t, pool, "LEGION-983") {
+		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
+	}
+	// The grant took LEGION-A1 out of the line Dispatch's decision covered, so the line waits for a
+	// decision of its own (record.OrderLine), which the next pass asks for and its answer gives.
+	tick(t, pool, admission, "tick-2")
 	if holdsSlot(t, pool, "LEGION-B1") {
-		t.Fatal("LEGION-B1, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
+		t.Fatal("LEGION-B1 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
 	}
 	body := stateBody(t, pool)
-	line := issueView(t, body, "LEGION-B1")["waitingLine"].(map[string]any)
+	line := issueView(t, body, "LEGION-983")["waitingLine"].(map[string]any)
 	if line["priority"] != float64(1) {
-		t.Fatalf("LEGION-B1 waits at the line's priority %v, want 1: an issue Dispatch resolves below P0 entered the P0 band", line["priority"])
+		t.Fatalf("LEGION-983 waits at the line's priority %v, want 1: an issue Dispatch resolves below P0 entered the P0 band", line["priority"])
 	}
 	if reason, _ := line["reason"].(string); !strings.Contains(reason, "its own priority") {
-		t.Fatalf("LEGION-B1's reason is %q, want it to name its own priority", reason)
+		t.Fatalf("LEGION-983's reason is %q, want it to name its own priority", reason)
 	}
 }
 
 // The waiting line's reason names the issue Dispatch's `priority_from` names for an inherited
 // priority, never the Legion tree root.
 func TestTheReasonNamesPriorityFromAndNotTheTreeRoot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
@@ -459,6 +475,7 @@ func TestTheReasonNamesPriorityFromAndNotTheTreeRoot(t *testing.T) {
 // inherited P0 holder fills, an explicit P0 issue waits, and at a bound of 1 an explicit P0 holder
 // fills, an inherited P0 issue waits.
 func TestTheP0BoundCountsAnInheritedP0AsAnExplicitOne(t *testing.T) {
+	t.Parallel()
 	t.Run("an inherited holder", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)

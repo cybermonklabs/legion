@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,11 +15,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -31,7 +34,8 @@ const edgeProject = "PRIV"
 // machine machineID, against the NATS at uri, with env added to its environment: on a loopback port
 // the test holds (startListenerProcess says why), taking broker access tokens from the broker at
 // brokerURL, which it asks with accountToken, and no other credential, as an edge listener takes
-// them.
+// them. It leaves the server as the caller prepared it: the caller provisions copied buckets,
+// unless the test deliberately leaves them missing.
 func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, brokerURL, accountToken string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -216,14 +220,12 @@ func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *te
 }
 
 // An edge listener names its own grant, natsgrant.Edge ("infra/core EdgePermissions",
-// edgeListenerGrant), in the refusal lines of its start's bucket opens (grantName): the
-// spent-proof bucket's (openSpentProofBucket) and a store's (openStartStore). That grant creates
-// no bucket, so an edge started where no full listener made the buckets is refused at each open,
-// and a line naming the listener's grant would send its operator to fix a grant the edge does not
-// run under. The edge runs under its rendered grant, and the admin makes the stream alone; once
-// the spent-proof bucket's refusal is logged the admin makes that bucket, so the start goes on to
-// the interest registry's buckets and is refused there. Control: with grantName naming
-// listenerGrant for every listener, the lines name the listener's grant and the row fails.
+// edgeListenerGrant), in the refusal lines of its spent-proof bucket's open
+// (openSpentProofBucket): a line naming the listener's grant would send its operator to fix a
+// grant the edge does not run under. The edge runs under its rendered grant, and the admin makes
+// the stream alone. Once the spent-proof bucket's refusal is logged the admin makes that bucket.
+// The edge then waits for the required copied buckets, names them on /healthz as 503 waiting,
+// and creates none: only the operator provisions a deployment's copied buckets.
 func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 	t.Parallel()
 	const machineID = "example-edge-refused"
@@ -264,8 +266,58 @@ func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 	if _, err := admin.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.DPoPProofBucket, Storage: natsgo.FileStorage}); err != nil {
 		t.Fatalf("the admin makes the %s bucket: %v", bus.DPoPProofBucket, err)
 	}
-	if record := refusal(storeBucketRefusedLine, bus.InterestBucket, bus.RoleClaimBucket); record["grant"] != edgeListenerGrant {
-		t.Fatalf("the edge listener's refusal of %v names the grant %v, want its own, %q: %v", record["bucket"], record["grant"], edgeListenerGrant, record)
+	wantMissing := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket}
+	waitFor(t, "the edge to name the required copied buckets it waits for", func() bool {
+		status, body := callListener(t, edge.port, http.MethodGet, "/healthz", "")
+		var health struct {
+			Status  string   `json:"status"`
+			Missing []string `json:"missing_buckets"`
+		}
+		return status == http.StatusServiceUnavailable && json.Unmarshal([]byte(body), &health) == nil &&
+			health.Status == "waiting" && slices.Equal(health.Missing, wantMissing)
+	})
+	for _, bucket := range wantMissing {
+		requireBucketMissing(t, admin.JS(), bucket, "while the edge waits for operator provisioning")
+	}
+}
+
+// An edge listener's main client runs the process's consumer naming mode (ENVOY_CONSUMER_NAMES),
+// as every other listener's does, so its durable and its sessions' consumers, whose connection
+// takes the mode from this client (connectSessionDelivery), are named by the mode its start logs.
+// The client of the listener that owns the stream, which takes the mode through
+// listenerStreamOptions, is read beside it under the same settings.
+func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Setenv("ENVOY_MACHINE_ID", "edge-naming-mode")
+			t.Setenv("NATS_URLS", testnats.URL(t))
+			t.Setenv(consumernames.ModeEnvVar, string(mode))
+			t.Setenv(config.EdgeProjectsEnvVar, edgeProject)
+			for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar, bus.ListenerRoleEnvVar} {
+				fixtureenv.Unset(t, name)
+			}
+			cfg, err := config.Load(9020)
+			if err != nil {
+				t.Fatalf("load the edge listener's settings: %v", err)
+			}
+			owning, err := connectListenerBus(cfg, nil, listenerTryInstance, newNATSStart(listenerCredentialWait))
+			if err != nil {
+				t.Fatalf("connect the listener that owns the stream: %v", err)
+			}
+			t.Cleanup(owning.Close)
+			edge, err := connectListenerBus(cfg, testEdgeGrant(t, metrics.New()), listenerTryInstance, newNATSStart(listenerCredentialWait))
+			if err != nil {
+				t.Fatalf("connect the edge listener: %v", err)
+			}
+			t.Cleanup(edge.Close)
+			if got := owning.ConsumerNames(); got != mode {
+				t.Errorf("the client that owns the stream runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
+			}
+			if got := edge.ConsumerNames(); got != mode {
+				t.Errorf("the edge listener's client runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
+			}
+		})
 	}
 }
 

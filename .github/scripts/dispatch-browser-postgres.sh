@@ -83,7 +83,7 @@ start=$(date +%s.%N)
 initdb -D "$work/template/pgdata" -U postgres --auth=trust --no-sync -E UTF8 > /dev/null
 after_initdb=$(date +%s.%N)
 pg_ctl -D "$work/template/pgdata" -l "$work/template/postgres.log" \
-  -o "-p 55432 -h 127.0.0.1 -k $work/template" -w start > /dev/null
+  -o "-p 55432 -h 127.0.0.1 -k $work/template -c pg_textsearch.compress_segments=off" -w start > /dev/null
 url="postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
 psql "$url" -v ON_ERROR_STOP=1 -c 'create database dispatch_e2e' > /dev/null
 database="postgres://postgres@127.0.0.1:55432/dispatch_e2e?sslmode=disable"

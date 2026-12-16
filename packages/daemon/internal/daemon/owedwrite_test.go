@@ -124,6 +124,10 @@ func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, del
 	return s.now().RetireDelivery(ctx, c, deliveryID)
 }
 
+func (s *switchStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return s.now().MarkDeliveryRan(ctx, token, deliveryID)
+}
+
 func (s *switchStore) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	return s.now().PutClaimStep(ctx, token, step)
 }
@@ -178,6 +182,10 @@ func (s detachedWrites) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 
 func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.RetireDelivery(ctx, c, deliveryID) })
+}
+
+func (s detachedWrites) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.MarkDeliveryRan(ctx, token, deliveryID) })
 }
 
 func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
@@ -297,7 +305,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 
 // brokenConnection is the server saying the connection under the statement failed: class 08,
 // which is an answer about the connection and not about the statement, and so one the rule owes
-// (supervise.SortClaimWriteFailure). It is what a claim write meets when the database goes away
+// (fault.ClaimWrite). It is what a claim write meets when the database goes away
 // under it.
 func brokenConnection() *pgconn.PgError {
 	return &pgconn.PgError{Code: "08006", Message: "server closed the connection unexpectedly", Severity: "FATAL"}
@@ -447,7 +455,7 @@ func (r *owedWriteRig) boot() {
 		r.extend(&sup.deps)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

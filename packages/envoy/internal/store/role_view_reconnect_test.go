@@ -35,7 +35,7 @@ import (
 // fails on a-only; with the revision fence kept across the read of B's stream (Copy.BeginRead), the
 // row fails on role-00001, still held by A's session.
 func TestARoleClaimViewThatSpansAReconnectToAnotherServerHoldsOnlyThatServersClaims(t *testing.T) {
-	const bound = 30 * time.Second
+	t.Parallel()
 	a, b := twoRoleViewServers(t)
 	forwarder := startRoleViewForwarder(t, a.address)
 	client, err := bus.Connect([]string{forwarder.url()})
@@ -43,11 +43,10 @@ func TestARoleClaimViewThatSpansAReconnectToAnotherServerHoldsOnlyThatServersCla
 		t.Fatalf("connect through the forwarder to A: %v", err)
 	}
 	t.Cleanup(client.Close)
-	reg, err := Open(t.Context(), client.Conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), client.Conn, WithReplicas(1))
 	if err != nil {
 		t.Fatalf("Open through the forwarder to A: %v", err)
 	}
-	t.Cleanup(reg.StopWatch)
 	rewatches := &rewatchRuns{}
 	client.AddDisconnectHook(reg.Disconnected)
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
@@ -56,16 +55,23 @@ func TestARoleClaimViewThatSpansAReconnectToAnotherServerHoldsOnlyThatServersCla
 		return err
 	})
 
-	testwait.WithinPolling(t, bound, testwait.Poll, "the role claim view to hold A's claims", func() bool {
+	testwait.Until(t, "the role claim view to hold A's claims", func() (string, bool) {
 		holders, err := viewHolders(reg)
-		return err == nil && maps.Equal(holders, a.holders)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d roles held", len(holders)), maps.Equal(holders, a.holders)
 	})
 	before := client.Conn.Stats().Reconnects
 	forwarder.switchTo(b.address)
-	testwait.WithinPolling(t, bound, testwait.Poll, "the connection to reconnect through the forwarder and the reconnect hook's Rewatch to return", func() bool {
-		return client.Conn.Stats().Reconnects > before && rewatches.count() > 0
+	testwait.Until(t, "the connection to reconnect through the forwarder and the reconnect hook's Rewatch to return", func() (string, bool) {
+		reconnects, runs := client.Conn.Stats().Reconnects, rewatches.count()
+		return fmt.Sprintf("reconnects %d (%d before the switch), Rewatch runs %d", reconnects, before, runs), reconnects > before && runs > 0
 	})
-	testwait.WithinPolling(t, bound, testwait.Poll, "the role claim view to follow its bucket again", reg.roleWatcher.Following)
+	testwait.Until(t, "the role claim view to follow its bucket again", func() (bool, bool) {
+		following := reg.roleWatcher.Following()
+		return following, following
+	})
 
 	if errs := rewatches.failures(); len(errs) > 0 {
 		t.Fatalf("the reconnect hook's Rewatch failed %d of %d runs: %v", len(errs), rewatches.count(), errs)

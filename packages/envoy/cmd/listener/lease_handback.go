@@ -64,7 +64,7 @@ func (l *lease) MarkHandBack(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("encode the hand-back mark: %w", err)
 	}
 	key := l.handBackKey(revision)
-	if _, _, err := bus.BoundedOn(ctx, l.kv, func() (uint64, error) { return l.kv.Put(key, value) }); err != nil {
+	if _, _, err := bus.BoundedOn(ctx, l.kv, func() (uint64, error) { return l.kv.PutWithin(ctx, key, value) }); err != nil {
 		return false, fmt.Errorf("write the hand-back mark %s: %w", key, err)
 	}
 	return true, nil

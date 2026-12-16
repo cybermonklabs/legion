@@ -1,7 +1,7 @@
 import type { Row } from "@tanstack/react-table";
 import { type RefObject, useLayoutEffect, useRef } from "react";
 import { type KeymapScope, useKeymap } from "../features/shell/keymap";
-import { closestMatching } from "../features/shell/roving";
+import { closestMatching, watchFocusLeaving } from "../features/shell/roving";
 import { CONTROL } from "./control-names";
 
 /** The attribute a page puts on the element that holds one table's control row, its box and its
@@ -96,10 +96,12 @@ export function useRowKeymap<TData>({
   /** The row and control that take the focus once drawn, with the origin of a nearest-edge hand-off. */
   const pendingFocus = useRef<{
     key: string;
+    cancel: () => void;
     selector?: string;
     from?: number;
     onLand?: (element: HTMLElement) => void;
   } | null>(null);
+  useLayoutEffect(() => () => pendingFocus.current?.cancel(), []);
   // The row in hand: the row of this table that holds the focus, or one of its controls does. A
   // row of another table on the page, under the same attribute, is none of this table's.
   const focusedRow = () => {
@@ -109,9 +111,9 @@ export function useRowKeymap<TData>({
   const rowElement = (key: string) =>
     scrollRef.current?.querySelector<HTMLElement>(`[${rowAttribute}="${CSS.escape(key)}"]`);
   const focusRow: FocusRow = (key, selector, placement, onLand) => {
+    pendingFocus.current?.cancel();
     const row = rowElement(key);
     if (row) {
-      pendingFocus.current = null;
       const element = selector === undefined ? row : row.querySelector<HTMLElement>(selector);
       if (element !== null) {
         if (placement === "nearest") landNearest(element);
@@ -123,12 +125,22 @@ export function useRowKeymap<TData>({
     const index = displayRows.findIndex(({ row }) => row.id === key && !row.getIsGrouped());
     if (index === -1) return NOTHING_PENDING;
     const from = placement === "nearest" ? scrollRef.current?.scrollTop : undefined;
-    const pending = { from, key, onLand, selector };
+    // The row's pending landing watches its starting focus; see the module doc of `components/focus-place.ts`.
+    const origin = document.activeElement;
+    const pending = {
+      cancel: (): void => {
+        stopWatching();
+        if (pendingFocus.current === pending) pendingFocus.current = null;
+      },
+      from,
+      key,
+      onLand,
+      selector,
+    };
+    const stopWatching = watchFocusLeaving((into) => into === origin, pending.cancel);
     pendingFocus.current = pending;
     scrollToIndex(index);
-    return () => {
-      if (pendingFocus.current === pending) pendingFocus.current = null;
-    };
+    return pending.cancel;
   };
   const moveFocus = (direction: 1 | -1) => {
     const leaves = displayRows.filter(({ row }) => !row.getIsGrouped());
@@ -148,9 +160,13 @@ export function useRowKeymap<TData>({
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
     if (pending === null) return;
+    if (!displayRows.some(({ row }) => row.id === pending.key && !row.getIsGrouped())) {
+      pending.cancel();
+      return;
+    }
     const row = rowElement(pending.key);
     if (!row) return;
-    pendingFocus.current = null;
+    pending.cancel();
     const element =
       pending.selector === undefined ? row : row.querySelector<HTMLElement>(pending.selector);
     if (element === null) return;

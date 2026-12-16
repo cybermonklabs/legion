@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -60,6 +61,7 @@ func lastSeenPod(t *testing.T, name string, ttl time.Duration, options ...Sessio
 // what pod A answers: both read the session's `seen.` record in the last-seen bucket, though pod
 // B's cache never held the session.
 func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
+	// Not parallel: the session lapses on the wall clock, 3 s after its registration (ttl), and both pods must read it before the window ends.
 	const (
 		sessionID = "ses_lapsing"
 		ttl       = 3 * time.Second
@@ -110,6 +112,7 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 // A pod that kept an answer of its own would go on reporting the session after the bucket's
 // record was gone, and two pods would answer GET /v1/interests/ differently for one session.
 func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
+	// Not parallel: the record outlives a 2 s wall-clock ttl and the row reads both pods inside that window.
 	const (
 		sessionID = "ses_outlives_record"
 		ttl       = 2 * time.Second
@@ -149,6 +152,7 @@ func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
 // listener sizes the last-seen bucket's age by it (cmd/listener's lastSeenAge), so a `seen.`
 // record stands for as long as any pod reports it.
 func TestLastSeenWindowIsWhereSeenUntilEndsALapsedSessionsAnswer(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	opened, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
 	if err != nil {
@@ -178,7 +182,9 @@ func TestLastSeenWindowIsWhereSeenUntilEndsALapsedSessionsAnswer(t *testing.T) {
 	}
 }
 
-// failingPutKV is a last-seen bucket whose every Put fails.
+// failingPutKV is a last-seen bucket whose every Put fails, through its legacy handle and through
+// the jetstream handle a put under its caller's context goes through (failingPutJS,
+// bus.KeyValue.PutWithin).
 type failingPutKV struct {
 	natsgo.KeyValue
 }
@@ -186,6 +192,13 @@ type failingPutKV struct {
 var errSeenPut = errors.New("injected last-seen put failure")
 
 func (failingPutKV) Put(string, []byte) (uint64, error) { return 0, errSeenPut }
+
+// failingPutJS is the jetstream handle of failingPutKV's bucket, whose every Put fails.
+type failingPutJS struct {
+	jetstream.KeyValue
+}
+
+func (failingPutJS) Put(context.Context, string, []byte) (uint64, error) { return 0, errSeenPut }
 
 // syncBuffer is a log sink the registry writes to from its own goroutines.
 type syncBuffer struct {
@@ -208,6 +221,7 @@ func (b *syncBuffer) String() string {
 // A last-seen record the bucket refuses is a WARN, not a failed registration: the session is
 // registered all the same.
 func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	var logs syncBuffer
 	state := lastSeenBucket(t, client.Conn)
@@ -216,7 +230,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	reg.SetLastSeenBucket(bus.NewKeyValue(failingPutKV{KeyValue: state.Legacy()}, state.WatchHandle(), state.Streams()))
+	reg.SetLastSeenBucket(bus.NewKeyValue(failingPutKV{KeyValue: state.Legacy()}, failingPutJS{KeyValue: state.WatchHandle()}, state.Streams()))
 	t.Cleanup(reg.StopWatch)
 	if err := reg.Put("ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}); err != nil {
 		t.Fatalf("register with a failing last-seen record: %v, want the registration written", err)
@@ -235,6 +249,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 // which the grant allows. A read by revision is a direct get on the session stream's bare subject,
 // which the grant refuses, so the read waited out its budget and no record was written.
 func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
+	t.Parallel()
 	const sessionID = "ses_granted"
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, "box-a")})
@@ -244,6 +259,10 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	var logs syncBuffer
+	// The listener's grant creates the session bucket only through a connection a test fixture
+	// marked as its own (bus.CreateCopiedBucketsOn), as `envoy-infra buckets` creates it in a
+	// deployment.
+	bus.CreateCopiedBucketsOn(conn)
 	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1),
 		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
@@ -293,6 +312,7 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 // by key finds the newer revision, and that write records its own time. The newer write's own
 // read back records it.
 func TestALastSeenReadBackThatFindsANewerWriteRecordsNothing(t *testing.T) {
+	t.Parallel()
 	const sessionID = "ses_replaced"
 	client := setupNATS(t)
 	var logs syncBuffer
@@ -396,6 +416,7 @@ func (unansweredLeaderKV) NewestFromLeader(context.Context, string) (natsgo.KeyV
 // with no WARN. A leader read that gets no answer either records nothing and is the WARN that
 // names the read back.
 func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	var logs syncBuffer
 	state := lastSeenBucket(t, client.Conn)
@@ -480,6 +501,7 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 // so a write that stamped the entry would show. Control: with SetRepositoryGap stamping the entry
 // as RenewWithin does, the mark's write moves the last-seen time and the row fails.
 func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) {
+	t.Parallel()
 	const sessionID, mark = "ses_mark_last_seen", "a-mark"
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixMilli())

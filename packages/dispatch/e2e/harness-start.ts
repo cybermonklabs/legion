@@ -28,11 +28,12 @@
 
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import { harnessPorts, harnessVariables } from "./harness-ports";
@@ -53,6 +54,24 @@ const heldPortScript = fileURLToPath(
 );
 /** How long a port keeper may take to hold its port. */
 const keeperBootMs = 30_000;
+/** The name of the directory the port keepers serve their sockets in, before `mkdtemp`'s six
+ *  random characters. */
+const keeperPrefix = "dispatch-e2e-held-";
+
+/**
+ * Makes the directory the port keepers of `ids` serve their unix sockets in, `<id>.sock` each, and
+ * returns its path. It is made under TMPDIR when the longest of those socket paths fits there, and
+ * under /tmp otherwise, which says so on stderr (`socketRoot`): `held-port.py` is Python, which
+ * refuses a socket path past the 107 bytes Linux holds ("AF_UNIX path too long",
+ * `socketPathRefusal`), and a long TMPDIR passes it. The caller removes it.
+ */
+function keeperDirectory(ids: readonly string[]): string {
+  const longest = ids.reduce((found, id) => (id.length > found.length ? id : found), "");
+  const root = socketRoot("the Dispatch e2e harness's port keepers", (root) =>
+    socketPathRefusal(join(root, `${keeperPrefix}XXXXXX`, `${longest}.sock`))
+  );
+  return mkdtempSync(join(root, keeperPrefix));
+}
 
 export interface HarnessProcess {
   readonly listener: HarnessListener;
@@ -66,19 +85,21 @@ export interface HarnessProcess {
   readonly drained: Promise<void>;
 }
 
-/** Stops, restarts and restores the two Dispatch processes of a two-process harness, keeping the
- *  round-robin proxy informed around every transition and serializing operations one at a time. */
+/** Stops, kills, restarts and restores the two Dispatch processes of a two-process harness,
+ *  keeping the round-robin proxy informed around every transition and serializing operations one
+ *  at a time. */
 export interface HarnessProcessControl {
   stop(target: DispatchProcess): Promise<void>;
+  kill(target: DispatchProcess): Promise<void>;
   start(target: DispatchProcess, options?: StartProcessOptions): Promise<void>;
   restore(): Promise<void>;
 }
 
 export interface Harness {
   /** The port each started listener serves on, by its variable (`DISPATCH_E2E_PORT`,
-   *  `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`, `PLAIN_HTTP_PORT`, and in
-   *  two-process mode `DISPATCH_E2E_PORT_A` and `DISPATCH_E2E_PORT_B`): the environment a process
-   *  that addresses the harness needs. */
+   *  `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_MODEL_PORT`, `FAKE_BROKER_PORT`,
+   *  `PLAIN_HTTP_PORT`, and in two-process mode `DISPATCH_E2E_PORT_A` and `DISPATCH_E2E_PORT_B`):
+   *  the environment a process that addresses the harness needs. */
   readonly env: Readonly<Record<string, string>>;
   readonly processes: readonly HarnessProcess[];
   /** Present in two-process mode, where `e2e/harness-pool.ts` exposes it on the stack's control
@@ -251,7 +272,9 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   try {
     for (const listener of listeners) {
       if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
-      keeperDir ??= mkdtempSync(join(tmpdir(), "dispatch-e2e-held-"));
+      keeperDir ??= keeperDirectory(
+        listeners.filter((each) => each.heldAhead !== undefined).map((each) => each.id)
+      );
       const held = await keepPort(listener, keeperDir, supervisor, environment);
       kept.set(listener, held);
       env[harnessVariables[listener.key]] = String(held.port);
@@ -348,13 +371,14 @@ function createProcessControl(
     );
   };
 
-  const stopUnlocked = async (target: DispatchProcess): Promise<void> => {
+  const stopUnlocked = async (target: DispatchProcess, kill = false): Promise<void> => {
     await notifyProxy("stopped", target);
     const state = managed[target];
     if (state.current !== undefined) {
       const running = state.current;
       state.current = undefined;
-      await supervisor.stopOne(running.child);
+      if (kill) await supervisor.killOne(running.child);
+      else await supervisor.stopOne(running.child);
     }
   };
 
@@ -396,6 +420,7 @@ function createProcessControl(
   };
 
   return {
+    kill: (target) => serialized(() => stopUnlocked(target, true)),
     restore: () =>
       serialized(async () => {
         for (const target of dispatchProcesses) {

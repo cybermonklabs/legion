@@ -12,7 +12,9 @@
 # binary, the id of the row of the wrapper above it. A row it cannot write is dropped in silence,
 # and twenty wrappers at once in one directory write twenty whole rows. W12 holds the same of the
 # real `go test`, `go test -list`, `go test -json` and `go run`, and that `go vet` and `go list`
-# run nothing through it.
+# run nothing through it. W14 holds the form Bazel's --run_under runs (`--bazel`): a rules_go
+# test's row names the package of TEST_TARGET and go test's name for its binary, and any other
+# test runs with no row.
 #
 # The binaries of every case but W12 are small bash and Python programs written here, so those
 # cases need no Go. W12 builds a scratch module with the go on PATH, with a build cache, a module
@@ -551,6 +553,47 @@ check "and nothing else is under RUNNER_TEMP" "$(is "$(find "$d/runner-alone" -m
 run env -u GO_CPU_PARENT GO_CPU_DIR= RUNNER_TEMP="$d/runner-empty" "$wrapper" "$quick"
 check "an empty GO_CPU_DIR counts as unset, so the row is under RUNNER_TEMP's" "$(is "$status:$(row "$d/runner-empty/go-test-events/cpu" 'len(rows)')" 0:1)"
 
+echo "case W14: under Bazel's --run_under (--bazel), a rules_go test's row names its package and go test's binary name, and any other test runs with no row"
+d="$work/w14"
+mkdir -p "$d/runfiles/pkg/sub/sub_test_" "$d/runfiles/pkg/sub/sub_group1_test_"
+program "$d/runfiles/pkg/sub/sub_test_/sub_test" << 'EOF'
+#!/usr/bin/env bash
+# A rules_go test executable: writes the GO_CPU_PARENT it was given to the file its first argument
+# names, and exits 0.
+printf '%s' "${GO_CPU_PARENT-unset}" > "$1"
+EOF
+program "$d/runfiles/pkg/sub/sub_group1_test_/sub_group1_test" << 'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+program "$d/runfiles/pkg/sub/harness_test" << 'EOF'
+#!/usr/bin/env bash
+# A harness (an sh_test's script): writes its parent's pid to the file its first argument names,
+# and exits 3.
+echo "$PPID" > "$1"
+exit 3
+EOF
+run_in "$d/runfiles" env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows" GITHUB_WORKSPACE="$d/ws" TEST_TARGET=//pkg/sub:sub_test \
+  "$wrapper" --bazel pkg/sub/sub_test_/sub_test "$d/parent" -test.run '^TestA$'
+check "the wrapper exits 0, the test's status, and writes one row" "$(is "$status:$(row "$d/rows" 'len(rows)')" 0:1)"
+check "its cwd is the package of TEST_TARGET, from the workspace's root, not the runfiles directory it ran in" "$(is "$(row "$d/rows" 'r["cwd"]')" pkg/sub)"
+check "its binary is go test's name for the package's test binary" "$(is "$(row "$d/rows" 'r["binary"]')" sub.test)"
+check "its args are the test's arguments, after --bazel and the executable" "$(row "$d/rows" 'r["args"] == a' "$d/parent" -test.run '^TestA$')"
+check "and the test was given GO_CPU_PARENT, the row's id, as a .test binary is" "$(row "$d/rows" 'r["id"] == a[0]' "$(cat "$d/parent" 2> /dev/null || true)")"
+run_in "$d/runfiles" env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-group" TEST_TARGET=@@//pkg/sub:sub_group1_test \
+  "$wrapper" --bazel pkg/sub/sub_group1_test_/sub_group1_test
+check "a second target of the package, named with its repository, is the same package and binary" "$(is "$status:$(row "$d/rows-group" '[r["cwd"], r["binary"]]')" '0:["pkg/sub", "sub.test"]')"
+run_in "$d/runfiles" env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-harness" TEST_TARGET=//pkg/sub:harness_test \
+  "$wrapper" --bazel pkg/sub/harness_test "$d/ppid"
+check "a test that is no rules_go test exits as it did, 3" "$(is "$status" 3)"
+check "in the wrapper's own process, whose parent is this shell" "$(is "$(cat "$d/ppid" 2> /dev/null || true)" "$$")"
+check "and writes no row" "$(is "$(ls -A "$d/rows-harness" 2> /dev/null || true)" "")"
+run_in "$d/runfiles" env -u GO_CPU_PARENT -u TEST_TARGET GO_CPU_DIR="$d/rows-untargeted" \
+  "$wrapper" --bazel pkg/sub/sub_test_/sub_test "$d/parent-untargeted"
+check "a rules_go executable with no TEST_TARGET to name its package runs, with no row" "$(is "$status:$(ls -A "$d/rows-untargeted" 2> /dev/null || true)" 0:)"
+run env -u GO_CPU_PARENT -u GO_CPU_DIR -u RUNNER_TEMP TEST_TARGET=//pkg/sub:sub_test "$wrapper" --bazel "$d/runfiles/pkg/sub/sub_test_/sub_test" "$d/parent-unrecorded"
+check "with no record directory, --bazel becomes the test, which gets no GO_CPU_PARENT" "$(is "$status:$(cat "$d/parent-unrecorded" 2> /dev/null || true)" 0:unset)"
+
 echo "case W12: the real go test, go test -list, go test -json and go run run each binary through the wrapper, and go vet and go list run none"
 d="$work/w12"
 m="$d/mod"
@@ -831,7 +874,7 @@ check "the one process it leaves running is the sampler that sampler.pid names" 
 check "which runs" "$([ -n "$sampler" ] && ! gone "$sampler" && echo true || echo false)"
 check "with /dev/null as its stdin, stdout and stderr, so it holds none of the step's pipes" "$(is "$(readlink "/proc/${sampler:-0}/fd/0" "/proc/${sampler:-0}/fd/1" "/proc/${sampler:-0}/fd/2" 2> /dev/null | tr '\n' ' ' || true)" '/dev/null /dev/null /dev/null ')"
 check "and leads a session of its own" "$(is "$(session_of "${sampler:-0}")" "${sampler:-none}")"
-# Two ticks of the 2 s sampler, with room for a loaded runner: the harness pool runs this harness
+# Two ticks of the 2 s sampler, with room for a loaded runner: Bazel runs this harness
 # beside others, and a check that waits only one tick's slack would fail on load, not on a fault.
 while [ "$(lines_in "$sampled/proc-stat.tsv")" -lt 2 ] && [ "$(($(now_us) - started))" -lt 10000000 ]; do
   sleep 0.1

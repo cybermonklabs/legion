@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -199,11 +200,12 @@ const (
 	// relayReconnected: the pull's request was lost with its connection
 	// (bus.ErrSessionPullReconnected), or a consumer call of the restart before it was
 	// (bus.ErrRequestLostWithConnection), which is no failure of the session's or of its
-	// consumer's. The relay restarts at the ack floor at once, with no wait, and its retry backoff
-	// starts again from relayRetryFirst: the failures before this reconnect say nothing about the
-	// calls and the pull the new connection makes (sessionRelays.relay). A run whose pull ended so
-	// keeps that pull and its frames until a restart starts its next pull or the run returns
-	// (relayRun.lost), so a run that loses its session meanwhile still hands them over.
+	// consumer's. The first loss restarts at the ack floor at once and resets the retry backoff to
+	// relayRetryFirst; a second loss in a row within relayRetryFirst of the restart taking the
+	// session's lock, with no frame sent since, waits out the retry backoff so repeated quick
+	// losses do not spin (sessionRelays.relay). A run whose pull ended so keeps that pull and its
+	// frames until a restart starts its next pull or the run returns (relayRun.lost), so a run that
+	// loses its session meanwhile still hands them over.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -273,6 +275,19 @@ type sessionRelays struct {
 	// Set before use and read-only after.
 	clock    clock.Clock
 	nakDelay time.Duration
+	// handOverCtx is the context every run's hand-over waits under, whatever cancelled the run,
+	// and handOverEnd ends it: stop does, handOverWait (bus.SessionPullDrainWait) after the stop
+	// began, so a hand-over still waiting then on a hub that answers nothing, one the stop
+	// cancelled or one already under way for another reason, ends at once, and the stop spends
+	// no longer on them. Until a stop, a hand-over waits as long as nats.go makes the drain take.
+	// A test lengthens handOverWait, so a row about a hand-over that a live hub confirms does not
+	// turn on how fast the machine is, and sets handOverBegins, which a hand-over calls once it
+	// knows its reason and before it waits (nil in production). Both are set before the first
+	// relay starts and read-only after.
+	handOverWait   time.Duration
+	handOverCtx    context.Context
+	handOverEnd    context.CancelCauseFunc
+	handOverBegins func(sessionID string, reason relayCancelReason)
 	// repositories is the edge listener's repository reader (edge_repositories.go), which holds
 	// each GitHub frame to its session's projects (relayNATS); nil on every listener but an edge
 	// one, which relays every frame as it always has. Set before the first relay starts and
@@ -345,13 +360,20 @@ type sessionRelays struct {
 
 	// relays is each session's current relay; only the loop reads or writes it.
 	relays map[string]*relayRun
-	// listed holds, by session id, the consumers listed for the relays that the receive term's
-	// start starts together (listConsumers), until each relay's start takes its own; nil
-	// otherwise. listedAt is the mark taken before that list. listRefusedLogged is set once a list
-	// refused for want of the grant is logged. Only the loop reads or writes them.
+	// listed holds, by session id, the consumers listed for the relays that the receive term
+	// starts together (listConsumers), until the loop has applied the events of that gain;
+	// nil otherwise. Fixed-mode cleanup shares this map, so nothing writes it after listing.
+	// Fresh-mode cleanup needs full consumer sets and lists independently. listedAt is the mark
+	// taken before that list. listRefusedLogged is set once a list refused for want of the grant
+	// is logged. Only the loop reads or writes the fields.
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	listRefusedLogged bool
+	// sweep receives each binding gain and loss and the list made at a gain. Fixed-mode cleanup
+	// reuses the list to avoid a second one; fresh-mode cleanup needs sets not held here.
+	// It must be set before the first binding gain and stay read-only afterwards; nil on an edge
+	// listener, which runs no sweep pass.
+	sweep *sessionConsumerSweep
 
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
@@ -500,10 +522,10 @@ const (
 	// nak being a publish the server answers nothing to. A record that lapsed out of the bucket
 	// instead leaves the consumer standing with those messages on it for as long as it stands:
 	// the reaper judges the records the cache holds, and a record whose bucket age is under the
-	// gone horizon leaves that cache before a pass of it judges the session gone. A bucket this
-	// listener creates keeps a record for 2 hours (session.BucketMaxAge), past the default
-	// horizon (session.GoneHorizon), but one an older build created keeps a record five minutes
-	// until ENVOY_SESSION_MAX_AGE raises it.
+	// gone horizon leaves that cache before a pass of it judges the session gone. A bucket
+	// `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge), past the
+	// default horizon (session.GoneHorizon), but one an older build created keeps a record five
+	// minutes until ENVOY_SESSION_MAX_AGE raises it.
 	// The sweep is what ends such a consumer, one pass after the record left the bucket
 	// (sessionConsumerSweep), and the stream's inactive threshold
 	// (bus.SessionConsumerInactiveThreshold) is the backstop behind the sweep; until one of them
@@ -585,9 +607,20 @@ type relayRun struct {
 	cancel    context.CancelCauseFunc
 	// done is closed once the run's goroutine has returned.
 	done chan struct{}
+	// lockedAt is when the run's last restart took the session's lock, on the relay's clock, after
+	// its waits for a restart turn and for that lock, so time spent in line is no part of how long
+	// the run served. heardAt is when the pull that restart started last heard the server, on the
+	// same clock, as relayNATS read it before it detached or stopped that pull; zero when that pull
+	// heard nothing from the server. The relay clears heardAt before each relayNATS, so a call that
+	// starts no pull leaves it zero. The run served from lockedAt to heardAt (sessionRelays.relay).
+	// sentFrame is whether the run has sent a frame since lockedAt. Only the run's own goroutine
+	// reads or writes them.
+	lockedAt, heardAt time.Time
+	sentFrame         bool
 	// restartedAt is the mark (sessionDelivery.mark) the run's last successful restart at the ack
-	// floor took before it read the session's topics and consumer, 0 before the first one
-	// (relayRun.restartedBefore).
+	// floor took before it read the session's topics and consumer, 0 before the first one. The
+	// restart records it before it releases the session's lock, so the loop reads it for every
+	// registration that takes that lock after the restart (relayRun.restartedBefore).
 	restartedAt atomic.Uint64
 	// resume carries, at most one at a time, the wakes the loop sent for the session's registrations
 	// and edge role claims, as the highest of their marks (sessionDelivery.mark) not taken yet
@@ -684,7 +717,10 @@ func (r *relayRun) exit() (uint64, bool) {
 // both after, and so does one whose restart took its mark after heard, which every run that
 // registration's own entry write started does: the loop can hear the registration only after such
 // a run has restarted and sent frames, and a second restart would send the session every unacked
-// message again and forget the frames it is answering.
+// message again and forget the frames it is answering. A run with no mark recorded when the loop
+// reads it had not restarted when the registration took the session's lock: a restart records its
+// mark before it releases that lock, and the registration took heard under it
+// (sessionRelays.restart).
 func (r *relayRun) restartedBefore(heard uint64) bool {
 	at := r.restartedAt.Load()
 	return at != 0 && at < heard
@@ -827,24 +863,25 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
 	}
 	m := &sessionRelays{
-		delivery:    delivery,
-		cfg:         cfg,
-		registry:    cfg.registry,
-		sessions:    cfg.sessions,
-		machineID:   cfg.machineID,
-		logger:      cfg.logger,
-		inbox:       inbox,
-		replyPrefix: inbox + ".",
-		pauseFirst:  relayPauseFirst,
-		nakDelay:    relayNakDelay,
-		pauseMax:    relayPauseMax,
-		receiptWait: relayReceiptWait,
-		loopDone:    make(chan struct{}),
-		events:      map[string]relayNotice{},
-		wake:        make(chan struct{}, 1),
-		relays:      map[string]*relayRun{},
-		restarts:    make(chan struct{}, relayRestartLimit),
-		frames:      map[string]*relayFrame{},
+		delivery:     delivery,
+		cfg:          cfg,
+		registry:     cfg.registry,
+		sessions:     cfg.sessions,
+		machineID:    cfg.machineID,
+		logger:       cfg.logger,
+		inbox:        inbox,
+		replyPrefix:  inbox + ".",
+		pauseFirst:   relayPauseFirst,
+		nakDelay:     relayNakDelay,
+		pauseMax:     relayPauseMax,
+		receiptWait:  relayReceiptWait,
+		handOverWait: bus.SessionPullDrainWait,
+		loopDone:     make(chan struct{}),
+		events:       map[string]relayNotice{},
+		wake:         make(chan struct{}, 1),
+		relays:       map[string]*relayRun{},
+		restarts:     make(chan struct{}, relayRestartLimit),
+		frames:       map[string]*relayFrame{},
 	}
 	m.reMark = m.reMarkWithheldGap
 	m.frameBound = m.pullBound
@@ -852,6 +889,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		return nil, err
 	}
 	m.ctx, m.cancel = context.WithCancelCause(context.Background())
+	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
 	delivery.relay = m
 	go m.loop()
@@ -872,7 +910,8 @@ func (m *sessionRelays) clk() clock.Clock {
 // lease that joins takes the term over (durableReceiver.joinTerm, durableReceiver.adopt), starts and
 // stops nothing, and each relay goes on pulling. It keeps the fence each act a relay starts on a
 // session's consumer follows (termContext): a term gained makes it, a replace keeps it, and a
-// clear ends it.
+// clear ends it. The consumer sweep hears of each gain and loss (sweep), before the loop does, so
+// its next pass after a gain waits for the list the loop makes for it; a replace is neither.
 //
 // A term whose context has already ended is not taken and changes nothing: one that ended after
 // the receive loop prepared the durable and before its receiving began (durableReceiver.begin), so
@@ -896,14 +935,19 @@ func (m *sessionRelays) setOwned(term *relayTerm) {
 	m.fenceLocked(term)
 	owned := term != nil
 	changed := m.owned.Swap(owned) != owned
-	if changed {
-		m.ownershipChanged = true
-	}
 	m.eventsMu.Unlock()
 	if !changed {
 		return
 	}
+	if owned {
+		m.sweep.bindingGained()
+	} else {
+		m.sweep.bindingLost()
+	}
 	m.logger.Info("session relays follow the receive term", slog.Bool("relaying", owned))
+	m.eventsMu.Lock()
+	m.ownershipChanged = true
+	m.eventsMu.Unlock()
 	m.signal()
 }
 
@@ -985,10 +1029,12 @@ func (m *sessionRelays) signal() {
 }
 
 // stop stops every relay and waits, within ctx, for the relay loop and every run to return; a run
-// stopped while it pulls returns the messages it holds with a nak before it ends (release). When
-// ctx ends first, stop warns and returns while that work still runs, so a run still going may
-// then publish a frame, have one acked on the session's done reply (onReply) or nak what it
-// holds. The session-consumer connection is drained after it (sessionDelivery.drain).
+// stopped while it pulls returns the messages it holds with a nak before it ends (release). The
+// hand-overs' one wait ends handOverWait after the stop began, or when stop returns, so a stop on a
+// hub that answers nothing spends no longer on them than that. When ctx ends first, stop warns and
+// returns while that work still runs, so a run still going may then publish a frame, have one acked
+// on the session's done reply (onReply) or nak what it holds. The session-consumer connection is
+// drained after it (sessionDelivery.drain).
 func (m *sessionRelays) stop(ctx context.Context) {
 	if m == nil {
 		return
@@ -997,6 +1043,12 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	m.eventsMu.Lock()
 	m.events = nil
 	m.eventsMu.Unlock()
+	ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
+	end := m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
+	defer func() {
+		end.Stop()
+		m.handOverEnd(ended)
+	}()
 	m.cancel(relayCancelListenerStopping)
 	if !closedWithin(ctx, m.loopDone) {
 		m.logger.Warn("session relay loop still running at shutdown")
@@ -1052,7 +1104,9 @@ func (m *sessionRelays) loop() {
 				}
 			}
 			m.listedAt = m.delivery.mark()
-			m.listed = m.listConsumers()
+			var complete bool
+			m.listed, complete = m.listConsumers()
+			m.sweep.bindingListed(m.listed, complete)
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
@@ -1165,17 +1219,15 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 // for the relays that gaining the receive term starts together, so a relay whose consumer a
 // restart would keep unchanged starts pulling with no call of its own (sessionRelays.restart). It
 // returns nil when the list fails, and each relay then reads its own consumer; a list the NATS
-// user may not make is logged once.
-func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
-	ctx, cancel := m.clk().WithTimeout(m.ctx, sessionConsumerCallTimeout)
+// user may not make is logged once. Usable entries of an incomplete list still let relays keep
+// their consumers, but cannot settle the sweep's causes.
+func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, bool) {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
-	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
+	listed, complete, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
 	case err == nil:
-		// The list is one of the session consumers' calls, which only a listener that gives
-		// consumer delivery may make, so its answer says this one does (the task relay waits on it).
-		m.delivery.markConsumerGrantHeld()
-		return listed
+		return listed, complete
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
 			m.listRefusedLogged = true
@@ -1184,7 +1236,7 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	default:
 		m.logger.Warn("session relays could not list the session consumers; each relay reads its own", slog.String("error", err.Error()))
 	}
-	return nil
+	return nil, false
 }
 
 // start starts a run of sessionID's relay, once the run it replaces, previous, has returned. A run
@@ -1192,7 +1244,6 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
-	delete(m.listed, sessionID)
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
@@ -1215,12 +1266,21 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // After a pause, the wait doubles from pauseFirst to pauseMax. Only a registration or claim heard
 // after the frame it paused on went out can cut that wait short (relayRun.waitPause).
 //
+// A run whose pull went on hearing the server, a message or a status such as a heartbeat
+// (bus.SessionPull.HeardServer), until at least relayRetryMax after its restart took the session's
+// lock ends that failure episode, so the next failure waits from relayRetryFirst again. The run is
+// measured to the last moment its pull heard the server (relayRun.heardAt), not to the moment
+// relayNATS returns: a pull that stalls (bus.ErrSessionPullStalled) has heard nothing for twice its
+// heartbeat, as long as relayRetryMax, and a detach's drain comes after the run stopped serving, so
+// neither counts as serving. A run whose pull never heard the server keeps the wait it had.
+//
 // A pull the connection's reconnect ended, or a restart's call lost with its connection
-// (relayReconnected: pullEnded, restartFailed), waits for neither: the relay restarts at the
-// session's ack floor at once, and the wait a run's earlier failures had raised starts again from
-// relayRetryFirst, since a request lost with its connection says nothing about the session or its
-// consumer. Without that, a run that had met a handful of failures would cost its session
-// relayRetryMax, 30 s, at every later reconnect.
+// (relayReconnected: pullEnded, restartFailed), restarts at the session's ack floor at once and
+// puts the retry backoff back to relayRetryFirst, since a single loss says nothing about the
+// session or its consumer. When two such losses come in a row and the second ends within
+// relayRetryFirst of its restart taking the session's lock (relayRun.lockedAt) with no frame sent
+// since (relayRun.sentFrame), the relay waits out the retry backoff instead, doubling from
+// relayRetryFirst to relayRetryMax, so repeated quick losses do not spin.
 //
 // A run that returns holding a pull that itself ended, lost with its connection or failed, with
 // its frames (relayRun.lost), hands them over when it lost its session, as a run that loses its
@@ -1256,8 +1316,20 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		}
 	}
 	retry, pause, paused, resumed := relayRetryFirst, m.pauseFirst, false, false
+	afterLoss := false
 	for {
+		run.heardAt = time.Time{}
 		outcome := m.relayNATS(ctx, run)
+		if !run.heardAt.IsZero() && run.heardAt.Sub(run.lockedAt) >= relayRetryMax {
+			retry = relayRetryFirst
+		}
+		reconnected := outcome == relayReconnected
+		if reconnected && afterLoss && !run.sentFrame && m.clk().Now().Sub(run.lockedAt) < relayRetryFirst {
+			outcome = relayRetry
+			m.logger.Info("session relay backed off: it lost its connection again soon after its restart took the session's lock, with no frame sent, so it waits out the retry backoff before it restarts",
+				slog.String("session_id", run.sessionID),
+				slog.String("backoff", retry.String()))
+		}
 		switch outcome {
 		case relayEnded:
 			return
@@ -1292,6 +1364,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			}
 			retry = min(retry*2, relayRetryMax)
 		}
+		afterLoss = reconnected
 		if ours, why := m.wanted(run.sessionID); !ours {
 			// A run that holds a lost pull here has lost its session as surely as a cancelled
 			// one: the loop cancels it for the same reason a moment later (apply, stopAll), and a
@@ -1321,6 +1394,16 @@ func (m *sessionRelays) formerSettleWait() time.Duration {
 // or pauses (the session has no consumer, which its next registration creates, or the grant does
 // not carry session consumers), relayRetry otherwise.
 //
+// The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
+// only when nothing awaits an ack and the server reports no waiting pull request for it
+// (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
+// floor: a pull lost with its connection can leave the server a request that the old connection's
+// subscription reaches until the server reads that connection's close, which nothing on the
+// client can take away, and a consumer kept with that request waiting would hand it the next
+// message stored, which the session would then be sent only once the consumer's ack wait had
+// passed. Every other restart keeps a consumer with nothing awaiting an ack
+// (bus.SessionConsumers.RestartAtFloor).
+//
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
@@ -1334,9 +1417,16 @@ func (m *sessionRelays) formerSettleWait() time.Duration {
 // and the filter it writes is the row as the bucket held it when it read it under that lock. The
 // lock orders only this listener's calls, so the write is fenced on the row it was built from
 // against a registration made on another listener (storedFilter, settleFilter). The restart takes
-// its mark (sessionDelivery.mark) first, under the lock, and records it once it succeeds
-// (relayRun.restartedAt).
-// Each branch starts its call budget on the relay's clock after taking the session's lock.
+// its mark (sessionDelivery.mark) first, under the lock, and once it succeeds records it
+// (relayRun.restartedAt) before it releases that lock. A registration takes its own mark under the
+// same lock (sessionDelivery.consumerFor), so one that takes the lock after the restart has a
+// later mark, and the loop that hears it already reads this restart's mark: a new epoch it
+// registered restarts the run (relayRun.restartedBefore). Recorded after the release instead, the
+// mark could still be missing when the loop hears a registration that took the lock in between; on
+// the run's first restart that registration's new epoch would then only wake the run, and the
+// restart's pull would drop the wake (relayRun.dropWake).
+// Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
+// the session's lock.
 //
 // Just before its RestartAtFloor the restart checks that this task's receive term is current, and
 // sends that call and the settle of its filter on a context held to the term (termContext, whose
@@ -1351,13 +1441,15 @@ func (m *sessionRelays) formerSettleWait() time.Duration {
 // The first restart of a run the burst of gaining the receive term started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
-// and its mark is the one taken before that list (relayRun.listedAt).
+// and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
+// as well.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
-		callCtx, cancel := m.clk().WithTimeout(ctx, sessionConsumerCallTimeout)
+		run.lockedAt, run.sentFrame = m.clk().Now(), false
+		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		filter, _, ok := m.storedFilter(callCtx, sessionID)
 		if !ok {
@@ -1368,11 +1460,15 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// lands on the server, so there is nothing for a fence to hold. A restart the row moved
 		// under is the one below.
 		start, kept, err := m.delivery.consumers.KeepListed(callCtx, sessionID, filter, listed)
-		unlock()
+		// Recorded before the unlock (relayRun.restartedAt).
 		if err == nil && kept {
 			run.restartedAt.Store(run.listedAt)
+		}
+		unlock()
+		if err == nil && kept {
 			var pull *bus.SessionPull
-			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, m.pullBound); err == nil {
+			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name, m.pullBound); err == nil {
+				m.recordLastFloor(callCtx, sessionID, start)
 				// Once the pull has started, an earlier registration is already reflected: it
 				// wrote its row before this restart read the session's stored topics under the
 				// session's lock, or made its own consumer calls under that lock after the
@@ -1398,8 +1494,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
+	run.lockedAt, run.sentFrame = m.clk().Now(), false
 	at := m.delivery.mark()
-	callCtx, cancel := m.clk().WithTimeout(ctx, sessionConsumerCallTimeout)
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	filter, revision, ok := m.storedFilter(callCtx, sessionID)
 	if !ok {
@@ -1415,23 +1512,32 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer stopRestart()
 	// A pull of the run that itself ended and that the run keeps (relayRun.lost) is detached
-	// here, on its connection once that is connected, before RestartAtFloor reads the consumer.
-	// A reconnect subscribes the kept pull's inbox again on the new connection, so a pull request
-	// of it the server still holds can take a message again. Detached before the read, a message
-	// it took is queued in the pull and awaits an ack at the server when the restart reads the
-	// consumer, so the restart sees it in NumAckPending and creates the consumer again at its
-	// floor, which delivers it again at once; taken after the read, where the restart keeps the
-	// consumer, it would be dropped by the Stop that gives the kept pull up (relayNATS) and wait
-	// out its ack wait. The wait for the connection is the one RestartAtFloor's read makes anyway,
-	// within the same restartCtx. One that ends first detaches nothing: the read then fails on the
-	// same ctx, and the run keeps the pull for a later restart or a hand-over. A pull whose
-	// connection was closed is not detached either: no reconnect subscribes its inbox again. The
-	// detach's error is not read here: a hand-over's Release answers it. The keep of a listed
-	// consumer above needs none of this: it is the run's first restart, before any pull of it ended.
-	if run.lost != nil && run.lost.WaitConnected(restartCtx) {
-		_ = run.lost.Detach()
+	// here, on its connection once that is connected, before the restart reads the consumer. A
+	// reconnect subscribes the kept pull's inbox again on the new connection, so a pull request
+	// of it the server still holds can take a message again, into that subscription. Detached
+	// before the read, a message it took there is queued in the pull and awaits an ack at the
+	// server when the restart reads the consumer, so the restart sees it in NumAckPending and
+	// creates the consumer again at its floor, which delivers it again at once; and at the read
+	// this connection's subscription reaches no request of the pull. The detach takes away only
+	// that subscription, not the old connection's, so this restart is
+	// bus.SessionConsumers.RestartAtFloorDroppingRequests, as restart's doc says. The wait for the
+	// connection is the one the restart's read makes anyway, within the same restartCtx. One that
+	// ends first detaches nothing: the read then fails on the same ctx, and the run keeps the pull
+	// for a later restart or a hand-over. The detach waits for its drain within that restartCtx
+	// too. A pull whose connection was closed is not detached either: no reconnect subscribes its
+	// inbox again. The detach's error is not read here: a hand-over's Release answers it. The keep
+	// of a listed consumer above needs none of this: it is the run's first restart, before any
+	// pull of it ended.
+	var start bus.SessionConsumerStart
+	var err error
+	if run.lost != nil {
+		if run.lost.WaitConnected(restartCtx) {
+			_ = run.lost.Detach(restartCtx)
+		}
+		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(restartCtx, sessionID, filter)
+	} else {
+		start, err = m.delivery.consumers.RestartAtFloor(restartCtx, sessionID, filter)
 	}
-	start, err := m.delivery.consumers.RestartAtFloor(restartCtx, sessionID, filter)
 	if err != nil && restartCtx.Err() != nil && callCtx.Err() == nil {
 		unlock()
 		m.logger.Info("session relay restart cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the restart was over; a call it had already sent can still land, and it tries again after its retry wait while the session is still this listener's",
@@ -1444,11 +1550,15 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		m.settleFilter(restartCtx, sessionID, revision)
 	}
-	unlock()
+	// The mark is recorded before the unlock, as after the keep above.
 	if err == nil {
 		run.restartedAt.Store(at)
+	}
+	unlock()
+	if err == nil {
 		var pull *bus.SessionPull
-		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, m.pullBound); err == nil {
+		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name, m.pullBound); err == nil {
+			m.recordLastFloor(callCtx, sessionID, start)
 			// Once the pull has started, an earlier registration is already reflected, as after
 			// the keep above, so its wake is dropped.
 			run.dropWake()
@@ -1459,18 +1569,20 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 }
 
 // termContext is ctx bounded by the receive term this task serves (setOwned), for a restart of a
-// session's consumer (restart), for the delete of one by the sweep or the session reaper
-// (sessionDelivery.deleteConsumer), for each write of the kept-lane sweep's takeover passes
-// (takeoverTerm, keptSweepConfig), and for the relay's judgement of a role message it pulled,
-// whose claim read and copy run under it and whose ack or give-back acts on the consumer
+// session's consumer and the floor write that follows it (restart, recordLastFloor), for the
+// delete of one by the sweep's pass, the session reaper or
+// the retry by name (sessionDelivery.tryDelete), for the sweep's delete of a session's retired
+// consumers (sessionConsumerSweep.cleanRetired), for each write of the kept-lane sweep's takeover
+// passes (takeoverTerm, keptSweepConfig), and for the relay's judgement of a role message it
+// pulled, whose claim read and copy run under it and whose ack or give-back acts on the consumer
 // (takeOverFrame).
 //
 // This is the rule of every act this task starts on a session's consumer under a term - a relay's
-// restart, pull, frame publish and judgement of a role message, and the sweep's or the reaper's
-// delete - which the other docs cite: it ends when ctx does, when the term's fence does, or at
-// the lease's loss deadline (lease.UntilLoss), whichever comes first: the deadline as it stood at
-// the check for a call this bounds, and as each read of pullBound finds it for a pull or a
-// publish. The fence (relayFence) ends when setOwned clears the term, as a term's end clears it
+// restart, pull, frame publish and judgement of a role message, and the sweep's, the reaper's or
+// the retry's delete - which the other docs cite: it ends when ctx does, when the term's fence
+// does, or at the lease's loss deadline (lease.UntilLoss), whichever comes first: the deadline as
+// it stood at the check for a call this bounds, and as each read of pullBound finds it for a pull
+// or a publish. The fence (relayFence) ends when setOwned clears the term, as a term's end clears it
 // (durableReceiver.end) and as the standby decision of a pod that received without a lease does
 // (durableReceiver.joinTerm), and when the context of the term it serves ends. A term that
 // replaces another keeps the fence, so an act begun under the term a lease takes over goes on
@@ -1494,7 +1606,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 // standby decision releases no record, and clears the term relayFormerSettle before the durable's
 // subscription goes, whose end is what lets the holder start (durableReceiver.joinTerm). The
 // deadline at the check is 3 to 4 s ahead on a holder whose renewals land, so it can also come
-// before the restart's call timeout (sessionConsumerCallTimeout). What the relays pass on from the
+// before the restart's call budget (relayRestartCallBudget). What the relays pass on from the
 // session (onReply: done, nak, progress), a stopped relay's settle (settleStoppedFrames), a
 // hand-over's naks (release), a too-large message's ack (passTooLarge) and the edge's ack or
 // give-back of a withheld event (acknowledgeWithheld, giveBackWithheld) follow no term, by design.
@@ -1577,6 +1689,42 @@ func (m *sessionRelays) pullBound() time.Duration {
 	return left
 }
 
+// recordLastFloor writes, in the fresh mode, the floor of the consumer a restart kept as the
+// session's last floor in its selection record (bus.SessionConsumers.RecordLastFloor), at each
+// run of the relay: a current the server later removes is then created again after that floor,
+// rather than at the start it was created at, by a registration that brings no resume point (one
+// that brings one comes back after its resume point). A consumer the restart created has
+// delivered nothing, and its record's start is its floor already. A write that fails is logged
+// and changes nothing else: the record's start still stands.
+//
+// The write is part of the restart, so it is held to this task's receive term as the restart's
+// calls are (termContext): one reached once the term is over, or once another pod may hold the
+// lease, writes nothing and logs nothing, since a stale pod's floor would steer the create the
+// next owner's registration makes. A write already sent when the term ends can still land, as
+// termContext's doc says of every call it bounds.
+func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, start bus.SessionConsumerStart) {
+	if start.Created || start.StartSeq == 0 {
+		return
+	}
+	termCtx, stop, current := m.termContext(ctx)
+	if !current {
+		return
+	}
+	defer stop()
+	err := m.delivery.consumers.RecordLastFloor(termCtx, sessionID, start.Name, start.StartSeq-1, start.StreamID)
+	if err != nil && (termCtx.Err() == nil || ctx.Err() != nil) {
+		m.logger.Warn("session relay could not record the consumer's last floor; its record's start stands",
+			slog.String("session_id", sessionID), slog.String("consumer", start.Name), slog.String("error", err.Error()))
+	}
+}
+
+// relayRestartCallBudget bounds a relay restart's consumer calls: sessionConsumerCallTimeout, or
+// storeRequestWait in a test build that set storeRequestWaitBuild (storeRequestWaitOr), the wait
+// that build gives a registration's own consumer call too.
+func relayRestartCallBudget() time.Duration {
+	return storeRequestWaitOr(sessionConsumerCallTimeout)
+}
+
 // storedFilter is the filter of sessionID's consumer for its stored interest topics, with the KV
 // revision of the interest row it was built from, read within ctx under the session's lock, which
 // the caller holds; false, logged, when they cannot be read.
@@ -1639,7 +1787,9 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 // restartFailed is the outcome of a restart (sessionRelays.restart) whose call or pull failed
 // with err. A call lost with its connection (bus.ErrRequestLostWithConnection) restarts at once,
 // as a pull lost that way does (pullEnded): the call is sent again on the connection that came
-// back, and the backoff a failure of the session's own would earn says nothing about it.
+// back, and the backoff a failure of the session's own would earn says nothing about it. A second
+// loss in a row within relayRetryFirst of taking the session's lock (relayRun.lockedAt), with no
+// frame sent since (relayRun.sentFrame), waits out the retry backoff instead (sessionRelays.relay).
 func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	switch {
 	case ctx.Err() != nil:
@@ -1778,16 +1928,36 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// are.
 	endedByPull := false
 	defer func() {
+		// When the pull last heard the server is read before anything below detaches or stops
+		// it: a detach's drain marks the pull heard as it hands over what nats.go still held,
+		// though the run had stopped serving. The pull answers how long ago on its own clock
+		// (bus.WithPullClock), and the relay subtracts that from its own clock's now, so no
+		// moment of one clock is compared with a moment of the other. The relay's clock is read
+		// first, so any time that passes between the two reads is taken off the run, never added
+		// to it, and a stall's silence never counts as serving. The cost is one more doubled wait
+		// for a run whose pull last heard the server less than that time past relayRetryMax after
+		// the lock.
+		now := m.clk().Now()
+		if ago, heard := pull.HeardServer(); heard {
+			run.heardAt = now.Add(-ago)
+		}
 		if ctx.Err() == nil {
 			if endedByPull {
 				// A kept pull whose connection is connected is detached at once
-				// (bus.SessionPull.Detach), which takes its interest away as Stop would and keeps
-				// what nats.go held unread for a hand-over. A pull request of this pull the server
-				// still holds could otherwise take a message stored while the restart keeps the
-				// consumer, and that message would wait out its ack wait once the restart stops
-				// this pull: a reconnect in place subscribes the pull's inbox again on the new
-				// connection, and a pull that stalled can still have its request standing at the
-				// server. The detach's error is not read here: a hand-over's Release answers it.
+				// (bus.SessionPull.Detach), which takes its subscription on that connection away
+				// as Stop would and keeps what nats.go held unread for a hand-over. A pull request
+				// of this pull the server still holds could otherwise go on taking messages into
+				// that subscription, where nothing reads them and each awaits an ack until the
+				// next restart creates the consumer again at its floor: a reconnect in place
+				// subscribes the pull's inbox again on the new connection, and a pull that stalled
+				// can still have its request standing at the server. The detach takes away only
+				// this connection's subscription; an earlier connection's stays at the server
+				// until it reads that connection's close, so the next restart does not keep a
+				// consumer the server still holds a waiting pull request for
+				// (bus.SessionConsumers.RestartAtFloorDroppingRequests, sessionRelays.restart).
+				// The detach's error is not read here: a hand-over's Release answers it.
+				// It waits for the drain under the context the relays' hand-overs wait under
+				// (handOverCtx), so a stop ends that wait as it ends theirs.
 				//
 				// A pull whose connection is not connected - its next pull request refused while
 				// nats.go reconnects, a stall, or a connection event that left the connection
@@ -1796,9 +1966,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				// the new connection, and the drain then ends on the client alone (nats.go v1.55.0
 				// nats.go:5626-5637, 6179-6212, 5539-5542). Detached there, the pull would leave
 				// the server a subscription on an inbox nobody reads until that connection dropped
-				// again, and a reconnect longer than the wait Detach gives the drain would fail
-				// the detach, a failure Detach keeps, so a run that then lost its session would
-				// write the failed hand-over line although it gave every message back. Kept
+				// again, and the detach would fail across the reconnect (bus.SessionPull.Connected),
+				// a failure Detach keeps, so a run that then lost its session would write the
+				// failed hand-over line although it gave every message back. Kept
 				// subscribed, the pull is detached on the connection that came back by the next
 				// restart, before that restart reads the consumer (sessionRelays.restart), so a
 				// message a pull request of it the server still holds took on that connection
@@ -1809,7 +1979,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				// detached at once while its connection is connected, and otherwise kept
 				// subscribed for the restart's or the hand-over's detach.
 				if pull.Connected() {
-					_ = pull.Detach()
+					_ = pull.Detach(m.handOverCtx)
 				}
 				run.lost = pull
 				return
@@ -1853,12 +2023,14 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// frame's publish found: nothing more is forwarded, and while the pull's connection is connected
 	// its inbox is unsubscribed at once, so the server hands the pull nothing more. While that
 	// connection is not connected it stays subscribed for the restart's or the hand-over's detach, as
-	// the deferred function above leaves a kept pull. The run waits for the loop to cancel it once the
-	// term is cleared (stopAll), so its frames settle, the one whose publish the bound refused among
-	// them (endFrames).
+	// the deferred function above leaves a kept pull. The detach waits for its drain within the
+	// run's context, so the loop's cancel ends that wait too, and the hand-over's detach resumes it
+	// (bus.SessionPull.Detach). The run waits for the loop to cancel it once the term is cleared
+	// (stopAll), so its frames settle, the one whose publish the bound refused among them
+	// (endFrames).
 	pastTerm := func() relayOutcome {
 		if pull.Connected() {
-			_ = pull.Detach()
+			_ = pull.Detach(ctx)
 		}
 		for m.pullBound() <= 0 {
 			if waitUnlessDone(ctx, relayTermPoll) != nil {
@@ -1972,6 +2144,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			return relayRetry
 		}
+		run.sentFrame = true
 		if owed != "" {
 			// owed is set only together with gap (the frameAnswerUnknown case and the
 			// owedRepositoryGap adoption above), so a frame carrying a gap mark clears that mark as
@@ -1992,16 +2165,45 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // at once.
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
 	sessionID := run.sessionID
+	if m.handOverBegins != nil {
+		m.handOverBegins(sessionID, reason)
+	}
 	// The pull is detached before anything is naked. A pull the run gives up can still have a
 	// pull request standing at the server, so a nak sent while that pull is subscribed can be
 	// delivered straight back into the pull this run is giving up; its drain queues the message
 	// and the Release below naks it again, so the next owner gets it once more, as a further
 	// delivery and behind messages of higher sequences. Detached, the pull has no interest left
-	// and the frames reach the session's next owner, where it has one, in the order they are
-	// naked. TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder
-	// holds that order. The detach's error is not read here: Release calls Detach again, which
-	// answers the same result, and joins it into the error it returns.
-	_ = pull.Detach()
+	// on its connection, and, unless an earlier connection's subscription still stands at the
+	// server (bus.SessionPull.Detach), the frames reach the session's next owner, where it has
+	// one, in stream order in either of two cases. In the first, an interested pull request of the
+	// next owner waits at the server when the naks arrive, so the server delivers the messages
+	// into it in the order release naks them, stream order but for a frame the relay sent again
+	// (TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder,
+	// TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder). In the
+	// second, the next owner starts through restart, which recreates the consumer at its ack
+	// floor, and every hand-over nak reaches the consumer before the restarted next owner's pull
+	// request does: a nak the deleted consumer took goes with its state, and the recreated one
+	// holds none of those messages pending and drops the naks it takes (nats-server's processNak),
+	// so it delivers the messages again from its ack floor, in stream order and each as its first
+	// delivery, and each message's delivery count, and with it relayNakDelayFor's step, starts
+	// again at 1 (TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder,
+	// which forces that order). A hand-over nak that reaches the recreated consumer after it
+	// delivered that message to the restarted next owner is applied to that delivery when its
+	// delivery sequence, the deleted consumer's, falls within the deliveries the recreated consumer
+	// has made, so the next owner is sent the message again, as delivery 2, behind the messages of
+	// higher sequences; otherwise the consumer drops it. Only the fixed naming mode lets such a
+	// nak reach the recreated consumer: it keeps the deleted one's name and counts its deliveries
+	// from 1 again, so an old relay's nak that arrives after the restarted next owner's deliveries
+	// and whose delivery sequence is within them, as every one is where the deleted consumer had
+	// delivered only those messages, each once, gives its message a second delivery, behind
+	// higher sequences. The fresh naming mode removes this, since its restart gives the consumer a
+	// new name and those naks then name a consumer the server no longer has. The detach's error
+	// is not read here: Release calls Detach again, which answers the same result, and joins it
+	// into the error it returns.
+	// Every hand-over waits under the one context a stop ends (handOverCtx), whatever cancelled
+	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
+	// as failed, naming what the server had not confirmed.
+	_ = pull.Detach(m.handOverCtx)
 	// What ending the run's frames leaves is returned to the server: a term's end settles them
 	// first and hands back what the settle left unanswered, any other loss forgets them at once
 	// (endFrames, settleStoppedFrames). Every frame the run published was read from the pull's
@@ -2009,7 +2211,7 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// in the order it was sent or queued.
 	dropped := m.endFrames(run)
 	returned, err := m.release(sessionID, dropped)
-	fromPull, pullErr := pull.Release()
+	fromPull, pullErr := pull.Release(m.handOverCtx)
 	returned += fromPull
 	// What the line says depends on the reason, because a session with no record is delivered
 	// these messages only when it registers again, and not at all where the delete that took the
@@ -2060,7 +2262,7 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 // alone kept would be lost with a move.
 func (m *sessionRelays) noteRepositoryGap(ctx context.Context, sessionID string) (string, error) {
 	mark := id.New()
-	writeCtx, cancel := m.clk().WithTimeout(ctx, repositoryGapWriteTimeout)
+	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
 	defer cancel()
 	if err := m.sessions.SetRepositoryGap(writeCtx, sessionID, mark); err != nil {
 		return "", err
@@ -2117,7 +2319,7 @@ func (m *sessionRelays) repositoryGapSent(ctx context.Context, sessionID, mark s
 	if entry, _ := m.sessions.Lookup(sessionID); entry.RepositoryGap == "" {
 		return
 	}
-	writeCtx, cancel := m.clk().WithTimeout(ctx, repositoryGapWriteTimeout)
+	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
 	defer cancel()
 	if err := m.sessions.ClearRepositoryGap(writeCtx, sessionID, mark); err != nil {
 		m.logger.Warn("edge listener could not clear the session's repository gap on its entry; its next relay run sends the mark again",
@@ -2228,8 +2430,10 @@ func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
 
 // pullEnded is what a relay does when its pull ended with err while the relay itself goes on: a
 // pull lost with its connection starts again at the ack floor at once (relayReconnected), since
-// the failures before the reconnect say nothing about the pull the new connection makes, and any
-// other end is retried after the relay's backoff (relayRetry). It logs the line that matches.
+// the failures before the reconnect say nothing about the pull the new connection makes. A second
+// loss in a row within relayRetryFirst of taking the session's lock (relayRun.lockedAt), with no
+// frame sent since (relayRun.sentFrame), waits out the retry backoff instead (sessionRelays.relay).
+// Any other end is retried after the relay's backoff (relayRetry). It logs the line that matches.
 // Either way the run keeps the pull and its frames until its next restart starts a pull or the
 // run returns (relayNATS, relayRun.lost).
 func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
@@ -2342,22 +2546,6 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 	return true
 }
 
-// publishTaskFrame publishes a frame of the task relay (taskRelay.publish), header and data as
-// that relay built them, on sessionID's relay subject, on the session-consumer connection the
-// session's own frames go out on (publishFrame). The frame carries no reply subject, since the
-// task relay asks nothing of the session. A client that does not know task frames (an envoy-client
-// release older than them) answers done to a frame without the session relay's headers when the
-// frame has a reply: under the listener's reply inbox that answer would go where a session's grant
-// admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
-// server would refuse it as a permissions violation.
-func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, header nats.Header, data []byte) error {
-	return m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: bus.DeliverSubject(sessionID),
-		Header:  header,
-		Data:    data,
-	}, nil)
-}
-
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the
 // receipt wait (receiptWait), the mark that frame took before it was sent (relayFrame.sentMark),
 // and whether there is one.
@@ -2422,9 +2610,13 @@ func (m *sessionRelays) outstanding(run *relayRun) int {
 // goes, since the session consumer sets MaxDeliver = -1 (internal/bus/session_consumers.go,
 // applySettings): a message returned here spends no server redelivery budget. Each delivery
 // still raises the message's delivery count, which the nak ladder climbs by (relayNakDelayFor),
-// so a message handed over is naked a rung higher the next time the session refuses it. It
-// returns how many messages it returned, and the naks that failed as one error, so that the
-// run's one hand-over line can say whether the hand-over was whole rather than claiming it was.
+// so a message handed over to a next owner whose pull waits on the same consumer is naked a rung
+// higher the next time the session refuses it. A next owner that starts through restart
+// recreates the consumer, so where every hand-over nak reaches the consumer before the restarted
+// next owner's pull request does, the count and the ladder start again at 1; handOver says when a
+// later nak brings the message back as delivery 2. It returns how many messages it returned, and
+// the naks that failed as one error, so that the run's one hand-over line can say whether the
+// hand-over was whole rather than claiming it was.
 func (m *sessionRelays) release(sessionID string, dropped []*relayFrame) (int, error) {
 	// The frames are naked in the order they were sent, which is stream order except for a
 	// message the session naked and the relay sent again. The sequence breaks ties when the

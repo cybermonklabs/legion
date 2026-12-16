@@ -164,8 +164,9 @@ export function NodeRow({
    *  every other row. */
   current?: PointMark;
   /** The document this row's node is a block of, which its body writes against: a decision's
-   *  Keep and Change are writes on the decisions document (R7). Undefined for a node that is
-   *  no block of a document of this issue. */
+   *  Keep and Change are writes on the document its `decision` block stands in, the spec or
+   *  another of the issue's (R7). Undefined for a node that is no block of a document of this
+   *  issue. */
   document?: Artifact;
   /** Whether the row carries `data-editable`, for a view that lets the reader edit its words in
    *  place and draws such a row its own way: part I's outline passes it, and its styles draw the
@@ -303,6 +304,7 @@ export function NodeRow({
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
+      data-issue-comment-result={node.type === "comment" ? node.source?.id : undefined}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -768,7 +770,7 @@ export function RowMargin({
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const time = node.at === undefined ? "" : shortDay(node.at);
   const authored = author.kind !== "unknown";
-  const agentText = useAgentText();
+  const agentText = useAgentText(node, context);
   if (node.child !== undefined) {
     // A child issue's tag is its key, a link to its own page; its row names no author, no time
     // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
@@ -932,6 +934,7 @@ export function NodeOptions({
                   surface="ask-option-text"
                   tree={option.labelTree}
                   variant="inline"
+                  wholeText
                 />
               </span>
               {body && option.description !== undefined ? (
@@ -944,6 +947,7 @@ export function NodeOptions({
                       surface="ask-option-text"
                       tree={option.descriptionTree}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </span>
@@ -1116,14 +1120,14 @@ export function RowActs({
  */
 export function AskAnswer({
   answerer,
-  focused = false,
+  focused,
   node,
   own,
   tabStops = false,
 }: {
   answerer: string;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused?: boolean;
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */
@@ -1199,6 +1203,7 @@ function AnswerChoices({
             surface="answers-chosen-options"
             tree={answer.selectedTrees?.[index]}
             variant="inline"
+            wholeText
           />
         </li>
       ))}
@@ -1285,7 +1290,9 @@ export function NodeEdges({
  * deleted line's italic, as a link to the post does (`RefLink`), each part cut to the chip's
  * length on its own, so no cut of the citation takes the deleted line; and a post its author
  * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
- * the cut, so no cut takes the mark.
+ * the cut, so no cut takes the mark. A document's chip names a document its delete marked by the
+ * same deleted line alone, in place of the page's word for a document, so a link to it says who
+ * deleted it.
  */
 function NodeReference({
   chip,
@@ -1305,11 +1312,6 @@ function NodeReference({
   const ambiguous = chip.ambiguous === true;
   const gone = chip.gone && !ambiguous;
   const target = parseNodeReference(chip.ref);
-  // A whole document by the page's word for it, which the chip's reading carries (`chipWord`),
-  // and where it carries none, the word the page's rule gives it by its address and the issue
-  // the node's record is on: that issue's spec as the Spec, and another issue's as a document.
-  const anyDocument = ambiguous ? undefined : documentWord(target, issue);
-  const word = anyDocument === undefined ? undefined : (chip.reading?.chipWord ?? anyDocument);
   // A block by its first block of words, the line the store projected from the reading the page
   // published for it, which the chip carries: such a chip waits on that line and reads nothing.
   const { cited, lines } = useKnownReferences();
@@ -1318,7 +1320,7 @@ function NodeReference({
   // A post by its citation, its actors named by the page's rule as its row names them, and a
   // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
   // a block's first-line rule: a citation names a post and is no block's prose.
-  const { author } = useAgentText();
+  const { author } = useAgentText(chip, cited.get(chip.ref), ambiguous, gone, blockLine);
   const actors = { author, label: author };
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
   const citation =
@@ -1330,14 +1332,35 @@ function NodeReference({
     !citesPost(target)
       ? undefined
       : citedPostName(target, cited.get(chip.ref), actors);
+  // A whole document by the page's word for it, which the chip's reading carries (`chipWord`),
+  // and where it carries none, the word the page's rule gives it by its address and the issue
+  // the node's record is on: that issue's spec as the Spec, and another issue's as a document.
+  // A document its delete marked is drawn by its deleted line instead, which says why it opens
+  // no text, and which no citation goes before, since a document has none.
+  const anyDocument = ambiguous ? undefined : documentWord(target, issue);
+  const deletedDocument =
+    anyDocument !== undefined &&
+    citation === undefined &&
+    !gone &&
+    deleted !== null &&
+    chip.reading !== undefined;
+  const word =
+    anyDocument === undefined || deletedDocument
+      ? undefined
+      : (chip.reading?.chipWord ?? anyDocument);
   const deletedLine =
-    citation === undefined || deleted === null
+    deleted === null || (citation === undefined && !deletedDocument)
       ? undefined
       : chipWords(deletedLineText(deleted, actors));
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
-    ambiguous || gone || word !== undefined || blockLine || citation !== undefined
+    ambiguous ||
+      gone ||
+      word !== undefined ||
+      blockLine ||
+      citation !== undefined ||
+      deletedLine !== undefined
       ? undefined
       : address,
     undefined,
@@ -1349,11 +1372,13 @@ function NodeReference({
   const name =
     citation !== undefined
       ? chipWords(citation)
-      : line !== undefined
-        ? chipName(target, line)
-        : text !== undefined && named
-          ? chipName(target, text.text)
-          : "";
+      : deletedLine !== undefined
+        ? deletedLine
+        : line !== undefined
+          ? chipName(target, line)
+          : text !== undefined && named
+            ? chipName(target, text.text)
+            : "";
   const words = ambiguous ? chip.ref : (word ?? name);
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
@@ -1372,6 +1397,14 @@ function NodeReference({
   const shown =
     ambiguous || word !== undefined ? (
       words
+    ) : deletedLine !== undefined && citation === undefined ? (
+      // A document its delete marked, which no citation names: its deleted line alone.
+      <span className="italic" data-post-deleted="" {...pageChrome}>
+        {opening}
+        {deletedLine === opening ? null : (
+          <span {...authorText}>{deletedLine.slice(opening.length)}</span>
+        )}
+      </span>
     ) : deletedLine !== undefined ? (
       // Each part is held whole on its own line and the space between them may break, so in a
       // narrow row the deleted line moves to the next line inside the chip (the layout rule's

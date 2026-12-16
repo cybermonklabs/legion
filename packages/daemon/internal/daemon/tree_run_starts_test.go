@@ -108,10 +108,11 @@ func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterI
 	root := r.nextChange()
 	r.release()
 	r.recordClaim()
+	// The mark holds the token of each claim the release suspended (20261203182606_release_suspends_claims).
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
 		values ('legion', $1, $2, 1, 2, 3, 0, 'architect', $3, now())`,
-		r.key, int64(root.Generation), []string{string(claim.RoleArchitect)}); err != nil {
+		r.key, int64(root.Generation), []string{string(mustClaimToken(t, r.key, claim.RoleArchitect))}); err != nil {
 		t.Fatalf("mark the release of the pod of %s: %v", r.key, err)
 	}
 

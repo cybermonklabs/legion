@@ -88,7 +88,7 @@ func TestAPodTakingOverDoesNotForwardARoleMessageTheOldPodDelivered(t *testing.T
 		cfg.forwardRole = inlineForward(func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error {
 			*forwards++
 			// Each forward is sent as startRoleForward sends it: StartRequestStoredTo, then Wait.
-			forward, err := harness.client.StartRequestStoredTo(subject, item, msgID, timeout)
+			forward, err := harness.client.StartRequestStoredTo(subject, item, msgID, timeout, bus.Keep{})
 			if err != nil {
 				return err
 			}

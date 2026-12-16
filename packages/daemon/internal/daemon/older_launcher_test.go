@@ -239,7 +239,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 // boot builds the machines of every claim the store holds under sup, as a daemon's boot does.
 func (r *olderLauncherRig) boot(sup *supervisor) {
 	r.t.Helper()
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
@@ -319,17 +319,14 @@ func (r *olderLauncherRig) must(ev supervise.Event) {
 // stored is the claim as the store holds it.
 func (r *olderLauncherRig) stored() supervise.Claim {
 	r.t.Helper()
-	claims, err := r.st.Claims(r.ctx)
+	c, found, err := r.st.ReadClaim(r.ctx, r.token)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token == r.token {
-			return c
-		}
+	if !found {
+		r.t.Fatalf("the store holds no claim %s", r.token)
 	}
-	r.t.Fatalf("the store holds no claim %s", r.token)
-	return supervise.Claim{}
+	return c
 }
 
 // starts is every Spawn and Resume the runtime was asked for from its call numbered from on.

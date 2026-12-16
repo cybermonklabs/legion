@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { StatusGlyph } from "../../components/StatusGlyph";
@@ -28,17 +26,16 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { gatedStepEntries, isProjectRoot } from "../issue/gated-steps";
+import { gatedStepEntries } from "../issue/gated-steps";
 import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
-import { EVENT_FRESH } from "../refs/reference-target";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
-import { useWaitingPress } from "./waiting";
+import { useWaitingPress, WaitingPressHold } from "./waiting";
 
 /**
  * The header's one properties line (the prototype's `#hdr-props`): the status, the priority,
@@ -67,10 +64,6 @@ export function IssuePropertiesRow({
   priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  // The count's press (dispatch://INFRA-3940 R5, the plan's ST-3): the focus goes to the next
-  // item of Dashboard's list, and Dashboard opens first where another control of the row or a
-  // document is drawn (`waiting.ts`).
-  const pressCount = useWaitingPress(issue.key);
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   // A status picked while a write of the issue is in flight - the title saved by the blur that
   // the press on this control caused, or an earlier pick of the status still being saved - is
@@ -97,15 +90,7 @@ export function IssuePropertiesRow({
   // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-  // The one shared read of the projects, under the key the shell's sidebar and the search
-  // palette already hold, kept fresh by the feed's events as the count's reads are
-  // (`EVENT_FRESH`), so a header mounted again does not send it a second time. Only a root of the
-  // issue's project has gated steps at all (`isProjectRoot`: no parent, or a parent of another
-  // project), so a child does not ask for the list, and while the read is pending or failed the
-  // issue draws its one chip rather than claiming a gate it has not read.
-  const projects = useQuery({ ...projectsQuery(), ...EVENT_FRESH, enabled: isProjectRoot(issue) });
-  const projectRow = projects.data?.find((candidate) => candidate.key === issue.project);
-  const entries = gatedStepEntries(projectRow, issue);
+  const entries = gatedStepEntries(issue);
   // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
   // entries rather than the gate's words: a gate that names no step for the primary document
   // leaves that document's own state and its two controls to the chip.
@@ -119,6 +104,11 @@ export function IssuePropertiesRow({
       className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
+      {/* The count's press reads the address, and so does the hold of a press whose focus is
+          owed (`waiting.ts`), each in a component of its own: the line reads none, so a change
+          of the address, as a press of the view row makes, draws the count again and neither
+          the line nor its other controls. */}
+      <WaitingPressHold />
       {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour. The
           rule is drawn inside the pill's box, so the select can fill that box: 24 px tall at
           every width, the least a target may be (WCAG 2.5.8). The shape is an svg and not text,
@@ -164,30 +154,15 @@ export function IssuePropertiesRow({
       <PullRequestLink pullRequest={issue.pull_request} />
       <ChildrenProgress childIssues={issue.children ?? []} />
       {waiting.length > 0 ? (
-        // The prototype's `.waitchip`: a control, because the reader acts on what it counts.
-        <button
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
-          data-testid="issue-whose-turn"
-          onClick={pressCount}
-          type="button"
-          {...pageChrome}
-        >
-          <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
-          {/* The words are one item, so the flex gap is the dot's alone: as items of their own,
-              the brackets and the number each took the gap and the count drew "Waiting on
-              you ( 2 )". */}
-          <span>
-            {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{waiting.length}</span>)
-          </span>
-        </button>
+        <WaitingCount count={waiting.length} issueKey={issue.key} />
       ) : agentsTurn > 0 && knowsWhoseTurn ? (
         <span
           className={`inline-flex shrink-0 items-center text-xs leading-[22px] font-semibold ${pageQuietText}`}
           data-testid="issue-whose-turn"
           {...pageChrome}
         >
-          {/* One item, as the count's words are above, so they are laid out as a line of words
-              and not as flex items side by side. */}
+          {/* One item, as the count's words are (`WaitingCount`), so they are laid out as a line
+              of words and not as flex items side by side. */}
           <span>
             {PROPERTY_LABELS.waiting_on_agents} (<span {...authorText}>{agentsTurn}</span>)
           </span>
@@ -235,6 +210,33 @@ export function IssuePropertiesRow({
       ) : null}
       <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
     </div>
+  );
+}
+
+/**
+ * The count of what waits on the reader, `count` of the issue `issueKey`'s Dashboard items (the
+ * prototype's `.waitchip`): a control, because the reader acts on what it counts. Its press moves
+ * the focus to the next item of Dashboard's list, and opens Dashboard first where another control
+ * of the row or a document is drawn (`waiting.ts`), so it reads the address, here and not in the
+ * line around it.
+ */
+function WaitingCount({ count, issueKey }: { count: number; issueKey: string }): ReactNode {
+  const press = useWaitingPress(issueKey);
+  return (
+    <button
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
+      data-testid="issue-whose-turn"
+      onClick={press}
+      type="button"
+      {...pageChrome}
+    >
+      <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
+      {/* The words are one item, so the flex gap is the dot's alone: as items of their own, the
+          brackets and the number each took the gap and the count drew "Waiting on you ( 2 )". */}
+      <span>
+        {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{count}</span>)
+      </span>
+    </button>
   );
 }
 

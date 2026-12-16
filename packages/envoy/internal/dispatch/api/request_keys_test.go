@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -142,7 +143,7 @@ func heldUntilReleased(t *testing.T) (<-chan struct{}, func()) {
 	heldReleases.Lock()
 	heldReleases.byTest[t] = append(heldReleases.byTest[t], once)
 	heldReleases.Unlock()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		once()
 		heldReleases.Lock()
 		delete(heldReleases.byTest, t)

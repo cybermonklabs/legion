@@ -63,7 +63,7 @@ func TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine(t *testing.T) {
 					continue
 				}
 				addresses = append(addresses, node.Text)
-				if href := mark.Attrs["href"]; href != "mailto:"+node.Text {
+				if href := attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value(); href != "mailto:"+node.Text {
 					t.Errorf("%q: the link on %q goes to %v, want %q", markdown, node.Text, href, "mailto:"+node.Text)
 				}
 			}

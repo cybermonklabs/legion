@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "bazel-shards_test",
+    srcs = [
+        "plan_test.go",
+        "run_test.go",
+    ],
+    embed = [":bazel-shards_lib"],
+    deps = ["//tools/bazelci/configurations"],
+)
+
+go_library(
+    name = "bazel-shards_lib",
+    srcs = [
+        "config.go",
+        "git.go",
+        "main.go",
+        "plan.go",
+        "query.go",
+        "run.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-shards",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/configurations",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_binary(
+    name = "bazel-shards",
+    embed = [":bazel-shards_lib"],
+    visibility = ["//visibility:public"],
+)

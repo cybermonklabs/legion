@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -64,12 +65,13 @@ func healthzFor(t *testing.T, client *bus.Client, receiver *durableReceiver) fun
 }
 
 // openHealthzDeps is the listenerDeps /healthz reads, built on client and receiver: both
-// registries open with their caches ready. The deps are returned for a caller to add what its test
-// reads, such as a role lane.
+// registries open with their caches ready. The client's connection is marked as a fixture's
+// (bustest.Fixture), so the registries create their buckets. The deps are returned for a caller
+// to add what its test reads, such as a role lane.
 func openHealthzDeps(t *testing.T, client *bus.Client, receiver *durableReceiver) *listenerDeps {
 	t.Helper()
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(ctx, bustest.Fixture(client.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -85,7 +87,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, receiver *durableReceiver
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for session cache: %v", err)
 	}
-	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), receiver: receiver}
+	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), receiver: receiver}
 }
 
 // healthzOver returns a get() that serves one /healthz request over deps (serveHealthz).

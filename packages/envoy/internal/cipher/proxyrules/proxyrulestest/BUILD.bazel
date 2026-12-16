@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "proxyrulestest",
+    srcs = [
+        "airlocktest.go",
+        "castand.go",
+        "github.go",
+        "model.go",
+        "stands.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/placeholder",
+    ],
+)
+
+go_test(
+    name = "proxyrulestest_test",
+    srcs = [
+        "airlocktest_test.go",
+        "castand_test.go",
+        "github_test.go",
+    ],
+    embed = [":proxyrulestest"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/githubappjwt",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/logtest",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
+    ],
+)

@@ -44,7 +44,7 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 	var keys []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-forward-failed-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+		if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		keys = append(keys, roleForwardDedupePrefix+item.DedupeKey)
@@ -132,7 +132,7 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 		holder = "ses_kept_confirm_lost"
 	)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-confirm-lost-00")
-	if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	key := roleForwardDedupePrefix + item.DedupeKey
@@ -145,10 +145,10 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	ctx := testwait.Context(t)
 	claimRoleWith(t, harness, holder, role, entry)
 	var handed []string
-	record := func(cfg listenerDeliveryHandlerConfig, after func()) func(string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	record := func(cfg listenerDeliveryHandlerConfig, after func()) roleForwardStart {
 		forward := cfg.forwardRole
-		return func(subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-			wait, err := forward(subject, forwarded, msgID, timeout)
+		return func(subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+			wait, err := forward(subject, forwarded, msgID, timeout, keep)
 			if err != nil {
 				return nil, err
 			}
@@ -188,7 +188,7 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	if !slices.Equal(handed, []string{key}) {
 		t.Fatalf("the two drains forwarded %v, want the one copy under %s forwarded by the first drain alone: the ledger settled it delivered, so the next drain passes it over", handed, key)
 	}
-	if head, err := readKeptLaneHead(ctx, harness.client, role); err != nil || head.left {
+	if head, err := readKeptLaneHead(ctx, harness.client, keptLane{role: role}); err != nil || head.left {
 		t.Fatalf("role %s's kept lane after the next drain: copies left %v (%v), want none: the copy the ledger settled is passed over, not left on the lane", role, head.left, err)
 	}
 
@@ -218,7 +218,7 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 		holder = "ses_kept_claim_abandoned"
 	)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-abandoned-00")
-	if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	key := roleForwardDedupePrefix + item.DedupeKey
@@ -233,7 +233,7 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	// and outstanding to that walk (bus.KeptRoleCursor.ClaimOutstanding), however long the row
 	// takes. On the real clock it would read as one no drain can still be forwarding once a minute
 	// had passed, and that walk would take it over and forward the copy.
-	clk := clocktest.New(time.Now())
+	clk := newClaimPauseClock()
 	// The cursor a drain leaves when it is killed with a copy claimed: the lane is finished with
 	// nothing, and that copy is claimed and unconfirmed. It is written as the bytes a drain
 	// writes rather than through the drain, so the test pins the body both of them read.
@@ -251,14 +251,16 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	})
 	// The handover leaves the lane to the drain holding the claim and waits
 	// bus.KeptRoleClaimWindow to walk it again. That pause, waited on the handover's clock, is
-	// armed only for a walk that found the lane busy, and once it is armed the handover is ended
-	// there, since the lane it left alone is the point.
+	// observed only for a walk that found the lane busy, and once it begins the handover is
+	// ended there, since the lane it left alone is the point.
 	held := cfg
 	held.clock = clk
 	heldCtx, cancelHeld := context.WithCancel(ctx)
 	defer cancelHeld()
 	ended := startDrain(heldCtx, held, role, clk.Now)
-	awaitHandoverPause(t, clk, bus.KeptRoleClaimWindow)
+	if end := endedOrClaimPaused(t, clk, ended); !end.paused {
+		t.Fatalf("the drain ended (%v) without pausing for the outstanding claim", end.err)
+	}
 	cancelHeld()
 	if err := testwait.Receive(t, "the drain that found the claim outstanding to end", ended); err != nil {
 		t.Fatalf("the drain that found the claim outstanding: %v", err)

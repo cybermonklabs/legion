@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
 const (
@@ -64,8 +70,20 @@ func repoOf(t *testing.T, dir string) *gitx.Repo {
 	return r
 }
 
+func buildLegionCarry(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
+}
+
 // The clean carry's commit is a merge whose first parent is H and second U, so pushing it is a
-// fast-forward of the branch; with no map in B..U the same command makes an ordinary merge.
+// fast-forward of the branch; with no map in B..U the same command makes an ordinary merge. Where
+// H is an ancestor of U it is still that merge, never a commit whose one parent is U.
 func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 	testrepo.Isolate(t)
 	for _, withMove := range []bool{true, false} {
@@ -106,6 +124,43 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 			}
 		})
 	}
+
+	// The branch is at B and main has commits after it, so H is an ancestor of U: git commit
+	// would drop H from a merge's parents unless the merge state asks for both.
+	t.Run("H an ancestor of U", func(t *testing.T) {
+		for _, withMove := range []bool{true, false} {
+			name := "over a move"
+			if !withMove {
+				name = "with no map in B..U"
+			}
+			t.Run(name, func(t *testing.T) {
+				dir := testrepo.Init(t, baseFiles())
+				head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+				upstream := testrepo.Commit(t, dir, map[string]string{"other/other.txt": "main\n"}, nil, "main work")
+				testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", head)
+				if withMove {
+					upstream = testrepo.MoveCommit(t, repoOf(t, dir), upstream, asksMap())
+					testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+				}
+
+				out := legionCarry("-C", dir, "main")
+				if out.code != 0 {
+					t.Fatalf("legion-carry did not carry clean:\n%s", out)
+				}
+				p1, _ := testrepo.Try(dir, "git", "rev-parse", "-q", "--verify", "HEAD^1")
+				p2, _ := testrepo.Try(dir, "git", "rev-parse", "-q", "--verify", "HEAD^2")
+				if p1 != head || p2 != upstream {
+					t.Fatalf("the carried commit has parents %q %q, want H %s then U %s", p1, p2, head, upstream)
+				}
+				if p3, err := testrepo.Try(dir, "git", "rev-parse", "-q", "--verify", "HEAD^3"); err == nil {
+					t.Fatalf("the carried commit has a third parent %s", p3)
+				}
+				if want := "parents " + gitx.Short(head) + " then " + gitx.Short(upstream); !strings.Contains(out.stdout, want) {
+					t.Fatalf("the report does not say %q:\n%s", want, out)
+				}
+			})
+		}
+	})
 }
 
 // A stacked child carries onto its parent's carried head P', with B = merge-base(P_old, C), after
@@ -279,6 +334,45 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	testrepo.Git(t, dir, "checkout", "-q", "main")
 	mainNext := testrepo.Commit(t, dir, map[string]string{oldDir + "/late.go": "package asks\n\nfunc Late() {}\n", "api/late.go": "package api\n\nimport \"example.com/m/internal/asks\"\n\nvar L = asks.Late\n"}, nil, "main adds under the source")
 
+	t.Run("an unknown onto target keeps the apply invocation", func(t *testing.T) {
+		const target = "retry-target's-tip"
+		const onto = "origin/" + target
+		outside := t.TempDir()
+		checkout := filepath.Join(outside, "run legion-carry again's checkout")
+		testrepo.Git(t, outside, "clone", "-q", "--no-local", "--branch", "move", dir, checkout)
+		bin := buildLegionCarry(t)
+		refused := exec.Command(bin, "-C", checkout, "apply", moveID, onto)
+		refused.Dir = outside
+		output, err := refused.CombinedOutput()
+		if err == nil || refused.ProcessState.ExitCode() != 1 || !bytes.Contains(output, []byte("REFUSED [unknown-target]")) {
+			t.Fatalf("apply must refuse the missing onto target with exit 1: %v\n%s", err, output)
+		}
+		_, after, ok := strings.Cut(string(output), "\nNext: `")
+		fetch, after, fetched := strings.Cut(after, "`, then run `")
+		retry, _, closed := strings.Cut(after, "` again")
+		want := "legion-carry -C " + vcs.ShellQuoted(checkout) + " apply " + vcs.ShellQuoted(moveID) + " " + vcs.ShellQuoted(onto)
+		if !ok || !fetched || !closed || fetch != "git -C "+vcs.ShellQuoted(checkout)+" fetch origin" || retry != want {
+			t.Fatalf("apply must keep the fetch prerequisite and the same quoted invocation, want %s:\n%s", want, output)
+		}
+		testrepo.Git(t, dir, "update-ref", "refs/heads/"+target, mainNext)
+		recover := exec.Command("sh", "-c", fetch+" && "+retry)
+		recover.Dir = outside
+		recover.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if output, err := recover.CombinedOutput(); err != nil {
+			t.Fatalf("fetch and apply retry from outside the checkout: %v\n%s", err, output)
+		}
+		if got := testrepo.Git(t, checkout, "rev-parse", "MERGE_HEAD"); got != mainNext {
+			t.Fatalf("the retry left MERGE_HEAD %s, want onto %s", got, mainNext)
+		}
+		testrepo.Git(t, checkout, "commit", "-q", "--no-edit")
+		if report, err := check.Head(ctx, checkout, "origin/main"); err != nil || !slices.Equal(report.Moves, []string{moveID}) || len(report.Problems) != 0 {
+			t.Fatalf("the retried move fails its map test: %+v, %v", report, err)
+		}
+		if late := testrepo.Show(t, checkout, "HEAD", "api/late.go"); !strings.Contains(late, "internal/modules/asks") {
+			t.Fatalf("the retry lost the target's new caller:\n%s", late)
+		}
+	})
+
 	t.Run("an unrelated edit is not discarded", func(t *testing.T) {
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "move-with-extra", "move")
 		edited := testrepo.Commit(t, dir, map[string]string{"unrelated.txt": "keep me\n"}, nil, "an unrelated edit")
@@ -363,9 +457,13 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 
 	direct := legionCarry("apply", "-C", dir, moveID)
 	refresh := legionCarry("apply", "-C", dir, moveID, "main")
+	retry := "legion-carry -C " + vcs.ShellQuoted(dir) + " apply " + vcs.ShellQuoted(moveID)
+	wantDirect := "run `" + retry + "` again"
+	wantRefresh := "run `" + retry + " 'main'` again"
 	if direct.code != 1 || !strings.Contains(direct.stderr, "REFUSED [occupied-destination]") ||
-		refresh.code != direct.code || refresh.stderr != direct.stderr {
-		t.Fatalf("refresh must keep the transform's refusal and recovery instructions:\ndirect: %s\nrefresh: %s", direct, refresh)
+		!strings.Contains(direct.stderr, wantDirect) || refresh.code != direct.code ||
+		refresh.stderr != strings.ReplaceAll(direct.stderr, wantDirect, wantRefresh) {
+		t.Fatalf("refresh must keep the transform's refusal and prerequisites, with its own retry:\ndirect: %s\nrefresh: %s", direct, refresh)
 	}
 	if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("refusal moved HEAD from %s to %s", head, got)
@@ -373,17 +471,127 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 	if got := testrepo.Git(t, dir, "status", "--porcelain"); got != "" {
 		t.Fatalf("refusal changed the checkout:\n%s", got)
 	}
+
+	t.Run("a go_decl_extract map keeps the apply retry", func(t *testing.T) {
+		const (
+			id          = "20261201120000-anchors"
+			modelDir    = "internal/model"
+			anchorsDir  = "wire/anchors"
+			anchorsFile = anchorsDir + "/anchor.go"
+		)
+		dir := testrepo.Init(t, map[string]string{
+			"go.mod":               "module example.com/m\n\ngo 1.27\n",
+			"README.md":            "readme\n",
+			modelDir + "/model.go": "package model\n\n// Anchor identifies a document mark.\ntype Anchor struct {\n\tVersion int\n}\n",
+			anchorsFile:            "package anchors\n\n// A different file already lives here.\n",
+		})
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
+		head := testrepo.Commit(t, dir, map[string]string{
+			manifest.RegistryDir + "/" + id + "/manifest.json": mapJSON(t, manifest.Manifest{
+				ID: id, Kind: manifest.GoDeclExtract,
+				Sources: []string{modelDir}, Destinations: []string{anchorsFile},
+				SourcePackage: "example.com/m/" + modelDir, DestPackage: "example.com/m/" + anchorsDir,
+				Types: []string{"Anchor"}, Aliases: true,
+				Reads: []string{modelDir}, Writes: []string{modelDir, anchorsDir},
+			}),
+		}, nil, "the move's map")
+		testrepo.Git(t, dir, "checkout", "-q", "main")
+		testrepo.Commit(t, dir, map[string]string{"README.md": "main changed\n"}, nil, "main advances")
+		testrepo.Git(t, dir, "checkout", "-q", "move")
+
+		direct := legionCarry("apply", "-C", dir, id)
+		refresh := legionCarry("apply", "-C", dir, id, "main")
+		retry := "legion-carry -C " + vcs.ShellQuoted(dir) + " apply " + vcs.ShellQuoted(id)
+		wantDirect := "run `" + retry + "` again"
+		wantRefresh := "run `" + retry + " 'main'` again"
+		for _, run := range []struct {
+			name, want string
+			out        cli
+		}{{"apply", wantDirect, direct}, {"apply onto main", wantRefresh, refresh}} {
+			_, next, _ := strings.Cut(run.out.stderr, "\nNext: ")
+			next, _, _ = strings.Cut(next, "\n")
+			if run.out.code != 1 || !strings.Contains(run.out.stderr, "REFUSED [occupied-destination]: "+anchorsFile+": ") ||
+				!strings.Contains(next, run.want) {
+				t.Errorf("%s must refuse the occupied destination with exit 1 and a Next line that says to %s:\n%s", run.name, run.want, run.out)
+			}
+		}
+		if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
+			t.Fatalf("refusal moved HEAD from %s to %s", head, got)
+		}
+		if got := testrepo.Git(t, dir, "status", "--porcelain"); got != "" {
+			t.Fatalf("refusal changed the checkout:\n%s", got)
+		}
+	})
 }
 
 // A command line the program does not take is refused like any other refusal: exit 1, with a
 // Next line, never exit 2, which means conflicts left.
 func TestUsageIsARefusal(t *testing.T) {
-	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}} {
+	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}, {"specifiers", "HEAD", "main"}, {"specifiers", "--", "../outside"}} {
 		out := legionCarry(args...)
 		if out.code != 1 || !strings.Contains(out.stderr, "legion-carry: REFUSED [usage]") || !strings.Contains(out.stderr, "\nNext: ") {
 			t.Fatalf("legion-carry %v:\n%s", args, out)
 		}
 	}
+}
+
+// A SIGTERM ends the command through its deferred calls: legion-carry specifiers, built and
+// started on a tree of 2,000 importers, gets the signal once the bridge's temporary directory is
+// there, so while the pass works; it removes that directory and exits non-zero on its own.
+func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
+	testrepo.RequireBun(t)
+	testrepo.Isolate(t)
+	files := map[string]string{"lib/lib.ts": "export const x = 1;\n"}
+	for i := range 2000 {
+		files[fmt.Sprintf("app/m%04d.ts", i)] = "import { x } from \"../lib/lib\";\nexport const y = x;\n"
+	}
+	dir := testrepo.Init(t, files)
+	bin := buildLegionCarry(t)
+
+	tmp := t.TempDir()
+	cmd := exec.Command(bin, "specifiers", "-C", dir)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	for len(bridgeDirs(t, tmp)) == 0 {
+		select {
+		case err := <-ended:
+			t.Fatalf("legion-carry specifiers ended (%v) before the bridge's temporary directory was in %s:\n%s", err, tmp, stderr.String())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	if state := cmd.ProcessState; !state.Exited() || state.ExitCode() == 0 {
+		t.Errorf("after SIGTERM, legion-carry specifiers ended as %s, want an exit of its own with a non-zero code:\n%s", state, stderr.String())
+	}
+	if left := bridgeDirs(t, tmp); len(left) > 0 {
+		t.Errorf("after SIGTERM, %s still holds %s:\n%s", tmp, strings.Join(left, ", "), stderr.String())
+	}
+}
+
+// bridgeDirs are the names of the entries of dir that a bridge's temporary directory has.
+func bridgeDirs(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "legion-carry-ts-") {
+			names = append(names, e.Name())
+		}
+	}
+	return names
 }
 
 // A shallow clone with a remote has no visible common history. Carry and apply must return the

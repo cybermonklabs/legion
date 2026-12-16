@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "settingsfields",
+    srcs = ["fields.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/settingsfields",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "settingsfields_test",
+    srcs = ["fields_test.go"],
+    deps = [":settingsfields"],
+)

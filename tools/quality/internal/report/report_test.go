@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -117,6 +119,49 @@ func TestSummaryTruncatesAtTheLimitAndSaysHowMany(t *testing.T) {
 	}
 	if Markdown(r, len(full)) != full {
 		t.Fatal("a limit the full text fits in changed the text")
+	}
+}
+
+// TestCheckSummaryCountsTheFailedRowItLeavesOut: a FAILED row's reason can be one line longer
+// than the check run's budget, in a report with no finding. The check summary stops before that
+// row, within its budget and in whole characters, and after a blank line, out of the table, says
+// so and counts that row and the one after it; the job summary keeps the row whole.
+func TestCheckSummaryCountsTheFailedRowItLeavesOut(t *testing.T) {
+	reason := strings.Repeat("解析できない。", CheckSummaryLimit/7)
+	r := Report{Census: cleanCensus(), Rows: []run.Row{
+		ranRow(census.ShellCheck, 0, 0, 0),
+		{Tool: census.Sqruff, Version: "0.44.0", Status: run.StatusFailed, Reason: reason},
+		ranRow(census.Ryl, 0, 0, 0),
+	}}
+	step, check := Summaries(r)
+	if !strings.Contains(lineHolding(step, "| sqruff |"), reason) {
+		t.Fatal("the job summary does not hold the FAILED row's whole reason")
+	}
+	if len(check) > CheckSummaryLimit || !utf8.ValidString(check) {
+		t.Fatalf("the check summary is %d bytes, valid UTF-8 %v; want valid text within %d bytes", len(check), utf8.ValidString(check), CheckSummaryLimit)
+	}
+	if lineHolding(check, "| sqruff |") != "" {
+		t.Fatal("the check summary holds the FAILED row, which is longer than its budget")
+	}
+	shown := 0
+	for _, row := range r.Rows {
+		if lineHolding(check, "| "+row.Tool+" |") != "" {
+			shown++
+		}
+	}
+	rowsLeftOut := regexp.MustCompile(`(\d+) more rows of the tool table`)
+	lines := strings.Split(strings.TrimSuffix(check, "\n"), "\n")
+	at := slices.IndexFunc(lines, rowsLeftOut.MatchString)
+	if at < 1 || lines[at-1] != "" {
+		t.Fatalf("the check summary has no count of the rows it left out after a blank line:\n%s", check)
+	}
+	left, err := strconv.Atoi(rowsLeftOut.FindStringSubmatch(lines[at])[1])
+	if err != nil || shown+left != len(r.Rows) {
+		t.Fatalf("the check summary shows %d rows and counts %d left out (%v), want a sum of %d", shown, left, err, len(r.Rows))
+	}
+	var more int
+	if _, err := fmt.Sscanf(lines[len(lines)-1], "%d more findings are in the artifact quality-report.", &more); err != nil || more != 0 {
+		t.Fatalf("the last line is %q (%v), want the count of findings left out, none", lines[len(lines)-1], err)
 	}
 }
 

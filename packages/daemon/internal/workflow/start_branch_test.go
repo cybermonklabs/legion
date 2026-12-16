@@ -112,7 +112,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository, _ claim.Role) string {
+			engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string {
 				return "/work/" + strings.ToLower(key)
 			}
 			at, position, role := phase.Reviewing, 2, claim.RoleReviewer

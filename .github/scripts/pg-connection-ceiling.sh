@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 # Check that a CI Postgres service allows the connections a Dispatch test lane needs.
 #
-# A lane's server must allow enough connections for every Dispatch process its tests start to run
-# at production's pool sizes, with the test hooks' listener every such process holds besides:
-# testlimits.FullSizeServerConnections (packages/envoy/internal/dispatch/testlimits) beyond its
-# own superuser_reserved_connections. On a smaller server
-# packages/envoy/cmd/dispatch/connection_ceiling_test.go scales each process's pools to its share
-# of the server (testlimits.PoolBudget), which tests smaller pools than production runs, and
-# refuses by name a server too small for even the smallest; a server smaller than the processes
-# open would not fail where the size is wrong, but later, as a 53300 refusal (`remaining
-# connection slots are reserved for roles with the SUPERUSER attribute`) inside a room, a lease or
-# a socket, and nothing in the failure would name the cause.
+# A lane's server must allow testlimits.FullSizeServerConnections
+# (packages/envoy/internal/dispatch/testlimits) beyond its own superuser_reserved_connections. On a
+# smaller server the rows that need production's pool sizes refuse by name (requireProductionPools,
+# packages/envoy/cmd/dispatch/connection_ceiling_test.go). A server smaller than the processes open
+# would not fail where the size is wrong, but later, as a 53300 refusal (`remaining connection
+# slots are reserved for roles with the SUPERUSER attribute`) inside a room, a lease or a socket,
+# and nothing in the failure would name the cause.
 #
 # Usage: pg-connection-ceiling.sh <container>
 #   container  the service container id (${{ job.services.postgres.id }})

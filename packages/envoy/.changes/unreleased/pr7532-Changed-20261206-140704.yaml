@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The keyword registration of `processes.KeywordSpecVectors` now lives in
+  `server_process_keyword_spec_vectors`, not a column of `server_processes`.
+  Migration `20261202072449_search_text_versions_spec` creates that table without locking
+  `server_processes`.
+
+  Migration `20261206134926_server_process_registrations` creates empty keyword and excerpt
+  registration tables for databases that ran the original `20261202072449` or `20261205112557`
+  text, which added columns instead. The unused columns stay, with no backfill. A process that
+  registered only those columns counts as an earlier build.
+
+  Neither migration takes a lock on `server_processes`. Each census answers `0`.
+time: 2026-12-06T14:07:04Z
+custom:
+    Issue: pr7532

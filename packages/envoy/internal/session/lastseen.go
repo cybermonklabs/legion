@@ -170,7 +170,7 @@ func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessi
 	}
 	value, err := json.Marshal(seenRecord{At: stored.Created().UnixMilli()})
 	if err == nil {
-		_, _, err = bus.BoundedOn(ctx, seen, func() (uint64, error) { return seen.Put(lastSeenKey(sessionID), value) })
+		_, _, err = bus.BoundedOn(ctx, seen, func() (uint64, error) { return seen.PutWithin(ctx, lastSeenKey(sessionID), value) })
 	}
 	if err != nil {
 		r.logger().Warn("session last-seen not recorded in the last-seen bucket",

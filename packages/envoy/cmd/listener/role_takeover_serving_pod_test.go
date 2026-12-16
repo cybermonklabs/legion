@@ -24,7 +24,23 @@ const (
 	servingHolder = "ses_serving_holder"
 	servingTaker  = "ses_serving_taker"
 	servingRole   = "serving-role"
+	// copiesWatchBound bounds a row's wait for the frames a session stand-in collects.
+	copiesWatchBound = 30 * time.Second
+	// copiesSignalBound bounds a row's wait for a seam it set to be reached.
+	copiesSignalBound = 15 * time.Second
 )
+
+// copiesAwait reports whether signal came within copiesSignalBound.
+func copiesAwait(signal <-chan struct{}) bool {
+	timer := time.NewTimer(copiesSignalBound)
+	defer timer.Stop()
+	select {
+	case <-signal:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
 
 // startServingTakeover has servingHolder hold servingRole and receive n role messages it answers
 // no `done` to, stops its process, and has servingTaker claim the role through the listener's
@@ -145,7 +161,7 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 	passes.Add(2)
 	go func() {
 		defer passes.Done()
-		runTakenRoleDrain(standby, servingRole)
+		runTakenRoleDrain(context.Background(), standby, servingRole)
 	}()
 	go func() {
 		defer passes.Done()
@@ -160,7 +176,7 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 		defer cancel()
 		// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the role
 		// by its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no copy on.
-		handOverSweptLane(ctx, sweep, servingRole, records, false)
+		handOverSweptRole(ctx, sweep, servingRole, records, nil)
 	}()
 	passes.Wait()
 	select {

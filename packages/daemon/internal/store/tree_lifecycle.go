@@ -259,7 +259,7 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 // nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
 // still runs is waited on, since it still runs in this tree's resources.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and c.state <> 'retired'
+	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and not c.retired
 		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
 		order by c.token`, project, tree, runsNothingStates())
 	if err != nil {
@@ -381,12 +381,12 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// PlanAgents is each agent of the plan in force for issue, by its name, with the role of its first
-// step. The plan in force is the plan_steps rows of the issue's generation. Each step's agent is
-// named by the one rule of a stored step (plan.StoredAgentName): a step of the key owner names no
-// agent, so it is passed over. Steps are read in the order of their task and place, so an agent's
-// role is the role of its first one. The record is the project's own (lower(project) = project).
-// An issue with no plan rows at its generation, or no record, has none.
+// PlanAgents is each non-owner claim slot the plan in force can start, with the role of its
+// first step on that slot, named by plan.RunsAsAgentName, the rule PlaceClaim reads: a numbered
+// own-role agent keeps its name, a keyed step on another role uses that role's own claim, and a
+// legacy non-owner step with no stored name also uses its role's own claim.
+// Steps are read once in task and place order. Earlier generations, other projects and issues
+// with no plan rows contribute no slots.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
@@ -404,8 +404,11 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			if err := rows.Scan(&role, &key, &stored); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
-			name := plan.StoredAgentName(key, claim.Agent(stored))
-			if _, named := agents[name]; name != "" && !named {
+			if (plan.Agent{Key: key}).Owner() {
+				continue
+			}
+			name := plan.RunsAsAgentName(claim.Role(role), key, claim.Agent(stored))
+			if _, named := agents[name]; !named {
 				agents[name] = claim.Role(role)
 			}
 		}

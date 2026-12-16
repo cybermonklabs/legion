@@ -33,9 +33,7 @@ import (
 // of two intervals that the timer fires before the poll after that one.
 const armedLeft = 3500 * time.Millisecond
 
-// lapseSlack is how far the rows of this file hold each moment they force from the ones beside it:
-// the reads that fail end that long before the lapse timer is due, and a read the row counts as a
-// poll's, or as the timer's, is that close to the moment it is due at most.
+// lapseSlack is the margin of time a row of this file allows around a moment it forces or checks.
 const lapseSlack = 250 * time.Millisecond
 
 // A holder whose renewal lands between a standby's read of its hold and the moment the lapse timer
@@ -49,20 +47,20 @@ const lapseSlack = 250 * time.Millisecond
 // The ordering is forced. The holder's lease pool holds its renewals from one that landed
 // (heldRenewals), so its hold runs down; the standby's run starts so that a poll of it reads the
 // hold armedLeft before its lapse; and the row then lets the one renewal waiting go, which lands
-// after that read's answer and before the lapse, and before the holder's own loss deadline. The
-// holder's renewals after that one wait again until the standby's next poll has read, so the
-// timer's read finds the time that one renewal gave the hold. The standby's next poll would read
-// the renewed hold before the timer fires and arm to it (armedLeft), so the row fails that poll's
-// read (holdReads), and the timer keeps the lapse the read before it found, as run says a failed
-// read does. The row fails rather than prove nothing when any of that missed: the read found
-// other than armedLeft, the renewal landed outside the window, no read failed between, or the
-// first read after the failed one is the next poll's and not the timer's.
+// after that read's answer and before the lapse, and before the holder's own loss deadline. No
+// renewal after that one lands before the timer's read, so that read finds the time that one
+// renewal gave the hold. The standby's next poll would read the renewed hold before the timer
+// fires and arm to it (armedLeft), so the row fails that poll's read (holdReads), and the timer
+// keeps the lapse the read before it found, as run says a failed read does. The row fails rather
+// than prove nothing when any of that missed.
 //
 // What keeps the holder is the attempt's own read of the hold, and behind it the take's condition
-// in Postgres (duty.TryHold, which takes a row only once it has lapsed): a standby whose timer
-// path ignores what its read found still takes nothing, its take affecting no row, and one that
-// also takes without that condition takes the hold from the holder here, which this row fails.
+// in Postgres (duty.TryHold): a standby whose timer path ignores what its read found still takes
+// nothing, its take affecting no row, and one that also takes without that condition takes the
+// hold from the holder here, which this row fails.
 func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *testing.T) {
+	// Not parallel: it forces an order of reads and a renewal on the wall clock, each moment within
+	// lapseSlack (250 ms) of one it reads off the hold, which load could break.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -72,8 +70,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	renewals := &heldRenewals{DurableLeases: holder.intake.leases}
 	holder.intake.leases = renewals
 	startIntake(t, holder.intake)
-	// Registered after the holder's run, so it runs before the run's stop: a stop whose release
-	// waited on the gate would wait out the release's own deadline.
+	// Registered after the holder's run, so it runs before startIntake's cleanup waits for that
+	// run: a stop whose release waited on the gate would wait out the release's own deadline.
 	t.Cleanup(renewals.release)
 	awaitBoundDurable(t, publisher)
 	held, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -81,14 +79,14 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 		t.Fatalf("read the durable the holder bound: %v", err)
 	}
 	var delivering *intakeDelivery
-	waitFor(t, 10*time.Second, func() bool {
+	waitFor(t, func() bool {
 		delivering = subscribedDelivery(holder.intake)
 		return delivering != nil
 	}, func() string { return "the holder bound the durable with no delivery of its own" })
-	// The take-over records the holder's subject as the hold's token as its last step, a moment
-	// after the durable is bound (heldDurable.finishTakeOver).
+	// The take-over records the holder's subject as the hold's token after it has bound the
+	// durable (heldDurable.recordBound).
 	owner := holdOwner{holder: holder.intake.holder.String(), token: held.Config.DeliverSubject}
-	waitFor(t, 10*time.Second, func() bool { return readHoldOwner(t, ctx, pool) == owner }, func() string {
+	waitFor(t, func() bool { return readHoldOwner(t, ctx, pool) == owner }, func() string {
 		return fmt.Sprintf("the hold's row names %+v, want the holder's %+v", readHoldOwner(t, ctx, pool), owner)
 	})
 
@@ -100,7 +98,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	renewed := awaitRenewal(t, ctx, pool, readHold(t, ctx, pool), lostReplyPoll)
 	renewals.hold()
 	// The renewal the row saw land is noted as its Exec returns, a moment after it commits.
-	waitFor(t, 5*time.Second, func() bool { return len(landedExecs(renewals.noted())) > landed }, func() string {
+	waitFor(t, func() bool { return len(landedExecs(renewals.noted())) > landed }, func() string {
 		return fmt.Sprintf("the renewal the row saw land was not noted: %+v", renewals.noted())
 	})
 	confirmed := landedExecs(renewals.noted())
@@ -119,7 +117,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	reads.failWhile(func(sent time.Time) bool { return sent.After(armed.answered) && sent.Before(lapses.Add(-lapseSlack)) })
 	renewals.releaseWaiting()
 	var renewal leaseExec
-	waitFor(t, intakeHoldRenew, func() bool {
+	waitFor(t, func() bool {
 		noted := renewals.noted()
 		i := slices.IndexFunc(noted, func(e leaseExec) bool { return e.forwarded.After(armed.answered) })
 		if i >= 0 {
@@ -188,7 +186,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 		t.Fatalf("the durable delivers to %s, want the holder's subject %s", info.Config.DeliverSubject, held.Config.DeliverSubject)
 	}
 	publishMergedPullRequest(t, publisher, 41)
-	waitFor(t, 20*time.Second, func() bool {
+	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.Config.DeliverSubject == held.Config.DeliverSubject && info.AckFloor.Stream > held.AckFloor.Stream && info.NumAckPending == 0
 	}, func() string {
@@ -208,6 +206,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 // to the lapse, and stopped before that lapse. Its run returns, every goroutine it ran returns, and
 // nothing of it reads the hold or makes an attempt at the lapse or after it.
 func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
+	// Not parallel: it counts every goroutine of the process (runtime.NumGoroutine,
+	// awaitGoroutinesBackTo), which the goroutines of a test beside it would change.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -256,11 +256,12 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 // standby that delivered would show nothing either way, since run attempts nothing while the
 // intake delivers.
 //
-// The other process's hold lapses an odd number of seconds after the standby's first read, so the
-// lapse falls halfway between two of the standby's polls after the take. The row fails rather than
-// prove nothing when the take is not its next poll's, when the lapse is not between two polls, or
-// when no poll came after the lapse.
+// The other process's hold lapses an odd number of seconds after the row writes it, just before
+// the standby's run starts, so the lapse falls about halfway between two of the standby's polls
+// after the take. The row fails rather than prove nothing when its arrangement missed.
 func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
+	// Not parallel: it holds the standby's attempts to its polls within lapseSlack (250 ms) on the
+	// wall clock, which load could break.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -275,7 +276,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	armed := reads.awaitRead(t, time.Time{}, 10*time.Second, "first read")
 	lapses := armed.answered.Add(armed.left)
 	letGo()
-	waitFor(t, 2*durableBindInterval, func() bool {
+	waitFor(t, func() bool {
 		_, execs := reads.noted()
 		return slices.ContainsFunc(execs, func(e leaseExec) bool { return e.rows == 1 })
 	}, func() string { return "the standby's poll did not take the hold the other process let go" })
@@ -320,8 +321,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 
 // heldRenewals is a holder's lease pool whose statements through Exec wait, from hold until
 // release, for the row to let them go, each until its own context ends at the latest, as a
-// statement Postgres has not answered waits. Once the holder has taken its durable over, those
-// statements are its hold's renewals alone (duty.Hold.renew). It notes each statement (leaseExec).
+// statement Postgres has not answered waits. It notes each statement (leaseExec).
 type heldRenewals struct {
 	DurableLeases
 
@@ -357,7 +357,8 @@ func (r *heldRenewals) note(exec leaseExec) {
 	r.execs = append(r.execs, exec)
 }
 
-// hold makes every statement sent from here on wait until release.
+// hold makes every statement sent from here on wait until releaseWaiting or release lets it go,
+// or its context ends.
 func (r *heldRenewals) hold() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

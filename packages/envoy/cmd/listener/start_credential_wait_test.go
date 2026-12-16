@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The listener's start on NATS (Phase 5: connectListenerBus, which dials and reconciles the stream)
@@ -95,13 +96,13 @@ func nkeyUserDenied(public, subject string) string {
 }
 
 // serveStartRoutes serves the listener's probe routes over start (registerProbeRoutes), as main
-// serves them from Phase 4 on, with no dependencies set yet, which is the state they are in while
-// the start runs. It returns their base URL.
+// serves them from Phase 4 on, with no dependencies set yet and no copied bucket found missing,
+// which is the state they are in while the start's connect runs. It returns their base URL.
 func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
-	registerProbeRoutes(mux, &deps, start, nil)
+	registerProbeRoutes(mux, &deps, nil, nil, start, nil)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
@@ -729,7 +730,7 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 				// It follows the README's start rule (cmd/listener/README.md, "Start"): a grant
 				// that refuses the stream's reconcile keeps the pod up and is tried again, named at
 				// ERROR at each try, and is not waited out as a refusal of the credential.
-				var logs safeLog
+				var logs logtest.Buffer
 				grantWaits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 				began := time.Now()
 				run.beginStartRule(cfg, nil, start, logging.NewWithWriter("test", &logs))
@@ -808,24 +809,6 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 	}
 }
 
-// safeLog is a log writer the start writes to from its own goroutine while the test reads it.
-type safeLog struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *safeLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *safeLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
-}
-
 // edgeStartMachine is the machine id of the edge listener these tests start, one subject token as an
 // edge listener's must be.
 const edgeStartMachine = "edge-start-wait"
@@ -833,7 +816,7 @@ const edgeStartMachine = "edge-start-wait"
 // edgeStartServer is a server for an edge listener's start: its authorization is what the test's
 // function made of a fresh nkey user, public, whose seed it holds, and of the server's no_auth_user,
 // fallback. The one startEdgeStartServer starts holds the stream, which fallback created, as a
-// shared listener or Dispatch creates it for an edge listener that only reads it; the one
+// shared listener creates it for an edge listener that only reads it; the one
 // startResponderEdgeServer starts runs no JetStream, and a streamResponder answers in its place.
 type edgeStartServer struct {
 	server                      *testnats.Server
@@ -998,7 +981,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 
 	t.Run("a read the grant refuses for good keeps the listener up and not ready past the bound", func(t *testing.T) {
 		t.Parallel()
-		var logs safeLog
+		var logs logtest.Buffer
 		run := newListenerStartRun(t)
 		rig := startEdgeStartServer(t, refusingRead)
 		cfg, edge := edgeStartRun(t, rig.uri)
@@ -1060,10 +1043,10 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 	// A stream the server does not hold is no refusal of the credential, so the credential wait ends
 	// the try at once, asking the start's clock for no wait, and the start rule tries the read again
 	// for as long as the stream is missing: an edge listener may not create it, and a shared
-	// listener or Dispatch, whose grants may, does.
+	// listener, whose grant may, does.
 	t.Run("a stream the server does not hold is read again until a program creates it", func(t *testing.T) {
 		t.Parallel()
-		var logs safeLog
+		var logs logtest.Buffer
 		run := newListenerStartRun(t)
 		seed, public := testnats.User(t)
 		_, fallback := testnats.User(t)
@@ -1104,7 +1087,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 
 		owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("stream-owner"))
 		if err != nil {
-			t.Fatalf("create the %s stream, as a shared listener or Dispatch does: %v", bus.Stream, err)
+			t.Fatalf("create the %s stream, as a shared listener does: %v", bus.Stream, err)
 		}
 		t.Cleanup(owner.Close)
 		got := testwait.Receive(t, "the edge listener's start to complete once the stream was created", run.outcome)
@@ -1541,14 +1524,10 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
 		// every start waits on the process's clock. The walk must have found each option's own
 		// declaration in internal/bus, or it read too little to say that no other file calls it.
-		root, err := filepath.Abs(filepath.Join("..", ".."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		here, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
+		// The walk reads the checkout's tree (testcheckout): under Bazel the working directory is
+		// the runfiles tree, which holds only this target's files.
+		root := testcheckout.In(t, filepath.Join("..", ".."))
+		here := testcheckout.Dir(t)
 		busDir := filepath.Join(root, "internal", "bus")
 		calls, declared := optionCalls(t, root, "WithCredentialWait")
 		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {

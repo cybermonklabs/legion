@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -19,8 +20,8 @@ import (
 // An identity token the listener reaches no verdict on, because its issuer's key set cannot be
 // read, is answered 503 with Retry-After: 1 and the code identity_unchecked, and not 401: a 401 is
 // the listener's refusal of Dispatch's identity, which Dispatch's client meets by a second try and
-// then, for a call that carries no role mark, by the shared token, and a send for a role it
-// refused twice fails for good rather than go out unmarked. The real Dispatch client, holding its
+// then, for a call that is no send (a read, an unsubscribe), by the shared token. A send it refused
+// twice fails rather than go out on another credential. The real Dispatch client, holding its
 // account token and the shared token, sends a marked message to the role's old holder A after B
 // took the role. With the keys unavailable the client makes the send again on its identity token
 // after each Retry-After while its window lasts, never on the shared token, and the send then fails
@@ -48,6 +49,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if !keysServed {
 				issuer.issuer.FailKeys(http.StatusServiceUnavailable)
 			}
+			var statusesMu sync.Mutex
 			var statuses []int
 			listener := apiAuth(listenerAPIAuth{
 				token: rigSharedToken, verifier: issuer.verifier,
@@ -58,7 +60,9 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				listener.ServeHTTP(recorder, r)
 				if r.URL.Path == "/v1/messages/send" {
+					statusesMu.Lock()
 					statuses = append(statuses, recorder.Code)
+					statusesMu.Unlock()
 				}
 				for key, values := range recorder.Header() {
 					w.Header()[key] = values
@@ -68,7 +72,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			client := dispatchenvoy.New(server.URL,
-				dispatchenvoy.WithAccountTokenFile(rig.accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
+				dispatchenvoy.WithAccountTokenFile(accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
 				dispatchenvoy.WithToken(rigSharedToken))
 
 			a := rig.register(t, "ses_issuer_a_"+tag, "A")
@@ -94,8 +98,11 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if !errors.Is(err, dispatchenvoy.ErrUnavailable) {
 				t.Fatalf("the send while the key set cannot be read = %+v, %v; want unavailable, to be retried", result, err)
 			}
-			if len(statuses) < 2 || slices.ContainsFunc(statuses, func(status int) bool { return status != http.StatusServiceUnavailable }) {
-				t.Fatalf("the listener answered the sends %v; want each a 503, the client trying again after each Retry-After, and none on the shared token", statuses)
+			statusesMu.Lock()
+			answers := slices.Clone(statuses)
+			statusesMu.Unlock()
+			if len(answers) < 2 || slices.ContainsFunc(answers, func(status int) bool { return status != http.StatusServiceUnavailable }) {
+				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", answers)
 			}
 			// A copy reaches a session's stand-in only from the stream's agent subject of that
 			// session, the one subject register has its consumer follow, and a copy for the role's

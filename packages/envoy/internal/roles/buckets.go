@@ -112,11 +112,14 @@ func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error)
 // read that did not answer in time, or was lost with its connection, is named by what. It is a
 // function and not a method only because a method cannot take a type parameter.
 //
-// read starts at once: bus.BoundedOnConnection waits for no connection. A read made while nats.go
-// reconnects that waited for the connection first, during a handshake too, would never begin its
-// bucket's open when its bound ends in that wait. Started at once, a read while nats.go reconnects
-// begins its bucket's open with b.mu released (bucket) and answers at its bound, and a request
-// nats.go refuses meanwhile fails as bus.ErrReconnecting.
+// read starts only once the client's connection can take it: bus.BoundedOnConnection waits for that
+// connection within ctx first, so a read made while nats.go reconnects sends nothing and begins no
+// bucket's open, and answers at its bound as bus.ErrReconnecting with ctx's error when the
+// connection is not back by then. Its wait reads the connection's state within ctx and holds no
+// lock of Buckets. A read that has started begins its bucket's open with b.mu released (bucket), so
+// an open whose request waits for nats.go's connection lock keeps no other read of Buckets waiting,
+// and the read answers at its bound
+// (TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock).
 func within[T any](ctx context.Context, b *Buckets, what string, read func() (T, error)) (T, error) {
 	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()

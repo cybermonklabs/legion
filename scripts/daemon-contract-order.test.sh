@@ -4,12 +4,20 @@
 # from (dispatch://INFRA-1569/spec, "How a build reads the merge order"). Its main adds entry B,
 # then entry A, whose id is earlier; a branch adds C and then forward-merges main; a merge group's
 # line past main adds D, then C again with an id earlier than D's, and holds no merge commit;
-# another line adds two entries in one commit. Every case reads a clone of that repository, as a
-# build does, so main is refs/remotes/origin/main there, the default the script reads. One case
-# runs the script from the clone's packages/daemon, where ci-job-daemon-go.yaml's stamped shape
-# gate runs it, and requires the list the root prints. The last case reads a clone that holds
-# main's history and only the merge group's newest commit, and requires the script to fail naming
-# the commit before it, which that clone lacks.
+# another line adds two entries in one commit. Every case of the script reads a clone of that
+# repository, as a build does, so main is refs/remotes/origin/main there, the default the script
+# reads. One case runs the script from the clone's packages/daemon, where ci-job-daemon-go.yaml's
+# stamped shape gate runs it, and requires the list the root prints. Another reads a clone that
+# holds main's history and only the merge group's newest commit, and requires the script to fail
+# naming the commit before it, which that clone lacks.
+#
+# The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
+# stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
+# script at their repository paths. In a clone of the repository it prints one line, the key
+# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there. Outside a git checkout, in
+# a clone without refs/remotes/origin/main and in a shallow clone, where the script fails, it
+# exits nonzero and prints no line of the key, so Bazel fails the build rather than link an empty
+# order.
 #
 # Run from the repository root: bash scripts/daemon-contract-order.test.sh
 set -euo pipefail
@@ -26,6 +34,10 @@ trap 'rm -rf -- "$temporary_dir"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Order test' GIT_AUTHOR_EMAIL=order-test@example.invalid
 export GIT_COMMITTER_NAME='Order test' GIT_COMMITTER_EMAIL=order-test@example.invalid
+
+# git looks for no repository above the scratch directory, so a fixture that is none stays outside
+# every checkout, wherever TMPDIR is.
+export GIT_CEILING_DIRECTORIES="$temporary_dir"
 
 readonly api=packages/daemon/internal/api
 readonly B=20261102000000 A=20261101000000 C=20261103000000 D=20261104000000
@@ -158,6 +170,70 @@ elif [[ $errors != *"$lacked"* ]]; then
 else
   echo "ok ${case_name}"
 fi
+
+# The adapter's cases. A fixture holds copies of the adapter and of the script at their
+# repository paths, where the adapter's cd to its ../.. finds the script.
+readonly adapter=bazel/go/contract-order-status.sh
+readonly key=STABLE_DAEMON_CONTRACT_ORDER
+
+# fixture <directory>: the directory, with those copies in it.
+fixture() {
+  mkdir -p "$1/bazel/go" "$1/scripts"
+  cp "${project_root}/${adapter}" "$1/${adapter}"
+  cp "$script" "$1/scripts/"
+}
+
+# run_adapter <fixture>: runs the adapter from the fixture's root, where Bazel starts a status
+# command.
+run_adapter() {
+  status=0
+  output="$(cd "$1" && bash "$adapter" 2>"$temporary_dir/stderr")" || status=$?
+  errors="$(cat "$temporary_dir/stderr")"
+}
+
+# refused: the adapter failed and printed no line of the key.
+refused() {
+  if [[ $status == 0 ]]; then
+    fail 'expected a failure'
+  elif [[ $output == *"$key"* ]]; then
+    fail "expected no ${key} line"
+  else
+    echo "ok ${case_name}"
+  fi
+}
+
+case_name='the adapter in a clone prints one line, its key and the stamp the script prints there'
+readonly full="${temporary_dir}/full"
+git clone -q --no-local "$origin" "$full"
+fixture "$full"
+run_in "$full" --stamp HEAD
+if [[ $status != 0 || $output != v1:* ]]; then
+  fail 'expected the script to print a v1: stamp'
+else
+  stamp=$output
+  run_adapter "$full"
+  expect "${key} ${stamp}"
+fi
+
+case_name='the adapter outside a git checkout fails and prints no line of its key'
+readonly no_checkout="${temporary_dir}/no-checkout"
+fixture "$no_checkout"
+run_adapter "$no_checkout"
+refused
+
+case_name="the adapter in a clone that lacks main's ref fails and prints no line of its key"
+readonly no_main="${temporary_dir}/no-main"
+git clone -q --no-local --single-branch --branch feature "$origin" "$no_main"
+fixture "$no_main"
+run_adapter "$no_main"
+refused
+
+case_name='the adapter in a shallow clone fails and prints no line of its key'
+readonly shallow="${temporary_dir}/shallow"
+git clone -q --no-local --depth=1 "$origin" "$shallow"
+fixture "$shallow"
+run_adapter "$shallow"
+refused
 
 if [[ $failures -gt 0 ]]; then
   echo "FAIL daemon-contract-order.test.sh: ${failures} case(s) failed"

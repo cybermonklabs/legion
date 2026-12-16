@@ -37,12 +37,13 @@ accounts {
 `
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	provisionListenerServer(t, uri, nil)
 	var held []*natsgo.Conn
 	for range limit {
-		conn, err := natsgo.Connect(uri)
-		if err != nil {
-			t.Fatalf("hold a connection of the server: %v", err)
-		}
+		conn := testwait.Until(t, "a held connection to take a freed provisioning slot", func() (*natsgo.Conn, bool) {
+			conn, err := natsgo.Connect(uri, natsgo.NoReconnect())
+			return conn, err == nil
+		})
 		t.Cleanup(conn.Close)
 		held = append(held, conn)
 	}
@@ -51,7 +52,7 @@ accounts {
 		t.Fatalf("the server took a connection past its max_connections of %d: this row needs its refusal", limit)
 	}
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-server-limit")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-server-limit")
 	refusals := func() []map[string]any {
 		var found []map[string]any
 		for _, record := range linesIn(listener.Output.String(), connectionLimitLine, map[string]any{"level": "ERROR"}) {

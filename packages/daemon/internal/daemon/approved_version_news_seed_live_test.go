@@ -17,6 +17,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,7 +285,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 			if err != nil {
 				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
 			}
-			if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false); err != nil {
+			if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", role, issue.Key, err)
 			}
 		default:
@@ -432,7 +434,7 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		if err != nil {
 			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
 		}
-		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false); err != nil {
+		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false, nil); err != nil {
 			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {
@@ -442,8 +444,31 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 	})
 }
 
-// versionNewsHead is the head of key's pull request.
-func versionNewsHead(key string) string { return "head-" + strings.ToLower(key) }
+// versionNewsHead is the head of key's pull request: a full commit ID, as GitHub spells a head,
+// since a reviewer the seed starts is launched at the head the record holds, which its launch
+// reads as nothing else (readReviewBase).
+func versionNewsHead(key string) string { return versionNewsCommit("the head of " + key) }
+
+// versionNewsBase is the base tip key's pull request is on, which GitHub's stand-in answers
+// (versionNewsGitHub) and a reviewer's launch reads its diff from.
+func versionNewsBase(key string) string { return versionNewsCommit("the base tip of " + key) }
+
+// versionNewsCommit is a commit ID of the run's own: the first 40 hexadecimal characters of the
+// SHA-256 of of. It is the scheme of handoff_records_live_test.go's headCommit, written again here
+// because part one's control copies this file onto the base it runs on, and 2a6ff6c03269, the base
+// the plan's control runs used, has no headCommit.
+func versionNewsCommit(of string) string {
+	sum := sha256.Sum256([]byte(of))
+	return hex.EncodeToString(sum[:20])
+}
+
+// reviewerLaunchedFrom is whether a member seeded in p is one a reviewer is launched for while the
+// proof runs: one in reviewing, whose reviewer the boot launches, or one in testing, whose tester's
+// pass launches it. GitHub's stand-in answers the pull requests of these members alone
+// (versionNewsGitHub), in part one and in part two.
+func reviewerLaunchedFrom(p phase.Phase) bool {
+	return p == phase.Testing || p == phase.Reviewing
+}
 
 // dispatchAs sends one request to Dispatch as the person login (dispatchUser), requires a 2xx
 // answer and decodes it into into when it is not nil.

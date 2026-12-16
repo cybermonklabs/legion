@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -97,7 +98,7 @@ func TestTheLastSeenBucketOutlivesTheLastSeenWindow(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -128,7 +129,7 @@ func TestALongerSessionTTLRaisesTheLastSeenBucketsAge(t *testing.T) {
 	// ENVOY_SESSION_MAX_AGE of configured, and returns it with the age an open asks for under it.
 	longer := func(t *testing.T, conn *natsgo.Conn) (*session.SessionRegistry, time.Duration) {
 		t.Helper()
-		sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(1), session.WithSessionMaxAge(configured))
+		sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(conn), session.WithSessionReplicas(1), session.WithSessionMaxAge(configured))
 		if err != nil {
 			t.Fatalf("open the session registry at a %s maximum age: %v", configured, err)
 		}
@@ -367,7 +368,8 @@ func TestAPodWhoseGrantLacksTheLastSeenBucketServesAndOpensItOnceAGrantCarriesIt
 	whole := testnats.ListenerGrant(t, machineID)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: withoutBuckets(whole, bus.LastSeenBucket)})
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
@@ -418,7 +420,8 @@ func TestAPodWhoseGrantLacksBothStateBucketsServesAndOpensBothOnceAGrantCarriesT
 	whole := testnats.ListenerGrant(t, machineID)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: withoutBuckets(whole, bus.ListenerStateBucket, bus.LastSeenBucket)})
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 	if health := listener.health(t); health["lease"] != listenerLeaseUnavailable {
@@ -541,7 +544,7 @@ func TestTheLastSeenBucketsOpenWaitsOutTheClustersStateAndOpensOnceItTakesTheBuc
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(2))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(2))
 	if err != nil {
 		t.Fatalf("open the session registry at two copies: %v", err)
 	}
@@ -629,7 +632,7 @@ func TestTheLastSeenBucketFollowsAConnectionTheBusClientReplaced(t *testing.T) {
 	t.Cleanup(client.Close)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter(machineID, logs)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(logger.Slog()))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1), session.WithSessionLogger(logger.Slog()))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

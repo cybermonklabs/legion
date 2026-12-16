@@ -144,20 +144,27 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 }
 
 // Two pods of the machine started at the same moment, 20 times, each time on a NATS account of its
-// own: once both are ready exactly one reports itself active and the other a standby, and each
-// message reaches its session exactly once. It catches pods that elect by nats.go's push-bound
-// check, which is check-then-act: two pods started together both bind the durable, so both report
-// themselves active and both deliver. The row stops at the first start that fails.
+// own: once both are ready and one of them active, it stays the only active pod across four reads,
+// and each message reaches its session exactly once. It catches pods that elect by nats.go's
+// push-bound check, which is check-then-act: two pods started together both bind the durable, so
+// both report themselves active and both deliver. The row stops at the first start that fails.
+//
+// The wait asks for an active pod as well as two ready ones because a pod answers 200 role standby,
+// status degraded, with no receive, both while it holds no lease and has read no holder yet and
+// while it has just taken the lease and its receive loop has not begun preparing; mpPod.standby
+// counts that as a ready standby. Before the election ends both pods can read so, and the first
+// read would find no active pod. A pair that never elects still fails the wait.
 func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
-	// Not parallel: each of its 20 starts must have both pods ready within 30 s and the start's
-	// messages at their session within 10 s.
+	// Not parallel: each of its 20 starts must have both pods ready and one of them active within
+	// 30 s, and the start's messages at their session within 10 s.
 	binary := cmdtest.Build(t, "envoy-listener")
 	for start := range 20 {
 		passed := t.Run(fmt.Sprintf("start %d", start+1), func(t *testing.T) {
 			uri := mpNATS(t)
 			pods := []*mpPod{mpStartPod(t, binary, uri, "pod-a"), mpStartPod(t, binary, uri, "pod-b")}
-			mpEventually(t, 30*time.Second, "both pods to be ready", func() bool {
-				return (pods[0].active() || pods[0].standby()) && (pods[1].active() || pods[1].standby())
+			mpEventually(t, 30*time.Second, "both pods to be ready and one of them active", func() bool {
+				ready := func(pod *mpPod) bool { return pod.active() || pod.standby() }
+				return ready(pods[0]) && ready(pods[1]) && (pods[0].active() || pods[1].active())
 			})
 			// Read again, a few times, so a second pod that took the lease a moment later shows.
 			for range 4 {

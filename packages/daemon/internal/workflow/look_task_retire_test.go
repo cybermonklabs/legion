@@ -54,7 +54,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("pass", intake.CheckReport{
-					Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: checkOpened,
+					Issue: "LEGION-209", Claim: claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester)), Look: 1, OpenedAt: checkOpened,
 					Verdict: "pass", Summary: "observed in production",
 				}); res.Refusal != nil {
 					t.Fatalf("report of pass refused: %+v", res.Refusal)
@@ -73,7 +73,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				wake := checkOpened.Add(2 * time.Hour)
 				if res := rig.apply("pending", intake.CheckReport{
-					Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: checkOpened,
+					Issue: "LEGION-209", Claim: claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester)), Look: 1, OpenedAt: checkOpened,
 					Verdict: "pending", Summary: "not deployed yet", WakeAt: &wake,
 				}); res.Refusal != nil {
 					t.Fatalf("report of pending refused: %+v", res.Refusal)
@@ -91,7 +91,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("fail", intake.CheckReport{
-					Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: checkOpened,
+					Issue: "LEGION-209", Claim: claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester)), Look: 1, OpenedAt: checkOpened,
 					Verdict: "fail", Summary: "defect observed in production",
 				}); res.Refusal != nil {
 					t.Fatalf("report of fail refused: %+v", res.Refusal)

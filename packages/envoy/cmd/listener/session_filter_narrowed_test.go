@@ -139,7 +139,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		if err != nil {
 			t.Fatalf("store the marker for %s on %s: %v", sessionID, markerSubject, err)
 		}
-		pull, err := rig.consumers.Pull(ctx, sessionID, nil)
+		pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 		}

@@ -30,8 +30,8 @@ const (
 
 // startTermTakeover stores one role message of termRole on termPrevious's own subject, has
 // termTaker claim the role, and writes the takeover record a claim's try writes for termPrevious,
-// with its floor already missed, so the record's next pass reads termPrevious's subject from the
-// hour before the claim and copies that message. It returns the message's event id and the record
+// with its floor already missed, so the record's next pass reads termPrevious's subject from
+// maxRoleKeepWindow (three hours) before the claim and copies that message. It returns the message's event id and the record
 // as the stream holds it.
 func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, bus.StoredTakeoverRecord) {
 	t.Helper()
@@ -95,7 +95,7 @@ func TestATakeoverPassReachedAfterTheLeaseSteppedDownWritesNothing(t *testing.T)
 			// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the
 			// role by its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no
 			// copy on.
-			handOverSweptLane(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, false)
+			handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil)
 
 			copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(termRole)), eventID)
 			records := termRecords(t, harness)
@@ -218,7 +218,7 @@ func TestATakeoverCopyCutByTheTermsEndLogsTheStopNotAFailure(t *testing.T) {
 	defer cancel()
 	// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the role by
 	// its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no copy on.
-	handOverSweptLane(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, false)
+	handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil)
 
 	if copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(termRole)), eventID); copies != 0 {
 		t.Errorf("the role's kept lane holds %d copies of %s after a copy the term cut; want none", copies, eventID)

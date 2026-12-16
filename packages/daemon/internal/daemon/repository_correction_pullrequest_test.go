@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -85,7 +86,7 @@ func newLeftPullRequestRig(t *testing.T) *leftPullRequestRig {
 	r.specs = specs{
 		stateDir: r.t.TempDir(), project: leftPullRequestProject, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(claim.Role) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
 	}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: leftPullRequestKey, Tree: leftPullRequestKey, Project: "LEGION", Title: "the issue that moved",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
@@ -149,6 +150,29 @@ func TestRepositoryCorrectionNamesThePullRequestLeftOnTheRepositoryTheIssueLeft(
 	// for the life of the issue, so nothing stops saying so.
 	if again := r.task(); again != task {
 		t.Fatalf("the second launch's task = %q, want the first's %q", again, task)
+	}
+}
+
+// A correction that left two open pull requests on the repository the issue has left names each
+// in the next task, in the order of their numbers whatever the order they opened in. A record
+// keeps one row for each pull request (dispatch://INFRA-5910 D1), so the read answers both
+// (record.Store.LeftPullRequests), and a merged one beside them is no work left open and is not
+// named.
+func TestRepositoryCorrectionNamesEachPullRequestLeftOnTheRepositoryTheIssueLeft(t *testing.T) {
+	t.Parallel()
+	r := newLeftPullRequestRig(t)
+	r.opens(leftRepo, 1260, record.PullRequestOpen)
+	r.opens(leftRepo, leftPullRequestNumber, record.PullRequestOpen)
+	r.opens(leftRepo, 1240, record.PullRequestMerged)
+	r.corrects(workedRepo, "release/v7.1")
+
+	task := r.task()
+	if first, second := strings.Index(task, "acme/widgets#1251"), strings.Index(task, "acme/widgets#1260"); first < 0 || second < first {
+		t.Fatalf("the task of a corrected issue with two pull requests open on the repository it left = %q, want it to name acme/widgets#1251, then acme/widgets#1260",
+			task)
+	}
+	if strings.Contains(task, "#1240") {
+		t.Fatalf("the task = %q, want no name of the merged acme/widgets#1240", task)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -42,7 +43,8 @@ func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsLastSeen(t *testin
 	)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
@@ -346,8 +348,8 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 //     the wait for its leader and the handle's open;
 //   - the age raise of each bucket found with a shorter MaxAge (bus.RaiseMaxAge, from either
 //     open), the stream info and update of KV_envoy_listener and KV_envoy_last_seen that the
-//     keeper's copy raise sends too (raiseReplicas and raiseStream reach the same updateStream),
-//     which a single server of one copy never needs;
+//     keeper's copy raise sends too (keepBuckets reads the stream, and raiseStream reaches the same
+//     updateStream), which a single server of one copy never needs;
 //   - the lease: its create of an absent record and the read back, its renewal and its release,
 //     the clean-hand-back mark the stop writes and the pod that took the record reads, that pod's
 //     poll and take-over, and the released pod's read of its successor;
@@ -483,6 +485,15 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if info, err := adminJS.StreamInfo(lastSeenStream); err != nil || info.Config.MaxAge != lastSeenMaxAge {
 		t.Fatalf("%s after the open: %v (%v), want its age raised to %s", lastSeenStream, info, err, lastSeenMaxAge)
 	}
+	// The session bucket is one a listener copies, which `envoy-infra buckets` creates before a
+	// listener starts. The admin creates it here, at the row's TTL so that a registration lapses
+	// within the row, through a registry it opens as a test fixture (bustest.Fixture), and the
+	// listener's user opens it under its grant.
+	created, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin), session.WithSessionReplicas(1), session.WithSessionTTL(ttl))
+	if err != nil {
+		t.Fatalf("create the session bucket at a %s maximum age as the admin: %v", ttl, err)
+	}
+	created.StopWatch()
 	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(1), session.WithSessionTTL(ttl))
 	if err != nil {
 		t.Fatalf("open the session registry under %s's grant: %v", leaseTestMachine, err)
@@ -550,7 +561,8 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 		t.Fatalf("the listener's grant does not hold each of %q exactly once: %q", refused, grant.Publish.Allow)
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 
 	refusals := func() int {

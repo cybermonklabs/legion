@@ -25,9 +25,28 @@ function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
 
-export function pendingNotice(
+/** Whether the document is connected and the edits this browser keeps for it wait on nothing but
+ *  the room's acknowledgement: kept (`stored`), sendable, and not given up for a rebuild. The
+ *  notice says so of them only once that wait is late (`pendingNotice`'s
+ *  `acknowledgementLate`), which its host times, `SEND_DEADLINE_MS`, from when the oldest edit
+ *  still unacknowledged was recorded (`PendingState.oldestAt`, `ConnectionDot`). */
+export function awaitsAcknowledgement(
   connection: ConnectionState,
   pending: PendingState | undefined
+): boolean {
+  return (
+    connection === "connected" &&
+    pending?.stored === true &&
+    pending.count > 0 &&
+    !pending.readOnly &&
+    pending.rebuiltAt === undefined
+  );
+}
+
+export function pendingNotice(
+  connection: ConnectionState,
+  pending: PendingState | undefined,
+  acknowledgementLate = false
 ): string | undefined {
   if (pending === undefined) {
     return undefined;
@@ -35,16 +54,19 @@ export function pendingNotice(
   if (pending.rebuiltAt !== undefined) {
     return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
   }
-  if (pending.readOnly && pending.count > 0) {
-    return `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`;
+  if (pending.readOnly) {
+    return pending.count > 0
+      ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
+      : undefined;
   }
-  if (connection === "offline" || connection === "connecting") {
-    if (!pending.stored) {
-      return "Edits typed now will not survive a reload.";
-    }
-    if (pending.count > 0) {
-      return `${savedEdits(pending.count)} saved in this browser, not sent yet.`;
-    }
+  if (!pending.stored) {
+    return "Edits typed now will not survive a reload.";
+  }
+  if (
+    (pending.count > 0 && (connection === "offline" || connection === "connecting")) ||
+    (awaitsAcknowledgement(connection, pending) && acknowledgementLate)
+  ) {
+    return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
   }
   return undefined;
 }
@@ -86,6 +108,50 @@ export function colorForLogin(login: string): string {
 export function wsUrl(artifactId: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}/ws/doc/${encodeURIComponent(artifactId)}`;
+}
+
+/**
+ * Deletes the edits this browser keeps of the document `artifactId`, every tab's
+ * (`deletePendingEdits`), once the page has learned from the server that the document is gone or
+ * deleted: every row where `through` is undefined, and otherwise the rows written at a count of
+ * the document's deletes that is `through` or lower, the count this page last read. A deleted
+ * document's room refuses every update it is sent, so no row reaches the document while it stays
+ * deleted, and the document's restore brings it back as it stood at the delete. The first
+ * writable admission after that is a new editor with a client id of its own, to which every row
+ * an earlier editor left is another client's, and the pending sync applies each such row to the
+ * document and sends it, so the room would store the keystrokes it refused while the document was
+ * deleted as a person's edits. A row at a higher count was written by a tab that read the
+ * document after a restore this page has not heard of, and that tab keeps it. The module loads
+ * behind the same boundary as the transport's (`loadDocumentTransport`).
+ */
+export async function dropPendingEdits(artifactId: string, through?: number): Promise<void> {
+  try {
+    const { deletePendingEdits } = await importWhenOnline(
+      () => import("@legion/proof-editor/transport")
+    );
+    await deletePendingEdits(artifactId, through);
+  } catch (error) {
+    console.error("Could not delete pending browser edits for a removed document", error);
+  }
+}
+
+/**
+ * The count of each document's deletes that this tab's editor last read with the document's text
+ * (`ArtifactText.delete_count`), by artifact id, which the editor records as its admission read
+ * answers (`ProofDocument`). It is what a read that finds the document deleted drops the kept
+ * edits through: the editor's own admission read, in any later mount, and the document's deleted
+ * page (`DeletedDocument`), which no read it learns the delete from tells a count.
+ */
+const readDeleteCounts = new Map<string, number>();
+
+/** Records `count` as the count of the document `artifactId`'s deletes this tab last read. */
+export function recordDeleteCount(artifactId: string, count: number): void {
+  readDeleteCounts.set(artifactId, count);
+}
+
+/** The count of the document `artifactId`'s deletes this tab last read, or undefined: none read. */
+export function lastReadDeleteCount(artifactId: string): number | undefined {
+  return readDeleteCounts.get(artifactId);
 }
 
 // Hocuspocus and Yjs load with the first document that connects, not with the issue route: the

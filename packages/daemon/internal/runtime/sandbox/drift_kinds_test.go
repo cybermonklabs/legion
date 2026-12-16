@@ -103,6 +103,14 @@ func facetCases() map[string]facetCase {
 				ExchangeAudience: testExchangeAudience}
 			o.DispatchURL, o.Dispatch.Broker = "https://dispatch.internal", true
 		}, kind: runtime.DriftExchangeIdentity},
+		// The same pod under a daemon that holds no Envoy bearer (Options.ListenerBroker): its
+		// roles would hold no credential for the listener, so a launch into it is refused until a
+		// round replaces it, and the drift breaks.
+		"the exchange identity a launch is refused for with no Envoy bearer": {before: enrolled, now: func(o *Options) {
+			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
+				ExchangeAudience: testExchangeAudience}
+			o.ListenerBroker = true
+		}, kind: runtime.DriftExchangeIdentity},
 		"the session store": {now: func(o *Options) { o.SessionStore = cloudSQLStore }, kind: runtime.DriftSessionStore},
 		"an owner it lacks": {now: servingAddedOwner, kind: runtime.DriftGhOwner},
 		"a repository directory": {edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
@@ -255,7 +263,7 @@ func ageBy(t *testing.T, g *rig, r *Runtime, name string, age time.Duration) {
 }
 
 // For each kind that drains, a role started in a live issue pod 30 days old, drifted on that kind
-// alone, while another role of that pod runs, is started in that pod (the same uid), and the role
+// alone, while another role of that pod runs, starts in that pod (the same uid), and the role
 // running there is not displaced: neither the pod's age nor drift that drains replaces it.
 func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 	t.Parallel()
@@ -269,15 +277,16 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 			if kinds := tc.drift(t, g, r2, loc).Kinds(); !slices.Contains(kinds, tc.kind) {
 				t.Fatalf("PodDrift names kinds %v, want %q among them, or this case proves nothing", kinds, tc.kind)
 			}
-			reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
-			if reviewer.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Fatalf("the reviewer started in pod %s, want the tester's pod %s kept", reviewer.Sandbox.PodUID, loc.Sandbox.PodUID)
+			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			started := g.spawn(spec)
+			if started.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("the %s started in pod %s, want the tester's pod %s kept", spec.Role, started.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
 			if state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
 				state.Child.Generation != loc.Sandbox.Generation {
 				t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
 			}
-			observed := readopt(t, g.ctx, r2, loc, reviewer)
+			observed := readopt(t, g.ctx, r2, loc, started)
 			i := slices.IndexFunc(observed, func(o runtime.Observation) bool { return o.Locator.Claim == workerToken })
 			if i < 0 || observed[i].Kind != runtime.Alive || observed[i].Locator != loc {
 				t.Errorf("the tester reads %+v, want it alive at its locator %+v", observed, loc)

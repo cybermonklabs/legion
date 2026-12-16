@@ -15,6 +15,7 @@ import (
 // starting pod from a serving one. The three probes are counted, so a pod that rendered none
 // fails here rather than passing on an empty read.
 func TestClusteredNatsHubListenerStartupAndLivenessReadLivez(t *testing.T) {
+	t.Parallel()
 	template := deploymentPodTemplate(t, runClusteredHub(t, clusteredArgs()), clusteredListenerName)
 	listener := podContainer(t, template, "listener")
 

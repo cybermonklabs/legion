@@ -14,12 +14,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import {
-  agentMessagesQuery,
-  inboxQuery,
-  userAgentStateQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
@@ -71,12 +66,12 @@ import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
-import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
+import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -87,6 +82,8 @@ import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { quoteInto } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
 import {
@@ -102,11 +99,10 @@ import {
   filterOptions,
   matchesFilters,
   searchWords,
-  sessionIssueKeys,
   useAgentFilters,
 } from "./agent-search";
-import { tallyBySession } from "./ask-tally";
-import { deliveryAttempts } from "./attempts";
+import { type NeedsYouBySession, sessionTallies } from "./ask-tally";
+import { deliveryAttempts, replyRetry } from "./attempts";
 import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
 import { compositionDelivery, useBroadcastComposition } from "./broadcast-composition";
@@ -126,41 +122,54 @@ function rowTarget(agent: Agent): AgentPart {
   return { sessionId: agent.session_id, storedTitle: agent.title };
 }
 
-function AgentExchangeReply({
-  agent,
-  holdThroughRead,
-  liveAgents,
-  onReply,
-  read,
-  reply,
-  replyDisabled,
-}: {
+/** Quote reply on a message of a row's conversation (`threads/quote-reply.ts`): the row's composer
+ *  answers that message, and the selected words' Markdown goes at the end of what it holds.
+ *  Absent while the row takes no message: its session advertises no mode, or a send is out. */
+type AgentQuoteReply = (reply: AgentReply, blocks: readonly string[]) => void;
+
+/** The shared reply, retry and quote inputs for a message and its exchange replies. */
+interface AgentExchangeProps {
   agent: Agent;
   /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
    *  under. */
   holdThroughRead: (press: WritePress) => Promise<void>;
   liveAgents: readonly Agent[] | undefined;
+  onQuoteReply: AgentQuoteReply | undefined;
   onReply: (reply: AgentReply) => void;
   read: MessageRead;
-  reply: MessageWithTrees;
   replyDisabled: boolean;
-}): ReactNode {
-  const text = useAgentText();
+}
+
+/** A delivery retry stays held until the conversation read draws its new attempt, or the read
+ *  deadline releases it (`useReadBound`). Root messages and replies keep the same press. */
+function useAgentDeliveryRetry(
+  agent: Agent,
+  messageId: string,
+  holdThroughRead: AgentExchangeProps["holdThroughRead"]
+) {
+  const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
+  return useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt: Retry and the mode changes stay held
-    // (`DeliveryRetry`), so the pressed one keeps the focus until that read takes them away. The
-    // read settles either way, and a failed one lets them go. A read that has not settled by the
-    // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
-    // them go then, and the conversation says why it is not read yet (`useReadBound`). The hold
-    // is the press's the retry began under (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
     method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
   });
+}
+
+function AgentExchangeReply({
+  agent,
+  holdThroughRead,
+  liveAgents,
+  onQuoteReply,
+  onReply,
+  read,
+  reply,
+  replyDisabled,
+}: AgentExchangeProps & { reply: MessageWithTrees }): ReactNode {
+  const retry = useAgentDeliveryRetry(agent, reply.id, holdThroughRead);
   const replies = read.replies ?? [];
   const parent = [read.message, ...replies].find((item) => item.id === reply.in_reply_to);
   const answer = replies.find(
@@ -172,29 +181,32 @@ function AgentExchangeReply({
       at={reply.created_at}
       author={reply.author}
       body={
-        <div className={textPrimaryOnCanvas}>
-          <PostBody
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf("message", reply.id, reply.issue_key)}
-            surface="agents-row-reply"
-            tree={reply.body_tree}
-          />
-        </div>
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(reply) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+          }
+        >
+          <div className={textPrimaryOnCanvas}>
+            <PostBody
+              deleted={postDeletion(reply)}
+              markdown={reply.body}
+              source={textSourceOf("message", reply.id, reply.issue_key)}
+              surface="agents-row-reply"
+              tree={reply.body_tree}
+              wholeText
+            />
+          </div>
+        </QuotableText>
       }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent)),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
+              retry: replyRetry(capabilities, retry),
               targetName: rowTarget(agent),
             }
       }
@@ -229,31 +241,12 @@ function AgentTargetedMessage({
   agent,
   holdThroughRead,
   liveAgents,
+  onQuoteReply,
   onReply,
   read,
   replyDisabled,
-}: {
-  agent: Agent;
-  /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
-   *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
-  liveAgents: readonly Agent[] | undefined;
-  onReply: (reply: AgentReply) => void;
-  read: MessageRead;
-  replyDisabled: boolean;
-}): ReactNode {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt, as a reply's retry is, and bounded
-    // the same way.
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(read.message.id, delivery, bounds),
-  });
+}: AgentExchangeProps): ReactNode {
+  const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
@@ -268,22 +261,35 @@ function AgentTargetedMessage({
               <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
             </span>
           </p>
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              deleted={postDeletion(read.message)}
-              markdown={read.message.body}
-              source={textSourceOf("message", read.message.id, read.message.issue_key)}
-              surface="agents-row-message"
-              tree={read.message.body_tree}
-            />
-          </div>
+          <QuotableText
+            onQuote={
+              onQuoteReply === undefined || postDeletion(read.message) !== null
+                ? undefined
+                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+            }
+          >
+            <div className={textPrimaryOnCanvas}>
+              <PostBody
+                deleted={postDeletion(read.message)}
+                markdown={read.message.body}
+                source={textSourceOf("message", read.message.id, read.message.issue_key)}
+                surface="agents-row-message"
+                tree={read.message.body_tree}
+                wholeText
+              />
+            </div>
+          </QuotableText>
         </>
       }
       canAside={capabilitiesForTarget(read.message.target, liveAgents)?.includes("aside") !== false}
       canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
       canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
       deleted={postDeletion(read.message)}
-      deliveries={deliveryAttempts(read.message.deliveries ?? [], rowTarget(agent))}
+      deliveries={deliveryAttempts(
+        read.message.deliveries ?? [],
+        rowTarget(agent),
+        read.message.target
+      )}
       header={null}
       onReply={() => onReply(agentReplyTo(agent, read, read.message))}
       onRetry={retry.mutate}
@@ -299,6 +305,7 @@ function AgentTargetedMessage({
                 holdThroughRead={holdThroughRead}
                 key={reply.id}
                 liveAgents={liveAgents}
+                onQuoteReply={onQuoteReply}
                 onReply={onReply}
                 read={read}
                 reply={reply}
@@ -337,12 +344,14 @@ const CONVERSATION_NOT_LOADED = "Could not load this conversation.";
 function AgentMessageList({
   agent,
   liveAgents,
+  onQuoteReply,
   onReply,
   open,
   replyDisabled,
 }: {
   agent: Agent;
   liveAgents: readonly Agent[] | undefined;
+  onQuoteReply: AgentQuoteReply | undefined;
   onReply: (reply: AgentReply) => void;
   /** Whether the row is open. Its list stays mounted while it is collapsed, and marks nothing read
    *  there: a reply is read once it is on screen. */
@@ -379,7 +388,7 @@ function AgentMessageList({
     agent.session_id,
     !open || messages.isPending || agentState.isPending ? undefined : rendered
   );
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
   // The cutoff is the newest visible message's own timestamp, not the browser clock: both are
   // compared against `created_at` (the server's clock), so a slow browser clock would otherwise
@@ -406,6 +415,7 @@ function AgentMessageList({
       holdThroughRead={holdThroughRead}
       key={read.message.id}
       liveAgents={liveAgents}
+      onQuoteReply={onQuoteReply}
       onReply={onReply}
       read={read}
       replyDisabled={replyDisabled}
@@ -599,7 +609,7 @@ function AgentRow({
    *  rather than as what is left of `open_asks`. */
   waitingOnAgent: number;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machineAndDir = `${agent.host} · ${agent.dir}`;
@@ -841,8 +851,15 @@ function AgentRowDetails({
     () => (messages.data === undefined ? undefined : listedReplies(messages.data)),
     [messages.data]
   );
+  // The conversation grows above the composer inside the same absolutely positioned row.
+  // Exclude this box from window anchoring so an anchor below the inserted content cannot move
+  // the window when a send lands after a loss the reader did not cause.
   return (
-    <div className={`border-t px-4 pb-4 ${borderDefault}`} hidden={!expanded} id={id}>
+    <div
+      className={`border-t px-4 pb-4 [overflow-anchor:none] ${borderDefault}`}
+      hidden={!expanded}
+      id={id}
+    >
       <div
         className={`mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${textMutedOnCanvas}`}
       >
@@ -860,6 +877,16 @@ function AgentRowDetails({
       <AgentMessageList
         agent={agent}
         liveAgents={liveAgents}
+        // The composer answers the quoted message, with the quote at the end of what it holds.
+        onQuoteReply={
+          modes.length === 0 || hold.sending
+            ? undefined
+            : (next, blocks) => {
+                if (hold.sendingNow()) return;
+                setReplyTo(next);
+                quoteInto(sendKey, blocks);
+              }
+        }
         onReply={(next) => {
           if (!hold.sendingNow()) setReplyTo(next);
         }}
@@ -1058,7 +1085,7 @@ function SelectionHeader({
   onToggle,
   selected,
 }: {
-  /** Whether the latest read of `listed` succeeded, so that it says who is absent (`useAgents`). */
+  /** Whether the latest read of `listed` succeeded, so that it says who is absent (`useAgentRows`). */
   current: boolean;
   listed: readonly Agent[];
   matching: readonly Agent[];
@@ -1309,6 +1336,69 @@ function WindowedList({
   );
 }
 
+/** How long after the Agents page mounts the reads that place a row in its group may hold its
+ *  list: a first screen has 2.5 s, and this leaves the rows' own draw the rest. A read that fails
+ *  and is tried again twice, 500 ms apart, usually ends inside it, so on that path too each row is
+ *  first drawn in the group the answer gives it. */
+export const GROUPING_HOLD_MS = 2_000;
+
+/** What puts a session in Needs you while either read that places a row in its group has not
+ *  answered: nothing. */
+const NO_NEEDS_YOU: NeedsYouBySession = new Map();
+
+/** Whether `read`, one of the reads that place a row in its group, has its first fetch since the
+ *  page mounted out, retries included: a fetch is running (`isFetching`), and the read has neither
+ *  answered nor failed for good on this mount (`isFetchedAfterMount`). That fetch is the read's
+ *  first load, or the refetch of an answer the cache kept from an earlier visit that an event or
+ *  its age has made stale: the new answer can move a row out of the group the kept one gives it.
+ *  A later fetch of a read that failed is also out, but TanStack keeps the count of that failure,
+ *  so it is not a first fetch. A read the page does not ask, one whose kept answer is fresh, so
+ *  that the mount fetches nothing, and one whose fetch the network has paused are not fetching,
+ *  so they are not out either. */
+function firstFetchOut(read: {
+  readonly isFetchedAfterMount: boolean;
+  readonly isFetching: boolean;
+}): boolean {
+  return read.isFetching && !read.isFetchedAfterMount;
+}
+
+/** What the page draws of each read that places a row in its group while its hold may still be
+ *  on: the answer, and the fetch state the hold reads (`firstFetchOut`). */
+const GROUPING_PROPS_IN_HOLD: ("data" | "isFetchedAfterMount" | "isFetching")[] = [
+  "data",
+  "isFetchedAfterMount",
+  "isFetching",
+];
+
+/** What the page draws of each such read once its hold has ended: the answer alone. */
+const GROUPING_PROPS_AFTER_HOLD: "data"[] = ["data"];
+
+/**
+ * Whether the list's first draw waits for the reads that place a row in its group, given whether
+ * either of them has its first fetch since the mount out (`firstFetchOut`). A row drawn before
+ * their answers is drawn in a group an answer can move it out of, and a press on it as it moves
+ * reaches no row. A return to the page is no different: the refetch of an answer the cache kept
+ * can move a row as far as a first answer can. So the list waits from the page's mount until no
+ * such fetch is out - each read has answered, failed for good, had its fetch paused by the
+ * network, or fetched nothing because its kept answer is fresh - or until `GROUPING_HOLD_MS` has
+ * passed, whichever comes first. After that time the rows are drawn from what the cache holds - a
+ * kept answer, or with none, as after a read that failed - and the answer can still move them
+ * when it comes. Once the hold ends, it does not start again while the page stays mounted: a
+ * later fetch, or a paused fetch that goes on, would put the loading state in place of rows that
+ * hold the reader's draft, selection or focus. The timer starts at the mount, and is cleared when
+ * the hold ends, so a grouping that answered in time causes no render when the time runs out.
+ */
+function useGroupingHold(out: boolean): boolean {
+  const [ended, setEnded] = useState(!out);
+  if (!ended && !out) setEnded(true);
+  useEffect(() => {
+    if (ended) return;
+    const timer = window.setTimeout(() => setEnded(true), GROUPING_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [ended]);
+  return !ended && out;
+}
+
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
  * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
@@ -1321,14 +1411,25 @@ function WindowedList({
  */
 export function AgentsPage(): ReactNode {
   useDocumentTitle("Agents · Dispatch");
-  const { agents, current, error, isError, isPending, refilling } = useAgents(true, true);
+  const { agents, current, error, isError, isPending, refilling } = useAgentRows();
   // Which side of Tailwind's `md` the page is on, read once for the list rather than once per
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  const inbox = useQuery(inboxQuery());
-  // Until `/auth/whoami` answers, no question is counted as the reader's.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  // The page reads the fetch state of the two reads that place a row in its group for its hold
+  // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
+  // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
+  // hears only of each read's answer, and a read asked again that answers what it holds draws it
+  // no more.
+  const holdEnded = useRef(false);
+  const groupingProps = useCallback(
+    () => (holdEnded.current ? GROUPING_PROPS_AFTER_HOLD : GROUPING_PROPS_IN_HOLD),
+    []
+  );
+  // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys
+  // (`useSessionAskCounts`). The page reads the read's state as well as its data (`firstFetchOut`).
+  const sessionCountsRead = useSessionAskCounts(groupingProps);
+  const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
   // in the person's other browsers at once.
@@ -1337,35 +1438,30 @@ export function AgentsPage(): ReactNode {
   // The viewer's own state for each session, which the rows already read for their unread
   // badges: one query, one answer, and the replies they have not read are what put a session in
   // Needs you beside the asks that wait on them.
-  const agentStateRead = useQuery(userAgentStateQuery());
+  const agentStateRead = useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: groupingProps });
   const agentStates = agentStateRead.data ?? {};
-  // Whether the grouping is the answered one. Until the inbox, the sign-in and the agent state
-  // have each answered, no session can be put in Needs you, so each group heading is drawn
-  // without its count rather than with one taken from a read that has not come in (or whose
-  // first read failed). Every row pill is absent at zero, so none of them draws a number from
-  // such a read either.
-  const groupingAnswered =
-    inbox.data !== undefined && viewer !== undefined && agentStateRead.data !== undefined;
-  // The first card number: the reader's own work with this session - a question whose next move
-  // is a person's and which waits on them. One meaning for every count of what waits on
-  // the reader, wherever it is shown.
-  const needsYouBySession = useMemo(
-    () => tallyBySession(waitingOnYou(inbox.data ?? [], viewer)),
-    [inbox.data, viewer]
+  // Whether the grouping is the answered one. Until the session counts and the agent state have
+  // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
+  // without its count rather than with one taken from a read that has not come in (or whose first
+  // read failed). Every row pill is absent at zero, so none of them draws a number from such a read
+  // either. The rows themselves wait for both reads while `useGroupingHold` holds them
+  // (`groupingHeld`), so a row is first drawn in the group their answers put it in. A row drawn
+  // before the grouping is answered is placed in Active, Idle or Quiet by its own activity.
+  const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
+  const groupingHeld = useGroupingHold(
+    firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)
   );
-  // The second card number, counted in its own right rather than as what is left of `open_asks`:
-  // questions whose next move is the session's, on anybody's issue, snoozes ignored. A snooze is
-  // the reader deferring a question, not a change of whose move it is, so a snoozed agent-turn
-  // question is counted here and the list this pill opens holds it folded under `Later`. What
-  // the subtraction this replaces got wrong is the other direction: it charged this session with
-  // every question of the reader's they had snoozed, and with every other person's.
-  const waitingOnAgentBySession = useMemo(
-    () => tallyBySession(inbox.data ?? [], (ask) => ask.waiting_on === "agent"),
-    [inbox.data]
-  );
-  // Every issue key an OPEN ask by each session names (`sessionIssueKeys`), for the search box's
-  // "issue key" field.
-  const issueKeysBySession = useMemo(() => sessionIssueKeys(inbox.data ?? []), [inbox.data]);
+  // The hold ends once on a mount (`useGroupingHold`), so from the commit it ends in, the reads
+  // tell the page of their answers alone (`groupingProps`).
+  useEffect(() => {
+    if (!groupingHeld) holdEnded.current = true;
+  }, [groupingHeld]);
+  // Count agent-turn asks independently: subtracting from open_asks would charge the reader's
+  // questions to the agent. Snoozing defers the reader's work, not whose turn it is.
+  const tallies = useMemo(() => sessionTallies(sessionCounts ?? []), [sessionCounts]);
+  const needsYouBySession = tallies.waitingOnYou;
+  const waitingOnAgentBySession = tallies.waitingOnAgent;
+  const issueKeysBySession = tallies.issueKeys;
   // The whole narrowing is the page's address, owned by `agent-search.ts`: the free-text query
   // (`?q=`), the groups (`?group=`), the machines (`?machine=`) and the roles (`?role=`), each
   // absent until the reader picks something. A link in from the machines page of
@@ -1405,8 +1501,12 @@ export function AgentsPage(): ReactNode {
   if (selected.size === 0 && chosenOpen) setChosenOpen(false);
   // Not memoised: the grouping is a function of the clock, and is recomputed on every render of
   // this page. Every listed session is grouped, the ones the filters exclude included: their
-  // rows stay mounted, hidden, like a collapsed group's.
-  const grouped = groupAgents(agents, pinned, needsYouBySession, agentStates, Date.now());
+  // rows stay mounted, hidden, like a collapsed group's. Needs you takes both reads: while either
+  // has not answered, neither puts a session there, so no row is drawn there from half of what
+  // places it.
+  const grouped = groupingAnswered
+    ? groupAgents(agents, pinned, needsYouBySession, agentStates, Date.now())
+    : groupAgents(agents, pinned, NO_NEEDS_YOU, {}, Date.now());
   const words = searchWords(filters.search);
   const matches = (agent: Agent, group: AgentGroup) =>
     matchesFilters(agent, group, filters, words, issueKeysBySession.get(agent.session_id) ?? []);
@@ -1623,9 +1723,10 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  // The skeleton holds only until a first read of the list settles (`useAgents`): a poll that is
-  // out keeps the page the last read settled, its header, its rows and its note of a failure.
-  if (isPending) return <LoadingSkeleton label="Loading agents" />;
+  // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
+  // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
+  // keeps the page the last read settled, its header, its rows and its note of a failure.
+  if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list
   // that is refilling is no failure to report, and the page says so in its place.

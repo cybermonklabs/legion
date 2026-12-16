@@ -319,6 +319,9 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.PutGate(ctx, tx, gate))
 		}, marks: true},
 		{name: "a plan", write: seedPlan, marks: true},
+		{name: "a plan's roles", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutPlanRoles(ctx, tx, key, generation, 1, []PlanRole{planRole(key, generation, 1, "prober")}))
+		}, marks: true},
 		{name: "a plan carried to the next generation", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.CarryPlan(ctx, tx, key, generation, generation+1, false))
 		}, marks: true},

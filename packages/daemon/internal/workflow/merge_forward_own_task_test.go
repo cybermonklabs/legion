@@ -79,7 +79,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 // ownTaskAsk is the implementer's ask of the merge forward of a head, made in at for a check the
 // base requires that is not green, not landed: ownTaskIssue sets its head on each pull request.
 func ownTaskAsk(at phase.Phase) record.MergeForward {
-	return record.MergeForward{Base: "main", Role: claim.RoleImplementer, Phase: at, Why: record.ConflictCheckNotGreen, AskedAt: ownTaskAskedAt}
+	return record.MergeForward{Base: "main", Role: claim.RoleImplementer, Phase: at, Own: at == phase.Implementing, Why: record.ConflictCheckNotGreen, AskedAt: ownTaskAskedAt}
 }
 
 // ownTaskPullRequest is the pull request of task of LEGION-208 as the record holds it.
@@ -125,18 +125,25 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
+	for _, task := range []string{"a", "b"} {
+		pr := ownTaskPullRequest(t, pool, task)
+		pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-" + task, Generation: 1, Task: task,
+			Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, Head: pr.HeadSHA}}
+		seedPR(t, pool, pr)
+	}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, "backlog")
+		return engine.leave(ctx, tx, *issue, "backlog", "a test")
 	})
 
 	for _, task := range []string{"a", "b"} {
-		if mf := ownTaskPullRequest(t, pool, task).MergeForward; mf != nil {
-			t.Errorf("task %s's pull request after the leave holds the ask %+v, want none", task, mf)
+		pr := ownTaskPullRequest(t, pool, task)
+		if pr.MergeForward != nil || pr.ForwardRead != nil {
+			t.Errorf("task %s's pull request after the leave holds ask %+v and read %+v, want neither", task, pr.MergeForward, pr.ForwardRead)
 		}
 	}
 }

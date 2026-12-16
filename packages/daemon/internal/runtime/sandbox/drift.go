@@ -547,8 +547,8 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	if reason, below := r.floorDrift(annotations); below {
-		drifted = append(drifted, reason)
+	if floor, below := r.floorDrift(annotations); below {
+		drifted = append(drifted, floor)
 	}
 	return drifted, nil
 }
@@ -565,8 +565,11 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
 // the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch); zero holds no pod below it.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch int }
+// BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
+// merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
+// and ResumeInCWD the task-branch entry, from which pods' Oh My Pi is known to take --resume-in-cwd
+// (api.DaemonAPITaskBranchAdoption, BelowResumeInCWD); zero holds no pod below any of them.
+type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
 // whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
@@ -586,9 +589,8 @@ type PodContract struct {
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
-// the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
-// reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
-// reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
+// the pod was made below c's floor, as the drift read (floorDrift) checks for every role.
+// A pod that records no contract counts as made at the first floor, so
 // the move onto the release that began the record replaces no pod, and a later floor above the
 // first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
 // back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
@@ -615,20 +617,46 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 
 // BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
 // TaskBranch, so its shim cannot adopt the working copy of a task's own branch: the rule a start of
-// a step on such a branch waits by (Runtime.PodLacksTaskBranch). It reads the record as Below
-// does: a pod that records no contract counts as made at the first floor, which stands below every
-// entry since the record began, and a record this daemon cannot read as a number is below, since
-// nothing shows the pod's shim adopts a task's branch. A pod recorded at or above TaskBranch is not
-// below, whatever image it runs. A zero TaskBranch holds no pod below it.
+// a step on such a branch waits by (Runtime.PodLacksTaskBranch), read by belowEntry.
 func (c Contracts) BelowTaskBranch(pod PodContract) bool {
-	if c.TaskBranch <= 0 {
+	return c.belowEntry(c.TaskBranch, pod)
+}
+
+// BelowMergedHeads is whether pod, whose template records its maker's contract, was made below c's
+// MergedHeads, so its shim and launcher ignore a workspace read's merged heads and count a
+// squash-merged pull request's final head as work: the rule the daemon's drift read of such a pod
+// takes (Runtime.PodLacksMergedHeads), read by belowEntry.
+func (c Contracts) BelowMergedHeads(pod PodContract) bool {
+	return c.belowEntry(c.MergedHeads, pod)
+}
+
+// BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's
+// ResumeInCWD, the task-branch adoption entry, read by belowEntry. That entry's image already pins
+// an Oh My Pi that takes --resume-in-cwd, and the image probe requires the image's plugin to declare
+// the daemon's own contract (ImageProbe.Contract). Later image pins also take the flag, so a pod
+// alive at rollout recorded at or above that entry resumes with it, even on another image.
+// A pod below it, or recording none, may run an Oh My Pi without the flag, so an Oh My Pi resume
+// into it is refused unless it runs the configured image this daemon's own probe passed
+// (resumeDirectoryUnknown), and the claim starts a fresh agent there instead.
+func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
+	return c.belowEntry(c.ResumeInCWD, pod)
+}
+
+// belowEntry is whether pod was made below entry, the number of a contract entry from which a
+// pod's own binaries do something an older pod's cannot. It reads the record as Below does: a pod
+// that records no contract counts as made at the first floor, which stands below every entry since
+// the record began, and a record this daemon cannot read as a number is below, since nothing shows
+// the pod's maker is at the entry. A pod recorded at or above entry is not below, whatever image
+// it runs. A zero entry holds no pod below it.
+func (c Contracts) belowEntry(entry int, pod PodContract) bool {
+	if entry <= 0 {
 		return false
 	}
 	if !pod.Present {
-		return c.FirstFloor < c.TaskBranch
+		return c.FirstFloor < entry
 	}
 	made, err := strconv.Atoi(pod.Recorded)
-	return err != nil || made < c.TaskBranch
+	return err != nil || made < entry
 }
 
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built
@@ -916,7 +944,8 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 }
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the issue's live pod drifts from the slots
-// its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents). It
+// its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents),
+// and a read of the App of each agent's first step whose name no role has (agentSlots). It
 // reads the live pod's own spec once (livePodOf), as PodLacks does, so it and the launch's wait
 // judge one pod, and binds its answer to the pod the round reads: it answers nothing where the
 // issue has no live pod or where that pod's uid is not podUID, so a replacement between the round's
@@ -934,12 +963,12 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: read the agents of its issue's plan: %w", issue, err)
 	}
-	return r.slotsDrift(agents, pod), nil
+	return r.slotsDrift(ctx, issue, agents, pod)
 }
 
 // slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
-// plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
-// (agentSlots), and the live pod was built without a slot of that name (builtRoles over
+// plan in force of issue names agents (Store.PlanAgents) one of whose names no role of the runtime
+// has (agentSlots), and the live pod was built without a slot of that name (builtRoles over
 // lackedRoles, the one source every reader of what the pod holds reads, PodLacks among them),
 // `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of a pod built
 // before a role of the deployment (runtime.DriftRoles), which drains and opens a round at once
@@ -951,22 +980,27 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // launcher of this layout wrote, which binds none. Where the plan names no agent beside the
 // runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
 // ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
-// names no App, which no build gives a slot, is no reason either: a round over it would build the
-// same pod again, and the next sweep would open another.
-func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod) runtime.DriftReasons {
+// names no App on issue, which no build gives a slot, is no reason either: a round over it would
+// build the same pod again, and the next sweep would open another. A read of the plan that fails
+// there is returned, as PodSlotsDrift returns its own.
+func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, pod *corev1.Pod) (runtime.DriftReasons, error) {
+	agentSlots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
+	if err != nil {
+		return nil, err
+	}
 	var slots []claim.Role
-	for _, agent := range r.agentSlots(r.issueRoles, agents) {
+	for _, agent := range agentSlots {
 		slots = append(slots, launcherOf(agent))
 	}
 	if len(slots) == 0 {
-		return nil
+		return nil, nil
 	}
 	built := builtRoles(pod.Spec)
 	if len(lackedRoles(built, slots)) == 0 {
-		return nil
+		return nil, nil
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
-	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}
+	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}, nil
 }
 
 // PodLacks satisfies runtime.IssuePodRoles: what the issue's live pod was built without of a launch

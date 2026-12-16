@@ -23,6 +23,9 @@ interface HeldSendInput {
   readonly onSent: (answer: unknown) => void;
   readonly outgoing: ComposerSend;
   readonly outlined: boolean;
+  /** Whether the composer holds its draft: while its send is out, and for an Inbox reply
+   *  through the read after it lands (`ComposerSend.readHeld`). */
+  readonly sending: boolean;
 }
 
 /** What a send of the composer's does to it: the draft it clears once the send lands, and the
@@ -34,6 +37,7 @@ export function createHeldSend({
   onSent,
   outgoing,
   outlined,
+  sending,
 }: HeldSendInput) {
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
@@ -45,15 +49,16 @@ export function createHeldSend({
     if (!inline && sentEdit === undefined && !outlined) onClose();
   };
   /** Capture blocks any click, input, change, paste or drop from Send's own task on, before React
-   *  draws the held fieldset. The key handler lets focus and caret movement through. It blocks the
-   *  browser's action only for keys the composer acts on or keys that would type. */
+   *  draws the held fieldset, and through an Inbox reply's read. The key handler lets focus and
+   *  caret movement through. It blocks the browser's action only for keys the composer acts on or
+   *  keys that would type. */
   const stopHeldComposerInput = (event: SyntheticEvent) => {
-    if (!outgoing.sendingNow()) return;
+    if (!sending && !outgoing.sendingNow()) return;
     event.preventDefault();
     event.stopPropagation();
   };
   const stopHeldComposerKey = (event: KeyboardEvent) => {
-    if (MOVING_KEYS[event.key] === true || !outgoing.sendingNow()) return;
+    if (MOVING_KEYS[event.key] === true || (!sending && !outgoing.sendingNow())) return;
     event.stopPropagation();
     if (heldFromBrowser(event)) event.preventDefault();
   };
@@ -61,7 +66,7 @@ export function createHeldSend({
   // The fieldset is held, never disabled: capture refuses input while each field stays read-only.
   // Disabling the fieldset would move focus from its control to the page.
   const heldFieldset = {
-    "aria-disabled": outgoing.sending || undefined,
+    "aria-disabled": sending || undefined,
     onChangeCapture: stopHeldComposerInput,
     onClickCapture: stopHeldComposerInput,
     onDropCapture: stopHeldComposerInput,

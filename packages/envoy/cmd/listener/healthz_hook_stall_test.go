@@ -10,8 +10,12 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -20,14 +24,20 @@ import (
 var errHookStallRewatch = errors.New("rewatch interest cache: watch role claims KV bucket: context deadline exceeded")
 
 // failReconnectHooks makes every later run of the pod's reconnect hooks fail and reconnects its
-// bus client in place, waiting until the bus has recorded the failed run. The hook stands for the
-// listener's own rewatch of its caches, failing however often it is run, as a rewatch whose bucket
-// read never answers does. The reconnect also leaves the pod's durable subscription on the old
-// connection until its receive loop rebuilds it, which is a 503 of its own, so this waits for the
-// pod to receive again and leaves the stall as the only thing wrong with it.
+// bus client in place (reconnectAndAwaitStall). The hook stands for the listener's own rewatch of
+// its caches, failing however often it is run, as a rewatch whose bucket read never answers does.
 func failReconnectHooks(t *testing.T, rig *receiverRig) {
 	t.Helper()
 	rig.client.AddReconnectHook(func(context.Context, *natsgo.Conn) error { return errHookStallRewatch })
+	reconnectAndAwaitStall(t, rig)
+}
+
+// reconnectAndAwaitStall reconnects the pod's bus client in place, waits until the bus has
+// recorded a failed run of its reconnect hooks, and then waits until the pod receives its durable
+// on the client's connection, so whatever the reconnect did to the receive term, the stall is the
+// only thing wrong with the pod when the test reads /healthz.
+func reconnectAndAwaitStall(t *testing.T, rig *receiverRig) {
+	t.Helper()
 	if err := rig.client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
@@ -35,7 +45,7 @@ func failReconnectHooks(t *testing.T, rig *receiverRig) {
 		stall, hookErr := rig.client.HookStall()
 		return fmt.Sprintf("HookStall %v, %v", stall, hookErr), hookErr != nil
 	})
-	waitFor(t, "the pod to receive its durable again", func() bool {
+	waitFor(t, "the pod to receive its durable on the client's connection", func() bool {
 		report := rig.receiver.report()
 		return report.State == receiveActive && report.SubscriptionValid
 	})
@@ -88,6 +98,58 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 		t.Fatalf("/healthz a whole bus.RepairGrace into the stall reported %q, want it to name the KV watch rebuild and %q", reported, errHookStallRewatch)
 	}
 	t.Logf("/healthz a whole bus.RepairGrace into the stall: %d %s", code, reported)
+}
+
+// In the fixed mode the last of the main client's reconnect hooks that can fail reads the cutover
+// marker on the new connection (bus.Client.GateOnMarker), after the hooks that rewatch the caches.
+// A marker it cannot read fails that hook on every run, so the hooks stall while the caches follow
+// their buckets again; past bus.RepairGrace /healthz names the marker read, with the selection
+// bucket and the sentinel's key, as the cause, rather than the KV watch rebuild, which would send
+// an operator to watchers that are fine. The control is the stall a failing rewatch causes, which
+// still names the KV watch rebuild (TestHealthzAnswersAHookStallPastTheRepairGrace), and the same
+// listener before the stall, healthy with its marker read.
+func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
+	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
+	rig, clock, get := hookStallFixture(t, "healthz-marker-stall")
+	client := rig.client
+	ctx := context.Background()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+		t.Fatal(err)
+	}
+	client.GateOnMarker(nil)
+	if err := client.ReadMarker(ctx); err != nil {
+		t.Fatalf("control: the marker read before the stall = %v", err)
+	}
+	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "active" {
+		t.Fatalf("control: /healthz with the marker read = %d %v, want 200 healthy and active", code, body)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(ctx, consumernames.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A server answer stored over the sentinel, as a request's reply subject can store one.
+	if _, err := kv.Put(ctx, consumernames.SentinelKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	reconnectAndAwaitStall(t, rig)
+	clock.Advance(bus.RepairGrace)
+	code, body := get()
+	if code != http.StatusOK || body["status"] != "degraded" {
+		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %d %v, want 200 degraded", code, body)
+	}
+	reported := fmt.Sprint(body["error"])
+	if !strings.HasPrefix(reported, "cutover marker read") || strings.Contains(reported, "KV watch rebuild") ||
+		body["bucket"] != consumernames.SessionBucket || body["key"] != consumernames.SentinelKey {
+		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %v; want the cutover marker read named as the cause, with bucket %s and key %s, and no KV watch rebuild",
+			body, consumernames.SessionBucket, consumernames.SentinelKey)
+	}
+	t.Logf("/healthz a whole bus.RepairGrace into the marker read's stall: %d %v", code, body)
 }
 
 // hookStallFixture is the pod a hook stall is tested against, on the package's shared NATS

@@ -16,7 +16,7 @@ import { PENDING_PICTURE_SETTLE_META } from "../src/file-insertion";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { typeText, withMarksEditor } from "./marks-editor";
-import { withTwoEditors } from "./two-editors";
+import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const ASK_DOC = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
 /** Every word of `ASK_DOC` and of the list a collaborator adds to its ask. */
@@ -234,7 +234,7 @@ test("A19: menu keys take precedence in a two-list ask, then Enter splits a list
       typeText(view, "/");
       const box = view.dom.parentElement;
       const menu = box?.querySelector('[role="menu"]:not([hidden])');
-      expect(menu?.textContent).toBe("Image");
+      expect(menu?.textContent).toBe("ImageLink");
       const picker = box?.querySelector<HTMLInputElement>('input[type="file"]');
       if (!picker) throw new Error("missing Image picker");
       let picks = 0;
@@ -246,6 +246,8 @@ test("A19: menu keys take precedence in a two-list ask, then Enter splits a list
         key: "ArrowDown",
         cancelable: true,
       });
+      // Down twice goes round the menu's two items, Image to Link and back, so Enter picks Image.
+      expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
       expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
       expect(view.state.selection.from).toBe(at);
       press("Enter");
@@ -733,7 +735,7 @@ test("P4b: a settlement cannot delete a stored image, another pending image or t
       expect(view.state.doc === before).toBe(false);
       expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain(pending);
     },
-    { blockSchema, undo: "shared", awareness: true }
+    { ...SHARED_UNDO, blockSchema }
   );
 });
 

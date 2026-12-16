@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -173,6 +174,12 @@ func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, stat
 	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
+// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
+// would take the write, and statuses would show none.
+func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // takes is session claiming issue, as `dispatch claim` run as that session does; a claim Dispatch
 // refuses fails the test.
 func (d *leftDispatch) takes(issue, session string) {
@@ -306,21 +313,29 @@ func (c *leftConn) beforeNextPrompt(hook func()) {
 	c.onPrompt = hook
 }
 
-// leftSpecs is the stub spec builder with one difference: a claim it is told runs Claude Code is
+// leftSpecs is the stub spec builder with two differences: a claim it is told runs Claude Code is
 // built on that backend, which is what a launch reads to resume a transcript file alone
-// (supervise's start, SessionLossClaudeNoFile).
+// (supervise's start, SessionLossClaudeNoFile), and a claim it is told runs rebuilt is told that
+// profile (runtime.RoleProfileVariable), which a Claude Code launch compares with its claim's last
+// launch (supervise's start, SessionLossProfileChanged). Every other launch is told none, which
+// runs legacy.
 type leftSpecs struct {
-	mu     sync.Mutex
-	claude map[claim.Token]bool
+	mu      sync.Mutex
+	claude  map[claim.Token]bool
+	rebuilt map[claim.Token]bool
 }
 
 func (s *leftSpecs) SpawnSpec(_ context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var spec runtime.SpawnSpec
 	if s.claude[c.Token] {
-		return runtime.SpawnSpec{Backend: runtime.BackendClaude}, nil
+		spec.Backend = runtime.BackendClaude
 	}
-	return runtime.SpawnSpec{}, nil
+	if s.rebuilt[c.Token] {
+		spec.Env = map[string]string{runtime.RoleProfileVariable: "rebuilt"}
+	}
+	return spec, nil
 }
 
 // leftRig is the daemon of one project over a database of its own: the real store, with the claim
@@ -371,7 +386,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	st.PublishRoleHolders(nil)
 	st.ReleaseLeftSessionClaims(func(string) {})
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	specs := &leftSpecs{claude: map[claim.Token]bool{}}
+	specs := &leftSpecs{claude: map[claim.Token]bool{}, rebuilt: map[claim.Token]bool{}}
 	sup.store = st
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
@@ -392,9 +407,9 @@ func newLeftRig(t *testing.T) *leftRig {
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", project: "legion",
 		records: records, supervisor: sup, dispatch: client, notices: &outboxPublisher{}, handlers: handlers,
 		tokens: outboxTokens{}, stateDir: t.TempDir(), now: clock.Now, trees: st, githubAPI: newBranchGitHub(t, rt, branchExists).url,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
-		}}
+		}}}
 	// The routes as the daemon wires them: the operator's `legion claims`, the controller's agent
 	// door, and the record route a role's read_record reads, over the daemon's own state source.
 	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
@@ -414,10 +429,7 @@ func newLeftRig(t *testing.T) *leftRig {
 // keyed by its id.
 func (r *leftRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
 // admitPass is one admission pass, the controller's tick.
@@ -677,10 +689,10 @@ func (r *leftRig) releases() {
 }
 
 // later moves the rig's clock past the longest backoff a waiting release takes
-// (record.RetryBackoffMost) and runs every release due then.
+// (fault.BackoffMost) and runs every release due then.
 func (r *leftRig) later() {
 	r.t.Helper()
-	r.clock.advance(record.RetryBackoffMost + time.Second)
+	r.clock.advance(fault.BackoffMost + time.Second)
 	r.releases()
 }
 
@@ -1542,6 +1554,19 @@ var leftPaths = []leftPath{
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-claude"
 	}},
+	{"startFresh, for a Claude Code session whose last launch ran another role profile (SessionLossProfileChanged)", func(r *leftRig) (claim.Token, string) {
+		token := r.token(leftRoot, claim.RoleImplementer)
+		r.implementingRecord()
+		r.specs.mu.Lock()
+		r.specs.claude[token], r.specs.rebuilt[token] = true, true
+		r.specs.mu.Unlock()
+		// The claim's launch recorded no profile, which reads as legacy, and this launch runs rebuilt.
+		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
+			State: supervise.StateQueued, Session: "ses-profile", SessionFile: leftSessionFile("ses-profile")})
+		r.dispatch.takes(leftRoot, "ses-profile")
+		r.must(token, supervise.RequestSpawn{Claim: token})
+		return token, "ses-profile"
+	}},
 	{"retry's fresh session, from RequestRetry{FreshSession} of a RestartPhase fact", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-restarted")
 		r.dispatch.takes(leftRoot, "ses-restarted")
@@ -1666,7 +1691,7 @@ var leftControllerPaths = []leftControllerPath{
 // R5 of dispatch://INFRA-3144: when the daemon leaves a session behind for a claim, by a fresh
 // session or by any other start in a new session, it releases the Dispatch claim that session
 // holds on the claim's issue. Every path of the plan's "Which paths leave a session behind" that
-// has an issue is a row: startFresh for each of its three causes, retry's fresh session from a
+// has an issue is a row: startFresh for each of its four causes, retry's fresh session from a
 // RestartPhase fact, from an asked retry and for a claim a daemon before this one held for a
 // cyber-policy refusal, and the table's forget from the operator's two commands and the
 // controller's fresh_session. On each, the left session holds the claim of the claim's issue while

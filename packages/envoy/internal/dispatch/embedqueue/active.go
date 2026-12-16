@@ -28,15 +28,12 @@ import (
 //     looks, own;
 //   - with no row yet, the first process to look records own.
 //
-// The insert and the change are each a compare-and-set, so two processes that look at once over
-// the same live rows agree: one writes and the other reads what it wrote on its next turn of the
-// loop. Processes agree because each looks only once its own row is live: cmd/dispatch starts
-// the queue after its process has registered, so a server process that looks carries own in a
-// live row, never reaches the fallback to own while that row is live, and keeps the identity a
-// live process carries or takes the one earliest-started carrier's, as every other looker does.
-// Two processes that looked before they registered would be in no live row, and with different
-// embedders and no live carrier each would take its own identity, find it active, and drop the
-// other's vectors.
+// The insert and the change are each a compare-and-set, so of two processes that look at once one
+// writes and the other reads what it wrote on its next turn of the loop. The two agree because
+// each looks only once its own row is live (cmd/dispatch starts the queue after joinRegistry): the
+// identity a looker writes is then one a live process carries, which every other looker keeps.
+// Two processes that looked before they registered, with different embedders and no live carrier,
+// would each make its own identity active in turn and drop the other's vectors.
 func activeIdentity(ctx context.Context, pool *store.Pool, own string) (string, error) {
 	for range 3 {
 		var active string

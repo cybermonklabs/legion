@@ -11,8 +11,6 @@
 // file — read one copy; Go cannot share test-only code across packages.
 package ciphertokentest
 
-//ci:reads packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json narrowedAnswersFile joins ../testdata/narrowed-answers.json from this file's own path, which NarrowedAnswers reads for every reader's test
-
 import (
 	"crypto/ecdsa"
 	"encoding/json"
@@ -35,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // StubBroker is the secrets broker's introspection route: it answers what the test has said each
@@ -199,7 +198,7 @@ var narrowedAnswersFile = sync.OnceValues(func() ([]byte, error) {
 	if !ok {
 		return nil, errors.New("this test binary carries no path for brokertokentest.go")
 	}
-	return os.ReadFile(filepath.Join(filepath.Dir(file), "..", "testdata", "narrowed-answers.json"))
+	return os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "..", "testdata", "narrowed-answers.json"))
 })
 
 // NarrowedAnswers is the broker's answer for a token narrowed to reading, by the kind of trade

@@ -146,6 +146,7 @@ var clusteredListenerPlaces = []struct {
 // setting the creators refuse stops the constructor with the InputError naming the listener's
 // input, quoting the value, before anything registers.
 func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
+	t.Parallel()
 	for _, place := range clusteredListenerPlaces {
 		args := clusteredArgs()
 		place.at(args)
@@ -187,6 +188,7 @@ func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
 // constructor with the InputError naming the input, quoting the value, before anything but the
 // test's providers registers.
 func TestDispatchConsumerNames(t *testing.T) {
+	t.Parallel()
 	baseMocks, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	base := renderedObjects(baseMocks)
@@ -227,6 +229,7 @@ func TestDispatchConsumerNames(t *testing.T) {
 // it changes, nor any other object the hub renders, the tailnet hosts' Deployment among them.
 // replaceUnderHold false renders every object as it renders with the input unset.
 func TestClusteredNatsHubListenerReplaceUnderHold(t *testing.T) {
+	t.Parallel()
 	listenerKey := deploymentType + "::" + clusteredListenerName
 	for _, place := range clusteredListenerPlaces {
 		args := clusteredArgs()
@@ -257,10 +260,13 @@ func TestClusteredNatsHubListenerReplaceUnderHold(t *testing.T) {
 // and the apply does not wait for a pod whose readiness the hold's refusal of its NATS connection
 // can hold back. At one replica each, as both run by default, each is recreated already, so only
 // the annotation changes; above one, where each would otherwise roll and keep old pods serving
-// beside the new, each is recreated too. The front door, which creates no consumer, keeps its own
-// strategy and waits as before, and nothing else of any object changes. replaceUnderHold false
-// renders every object as it renders with the input unset.
+// beside the new, each is recreated too. The app's Deployment keeps the Create and Update timeouts
+// it is registered with outside the hold, which skipAwait leaves unused, and neither it nor any pod
+// template carries a timeout annotation (requireAppAwaitCoversItsStart). The front door, which
+// creates no consumer, keeps its own strategy and waits as before, and nothing else of any object
+// changes. replaceUnderHold false renders every object as it renders with the input unset.
 func TestDispatchReplaceUnderHold(t *testing.T) {
+	t.Parallel()
 	creators := []string{deploymentType + "::example-dispatch", deploymentType + "::example-dispatch-listener"}
 	for _, row := range []struct {
 		name     string
@@ -289,6 +295,7 @@ func TestDispatchReplaceUnderHold(t *testing.T) {
 			for _, key := range creators {
 				requireRecreatedWithNoRollingUpdate(t, held, key)
 			}
+			requireAppAwaitCoversItsStart(t, m)
 		})
 		t.Run(row.name+" not held", func(t *testing.T) {
 			args := scaled()
@@ -304,11 +311,12 @@ func TestDispatchReplaceUnderHold(t *testing.T) {
 // templates. Without replaceUnderHold (unset or false, one Go value) they render as main rendered
 // them before the input existed, which dispatch-creators-at-2-replicas.golden and
 // clustered-hub-listener-deployment.golden hold, each written from main's render: Dispatch's app
-// and listener at two replicas each roll, as #2404's standby listener pod would run them, and the
-// hub's listener surges its one pod. With it each is recreated, with no rollingUpdate block, and
-// carries pulumi.com/skipAwait, whatever its replica count. The two goldens of a component differ,
-// so a render that ignored the input fails one row.
+// and listener at two replicas each roll, and the hub's listener surges its one pod. With it each
+// is recreated, with no rollingUpdate block, and carries pulumi.com/skipAwait, whatever its
+// replica count. The two goldens of a component differ, so a render that ignored the input fails
+// one row.
 func TestTheWriterHoldsUpdateRuleMatchesItsGoldens(t *testing.T) {
+	t.Parallel()
 	dispatchAtTwo := func(held bool) string {
 		args := dispatchArgs()
 		args.Replicas, args.ListenerReplicas = pulumi.IntRef(2), pulumi.IntRef(2)
@@ -342,6 +350,7 @@ func TestTheWriterHoldsUpdateRuleMatchesItsGoldens(t *testing.T) {
 // and an empty consumerNames render production's document byte for byte, and with
 // replaceUnderHold true and consumerNames fresh they change it, so the comparison can see them.
 func TestProductionRenderTakesTheHoldInputsThroughConstruct(t *testing.T) {
+	t.Parallel()
 	base := prodRenderDocument(t, prodRenderShapes())
 	with := func(hold bool, mode string) []prodRenderShape {
 		shapes := prodRenderShapes()

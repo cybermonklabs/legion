@@ -34,14 +34,15 @@ const accountStreamLimit = 20
 // (JSMaximumStreamsLimitErr), as the start's lines carry it.
 const maximumStreamsCode = float64(10027)
 
-// accountAtItsStreamLimit starts a server of streamLimitAccount and fills n of its account's
-// stream slots with streams of the test's own, each capturing a subject of its own. It returns the
-// listener user's URL and a JetStream context in the account, which the test frees slots through
-// (freeStreams).
+// accountAtItsStreamLimit starts a server of streamLimitAccount, provisions the buckets listeners
+// copy, then fills n of its account's stream slots, counting the provisioned streams. Each filler
+// captures a subject of its own. It returns the listener user's URL and a JetStream context in the
+// account, which the test frees slots through (freeStreams).
 func accountAtItsStreamLimit(t *testing.T, n int) (string, natsgo.JetStreamContext, []string) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, streamLimitAccount, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	provisionListenerServer(t, uri, nil)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -49,7 +50,7 @@ func accountAtItsStreamLimit(t *testing.T, n int) (string, natsgo.JetStreamConte
 		t.Fatalf("JetStream in the listener's account: %v", err)
 	}
 	var fillers []string
-	for i := range n {
+	for i := range n - len(bus.CopiedBuckets()) - 1 { // Provision also makes the fixture marker.
 		name := fmt.Sprintf("FILLER_%d", i)
 		if _, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{fmt.Sprintf("filler.%d", i)}}); err != nil {
 			t.Fatalf("fill the account's stream slot %d of %d: %v", i+1, n, err)
@@ -102,7 +103,7 @@ func awaitAccountRefusals(t *testing.T, listener *listenerProcess, line string, 
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "stream-account-limit")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "stream-account-limit")
 	awaitAccountRefusals(t, listener, streamAccountStateLine, map[string]any{"stream": bus.Stream},
 		"its account's stream limit refused the notification stream")
 	freeStreams(t, js, fillers)
@@ -110,24 +111,20 @@ func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenSer
 }
 
 // An account at its JetStream stream limit refuses the create of a bucket at the listener's start
-// (JetStream code 10027), here with one slot left, which the notification stream takes. The
-// spent-proof bucket comes first: its open is refused (spentProofBucketAccountStateLine), and once
-// two slots are freed, it and the listener state bucket open, and the interest registry's open is
-// refused next (storeBucketAccountStateLine, naming its buckets). Each refusal is the account's
-// state, which no setting of the listener changes, so the start rule keeps the pod up and not
-// ready, /livez 204 and /healthz 503, logging its line at ERROR with the code and the server's text
-// at each try, 1 s and then 2 s apart (bus.AccountStateAnswer, openSpentProofBucket,
-// openStartStore), and the pod serves once every slot it needs is freed. It catches a start that
-// exits 1 at the spent-proof bucket's first refusal.
+// (JetStream code 10027), here with one slot left, which the notification stream takes. The copied
+// buckets were provisioned before the account filled: the listener never creates them. The
+// spent-proof bucket's open is refused (spentProofBucketAccountStateLine). That refusal is the
+// account's state, which no setting of the listener changes, so the start rule keeps the pod up and
+// not ready, /livez 204 and /healthz 503, logging its line at ERROR with the code and the server's
+// text at each try, 1 s and then 2 s apart (bus.AccountStateAnswer, openSpentProofBucket). Once slots
+// are freed, the spent-proof and listener state buckets open and the pod serves. It catches a start
+// that exits 1 at the spent-proof bucket's first refusal.
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForSlotsForItsBucketsThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit-1)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "bucket-account-limit")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "bucket-account-limit")
 	awaitAccountRefusals(t, listener, spentProofBucketAccountStateLine, map[string]any{"bucket": bus.DPoPProofBucket},
 		"its account's stream limit refused the spent-proof bucket")
-	freeStreams(t, js, fillers[:2])
-	awaitAccountRefusals(t, listener, storeBucketAccountStateLine, map[string]any{"buckets": bus.InterestBucket + "," + bus.RoleClaimBucket},
-		"its account's stream limit refused the interest registry's buckets")
-	freeStreams(t, js, fillers[2:])
+	freeStreams(t, js, fillers)
 	listener.waitHealthy(t)
 }

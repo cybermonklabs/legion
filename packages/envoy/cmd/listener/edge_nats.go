@@ -3,12 +3,12 @@ package main
 // edge_nats.go is what an edge listener does differently on NATS, so that it runs under the edge's
 // grant (natsgrant.Edge) and asks the server for nothing that grant leaves out: every connection
 // names its inboxes under its machine's prefix, the main client reads the stream and never
-// creates or changes it, and the start opens no role lane, opens no delivery lease (its grant
-// holds no listener state bucket, so it delivers as a listener without a lease does), publishes no
-// Legion wake report and runs no task relay (startTaskRelay). Its delivery handlers keep no role
-// message and hand no kept lane over, and publish a delivery exception only on a lane the grant
-// holds (edgeGrant). main builds the edgeGrant once, when ENVOY_EDGE_PROJECTS names a project, and
-// every part of the listener that differs at the edge branches on it being set.
+// creates or changes it, and the start opens no role lane or delivery lease (its grant holds no
+// listener state bucket, so it delivers as a listener without a lease does), and publishes no
+// Legion wake report. Its delivery handlers keep no role message and hand no kept lane over, and
+// publish a delivery exception only on a lane the grant holds (edgeGrant). main builds the
+// edgeGrant once, when ENVOY_EDGE_PROJECTS names a project, and every part of the listener that
+// differs at the edge branches on it being set.
 
 import (
 	"context"
@@ -48,14 +48,25 @@ import (
 // still refused at the bound ends the start, and a stream the server does not hold, a read the
 // grant refuses past the bound and a read that did not answer (edgeStreamRead, on the start's
 // clock) are tried again by the start rule. A try that failed closed its client, which stops
-// everything it ran. Its grant creates and raises no bucket's stream either, so each bucket is
-// found at its open (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies
-// than ENVOY_NATS_REPLICAS, is refused naming the create or raise the server refused, and the open
-// tried again by the start rule; no keeper raises a bucket after.
+// everything it ran. Its grant creates and raises no bucket's stream either, and no listener
+// creates a bucket it copies. A copied bucket the server lacks holds the start
+// (awaitCopiedBuckets), except the known-session bucket (optionalCopiedBucket). A bucket held at
+// fewer copies than ENVOY_NATS_REPLICAS, or a missing bucket the listener does not copy, draws a
+// refusal naming the raise or create (bus.EnsureKeyValue), which the start retries by the start
+// rule; no keeper raises a bucket later. Either client runs the consumer naming mode cfg read
+// (bus.WithConsumerNames), which the session consumers' connection takes from it
+// (connectSessionDelivery). The client is named envoy-listener and this listener's instance. In a
+// test build that set publishAckWaitBuild, the client, on either branch, waits that build's wait
+// for each stored publish's acknowledgement (publishAckWaitOptions); in every other build it waits
+// the bus's own bound. Through natsStart.options it takes storeRequestWaitBuild's wait as its
+// request wait, its start's hang guard and its bucket reads' bound, except that in a build whose
+// route budget is above production, listenerRequestWaitOptions' scaled request wait comes later in
+// start.extra and wins for the request wait; every deployed build keeps the bus's 10 s, 36 s and
+// 10 s.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
-		return bus.ConnectOwningStream(cfg.NATSURLs, append(append(listenerStreamOptions(cfg), name), start.options()...)...)
+		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error {
 		if err := edgeStreamPresent(client, start.clock, edgeStreamRead); err != nil {
@@ -63,7 +74,7 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 		}
 		return nil
 	})
-	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), name, readStream), start.options()...)...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
 }
 
 // edgeStreamReadFailed is the error of an edge listener's read of the stream at its start
@@ -84,14 +95,14 @@ const edgeStreamRead = 10 * time.Second
 
 // errEdgeStreamMissing is the error of an edge listener's read of the stream at its start when the
 // server holds none (edgeStreamPresent): an edge listener may not create it (natsgrant.Edge), and a
-// shared listener or Dispatch, whose grants may, creates it, so the start tries the read again
+// shared listener, whose grant may, creates it, so the start tries the read again
 // (connectListener).
-var errEdgeStreamMissing = fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener or Dispatch creates it", bus.Stream)
+var errEdgeStreamMissing = fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener creates it", bus.Stream)
 
 // edgeStreamMissingLine is the ERROR an edge listener's start logs at each try whose read of the
 // stream found none on the server (errEdgeStreamMissing, connectListener), with the stream, the
 // read's error and the wait before the next try.
-const edgeStreamMissingLine = "notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener or Dispatch creates it"
+const edgeStreamMissingLine = "notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener creates it"
 
 // edgeStreamPresent reads the stream's info within timeout on c and answers nil when the server
 // holds it, and errEdgeStreamMissing when it holds none. A read that failed otherwise is refused

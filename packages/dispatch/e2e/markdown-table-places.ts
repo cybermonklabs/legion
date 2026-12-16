@@ -294,13 +294,14 @@ export async function visitTablePlaces(
 
     if (group === "documents") {
       // Both decision routes use the same decision, reached through the spec block it shaped
-      // in the margin or the decision card on the Decisions tab.
+      // in the margin or the decision card on the Decisions tab. It is a decision block of a
+      // document of the issue, tied to that block by its `shaped` attribute.
       const statement = `dispatch://${key}/${spec.slug}#b-${STATEMENT}`;
       await createIssueArtifact(
         key,
         {
-          content: `## ${DECISION}\n\nShapes ${statement}.\n\n${markdown}\n`,
-          name: "decisions.md",
+          content: `:::decision{#d-table shaped="${statement}"}\n### ${DECISION}\n\nShapes ${statement}.\n\n${markdown}\n:::\n`,
+          name: "choices.md",
         },
         AGENT
       );
@@ -316,7 +317,7 @@ export async function visitTablePlaces(
         const event = page
           .getByRole("list", { name: "Issue activity" })
           .getByRole("listitem")
-          .filter({ hasText: "commented on" });
+          .filter({ hasText: "commented" });
         await expect(event).toHaveCount(1);
         return openPinned(event);
       }),

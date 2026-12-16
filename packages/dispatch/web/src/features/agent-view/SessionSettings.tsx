@@ -223,6 +223,7 @@ export function SessionSwitchLines({
               surface="session-switch-answer"
               tree={status.reply.tree}
               variant="inline"
+              wholeText
             />
           )}
         </p>

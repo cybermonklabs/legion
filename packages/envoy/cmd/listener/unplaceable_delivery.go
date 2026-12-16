@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -41,23 +42,25 @@ const defaultUnplaceableRetryWindow = 60 * time.Second
 //   - the window (none when it is at or below zero), the NAK delay the wait asks for: the stream
 //     redelivers no sooner;
 //   - unplaceableDeferralSlack, for the waits that follow the window whatever it is: the durable's
-//     AckWait (consumerAckWait, durable.go, 6 s) when retryAfter's fire-and-forget NAK is lost on
-//     the wire, counted from the delivery that took the slot; and this pod's: the redelivery waits
-//     in the receive loop's local queue (receive.go), kept alive by InProgress so the durable never
+//     AckWait (listenerConsumerAckWait, durable.go; consumerAckWait, 6 s, in every build but a test
+//     build that sets consumerAckWaitBuild) when retryAfter's fire-and-forget NAK is lost on the
+//     wire, counted from the delivery that took the slot; and this pod's: the redelivery waits in
+//     the receive loop's local queue (receive.go), kept alive by InProgress so the durable never
 //     redelivers it meanwhile, behind the handling of the message in hand, up to
 //     deliveryHandlingLimit (30 s), or behind a settle hold after a take-over (either of the
 //     receive config's caps), before the handler runs it and releases its slot.
 //
-// The slack is a figure of its own, not a sum of consumerAckWait, since the ack wait bounds nothing
-// a message waits in the local queue: those waits come to under a minute, and 120 s leaves more
-// than as much again for messages queued ahead of the redelivery. A slot older than the expiry
-// belongs to a message that is not coming back here - the stream dropped or purged it, or its
-// redelivery reached another subscriber - and take reclaims it.
-// TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins that it exceeds the window and those
-// waits at every window it tries, so a message that is still pending never has its slot reclaimed
-// early.
+// The slack is a figure of its own, not a sum of listenerConsumerAckWait, since the ack wait
+// bounds nothing a message waits in the local queue: those waits come to under a minute, and
+// 120 s leaves more than as much again for messages queued ahead of the redelivery. A test build
+// whose ack wait is longer than half the slack (consumerAckWaitBuild) takes twice that ack wait
+// instead. A slot older than the expiry belongs to a message that is not coming back here - the
+// stream dropped or purged it, or its redelivery reached another subscriber - and take reclaims
+// it. TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins that it exceeds the window, the
+// AckWait and those waits at every window it tries, so a message that is still pending never has
+// its slot reclaimed early.
 func unplaceableDeferralExpiry(window time.Duration) time.Duration {
-	return max(window, 0) + unplaceableDeferralSlack
+	return max(window, 0) + max(unplaceableDeferralSlack, 2*listenerConsumerAckWait())
 }
 
 // unplaceableDeferralSlack is how long past its window a waiting message can stay pending before
@@ -225,28 +228,39 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 // ERROR line alone (offerAgentDeliveryToLegion). Each listener that decides the message - the one
 // the session's interest row names, or every listener when no row does - hands it off under the
 // one MsgId, so the stream stores it once. Only a message no daemon took has the session's wake
-// reported (reportNoRecordWake). attempt is the delivery-ledger attempt agentSubjectDelivery took
-// for the pair, which the hand-off or the wake report settles.
+// reported (reportNoRecordWake), whose project is that of the registry entry the offer read.
+// attempt is the delivery-ledger attempt agentSubjectDelivery took for the pair, which the
+// hand-off or the wake report settles.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
-	if offerAgentDeliveryToLegion(cfg, message, item, sessionID, attempt) {
+	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID, attempt)
+	if offered {
 		return
 	}
-	reportNoRecordWake(cfg, message, item, sessionID, attempt)
+	reportNoRecordWake(cfg, message, item, sessionID, read, attempt)
 }
 
 // reportNoRecordWake reports the wake of sessionID, a session with no record whose message no
-// Legion daemon took (decideNoRecordAgentMessage), with one publish the stream must store
-// (storeAgentWake), and settles the message on its answer. A stored report is logged and counted
-// delivery_status="wake_reported", the pair is recorded delivered in the delivery ledger
-// (settleRecord), and the message is acknowledged: a redelivery an acknowledgement lost on the
-// wire brings, on this pod or on the one that takes delivery over, is a dedupe skip and reports no
-// second wake. A report the stream did not store sends the message back for the agent wait, its
-// ledger attempt given up, so its next delivery reads the record again and tries the report
-// again; it takes a free slot when there is one, and is sent back whether or not it got one. At
-// the stream's last delivery (consumerMaxDeliver), or with nothing that redelivers or bounds the
-// message - a core delivery, or metadata that does not parse - a report not stored is logged, its
-// attempt kept (dedupe.Ledger.Keep), and the message is acknowledged, since the stream sends it no
-// more.
+// Legion daemon took (decideNoRecordAgentMessage), with one attempt the stream must store on the
+// shared wake subject and, where the session's registry entry names a project, on that project's
+// (storeAgentWake), and settles the message on its answer. The project is the one the entry read
+// names (read, the hand-off's read of it), or, where the hand-off made no read, the one a read
+// made here names, bounded by legionRegistryReadBound on cfg's clock, which can add that bound to
+// one delivery of a message no session and no daemon answers (agentWakeProject); a wake of no
+// known project is counted (wakesWithoutProjectMetric). The report is keyed on item's dedupe key,
+// the stored message's (agentWakeID), as the send route's report of the same message is
+// (reportAgentWake), and so is the report of the copy Dispatch queues for a send that route
+// answered 404, so the stream keeps one report of the message on each subject whichever listeners
+// decide it, and a copy it already held under that key counts as stored. A stored report is
+// logged and counted delivery_status="wake_reported", the pair is recorded delivered in the
+// delivery ledger (settleRecord), and the message is acknowledged: a redelivery an
+// acknowledgement lost on the wire brings, on this pod or on the one that takes delivery over, is
+// a dedupe skip and reports no second wake. A report the stream did not store both copies of
+// sends the message back for the agent wait, its ledger attempt given up, so its next delivery
+// reads the record again and tries the report again; it takes a free slot when there is one, and
+// is sent back whether or not it got one. At the stream's last delivery (consumerMaxDeliver), or
+// with nothing that redelivers or bounds the message - a core delivery, or metadata that does not
+// parse - a report not stored is logged, its attempt kept (dedupe.Ledger.Keep), and the message is
+// acknowledged, since the stream sends it no more.
 //
 // An edge listener reports no wake (cfg.edge): its grant may not publish the wake topic
 // (natsgrant.Edge), so the stream would never store the report and the message would be sent
@@ -254,7 +268,7 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 // delivery_status="wake_left_to_shared", and records the pair. The shared listeners read the same
 // message from their own durables and report the wake when no listener holds the session's
 // interest row. A session whose row the edge holds gets no wake from any listener.
-func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead, attempt dedupe.Attempt) {
 	if cfg.edge != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -268,7 +282,9 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID)
+	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
+	project.count(cfg.wakesWithoutProject, wakeKindAgent)
+	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

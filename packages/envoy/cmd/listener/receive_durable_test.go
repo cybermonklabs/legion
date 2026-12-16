@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
@@ -165,7 +166,7 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 		return standby.lease.Status().ActiveInstance == "pod-a"
 	})
 
-	registry, err := store.Open(t.Context(), standby.client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), bustest.Fixture(standby.client.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -175,7 +176,7 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	caches := listenerCaches(registry, sessions, nil)
+	caches := listenerCaches(registry, sessions, nil, nil)
 	logs := &cmdtest.LockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	var terminated atomic.Bool
@@ -260,6 +261,7 @@ func TestAListenerWithoutTheLeaseGrantDeliversWithoutALease(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, noLeaseConfig(public), []string{"-js"}, false)
+	provisionListenerServer(t, uri, []string{bus.NkeySeedEnvVar + "=" + seed})
 	held := cmdtest.HoldPort(t)
 	listener := &listenerProcess{port: held.Port}
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))

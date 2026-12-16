@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // waitRequestID is the one request waitBroker serves, and waitValue the value its grant releases
@@ -426,14 +427,16 @@ func buildRecordingBackoff(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Flags: []string{"-overlay", backoffOverlay.path}})
 }
 
-// writeBackoffOverlay writes backoffHook, and an overlay that adds it to the package in the
-// working directory, agent-secrets', joined with the overlay ENVOY_TEST_GO_OVERLAY names when it is
-// set, into a directory it makes: cmdtest passes that variable's -overlay before the command's
-// flags, and go build takes the last -overlay it is given, so a probe's overlay still reaches the
-// hooked build through this one. It answers that directory, made even where a later step failed,
-// the overlay's path, and why it failed.
+// writeBackoffOverlay writes backoffHook, and an overlay that adds it to agent-secrets' package in
+// the directory cmdtest builds it in, the checkout's (testcheckout.Find: the working directory
+// under go test, and the checkout's own under Bazel, whose runfiles directory go build never
+// reads), joined with the overlay ENVOY_TEST_GO_OVERLAY names when it is set, into a directory it
+// makes: cmdtest passes that variable's -overlay before the command's flags, and go build takes
+// the last -overlay it is given, so a probe's overlay still reaches the hooked build through this
+// one. It answers that directory, made even where a later step failed, the overlay's path, and
+// why it failed.
 func writeBackoffOverlay() (dir, path string, err error) {
-	pkg, err := os.Getwd()
+	pkg, err := testcheckout.Find()
 	if err != nil {
 		return "", "", err
 	}

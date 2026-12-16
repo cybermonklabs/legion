@@ -2104,18 +2104,53 @@ func TestAHelloDuringAFailingSendTriggersTheResend(t *testing.T) {
 
 // The daemon saw a turn start and went down before it saw the turn end. After the restart the
 // claim reads as working; the shim's reconnect is when the machine asks, and a turn that is over
-// is ended — the claim does not wait in working for an agent_end it already missed.
+// is ended — the claim does not wait in working for an agent_end it already missed. The task that
+// turn confirmed is not retired at that end: its confirmation rests on no result this daemon read,
+// so it waits for its own result. The shim's replay of that result retires it, and with none the
+// task goes out again after the bound. A retirement at the end would let a turn of another input's
+// retire a task the agent never ran.
 func TestAfterARestartATurnThatEndedMeanwhileIsEnded(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateWorking)
-	h.restart()
+	ended := func(t *testing.T) (*harness, string) {
+		t.Helper()
+		h := newHarness(t)
+		h.reach(StateWorking)
+		task := h.pending().ID
+		wantStoredConfirmed(h, task)
+		h.restart()
 
-	h.connect()
+		h.connect()
 
-	h.wantState(StateIdle)
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending %+v, want the finished turn's delivery retired", p)
+		h.wantState(StateIdle)
+		if p := h.claim().Pending; p == nil || p.ID != task {
+			t.Fatalf("pending %+v after the hello ended the turn, want %s held for its result", p, task)
+		}
+		return h, task
 	}
+
+	t.Run("the replayed result retires the task", func(t *testing.T) {
+		h, task := ended(t)
+		h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: true})
+		if p := h.claim().Pending; p != nil {
+			t.Errorf("pending %+v, want the finished turn's delivery retired at its result", p)
+		}
+		h.advance(pastARestartsBound)
+		h.wantPrompts(1)
+	})
+
+	t.Run("with no result the task goes out after the bound", func(t *testing.T) {
+		h, task := ended(t)
+		h.advance(pastARestartsBound)
+		if deliveryRetired(h, task) {
+			t.Fatalf("delivery writes %v, want %s never retired: no result of it came", h.store.deliveryLog(), task)
+		}
+		sent := h.wantPrompts(2)[1]
+		if p := h.pending(); sent.DeliveryID == task || sent.DeliveryID != p.ID {
+			t.Errorf("sent %+v with %s pending, want the task sent again under a new id", sent, p.ID)
+		}
+		if stored, ok := h.store.delivery(testToken); !ok || stored.ID != sent.DeliveryID {
+			t.Errorf("stored delivery %+v (held %t), want the task stored under %s", stored, ok, sent.DeliveryID)
+		}
+	})
 }
 
 func TestAfterARestartATurnStillRunningStaysWorking(t *testing.T) {
@@ -2223,7 +2258,9 @@ func TestDroppingATaskAsksWhetherTheAgentIsStillInATurn(t *testing.T) {
 // running. An ask that fails (a get_state the agent did not answer in time) says nothing about the
 // turn: the claim stays working and its task stays the turn's, and the next sweep asks again. Taken
 // as "not streaming", it ended a turn still running and set the claim idle, and the sweep then sent
-// the task into that busy agent every interval.
+// the task into that busy agent every interval. Once the agent answers that the turn is over, it
+// ends, and the task it confirmed, whose stored row records no result of its prompt, waits for
+// that result rather than being retired at the end.
 func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	restored := fixture(StateWorking)
 	h := newHarnessOf(t, restored)
@@ -2254,13 +2291,14 @@ func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	}
 	h.wantPrompts(0)
 
-	// The agent answers on a later sweep: the turn is over, and it ends now.
+	// The agent answers on a later sweep: the turn is over, and it ends now. The task's
+	// confirmation rests on no result this daemon read, so the task is held for its own result.
 	h.conn.FailGetState(nil)
 	h.conn.SetStreaming(false)
 	h.observe(runtime.Alive)
 	h.wantState(StateIdle)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("after the answered ask pending = %+v, want the turn's task retired", p)
+	if p := h.claim().Pending; p == nil || p.ID != restored.Pending.ID || p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the answered ask pending = %+v, want the turn's task held for its own result", p)
 	}
 }
 
