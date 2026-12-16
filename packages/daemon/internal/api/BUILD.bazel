@@ -104,6 +104,7 @@ go_library(
         "contract_20261216082510_pause-without-pacing.go",
         "contract_20261216082511_lazy-plugin-relaunch.go",
         "contract_20261216104024_no-round-count.go",
+        "contract_20261216175349_failed-inputs-on-main.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
