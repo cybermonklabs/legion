@@ -145,10 +145,19 @@ KUBECONFIG=$kubeconfig gcloud container clusters get-credentials theorem-multiku
   --region us-central1 --project theorem-agent-infra >/dev/null 2>&1 || exit 70
 manager=(env KUBECONFIG="$kubeconfig" kubectl --context
   gke_theorem-agent-infra_us-central1_theorem-multikueue -n "$namespace")
+# A smoke measures nothing of record, so it asks about twice what smokes have used. A decisive
+# launch keeps the shape its controls were measured in and says why on its pods, because a smaller
+# request admits neighbours whose load moves the frames it compares.
+sizes=() held=""
+if [[ -n "$pairs" ]]; then
+  sizes=(--cpu-request 2 --mem-request 7.5Gi --work-disk 14Gi)
+else
+  held="cpu, memory, ephemeral-storage: the thread comparison's decisive run keeps the shape (6 CPU, 12Gi, 16Gi work disk) its controls and earlier runs were measured in; frame timings moved with node load, so a smaller request that admits neighbours would change what it measures"
+fi
 names=() runs=()
 for ((j = 1; j <= jobs; j++)); do
   "$LEGION_REMOTE_TEST" --ref "$ref" --namespace "$namespace" --browser \
-    --class build-nosandbox-spot --cpus 6 --mem 12Gi --deadline "$deadline" \
+    --class build-nosandbox-spot --cpus 6 --mem 12Gi "${sizes[@]}" --deadline "$deadline" \
     --store-key "$id" --artifacts /work/out --title "thread parity $id job $j of $jobs" \
     --dry-run --out "$out/job-$j.log" \
     --sh "packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}" \
@@ -156,12 +165,14 @@ for ((j = 1; j <= jobs; j++)); do
     echo "inbox-thread-parity-launch: Job $j's dry run failed; $out/job-$j.runner says why" >&2
     exit 70
   }
-  jq --arg id "$id" '
+  jq --arg id "$id" --arg held "$held" '
     .spec.template.metadata.labels["thread-parity-launch"] = $id
     | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [{
         labelSelector: {matchLabels: {"thread-parity-launch": $id}},
         topologyKey: "kubernetes.io/hostname"
-      }]' "$out/job-$j.job.json" >"$out/job-$j.launched.json" || exit 2
+      }]
+    | if $held == "" then . else .spec.template.metadata.annotations["size.theorem.dev/held"] = $held end' \
+    "$out/job-$j.job.json" >"$out/job-$j.launched.json" || exit 2
   name=$("${manager[@]}" create -f "$out/job-$j.launched.json" -o jsonpath='{.metadata.name}') || {
     echo "inbox-thread-parity-launch: the manager refused Job $j" >&2
     exit 70
