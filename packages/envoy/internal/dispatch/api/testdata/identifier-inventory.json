@@ -4999,44 +4999,6 @@
       "via": ["messages.go:99", "bearerSessionActor"]
     },
     {
-      "id": "r01-post-api-v1-issues-key-handoffs-phase-actor-id",
-      "row": 1,
-      "method": "POST",
-      "pattern": "/api/v1/issues/{key}/handoffs/{phase}",
-      "version": 1,
-      "field": "actor.id",
-      "branch": "default",
-      "class": "refuses",
-      "code": "ACTOR_KIND",
-      "status": 400,
-      "keyed": true,
-      "testHook": false,
-      "warningBuild": "reads",
-      "warningSince": "",
-      "effects": ["handoffs", "events:handoff.recorded", "request_keys"],
-      "control": {
-        "form": "interior",
-        "forms": ["leading", "interior", "trailing"],
-        "warningStatus": 201,
-        "warningCode": ""
-      },
-      "noControl": "",
-      "answeredBy": {},
-      "unreachable": false,
-      "compat": [
-        {
-          "form": "only",
-          "status": 400,
-          "code": "ACTOR_KIND",
-          "effects": [],
-          "keyStoresAnswer": true
-        }
-      ],
-      "ordinary": { "status": 201 },
-      "boundary": "handoffs.go recordHandoffInput",
-      "via": ["handoffs.go:86", "bearerSessionActor"]
-    },
-    {
       "id": "r01-post-api-v2-issues-key-handoffs-actor-id",
       "row": 1,
       "method": "POST",
