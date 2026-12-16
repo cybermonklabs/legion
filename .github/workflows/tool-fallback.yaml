@@ -395,7 +395,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Read the bun-primary case
-        run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-source github-release
+        run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-untried npm
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-8-of-20-and-why-it-takes-the-bun-pair-away-itself
       - name: Take any Bun away, so the second source must serve this case

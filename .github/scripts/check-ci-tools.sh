@@ -43,11 +43,11 @@
 #      version while the row and its URLs move names a path the new archive does not hold, so
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
-#      breaks the install that reads the primary, which for the two rows that name one is
+#      breaks the install that reads the primary, which for the rows that name one is
 #      .github/actions/install-uv in the test-x86_64 legs of ci.yaml for uv and
-#      .github/actions/install-jj in every test leg of ci.yaml for jj, on every pull request; a
-#      stale member on the second side is read only where that source is, which is the
-#      `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of about five minutes
+#      .github/actions/install-jj in every test leg of ci.yaml for the two jj rows, on every
+#      pull request; a stale member on the second side is read only where that source is, which is
+#      the `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of about five minutes
 #      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
 #      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member

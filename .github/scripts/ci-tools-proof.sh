@@ -215,16 +215,14 @@
 # `npm`, and /url/ is `pypi`, `pulumi-releases` and `helm-releases` alike — one seam for all
 # three, and the row says which of the three words its own address is written in — and the
 # origin's log says which route served this case's row.
-# A case whose primary is the faulted real host asks the origin's github route for nothing, so
-# `--expect-source github-release` is read as the same statement the other way round: the origin
-# served this row on none of its other three routes, so the bytes the step refused came from the
-# primary path and from nowhere else.
+# So `--expect-source` holds the case to the origin having served this case's row on that
+# source's route: a case whose install failed before it read a byte, from any source, is refused
+# rather than read as the refusal of bytes nobody served.
 # The pulumi-cli row is the one row whose second source is a release asset, and a case of it the
-# origin did serve on /github/ is read as that route having served, which is the reading the
-# same branch makes.
-# A Bun already installed on the runner reads the same way, though setup-bun names it
-# `existing-install` rather than `github-release`: this rig reads the route and not the word,
-# so the word a refusal printed is read in the job's own log and not by this script.
+# origin served on /github/ is read as that route having served, as any primary's is.
+# The bun-primary case refuses a Bun already on the runner, which no route of the origin served
+# and which setup-bun names `existing-install`, so that case names no `--expect-source`. It reads
+# `--expect-untried npm` instead: the bytes the step refused did not come from the second source.
 #
 # Everything this script writes lives under $RUNNER_TEMP/ci-tools-proof/ (under $TMPDIR off a
 # runner), so one directory holds the whole rig and the job's own temporary files are elsewhere.
@@ -1529,18 +1527,7 @@ report() {
   if [ -n "$expect_source" ]; then
     local route
     route=$(route_of "$expect_source" report)
-    if [ "$route" = /github/ ]; then
-      # The primary of this case is the faulted real host or a binary a third party installed, so
-      # the origin's github route serves nothing for it. What says the bytes came from the
-      # primary path is then that no second source served this row.
-      # A case whose second source is itself the release asset — the pulumi-cli row's is — the
-      # origin did serve on this route, and that is the first reading below rather than this one.
-      if ! origin_served /github/ "$row" &&
-        { origin_served /ghcr/ "$row" || origin_served /npm/ "$row" || origin_served /url/ "$row"; }; then
-        echo "::error::ci-tools-proof: case $name: this case is the refusal of the bytes $expect_source served, and the origin served a second source for $row above, so the step read another source than the one this case is about." >&2
-        problems=$((problems + 1))
-      fi
-    elif ! origin_served "$route" "$row"; then
+    if ! origin_served "$route" "$row"; then
       echo "::error::ci-tools-proof: case $name: this case is the refusal of the bytes $expect_source served, and the origin served nothing for $row on its $route route, so the step never read that source." >&2
       problems=$((problems + 1))
     fi
