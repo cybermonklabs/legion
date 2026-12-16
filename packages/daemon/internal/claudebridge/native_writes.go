@@ -1017,9 +1017,9 @@ func (b *bridge) rowOf(a JournalAttempt) string {
 const restoredSkew = 2 * time.Second
 
 // deliveryDuplicateWindow is how long Envoy's stream keeps a frame, its MaxAge, past which no
-// relay can bring the frame again: contracts.DeliveryDuplicateWindow, 259200000 ms
-// (packages/envoy/internal/contracts/generated.go:102, packages/envoy/internal/bus/stream.go:1086),
-// which this module cannot import, so a change there must be made here too.
+// relay can bring the frame again: contracts.DeliveryDuplicateWindow in
+// packages/envoy/internal/contracts/generated.go, which this module cannot import;
+// TestTheDuplicateWindowIsTheContractsOwn fails while the two differ.
 const deliveryDuplicateWindow = 72 * time.Hour
 
 // restoredWords is the words of d's message as the line rule reads them (comparableWords) and the
