@@ -386,15 +386,22 @@ const clipAnswered = new WeakMap<
  *  watch keeps turning away costs one extra paint, not one per frame. */
 const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
 
-/** A clone that takes a tagged element's place, as a code block's coloured copy does, copies its
- *  tag, so it is tracked as the element was: the last release removes that tag too, and a later
- *  open of the same result never counts a target that already painted under an earlier open. */
-export function continueInboxOpenTarget(element: HTMLElement, clone: HTMLElement): void {
+/** The element that takes over a tagged element's words takes its tag, as a code block's coloured
+ *  copy does and as a GitHub snippet's lines do in place of their link's paragraph, and back. It
+ *  is tracked as the element was: the last release removes that tag too, and a later open of the
+ *  same result never counts a target that already painted under an earlier open. The element it
+ *  took over loses its tag: one still on the page, as a tight list item around a snippet is, no
+ *  longer draws those words, so Chromium would make no entry for it while the open waited on it;
+ *  and one put back after the open has ended must time nothing. */
+export function continueInboxOpenTarget(element: HTMLElement, next: HTMLElement): void {
   if (!tagged.delete(element)) return;
-  tagged.add(clone);
-  holders.set(clone, holders.get(element) ?? element);
-  // A frame painted before the clone took its place says nothing of the clone's paint.
-  renewedAt.set(clone, performance.now());
+  const identifier = element.getAttribute("elementtiming");
+  element.removeAttribute("elementtiming");
+  if (identifier !== null) next.setAttribute("elementtiming", identifier);
+  tagged.add(next);
+  holders.set(next, holders.get(element) ?? element);
+  // A frame painted before `next` took the words says nothing of its paint.
+  renewedAt.set(next, performance.now());
 }
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {

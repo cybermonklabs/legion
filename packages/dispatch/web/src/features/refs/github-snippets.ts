@@ -495,6 +495,19 @@ export function requestGitHubSnippet(
   };
 }
 
+/** What a caller that holds the element drawing a paragraph's words by identity is told
+ *  (`drawGitHubSnippets`): `source` no longer draws them, and `next` does. */
+type WordsContinued = (source: HTMLElement, next: HTMLElement) => void;
+
+/** Puts `source`, what `figure` was drawn in place of, back: the element that draws the
+ *  paragraph's words takes over from the figure's lines (`continued`). */
+function withdrawFigure(figure: HTMLElement, source: HTMLElement, continued?: WordsContinued) {
+  const lines = figure.querySelector<HTMLElement>("pre");
+  figure.replaceWith(source);
+  const holder = source.closest<HTMLElement>(PARAGRAPH_HOLDERS);
+  if (lines !== null && holder !== null) continued?.(lines, holder);
+}
+
 /**
  * Draws, once its answer arrives, the figure of the lines of each GitHub line link of `root`, a
  * painted body, that is all the words of its paragraph (`standaloneGitHubLineLink`), and leaves
@@ -504,18 +517,22 @@ export function requestGitHubSnippet(
  * drawn in (`outer`), so the item, its box and the list around it stay as they were. Each figure
  * is a drawing of what it replaced (`drawnSources`), so a repaint that keeps that keeps the figure,
  * and its lines are coloured as a code block of the file's language is. `request` is
- * `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of every answer and
+ * `requestGitHubSnippet`, which a test names a stand-in for. A caller that holds the element that
+ * draws a paragraph's words by identity follows it through `continued`: from the paragraph's
+ * holder to the figure's lines as the figure is drawn, from those lines to their coloured clone,
+ * and back to the holder as the figure is withdrawn. Answers the cancel of every answer and
  * colouring still owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
-  request: typeof requestGitHubSnippet = requestGitHubSnippet
+  request: typeof requestGitHubSnippet = requestGitHubSnippet,
+  continued?: WordsContinued
 ): () => void {
   const cancels: (() => void)[] = [];
   // A preserving repaint can retain a figure but cancels its previous subscription.
-  for (const figure of root.querySelectorAll("figure[data-github-snippet]")) {
+  for (const figure of root.querySelectorAll<HTMLElement>("figure[data-github-snippet]")) {
     const source = drawnSources.get(figure);
-    if (source !== undefined) figure.replaceWith(source);
+    if (source !== undefined) withdrawFigure(figure, source, continued);
   }
   for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
     const standalone = standaloneGitHubLineLink(holder);
@@ -528,7 +545,9 @@ export function drawGitHubSnippets(
       request(link, (snippet) => {
         if (snippet === null) {
           stopHighlighting?.();
-          if (figure !== undefined && root.contains(figure)) figure.replaceWith(replaced);
+          if (figure !== undefined && root.contains(figure)) {
+            withdrawFigure(figure, replaced, continued);
+          }
           figure = undefined;
           return;
         }
@@ -539,7 +558,9 @@ export function drawGitHubSnippets(
         }
         drawnSources.set(figure, replaced);
         replaced.replaceWith(figure);
-        stopHighlighting = drawCodeHighlights(figure);
+        const lines = figure.querySelector<HTMLElement>("pre");
+        if (lines !== null) continued?.(standalone.holder, lines);
+        stopHighlighting = drawCodeHighlights(figure, continued);
       })
     );
     cancels.push(() => stopHighlighting?.());

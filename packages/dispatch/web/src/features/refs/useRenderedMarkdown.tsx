@@ -33,7 +33,7 @@ import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { drawnSources } from "./drawn-sources";
-import { drawGitHubSnippets } from "./github-snippets";
+import { drawGitHubSnippets, requestGitHubSnippet } from "./github-snippets";
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
@@ -904,14 +904,15 @@ export function useRenderedMarkdown(
         setAskHosts(drawn.asks);
         setAnchors(drawn);
         const bindDrawing = (): void => {
-          const stopHighlighting = drawCodeHighlights(element, (source, colored) => {
-            continueInboxOpenTarget(source, colored);
-            // The clone is now what leaving the scope, or a newer target, untags.
-            if (completedTarget.current === source) completedTarget.current = colored;
-          });
+          const continued = (source: HTMLElement, next: HTMLElement): void => {
+            continueInboxOpenTarget(source, next);
+            // What now draws the words is what leaving the scope, or a newer target, untags.
+            if (completedTarget.current === source) completedTarget.current = next;
+          };
+          const stopHighlighting = drawCodeHighlights(element, continued);
           // After the highlighter's pass, so a snippet that draws from a kept answer here colours
           // its own lines once (`drawGitHubSnippets`).
-          const stopSnippets = drawGitHubSnippets(element);
+          const stopSnippets = drawGitHubSnippets(element, requestGitHubSnippet, continued);
           const stopDiagrams = drawMermaidDiagrams(
             element,
             parsed,
