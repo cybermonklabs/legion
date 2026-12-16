@@ -835,12 +835,22 @@ func TestAtAnUnjournaledStartACardIsTakenByTheRestoredRowOfItsWords(t *testing.T
 		}
 	})
 	t.Run("a journal a start left that never read the transcript", func(t *testing.T) {
-		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
-		r := relaunchedRig(t, []JournalRecord{start}, mintedRow(t, minted, "", rowAt, textBlock(legacyRowWords)), nil)
+		r := relaunchedRig(t, refusedStart(minted), mintedRow(t, minted, "", rowAt, textBlock(legacyRowWords)), nil)
 		taken(t, r, card)
 		r.quiet()
 		notWritten(t, r, card)
 	})
+}
+
+// refusedStart is the journal a start refused before Claude Code started leaves, where the
+// restored transcript ended at row: its start record, whose one gap no start decided, every row up
+// to row (an empty journal's, launchGaps), and its capture's start.
+func refusedStart(row string) []JournalRecord {
+	tails := []JournalTail{{Path: "projects/project/" + sessionID + ".jsonl", Row: row}}
+	return []JournalRecord{
+		{Kind: JournalRunStart, Launch: "refused", Tails: tails, Gaps: []JournalGap{{UpTo: tails}}},
+		{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion},
+	}
 }
 
 // upgradeSend is the current plugin's line of attempt 1 of message's person's Send of words, as it
@@ -956,16 +966,14 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRow
 		}
 	})
 	t.Run("a journal a start left that never read the transcript", func(t *testing.T) {
-		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
-		r := relaunchedRig(t, []JournalRecord{start}, row, nil)
+		r := relaunchedRig(t, refusedStart(minted), row, nil)
 		taken(t, r, send)
 		r.quiet()
 		seenOnce(t, r)
 	})
 	t.Run("a row a journal-keeping bridge read", func(t *testing.T) {
-		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 		read := JournalRecord{Kind: JournalTranscriptRead, Rows: []string{minted}}
-		r := relaunchedRig(t, []JournalRecord{start, read}, row, nil)
+		r := relaunchedRig(t, append(refusedStart(minted), read), row, nil)
 		handedOver(t, r, send)
 	})
 }
@@ -1308,32 +1316,50 @@ func TestARestoredRowsRecordPastEnvoysWindowIsDroppedByACompaction(t *testing.T)
 	handedOverOnce(t, again, upgradeSend(t, countX1Message, words, old.Add(-time.Second)))
 }
 
-// A roll forward after a rollback. The head bridge handed the person's Send S over and its pod went
-// while S waited in Claude Code's queue, so its journal holds S owed, with the capture's witness
-// that no model answered S. Main's bridge, keeping no journal, then ran S under a row id of its
-// own, and the head bridge that starts next would replay S on that witness alone. That row, of S's
-// words and written after the journal's newest record, is a row of the first-start rule, which
-// decides a replay before it goes out: S is taken on it, nothing is replayed, and Claude Code reads
-// S once. A row of other words takes nothing, so S is replayed as before; two owed Sends of S's
-// words and one row are outnumbered, so neither is replayed and each is answered transcript_unread.
+// A roll forward after a rollback. The head bridge handed the person's Send S over, and was then
+// stopped as an upgrade round stops it, while S waited in Claude Code's queue, so its journal holds
+// S owed, with the capture's witness that no model answered S, and the launch's clean end, whose
+// tails end at the head's last row. Main's bridge, keeping no journal, then ran S under a row id
+// of its own, and the head bridge that starts next would replay S on that witness alone. That row,
+// of S's words and past the clean end's tails, is a row of the first-start rule, which decides a
+// replay before it goes out: S is taken on it, nothing is replayed, and Claude Code reads S once.
+// A row of other words takes nothing, so S is replayed as before; two owed Sends of S's words and
+// one row are outnumbered, so neither is replayed and each is answered transcript_unread. Where the
+// head's launch ended with no end record, a crash, main's row cannot be told from one the head's
+// own Claude Code wrote, so no row is the rule's and S is replayed: the duplicate is the residual.
 func TestARollForwardDecidesAnOwedReplayByTheFirstStartRule(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
-	const ran, second = "5d6e7f80-9a1b-4c2d-8e3f-405162738495", "7a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9"
+	const head, ran, second = "4c5d6e7f-8091-4a2b-9c3d-4e5f60718293", "5d6e7f80-9a1b-4c2d-8e3f-405162738495", "7a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9"
+	tails := []JournalTail{{Path: "projects/project/" + sessionID + ".jsonl", Row: head}}
 	secondLine, err := userLine(sendScript, nil, second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	secondHandover := JournalRecord{Kind: JournalHandover, ID: "second", UUID: second, DispatchMessageID: "dispatch-second",
 		Line: secondLine, ReceiptRequired: true, CaptureID: "capture"}
-	rollForward := func(t *testing.T, words string, after []JournalRecord) *rig {
-		seed, _ := earlierHandover(t, []JournalRecord{start}, after, nil)
+	rollForward := func(t *testing.T, words string, clean bool, after ...JournalRecord) *rig {
+		if clean {
+			after = append(after, JournalRecord{Kind: JournalRunEnd, Launch: "head", Tails: tails})
+		}
+		seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalRunStart, Launch: "head", Tails: tails}, start}, after, nil)
 		return restartRig(t, &journalFiles{}, nil, readAhead, seed, func(config string) {
 			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"),
-				mintedRow(t, ran, "", time.Now().Add(2*time.Second), textBlock(words)))
+				nativeRow(head)+mintedRow(t, ran, "", time.Now().Add(2*time.Second), textBlock(words)))
 		}, "-p", "--resume", sessionID)
 	}
+	replayedOnce := func(t *testing.T, r *rig) {
+		t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(marked("send", dispatchUUID, sendScript))
+		r.stepEnds()
+		r.takenOnceSynced(inbox, "send")
+		r.quiet()
+		if n := r.writes(dispatchUUID); n != 1 {
+			t.Fatalf("Claude Code read %d replays of the owed Send, want one:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+		}
+	}
 	t.Run("main's bridge ran the Send", func(t *testing.T) {
-		r := rollForward(t, sendScript, nil)
+		r := rollForward(t, sendScript, true)
 		inbox := r.dialInbox()
 		inbox.writeLine(marked("send", dispatchUUID, sendScript))
 		r.takenOnceSynced(inbox, "send")
@@ -1346,18 +1372,10 @@ func TestARollForwardDecidesAnOwedReplayByTheFirstStartRule(t *testing.T) {
 		}
 	})
 	t.Run("main's bridge ran other words", func(t *testing.T) {
-		r := rollForward(t, "say something else", nil)
-		inbox := r.dialInbox()
-		inbox.writeLine(marked("send", dispatchUUID, sendScript))
-		r.stepEnds()
-		r.takenOnceSynced(inbox, "send")
-		r.quiet()
-		if n := r.writes(dispatchUUID); n != 1 {
-			t.Fatalf("Claude Code read %d replays of the owed Send, want one:\n%s", n, r.recorded())
-		}
+		replayedOnce(t, rollForward(t, "say something else", true))
 	})
 	t.Run("two owed Sends of its words, one row", func(t *testing.T) {
-		r := rollForward(t, sendScript, []JournalRecord{secondHandover})
+		r := rollForward(t, sendScript, true, secondHandover)
 		inbox := r.dialInbox()
 		inbox.writeLine(marked("send", dispatchUUID, sendScript))
 		r.unreadOnceSynced(inbox, "send")
@@ -1367,5 +1385,8 @@ func TestARollForwardDecidesAnOwedReplayByTheFirstStartRule(t *testing.T) {
 		if userWritesIn(r.recorded()) != 0 {
 			t.Fatalf("Claude Code read an outnumbered owed Send:\n%s\nthe bridge logged:\n%s", r.recorded(), r.log)
 		}
+	})
+	t.Run("the head's launch ended with no end record", func(t *testing.T) {
+		replayedOnce(t, rollForward(t, sendScript, false))
 	})
 }

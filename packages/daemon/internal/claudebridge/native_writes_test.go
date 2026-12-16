@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -2767,4 +2768,113 @@ func TestTheBridgeKeepsOneHandleOfATranscriptFileForEachError(t *testing.T) {
 	sendAnswered(t, r, "first", otherUUID, sendScript, false)
 	errs.failSeenElsewhere()
 	sendAnswered(t, r, "second", dispatchUUID, sendScript, true)
+}
+
+// fileTail reads back from a file's end the offset and the last row a read of the whole file ends
+// at (readNativeFile): past a last line that is not whole, past rows with no UUID, through a line
+// longer than its first block, and through a fragment a kill left before a whole row.
+func TestAFilesTailIsWhereAReadOfTheWholeFileEnds(t *testing.T) {
+	long := `{"type":"user","uuid":"long","message":{"role":"user","content":"` + strings.Repeat("x", 200<<10) + `"}}` + "\n"
+	for _, row := range []struct{ name, data, last string }{
+		{name: "an empty file"},
+		{name: "no whole line", data: `{"type":"user","uuid":"cut"`},
+		{name: "a last line not whole", data: nativeRow("one") + nativeRow("two") + `{"type":"user","uuid":"cut"`, last: "two"},
+		{name: "rows with no UUID last", data: nativeRow("one") + `{"type":"queue-operation","operation":"remove"}` + "\nnot a row\n", last: "one"},
+		{name: "a line longer than a block", data: nativeRow("one") + long, last: "long"},
+		{name: "a fragment before a whole row", data: nativeRow("one") + `{"type":"user","uu` + nativeRow("two"), last: "two"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "session.jsonl")
+			if err := os.WriteFile(path, []byte(row.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			whole, _, _, err := readNativeFile(file, nativeFile{}, nativeRows{written: map[string]struct{}{}, dropped: map[string]struct{}{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			end, last, err := fileTail(file, int64(len(row.data)))
+			if err != nil || end != whole.end || last != whole.last || last != row.last {
+				t.Fatalf("the tail is %d, %q, %v; a whole read ends at %d, %q, and the row is %q", end, last, err, whole.end, whole.last, row.last)
+			}
+		})
+	}
+}
+
+// A launch's gaps: every row up to its tails where the journal holds no record; none where it
+// holds no start record; the newest start's gaps that no run_gap record decided; and, where that
+// start's launch ended cleanly and the transcript ended elsewhere since, the rows after that end.
+// An older launch's clean end, or a newest start with no end, adds no gap.
+func TestALaunchsGapsComeFromTheNewestStartAndItsCleanEnd(t *testing.T) {
+	own := []JournalTail{{Path: "transcript", Size: 30, Row: "now"}}
+	ended := []JournalTail{{Path: "transcript", Size: 20, Row: "then"}}
+	inherited := JournalGap{From: []JournalTail{{Path: "transcript", Row: "before"}}, UpTo: []JournalTail{{Path: "transcript", Row: "launch"}}}
+	start := func(launch string, gaps ...JournalGap) JournalRecord {
+		return JournalRecord{Kind: JournalRunStart, Launch: launch, Gaps: gaps}
+	}
+	end := func(launch string, tails []JournalTail) JournalRecord {
+		return JournalRecord{Kind: JournalRunEnd, Launch: launch, Tails: tails}
+	}
+	capture := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}
+	for _, row := range []struct {
+		name    string
+		records []JournalRecord
+		tails   []JournalTail
+		want    []JournalGap
+	}{
+		{name: "no record", tails: own, want: []JournalGap{{UpTo: own}}},
+		{name: "no record and no transcript"},
+		{name: "no start record", records: []JournalRecord{capture}, tails: own},
+		{name: "a start with no end", records: []JournalRecord{start("a")}, tails: own},
+		{name: "a start whose gap no record decided", records: []JournalRecord{start("a", inherited)}, tails: own, want: []JournalGap{inherited}},
+		{name: "a start whose gap a record decided", records: []JournalRecord{start("a", inherited), {Kind: JournalRunGap, Launch: "a"}}, tails: own},
+		{name: "a clean end where the transcript ended", records: []JournalRecord{start("a"), end("a", own)}, tails: own},
+		{name: "a clean end the transcript grew past", records: []JournalRecord{start("a"), end("a", ended)}, tails: own,
+			want: []JournalGap{{From: ended, UpTo: own}}},
+		{name: "a clean end, and no tails of the launch", records: []JournalRecord{start("a"), end("a", ended)}},
+		{name: "an older launch's clean end", records: []JournalRecord{start("a"), end("a", ended), start("b")}, tails: own},
+		{name: "an undecided gap and a clean end", records: []JournalRecord{start("a", inherited), end("a", ended)}, tails: own,
+			want: []JournalGap{inherited, {From: ended, UpTo: own}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := launchGaps(row.records, row.tails); !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("the gaps are %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+// A row lies in a gap where it comes after the row of the gap's From that its file holds, and at
+// or before the row of its UpTo there; a file From names no row of starts after the end. Where the
+// read found no row a tail of From names, no row lies in the gap, and a file UpTo names no row of
+// holds the launch's own rows.
+func TestARowLiesInAGapByWhereItsReadFoundTheGapsRows(t *testing.T) {
+	gap := JournalGap{From: []JournalTail{{Path: "a", Row: "end"}}, UpTo: []JournalTail{{Path: "a", Row: "launch"}, {Path: "b", Row: "launch-b"}}}
+	places := map[string][]rowPlace{"end": {{file: 0, offset: 100}}, "launch": {{file: 0, offset: 300}}, "launch-b": {{file: 1, offset: 50}}}
+	for _, row := range []struct {
+		name   string
+		at     rowPlace
+		places map[string][]rowPlace
+		holds  bool
+	}{
+		{name: "after the end and before the launch", at: rowPlace{file: 0, offset: 200}, places: places, holds: true},
+		{name: "the launch's own last row", at: rowPlace{file: 0, offset: 300}, places: places, holds: true},
+		{name: "the end's own row", at: rowPlace{file: 0, offset: 100}, places: places},
+		{name: "before the end", at: rowPlace{file: 0, offset: 10}, places: places},
+		{name: "after the launch", at: rowPlace{file: 0, offset: 400}, places: places},
+		{name: "a file the end names no row of", at: rowPlace{file: 1, offset: 10}, places: places, holds: true},
+		{name: "a file made after the launch", at: rowPlace{file: 2, offset: 10}, places: places},
+		{name: "the end's row cut from the transcript", at: rowPlace{file: 0, offset: 200},
+			places: map[string][]rowPlace{"launch": {{file: 0, offset: 300}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := gap.holds(row.at, row.places); got != row.holds {
+				t.Fatalf("holds is %v, want %v", got, row.holds)
+			}
+		})
+	}
 }

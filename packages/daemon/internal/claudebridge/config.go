@@ -139,19 +139,25 @@
 // time, a row no journal record names; and so a person's Send's exact line that gives
 // published_at, the RFC 3339 time of its frame's envelope as the card writes it, by a row of the
 // line's own words written no earlier than 2 s before that time; a Send's line without
-// published_at is never taken so. Its rows are those of a bridge that kept no journal: past the
+// published_at is never taken so. Its rows are those of a run of a bridge that kept no journal:
+// each launch of Claude Code records, before Claude Code starts, where the transcript's files end
+// (run_start), and, once Claude Code has exited and its output is read, where they end then
+// (run_end). The rule's rows lie after such a clean end and up to where the next launch found the
+// files' ends, told by their UUIDs; where the journal holds no record at all, as after a bridge
+// that kept no journal, every row up to the launch is one. Where the journal holds no start
+// record, as one a build before the marker wrote, or the newest start has no end record, after a
+// crash, a kill or a lost pod, or the end's last row is no longer in the transcript, no new row
+// is one, since a later run's rows cannot be told from that launch's own: text typed into a
+// journal-keeping run's pane is never one. No row of a prompt of the daemon's is one either: the
+// bridge gives each such prompt a UUID whose first six bytes are "legion". Nor is a row up to the
 // newest transcript_read record of the journal, which the bridge appends before each compaction
-// of its own once its first read of the transcript has decided what waited for it, and written
-// after the newest record the journal held at this start's open other than a capture start, or
-// all of them where the journal holds no such record, as after a bridge that kept no journal, a
-// start refused before Claude Code started, or a rollback to such a bridge and a roll forward. A
-// row a journal-keeping run wrote that no record names, text typed into its pane among them, is
-// told from those only by that record and that time, so one it wrote after its newest record
-// counts as one. The start that first loads such rows records those no record names
-// (restored_rows) before any transcript_read record covers them, and they stay the rule's rows at
-// every later start while the transcript holds them, since Envoy's stream can bring a frame of
+// of its own once its first read of the transcript has decided what waited for it. The start
+// that first loads such rows records those no record names (restored_rows), and that it decided
+// its gaps (run_gap), before any transcript_read record covers them, and they stay the rule's rows
+// at every later start while the transcript holds them, since Envoy's stream can bring a frame of
 // that bridge's for 72 hours; a compaction drops that record once it is older than 72 hours and
-// 2 s, when no frame such a row could take can come. The cards and
+// 2 s, when no frame such a row could take can come. A start that ends before it decides its gaps
+// leaves them for the next start to decide. The cards and
 // Sends of one text that wait together for one decision are counted together, and one that comes
 // alone is counted alone, against the rows of that text no card or Send took yet: where they
 // outnumber those rows, none is taken, each gets ok:false and code:"transcript_unread" with a
