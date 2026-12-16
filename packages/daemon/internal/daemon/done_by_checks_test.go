@@ -1718,9 +1718,9 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBase(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
-		// The wall clock, in place of the rig's still one (daemon.go's RealClock for a nil
-		// override): the architect the request resumes has sent no report for its new launch, so
-		// the planner's adoption waits for its last turn's report until that turn's grace ends,
+		// The wall clock, in place of the rig's still one (daemon_configuration.go's RealClock for
+		// a nil override): the architect the request resumes has sent no report for its new launch,
+		// so the planner's adoption waits for its last turn's report until that turn's grace ends,
 		// which only a timer ends.
 		tune: func(o *overrides) { o.clock = nil },
 		issues: []doneByChecksIssueSpec{
