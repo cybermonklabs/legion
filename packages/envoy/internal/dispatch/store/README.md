@@ -360,10 +360,8 @@ Each connection then reads its backend's start as it connects (`watchedConn.iden
 Only the observer's own connection fails to connect where that read fails or runs past 2 s.
 Any other connection still serves: at 2 s the watch sends the server a cancel request for the read, and where the read ends without the value, its span records name no backend start, which a reader ties by pid and the server's login line instead.
 
-The search by meaning is a path left out of the 5 s, which its spans leave out by `initiating_path`: it is held to its own statement bound instead.
-Its meaning transaction, at the present and at a cut, and the transaction of each related-item check, which opens through the same `beginMeaningScan`, sets `transaction_timeout` to 0 (`api`'s `searchMeaningTransactionTimeout`), so a login's or a database's default ends none of them with 25P04.
-At the present that setting goes in the one Exec of settings the transaction already sends; at a cut each setting is an Exec of its own, so there it costs one round trip.
-Its keyword fallback and a hedged keyword read are keyword transactions, under the keyword half's 4.5 s, and set nothing either.
+Every transaction of a search, by meaning or by keywords, at the present and at a cut, and the transaction of each related-item check, which opens through the same `beginSearchScan`, ends within 5 s: it sets `transaction_timeout` to 0 and then to 4.75 s, past its statements' 4.5 s bound (`api`'s `searchScanSettings`), so a login's or a database's default ends none of them with 25P04 sooner.
+At the present those settings go in the one Exec of settings the transaction already sends; at a cut each setting is an Exec of its own, so there they cost round trips.
 
 A serving connection sends these before the watch follows it, so no candidate covers them:
 

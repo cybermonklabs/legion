@@ -17,7 +17,12 @@ import (
 // HNSW index. Force its walk over the fixture's near-duplicate vectors, and compare each
 // candidate set with the exact sort the issue, ask and message arms used before those indexes.
 // Counting candidates also catches a window arm that still reaches 100 items but loses most
-// of the 1,000 windows from which it chooses them.
+// of the windows from which it chooses them. A statement of the present sorts a short walk's scope
+// exactly only where at most searchMeaningExactScope rows qualify (searchMeaningCandidates): such
+// a sort reads every qualifying vector, about a page each cold, so a wider scope keeps the walk's
+// own reach, which HNSW can end early over near-duplicate vectors as here. So a shape whose scope
+// (searchResultsMeaningScope) is within searchResultsExactScope is held to the exact sort's reach,
+// and a shape past it, every project unfiltered, to what the walk promises (requireWalkPromise).
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -32,14 +37,15 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	// Exact reference work is not a production latency check, as the oracle's reference settings
 	// say (TestSearchAnswersMainsRowsOrderTotalAndReachable): main's control drops the approximate
 	// indexes in its own transaction (searchWithoutApproximateIndexes), so it finds candidates
-	// exactly, and lifts its timeout. The walks keep the production bound; the test binary's
-	// -timeout bounds these. The subtests run one after another on this test's own clone, so the
-	// drop's lock blocks no walk.
-	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+	// exactly, and lifts both bounds searchScanSettings sets, the statement's and the
+	// transaction's (searchReferenceUnbounded). The walks keep the production bounds; the test
+	// binary's -timeout bounds these. The subtests run one after another on this test's own clone,
+	// so the drop's lock blocks no walk.
+	exactSettings := append(append(searchScanSettings(searchMeaningScan, searchStatementBound), searchReferenceUnbounded...),
 		searchWithoutApproximateIndexes, "set local jit = off")
 	// exactPlanSettings turn every index and bitmap scan off instead: "short exact scope reads
 	// distance once" holds the plan of this build's statement read that way, not only its rows.
-	exactPlanSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+	exactPlanSettings := append(append(searchScanSettings(searchMeaningScan, searchStatementBound), searchReferenceUnbounded...),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
@@ -135,16 +141,28 @@ select count(*) from ` + source
 				if want < contracts.SearchKindDepth {
 					t.Fatalf("exact control reaches only %d candidates", want)
 				}
+				// Main's exact sort takes searchWindowCandidates windows of an ask or a message; the
+				// present's walks take searchMeaningWalkWindows, and the exact sort at that depth reaches
+				// the first that many of the same order.
+				if kind.kind != "issue" {
+					want = min(want, searchMeaningWalkWindows)
+				}
 				got := count(liveCount, liveArguments, walkSettings)
+				gotAnswer := readStatementAnswer(t, ctx, fixture.database, live, arguments, walkSettings)
+				scope := searchResultsMeaningScope(kind.kind, parameters)
+				if scope > searchResultsExactScope {
+					requireWalkPromise(t, gotAnswer, kind.kind, parameters.limit)
+					t.Logf("%s: scope %d past %d, candidates %d, reachable %d", indexName, scope, searchResultsExactScope, got, gotAnswer.reachable)
+					return
+				}
 				if got != want {
-					t.Errorf("%s reaches %d candidates, want exact sort's %d", indexName, got, want)
+					t.Errorf("%s reaches %d candidates of a scope of %d, want exact sort's %d", indexName, got, scope, want)
 				}
 				wantAnswer := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, exactSettings)
-				gotAnswer := readStatementAnswer(t, ctx, fixture.database, live, arguments, walkSettings)
 				if gotAnswer.reachable != wantAnswer.reachable {
 					t.Errorf("reachable = %d, want exact sort's %d", gotAnswer.reachable, wantAnswer.reachable)
 				}
-				t.Logf("%s: candidates %d/%d, reachable %d/%d", indexName, got, want, gotAnswer.reachable, wantAnswer.reachable)
+				t.Logf("%s: scope %d, candidates %d/%d, reachable %d/%d", indexName, scope, got, want, gotAnswer.reachable, wantAnswer.reachable)
 			})
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -492,23 +493,23 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 		return values
 	}
 	defaults := settingsOf(w.database.Pool)
-	tx, err := w.served.beginSearchRead(ctx, searchKeywordScan, searchStatementBound, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	applied := settingsOf(tx)
-	if slices.Equal(applied, defaults) {
-		t.Fatalf("the transaction did not apply the BM25 settings: %v", applied)
-	}
-	read, err := readBM25(ctx, tx, parameters, searchStatementBound)
-	if err != nil || len(read.ids) != 0 {
-		t.Fatalf("the empty BM25 read answered %+v, %v", read, err)
-	}
-	for i, got := range settingsOf(tx) {
-		setting := searchBM25PlanSettings[i]
-		if got != defaults[i] {
-			t.Errorf("%s after the empty read = %q, want default %q", setting.name, got, defaults[i])
+	if err := w.served.beginSearchRead(ctx, searchKeywordScan, searchStatementBound, true, func(_ context.Context, tx pgx.Tx, deadline time.Time) error {
+		applied := settingsOf(tx)
+		if slices.Equal(applied, defaults) {
+			t.Fatalf("the transaction did not apply the BM25 settings: %v", applied)
 		}
+		read, err := readBM25(ctx, tx, parameters, deadline)
+		if err != nil || len(read.ids) != 0 {
+			t.Fatalf("the empty BM25 read answered %+v, %v", read, err)
+		}
+		for i, got := range settingsOf(tx) {
+			setting := searchBM25PlanSettings[i]
+			if got != defaults[i] {
+				t.Errorf("%s after the empty read = %q, want default %q", setting.name, got, defaults[i])
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

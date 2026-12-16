@@ -137,23 +137,25 @@ func meaningCatalogShortName(function string) string {
 
 // meaningCatalogSettings is the statement beginSearchScan sends first on a transaction
 // beginMeaningScan opens under bound for a search of the present or a related-item check:
-// searchMeaningScan's settings and searchMeaningTransactionTimeout after the bound's
-// statement_timeout (searchScanSettings), joined into one Exec as beginSearchScan joins them. For
-// a search of the present, beginSearchRead appends the bm25 read's plan settings and bound to them
-// in that same Exec (meaningCatalogOwnSettings takes them off). It is what a transaction of the
-// catalog is recognised by, beside the frames that opened it, and what says the bound its meaning
-// statement ran under: readBM25 gives the meaning statement what the read left of it.
+// searchMeaningScan's settings after the bounds (searchScanSettings), joined into one Exec as
+// beginSearchScan joins them. For a search of the present, beginSearchRead appends the bm25 read's
+// plan settings and bound to them in that same Exec (meaningCatalogOwnSettings takes them off). It
+// is what a transaction of the catalog is recognised by, beside the frames that opened it, and what
+// says the bound its meaning statement ran under: readBM25 gives the meaning statement what the
+// read left of it.
 func meaningCatalogSettings(bound time.Duration) string {
-	return strings.Join(searchScanSettings(append(slices.Clip(searchMeaningScan), searchMeaningTransactionTimeout), bound), "; ")
+	return strings.Join(searchScanSettings(searchMeaningScan, bound), "; ")
 }
 
 // meaningCatalogOwnSettings is first, the statement a scan's transaction starts with, less the
-// bm25 read's settings where they end it: searchBM25ReadPlanSettings, then the read's bound
-// (searchBM25ReadBound) where the scan's own bound is longer. beginSearchRead appends them to the
-// scan's own settings for a search of the present, and to no other transaction's. Where anything
-// else follows the scan's settings, first comes back whole, and so matches no scan's settings.
+// settings a search of the present adds where they end it: searchBM25ReadPlanSettings, then the
+// read's bound (searchBM25ReadBound) where the scan's own bound is longer, which beginSearchRead
+// appends, and before them the walk's settings (searchMeaningWalkScan), which beginMeaningScan
+// appends. No other transaction carries them. Where anything else follows the scan's settings,
+// first comes back whole, and so matches no scan's settings.
 func meaningCatalogOwnSettings(first string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(first, "; "+(&server{}).searchBM25ReadBound()), "; "+searchBM25ReadPlanSettings)
+	first = strings.TrimSuffix(strings.TrimSuffix(first, "; "+(&server{}).searchBM25ReadBound()), "; "+searchBM25ReadPlanSettings)
+	return strings.TrimSuffix(first, "; "+strings.Join(searchMeaningWalkScan, "; "))
 }
 
 // meaningCatalogBound is the statement bound beginMeaningScan applies to a meaning transaction of
@@ -213,13 +215,14 @@ func meaningCatalogBoundOf(first string) (time.Duration, bool) {
 // the read took, so its milliseconds differ in every transaction.
 var meaningCatalogNumbers = regexp.MustCompile(`[0-9]+`)
 
-// meaningCatalogBM25Texts is every text of the bm25 read (readBM25) for every set of kinds and each
-// of its forms, the several-projects and Until ones.
+// meaningCatalogBM25Texts is every text of the bm25 read (readBM25), in its exact and its capped
+// form, for every set of kinds and each of its forms, the several-projects and Until ones.
 var meaningCatalogBM25Texts = sync.OnceValue(func() map[string]bool {
 	texts := map[string]bool{}
 	for kinds := range searchStatementsByKinds {
 		statements := searchKinds(kinds).statements()
-		for _, text := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil} {
+		for _, text := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil,
+			statements.bm25Capped, statements.bm25CappedSeveral, statements.bm25CappedUntil, statements.bm25CappedSeveralUntil} {
 			texts[text] = true
 		}
 	}
