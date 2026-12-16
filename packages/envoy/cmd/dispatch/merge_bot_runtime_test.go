@@ -240,12 +240,21 @@ func runtimePushCI(t *testing.T) {
 	}
 }
 
+// runtimeLand's cases are siblings, not one inside another, so that each runs one Dispatch process
+// of its own (startMergeBotRuntime reserves one process slot a test) and they run beside each
+// other.
 func runtimeLand(t *testing.T) {
 	if runtimeSelect(t, "land", "land") {
-		runtimeLandTestedHeads(t)
+		t.Run("land", func(t *testing.T) {
+			t.Parallel()
+			runtimeLandTestedHeads(t)
+		})
 	}
 	if runtimeSelect(t, "land", "gate-block") {
-		t.Run("gate-block", runtimeLandOpenGatesOnly)
+		t.Run("gate-block", func(t *testing.T) {
+			t.Parallel()
+			runtimeLandOpenGatesOnly(t)
+		})
 	}
 }
 
