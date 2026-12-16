@@ -175,6 +175,7 @@ func (c clientRegistrar) ReleasePodSessions(ctx context.Context, names []string)
 // only cancelled, the server would still commit it when it got to it, after the new write, and
 // put the old key back on the row until the next renewal six hours on.
 func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-9"
 		oldKey = "old-incarnation-key-thumbprint-aaaaaaaaaaaa"
@@ -306,6 +307,7 @@ func (r *keyRecorder) generations() []uint64 {
 // registers the running process again at its shim's first hello, sends that process's own
 // generation again, never a lower one.
 func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
+	t.Parallel()
 	const pod = "pod-uid-8"
 	h := newHarness(t)
 	h.withSecrets()
@@ -352,6 +354,7 @@ func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
 // publishes, since a renewal's answer comes back on the clock's goroutine while a decision may hold
 // that lock.
 func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing.T) {
+	t.Parallel()
 	const pod = "pod-uid-11"
 	h := newHarness(t)
 	h.withSecrets()
@@ -413,6 +416,7 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 // registration: one already made is not made again with the new key, and one made after it uses
 // the first.
 func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-7"
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
@@ -466,6 +470,7 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 // as a machine with no registrar, while the controller's registers as every machine does without
 // the setting.
 func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-9"
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
