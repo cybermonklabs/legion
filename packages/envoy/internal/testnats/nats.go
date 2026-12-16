@@ -985,7 +985,7 @@ const unbounded = time.Duration(math.MaxInt64)
 // less than twice that left, the wait gives up halfway to the deadline instead, so a short
 // -timeout still leaves it half of what remains. The shared wait (testwait.GiveUpAt) gives up 30 s
 // before the deadline however little is left, so with less than a minute left it gives up sooner
-// than these waits, and under a -timeout of 30 s or less it asks once and fails.
+// than these waits.
 const startMargin = 30 * time.Second
 
 // testDeadline is when a wait of t on a server's own fact gives up: startMargin before t's

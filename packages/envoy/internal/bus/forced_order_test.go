@@ -432,8 +432,9 @@ func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn,
 // controlConsumer opens, which takes testnats.RequestTimeout: each is the span left, when it is
 // read, to the end of a wait on the server's own fact, not a span of the control's own, which a
 // loaded runner can outlast with nothing wrong. A request made later can wait past that end by the
-// time the steps before it took, and go test's own timeout then ends it. Its re-creation is sent
-// again with each send bounded by testnats' read wait (testnats.AwaitReply).
+// time the steps before it took, and when that passes the binary's deadline go test's own timeout
+// ends it first. Its re-creation is sent again with each send bounded by testnats' read wait
+// (testnats.AwaitReply).
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	const session = "ses_forced_control"

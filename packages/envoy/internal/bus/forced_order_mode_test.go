@@ -36,10 +36,8 @@ func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, repl
 }
 
 // forcedProcess is another process's SessionConsumers on uri, in the build's mode, over the bucket
-// the rig made. It is built through answered, so a bus request of its with no deadline of its own
-// waits the span answered reads once from the time left to the test's give-up, not the bus's ten
-// seconds (a selection-store read the caller gives no deadline takes the store's own five seconds
-// instead).
+// the rig made. It is built through answered, so its request wait (WithRequestWait) and start hang
+// guard are the time left to the test's give-up, not the bus's ten seconds and 36 s.
 func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	t.Helper()
 	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
