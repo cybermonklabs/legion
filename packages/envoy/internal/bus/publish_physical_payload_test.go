@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,10 +32,29 @@ import (
 // that fits beside its other headers is refused with the keep headers beside it; the at-limit rows
 // store the same envelope with no keep, with its Nats-Msg-Id and no keep header. Each refusal names
 // the data with every header against the server's limit.
+//
+// The verdicts are the size check's, so no wait of the bus may decide one on a slow runner. A
+// fitting stored publish waits for the stream's acknowledgement for at most publishBound, 5 s on
+// the wall clock; a fitting core publish and its flush wait as long on the client's clock; and
+// under an ended context each read of the connection waits for at most readFloor, 100 ms. A stored
+// publish acknowledged after its bound answers ErrUnacknowledged though the stream stores the
+// envelope, and the stream and the observer's queue then hold one message more than every later
+// row counts. So the client's waits end at the test's give-up (clocktest.TimeoutsAtGiveUp), and the
+// test raises readFloor, which every readWithin in the process reads, so it runs alone. The bounds
+// have tests of their own (TestAPublishsBoundRunsOnItsClientsClock,
+// TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite and
+// TestAnUnansweredEnvelopeLimitReadRefusesNothing). Each row reads the count and the queue the rows
+// before it left, so the first row that fails ends the test.
 func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	floor := readFloor.Swap(math.MaxInt64)
+	t.Cleanup(func() { readFloor.Store(floor) })
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t,
+		WithReplicas(1),
+		WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+	)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -52,7 +74,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	transports := []struct {
@@ -95,7 +117,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 					if (size == "headers-over-limit" && !transport.msgID) || (size == "keep-headers-over-limit" && !transport.stored) {
 						continue
 					}
-					t.Run(change.name+"/"+transport.name+"/"+state+"/"+size, func(t *testing.T) {
+					if !t.Run(change.name+"/"+transport.name+"/"+state+"/"+size, func(t *testing.T) {
 						key := change.name + "." + transport.name + "." + state + "." + size
 						item := contracts.Envelope{
 							EventID: key, Source: "github", SourceEventID: key,
@@ -202,7 +224,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							if err := conn.Publish(transport.subject, marker); err != nil {
 								t.Fatalf("publish the ordered marker: %v", err)
 							}
-							if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+							if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 								t.Fatalf("flush the ordered marker: %v", err)
 							}
 						}
@@ -224,7 +246,9 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 						if message.Subject != transport.subject || !bytes.Equal(message.Data, marker) {
 							t.Fatalf("received %d bytes on %s before the marker; a refused publish was sent", len(message.Data), message.Subject)
 						}
-					})
+					}) {
+						t.FailNow()
+					}
 				}
 			}
 		}
