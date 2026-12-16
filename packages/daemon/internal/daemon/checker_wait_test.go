@@ -479,7 +479,9 @@ func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, mes
 }
 
 // idleRigStoredCopy is the copy of message the stream holds last on session's agent subject: the
-// forward a role publish answered 200 stored for the role's holder.
+// forward a role publish answered 200 stored for the role's holder. A role publish with no payload
+// carries its message as the copy's payload summary, so the copy is matched on its stored bytes, as
+// checkerWaitRedelivery matches the message it reads, and not on one field.
 func idleRigStoredCopy(t *testing.T, r *idleWakeRig, session, message string) listenerwire.Envelope {
 	t.Helper()
 	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
@@ -491,7 +493,7 @@ func idleRigStoredCopy(t *testing.T, r *idleWakeRig, session, message string) li
 		t.Fatalf("read the copy the stream holds for %s: %v", session, err)
 	}
 	var item listenerwire.Envelope
-	if err := json.Unmarshal(stored.Data, &item); err != nil || !strings.Contains(item.Payload, message) {
+	if err := json.Unmarshal(stored.Data, &item); err != nil || !strings.Contains(string(stored.Data), message) {
 		t.Fatalf("the stream's last message for %s = %s, %v; want the copy of %q", session, stored.Data, err, message)
 	}
 	return item
