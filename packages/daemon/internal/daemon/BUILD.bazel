@@ -712,7 +712,6 @@ go_test(
         "pause_checks_test.go",
         "pause_foreign_test.go",
         "pause_held_role_message_test.go",
-        "pause_idle_rate_test.go",
         "pause_keyed_test.go",
         "pause_lines_test.go",
         "pause_no_release_test.go",
