@@ -685,7 +685,7 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 // nothing ends the request, and nats.go's refusal of it is its answer. A request nats.go sends
 // after a reconnect is on a socket whose close moves this epoch, so the next drop ends it.
 func (c *Client) downStartWatch(read connWatch) connWatch {
-	watch := connWatch{client: c, conn: read.conn, quit: read.quit, stop: c.stopCh, downStart: true}
+	watch := connWatch{client: c, conn: read.conn, stop: c.stopCh, downStart: true}
 	watch.epoch, _ = captureOf(read.conn)
 	return watch
 }
