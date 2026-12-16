@@ -261,7 +261,11 @@ func TestTheCILaneTakesRecordedWorkflowJobsAtOneAndTenTimesTodaysRate(t *testing
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if _, err := reconcile.Apply(testwait.Context(t), client.Conn, topology.Declared(), reconcile.FixedNames); err != nil {
+	stores, err := topology.Provision(topology.Declared(), []string{topology.CIEventsStream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reconcile.Apply(testwait.Context(t), client.Conn, stores, reconcile.FixedNames); err != nil {
 		t.Fatalf("provision the declared stores: %v", err)
 	}
 	js := cluster.JetStream(t)

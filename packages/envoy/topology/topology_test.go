@@ -362,3 +362,54 @@ func TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge(t *testing.T) {
 		t.Errorf("the duplicate window %s is not shorter than the age %s: each id of the window costs each server heap", row.Duplicates, row.MaxAge)
 	}
 }
+
+// The CI events stream is the table's one pending row. Provision takes the mark off the rows it
+// names and no other, leaves the table it was given as it was, and refuses a name that is no
+// pending row, a misspelled one or a store that is made like any other, naming the pending rows.
+func TestProvisionTakesThePendingMarkOffTheNamedRowsAlone(t *testing.T) {
+	t.Parallel()
+	stores := topology.Declared()
+	var pending []string
+	for _, store := range stores {
+		if store.Pending != "" {
+			pending = append(pending, store.Name())
+		}
+	}
+	if !slices.Equal(pending, []string{topology.CIEventsStream}) {
+		t.Fatalf("the pending rows are %v, want %s alone", pending, topology.CIEventsStream)
+	}
+	provisioned, err := topology.Provision(stores, []string{topology.CIEventsStream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, store := range provisioned {
+		if store.Pending != "" {
+			t.Errorf("%s is still pending after its provisioning", store.Name())
+		}
+		if store.Name() != stores[i].Name() {
+			t.Errorf("row %d is %s, want %s", i, store.Name(), stores[i].Name())
+		}
+	}
+	if rowNamedIn(t, stores, topology.CIEventsStream).Pending == "" {
+		t.Errorf("Provision took the mark off the table it was given")
+	}
+	if same, err := topology.Provision(stores, nil); err != nil || rowNamedIn(t, same, topology.CIEventsStream).Pending == "" {
+		t.Errorf("Provision of no name = %v; want the CI events row still pending", err)
+	}
+	for _, name := range []string{"ENVOY_CI_EVENT", topology.MeasureStream, ""} {
+		_, err := topology.Provision(stores, []string{name})
+		if err == nil || !strings.Contains(err.Error(), "the pending stores are "+topology.CIEventsStream) {
+			t.Errorf("Provision(%q) = %v, want a refusal naming the pending stores", name, err)
+		}
+	}
+}
+
+// rowNamedIn is the row of stores whose stream is name.
+func rowNamedIn(t *testing.T, stores []topology.Store, name string) topology.Store {
+	t.Helper()
+	i := slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == name })
+	if i < 0 {
+		t.Fatalf("no row is named %s", name)
+	}
+	return stores[i]
+}

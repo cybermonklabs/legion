@@ -26,13 +26,18 @@ import (
 )
 
 // usageText is the help of the command named name, with "<name>" in place of the name.
-const usageText = `usage: <name> apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+const usageText = `usage: <name> apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--provision <stores>]
        <name> check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
   apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
-    updates toward the declared settings without deleting anything or lowering a limit.
+    updates toward the declared settings without deleting anything or lowering a limit. It does
+    not make a missing pending store (ENVOY_CI_EVENTS, whose byte limit waits for the combined
+    load proof) unless --provision names it, and prints it as pending.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
-    key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
+    key. A missing fresh-mode consumer is reported as owed to Dispatch, and a missing pending
+    store as pending, not as a difference. A pending store the hub holds is compared as usual.
+  --provision names pending stores apply makes, comma-separated. A name that is no pending
+    store is a usage error.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
@@ -75,6 +80,7 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
+	provision := flags.String("provision", "", "the pending stores apply makes, comma-separated")
 	usage := func(problem string) int {
 		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
 		fmt.Fprint(stderr, help)
@@ -99,6 +105,20 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 	}
 	if *admitWait < 0 {
 		return usage("--admit-wait must be 0 or greater")
+	}
+	if *provision != "" && word != "apply" {
+		return usage("--provision is a flag of apply alone")
+	}
+	if bus.HoldsSeed(*provision) {
+		return usage("--provision holds an nkey seed (not echoed)")
+	}
+	var provisioned []string
+	if *provision != "" {
+		provisioned = strings.Split(*provision, ",")
+	}
+	stores, err := topology.Provision(topology.Declared(), provisioned)
+	if err != nil {
+		return usage("--provision " + err.Error())
 	}
 	value := getenv(consumernames.ModeEnvVar)
 	if err := consumernames.CheckSetting(consumernames.ModeEnvVar, value, bus.HoldsSeed); err != nil {
@@ -125,9 +145,12 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
+		changes, owed, err := reconcile.Apply(work, conn, stores, names)
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
+		}
+		for _, store := range owed {
+			fmt.Fprintln(stdout, store.String())
 		}
 		if err != nil {
 			printErrors(stderr, program, requestError(work, err))
@@ -135,12 +158,12 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 		}
 		return 0
 	}
-	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
+	differences, owed, err := reconcile.Check(work, conn, stores, names)
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
 	}
-	for _, consumer := range owed {
-		fmt.Fprintln(stdout, consumer.String())
+	for _, item := range owed {
+		fmt.Fprintln(stdout, item.String())
 	}
 	if err != nil {
 		printErrors(stderr, program, requestError(work, err))

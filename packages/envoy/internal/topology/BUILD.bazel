@@ -23,6 +23,7 @@ go_test(
         "export_test.go",
         "identity_test.go",
         "isolation_test.go",
+        "pending_test.go",
         "remake_delete_forced_order_test.go",
         "remake_forced_order_test.go",
         "show_internal_test.go",

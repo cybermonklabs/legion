@@ -99,10 +99,32 @@ func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, 
 	return h.applyIn(t, stores, reconcile.FixedNames)
 }
 
-// applyIn applies stores to the hub in the consumer-name mode names.
+// applyIn applies stores to the hub in the consumer-name mode names, every pending row provisioned
+// (provisioned), as an apply that names each in --provision.
 func (h *hub) applyIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Change, error) {
 	t.Helper()
-	return reconcile.Apply(testwait.Context(t), h.api, stores, names)
+	changes, owed, err := reconcile.Apply(testwait.Context(t), h.api, provisioned(t, stores), names)
+	if len(owed) > 0 {
+		t.Fatalf("Apply of provisioned stores owed %v, want nothing owed", owed)
+	}
+	return changes, err
+}
+
+// provisioned is stores with the pending mark taken off every row (topology.Provision), so a test
+// hub holds each store and a missing one is a difference, as before any row was pending.
+func provisioned(t *testing.T, stores []topology.Store) []topology.Store {
+	t.Helper()
+	var pending []string
+	for _, store := range stores {
+		if store.Pending != "" {
+			pending = append(pending, store.Name())
+		}
+	}
+	all, err := topology.Provision(stores, pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all
 }
 
 // applied applies stores to the hub, fails t on an error, and waits until every member answers
@@ -128,10 +150,11 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 	return differences
 }
 
-// checkIn checks the hub against stores in the consumer-name mode names, and fails t on an error.
+// checkIn checks the hub against stores in the consumer-name mode names, every pending row
+// provisioned (provisioned), and fails t on an error.
 func (h *hub) checkIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Difference, []reconcile.Owed) {
 	t.Helper()
-	differences, owed, err := reconcile.Check(testwait.Context(t), h.api, stores, names)
+	differences, owed, err := reconcile.Check(testwait.Context(t), h.api, provisioned(t, stores), names)
 	if err != nil {
 		t.Fatalf("check in the %s mode: %v", names, err)
 	}

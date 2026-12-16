@@ -5055,7 +5055,11 @@ flag and this section.
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings. The envoy image carries the same command as
 `envoy-topology` (`envoy-topology apply`, `envoy-topology check`, the same flags), which the
-hub's provisioning Job runs.
+hub's provisioning Job runs. A pending row (`topology.Store.Pending`; today `ENVOY_CI_EVENTS`
+alone) is the exception: `apply` makes it only when `--provision` names it
+(`--provision ENVOY_CI_EVENTS`), and otherwise prints it as pending, and `check` prints a missing
+pending store as pending and counts it as no difference. Once the hub holds it, both treat it as
+any other store.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
 `envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
@@ -5084,7 +5088,8 @@ included, replays from it, and its duplicate window is 2 minutes. Its byte limit
 a stand-in: the combined load proof, a replay of signed fixtures of the combined GitHub mix
 against a staging listener with the event store's writer running (`loadtest/cmd/webhook-replay`),
 sets it at ten times the measured stored bytes per replica with 30% free, and the stream is not
-provisioned before that proof (`topology` package, `ciEventsMaxBytes`). Its row names an
+provisioned before that proof: an apply makes it only with `--provision ENVOY_CI_EVENTS` (`topology`
+package, `ciEventsMaxBytes`). Its row names an
 identity key, `envoy_stream_id`, which the event store keys its rows by: `topology apply` writes a
 new identity under it when it makes the stream, keeps it at every update of its own, and gives a
 held stream that carries none a new one, which `topology check` reports first. So the identity

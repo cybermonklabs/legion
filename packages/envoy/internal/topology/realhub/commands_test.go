@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the six items an initial fixed-mode apply must report, in table order.
+// madeLines are the six items an initial fixed-mode apply that provisions the pending CI events
+// stream (provision) must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
@@ -27,6 +28,9 @@ var madeLines = []string{
 	"made stream KV_legion_tasks",
 	"made stream ENVOY_CI_EVENTS",
 }
+
+// provision is the flag that names the pending CI events stream, which an apply makes only then.
+var provision = []string{"--provision", topology.CIEventsStream}
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
 
@@ -73,7 +77,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
-			h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
+			h.topology(t, "apply", user("topology"), "", provision...).want(t, 0, madeLines...)
 			h.settle(t, true)
 			h.topology(t, "check", user("topology"), "").want(t, 0)
 		}) {
@@ -94,7 +98,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
-		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
+		h.topology(t, "apply", service("topology"), "fresh", provision...).want(t, 0,
 			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
@@ -475,7 +479,7 @@ func appliedHub(t *testing.T, bin binaries) *hub {
 
 func (h *hub) initialApply(t *testing.T) {
 	t.Helper()
-	h.topology(t, "apply", service("topology"), "").want(t, 0, madeLines...)
+	h.topology(t, "apply", service("topology"), "", provision...).want(t, 0, madeLines...)
 	h.settle(t, true)
 }
 

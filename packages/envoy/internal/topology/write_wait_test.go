@@ -107,7 +107,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 		ctx, cancel := context.WithTimeout(testwait.Context(t), deadline)
 		defer cancel()
 		began := time.Now()
-		changes, err := reconcile.Apply(ctx, late, stores, reconcile.FixedNames)
+		changes, _, err := reconcile.Apply(ctx, late, stores, reconcile.FixedNames)
 		elapsed := time.Since(began)
 		if late.held.Load() != 1 || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.Name()) || len(changes) > 0 {
 			t.Fatalf("Apply held %d answers and returned %v and changes %v, want the create's answer held and the context's deadline naming %s and no change", late.held.Load(), err, changes, row.Name())

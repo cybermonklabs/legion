@@ -5,6 +5,7 @@ package topology_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -96,7 +97,9 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
+		stores, err := topology.Provision(topology.Declared(), []string{topology.CIEventsStream})
+		require.NoError(t, err)
+		_, _, err = reconcile.Apply(testwait.Context(t), conn, stores, reconcile.FixedNames)
 		require.NoError(t, err)
 		h.settle(t, reconcile.FixedNames)
 	}
@@ -107,10 +110,16 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	return h
 }
 
-// settle waits for each declared stream's copies and, in fixed mode, the durable's copies.
+// settle waits for each declared stream's copies and, in fixed mode, the durable's copies. A
+// pending stream (topology.Store.Pending) the hub lacks has none to wait for.
 func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	t.Helper()
 	for _, store := range topology.Declared() {
+		if store.Pending != "" {
+			if _, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t))); errors.Is(err, nats.ErrStreamNotFound) {
+				continue
+			}
+		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		if mode == reconcile.FixedNames {
 			for _, consumer := range store.Consumers {
@@ -136,7 +145,8 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines are the six exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines are the five exact change lines an empty fixed-mode hub requires, in table order:
+// every store but the pending CI events stream, which apply reports as pendingLine.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -144,9 +154,12 @@ func madeLines() []string {
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
-		"made stream ENVOY_CI_EVENTS",
 	}
 }
+
+// pendingLine is the line apply and check print for the CI events stream while the hub lacks it
+// and no --provision names it.
+const pendingLine = "stream ENVOY_CI_EVENTS is pending (its byte limit waits for the combined load proof); apply makes it only with --provision ENVOY_CI_EVENTS"
 
 // lines splits command output without manufacturing an empty line for empty output.
 func lines(text string) []string {
@@ -197,7 +210,8 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all five missing items, sends no mutation, and becomes clean after Apply.
+// Check reports the five missing items and the pending CI events stream, sends no mutation, and
+// after Apply reports the pending stream alone, which it counts as no difference.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
@@ -210,17 +224,17 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream KV_envoy_listener is missing",
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
-		"stream ENVOY_CI_EVENTS is missing",
+		pendingLine,
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 6, "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), 5, "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.Equal(t, []string{pendingLine}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
 }
@@ -231,22 +245,23 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	h := startHub(t, calloutBinary(t), 0, false)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
-	require.Equal(t, madeLines(), lines(stdout.String()))
+	require.Equal(t, append(madeLines(), pendingLine), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
 	h.settle(t, reconcile.FixedNames)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.Equal(t, []string{pendingLine}, lines(stdout.String()))
 	require.Empty(t, watch.take(t))
 	info, err := h.admin.StreamInfo(topology.MeasureStream)
 	require.NoError(t, err)
 	info.Config.MaxBytes = 2 << 20
 	testnats.UpdateStream(t, h.admin, info.Config)
 	watch.take(t)
+	stdout.Reset()
 	require.Equal(t, 1, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr))
-	require.Empty(t, stdout.String())
+	require.Equal(t, []string{pendingLine}, lines(stdout.String()))
 	require.Len(t, lines(stderr.String()), 1)
 	for _, text := range []string{"ENVOY_MEASURE", "max_bytes", "2097152", "1048576", "never lowers a byte limit"} {
 		require.Contains(t, stderr.String(), text)
@@ -265,7 +280,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 		require.Equal(t, 1, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr))
-		require.Empty(t, stdout.String())
+		require.Equal(t, []string{pendingLine}, lines(stdout.String()))
 		require.Len(t, lines(stderr.String()), 2)
 		require.Contains(t, stderr.String(), "ENVOY_CI_REVISIONS: max_bytes")
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
@@ -415,9 +430,9 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Contains(t, text, context.Canceled.Error())
 					}
 					if wantCode == 0 && word == "apply" {
-						require.Equal(t, madeLines(), lines(stdout.String()))
+						require.Equal(t, append(madeLines(), pendingLine), lines(stdout.String()))
 						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 6)
+						require.Len(t, watch.take(t), 5)
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -439,10 +454,10 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
 		require.Equal(t, 0, run(testwait.Context(t), args, "fixed", &stdout, &stderr), stderr.String())
 		if word == "apply" {
-			require.Equal(t, madeLines(), lines(stdout.String()))
+			require.Equal(t, append(madeLines(), pendingLine), lines(stdout.String()))
 			h.settle(t, reconcile.FixedNames)
 		} else {
-			require.Empty(t, stdout.String())
+			require.Equal(t, []string{pendingLine}, lines(stdout.String()))
 		}
 		require.Empty(t, stderr.String())
 		require.NotContains(t, stdout.String()+stderr.String(), h.seed)
@@ -518,30 +533,31 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 0, run(context.Background(), args, "", &stdout, &stderr))
 		require.Empty(t, stdout.String())
-		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait"} {
+		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--provision"} {
 			require.Contains(t, stderr.String(), text)
 		}
 	}
 	seed, _ := testnats.User(t)
-	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
+	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}, {"apply", "--servers", "nats://127.0.0.1:1", "--token-file", "unread", "--provision", seed}} {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 2, run(context.Background(), args, "", &stdout, &stderr))
 		require.NotContains(t, stdout.String()+stderr.String(), seed)
 	}
 }
 
-// Fresh-mode Apply makes only five streams, and Check owes the missing durable to Dispatch.
-// The write watch catches a command that accidentally uses FixedNames for either word.
+// Fresh-mode Apply makes only the four made-like-any-other streams, and Check owes the missing
+// durable to Dispatch. The write watch catches a command that accidentally uses FixedNames for
+// either word.
 func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", pendingLine}, lines(stdout.String()))
 	h.settle(t, reconcile.FreshNames)
 	writes := watch.take(t)
-	require.Len(t, writes, 5)
+	require.Len(t, writes, 4)
 	for _, subject := range writes {
 		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE."), subject)
 	}
@@ -552,9 +568,71 @@ func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	}
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch\n", stdout.String())
+	require.Equal(t, []string{"consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch", pendingLine}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
+}
+
+// The CI events stream is pending. An apply that names no store makes every other missing store
+// and not that stream, which it prints as pending, and a check of that hub exits 0 and prints it
+// as pending. An apply that names it with --provision makes it, and then a check compares it as
+// any other store: a wrong setting on it is a difference, and check exits 1.
+func TestTopologyMakesThePendingStreamOnlyWhenProvisioned(t *testing.T) {
+	// Not parallel: each three-member cluster runs alone in the shared issue pod.
+	h := startHub(t, calloutBinary(t), 0, false)
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
+	require.Equal(t, append(madeLines(), pendingLine), lines(stdout.String()))
+	h.settle(t, reconcile.FixedNames)
+	_, err := h.admin.StreamInfo(topology.CIEventsStream, nats.Context(testwait.Context(t)))
+	require.ErrorIs(t, err, nats.ErrStreamNotFound, "apply without --provision made the pending stream")
+	_, err = h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
+	require.NoError(t, err, "apply without --provision must still make every other missing store")
+	stdout.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
+	require.Equal(t, []string{pendingLine}, lines(stdout.String()))
+
+	stdout.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply", "--provision", topology.CIEventsStream), "", &stdout, &stderr), stderr.String())
+	require.Equal(t, []string{"made stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+	h.settle(t, reconcile.FixedNames)
+	stdout.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
+	require.Empty(t, stdout.String())
+
+	info, err := h.admin.StreamInfo(topology.CIEventsStream, nats.Context(testwait.Context(t)))
+	require.NoError(t, err)
+	info.Config.MaxAge = time.Hour
+	testnats.UpdateStream(t, h.admin, info.Config)
+	stdout.Reset()
+	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
+	require.Len(t, lines(stdout.String()), 1)
+	require.Contains(t, stdout.String(), "stream ENVOY_CI_EVENTS: max_age is ")
+	require.Empty(t, stderr.String())
+}
+
+// --provision is apply's alone, and names only a pending store: check with it, a store that is
+// made like any other, and a misspelled name are each a usage error, before any connection.
+func TestTopologyRefusesAProvisionThatNamesNoPendingStore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		word, provision, want string
+	}{
+		{"check", topology.CIEventsStream, "--provision is a flag of apply alone"},
+		{"apply", topology.MeasureStream, "the pending stores are ENVOY_CI_EVENTS"},
+		{"apply", "ENVOY_CI_EVENT", "the pending stores are ENVOY_CI_EVENTS"},
+		{"apply", topology.CIEventsStream + "," + topology.MeasureStream, "the pending stores are ENVOY_CI_EVENTS"},
+	} {
+		t.Run(tc.word+"_"+tc.provision, func(t *testing.T) {
+			url, finish := connectionProbe(t)
+			var stdout, stderr bytes.Buffer
+			args := []string{tc.word, "--servers", url, "--token-file", "unread-token", "--provision", tc.provision}
+			require.Equal(t, 2, run(testwait.Context(t), args, "", &stdout, &stderr))
+			require.Empty(t, stdout.String())
+			require.Contains(t, stderr.String(), tc.want)
+			finish()
+		})
+	}
 }
 
 // The shared validator refuses unknown spellings, and a seed-bearing value is never echoed.

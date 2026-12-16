@@ -13,6 +13,9 @@ package topology
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -113,9 +116,10 @@ const ciEventsIdentity = "envoy_stream_id"
 // CI lane's design, with the event store's writer) measures the stored bytes per replica of the
 // combined CI workload over ciEventsMaxAge at ten times today's demand; the limit is then ten
 // times the measured stored bytes with 30% free. No apply provisions the stream before that
-// proof. The value here is 75,504 MiB (73.73 GiB), ten times the census model of workflow_job
-// alone over 6 hours as the CI lane stores the four recorded examples, signed (their stored size,
-// signature headers included, is TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge's),
+// proof: its row is pending (ciEventsPending), so an apply makes it only when its provisioning
+// names it (Provision). The value here is 75,504 MiB (73.73 GiB), ten times the census model of
+// workflow_job alone over 6 hours as the CI lane stores the four recorded examples, signed (their
+// stored size, signature headers included, is TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge's),
 // filling 72%: today's modelled 72 hours fill about 87% of it, and it holds 8.3 hours at ten
 // times, so a full stream at the 72-hour age refuses new messages well before ten times demand.
 // The design's estimate for workflow_job alone at ten times over 72 hours with 30% free is about
@@ -124,6 +128,9 @@ const ciEventsMaxBytes = 75_504 << 20
 
 // ciEventsLimitSource is where ciEventsMaxBytes comes from: the load proof that sets it.
 const ciEventsLimitSource = `the combined load proof of dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7: ten times the measured stored bytes per replica over 72 hours, 30% free; until then 75,504 MiB, ten times dispatch://INFRA-8514's census model of workflow_job over 6 hours at 72% (dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e)`
+
+// ciEventsPending is why CIEventsStream's row is pending (Store.Pending).
+const ciEventsPending = "its byte limit waits for the combined load proof"
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.
@@ -150,6 +157,12 @@ type Store struct {
 	// update outside Apply that removes the key, after which Apply mints a new one, or that writes
 	// another value under it, which Apply then keeps.
 	Identity string
+	// Pending is why the row is not made yet, or "" for a row that is made like any other. An
+	// apply does not make a pending row the hub lacks, and a check reports it as owed to its
+	// provisioning rather than as a difference, until a provisioning names the row (Provision).
+	// A pending row the hub holds is applied and checked like any other. A pending row stays in
+	// the table, so the topology grant (natsgrant.Topology) keeps its create.
+	Pending string
 }
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.
@@ -300,6 +313,7 @@ func Declared() []Store {
 				MaxBytes:   ciEventsMaxBytes,
 			},
 			Identity: ciEventsIdentity,
+			Pending:  ciEventsPending,
 			Owner:    "dispatch://LINUX-2194",
 			Source:   `dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", on dispatch://LINUX-2194/spec, Design, "The event store, and one record of each event (R23)", and dispatch://INFRA-7052/spec#b-storage-ci-stream: notifications.ci.> alone, limits retention, discard new, three file copies, a 72-hour age, a 2-minute duplicate window, and an identity minted at each create and kept at each update; the byte limit is ` + ciEventsLimitSource,
 		},
@@ -312,6 +326,28 @@ func (s Store) Name() string {
 		return "KV_" + s.Bucket.Bucket
 	}
 	return s.Stream.Name
+}
+
+// Provision is stores with the pending mark (Store.Pending) taken off each row named by names, so
+// an apply makes it and a check counts its absence as a difference. Each name must be the stream
+// name (Name) of a pending row of stores: any other name is refused, naming the pending rows, so
+// a misspelled name provisions nothing rather than passing unnoticed. stores itself is not changed.
+func Provision(stores []Store, names []string) ([]Store, error) {
+	provisioned := slices.Clone(stores)
+	var pending []string
+	for _, store := range stores {
+		if store.Pending != "" {
+			pending = append(pending, store.Name())
+		}
+	}
+	for _, name := range names {
+		i := slices.IndexFunc(provisioned, func(store Store) bool { return store.Name() == name && store.Pending != "" })
+		if i < 0 {
+			return nil, fmt.Errorf("%q names no pending store; the pending stores are %s", name, strings.Join(pending, ", "))
+		}
+		provisioned[i].Pending = ""
+	}
+	return provisioned, nil
 }
 
 // Config is the stream configuration the row declares: Stream, or for a bucket the stream nats.go

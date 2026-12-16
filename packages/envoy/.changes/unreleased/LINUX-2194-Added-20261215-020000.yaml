@@ -2,12 +2,14 @@ kind: Added
 body: |-
   The webhook listener stores each GitHub `workflow_job` delivery, of every action and every
   repository, with its whole signed body, on `notifications.ci.<owner>.<repo>.workflow_job` in a
-  stream of its own, `ENVOY_CI_EVENTS`, which `envoy-infra topology apply` and the envoy image's
-  `envoy-topology apply` make (`topology.Declared()`: limits retention, 72-hour age, 2-minute
-  duplicate window, discard new, three file copies, an `envoy_stream_id` minted at each create and
-  kept at each update the apply makes,
-  and a 75,504 MiB byte limit that the combined load proof replaces before the stream is
-  provisioned). No session's consumer reads it, and a full CI stream refuses CI events alone. The
+  stream of its own, `ENVOY_CI_EVENTS` (`topology.Declared()`: limits retention, 72-hour age,
+  2-minute duplicate window, discard new, three file copies, an `envoy_stream_id` minted at each
+  create and kept at each update the apply makes, and a 75,504 MiB byte limit that the combined
+  load proof replaces before the stream is provisioned). Its row is pending: `envoy-infra topology
+  apply` and the envoy image's `envoy-topology apply` make it only with `--provision
+  ENVOY_CI_EVENTS`, and otherwise print it as pending, and `topology check` prints a missing pending
+  store as pending and exits 0 for it. No session's consumer reads it, and a full CI stream refuses
+  CI events alone. The
   listener signs each message it stores there with an Ed25519 key, `ENVOY_CI_SIGNING_KEY`, over
   its subject, delivery, event, signing time and a digest of its bytes, in `Envoy-CI-*` headers,
   and stores it under a message id only that key derives from the subject and the delivery. A

@@ -71,18 +71,26 @@ func showField(field string) string {
 	return field
 }
 
-// Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh
-// consumer-name mode (FreshNames) its creator makes it, under a fresh name, and Apply never does.
-// Dispatch is the creator of every consumer the table declares.
+// Owed is a declared store or consumer the hub lacks that Check counts as no difference, and that
+// Apply leaves for another step: a consumer in the fresh consumer-name mode (FreshNames), which its
+// creator makes under a fresh name and Apply never does, Dispatch being the creator of every
+// consumer the table declares; or a pending store (topology.Store.Pending), which an apply makes
+// only when its provisioning names it (topology.Provision).
 type Owed struct {
 	// Stream is the stream's name.
 	Stream string
-	// Consumer is the consumer's declared name.
+	// Consumer is the consumer's declared name, "" for a pending store.
 	Consumer string
+	// Pending is why the store is pending, "" for a consumer.
+	Pending string
 }
 
-// String is the line that names the consumer and the creator it is owed to.
+// String is the line that names the consumer and the creator it is owed to, or the pending store,
+// why it is pending and the apply that makes it.
 func (o Owed) String() string {
+	if o.Pending != "" {
+		return fmt.Sprintf("%s is pending (%s); apply makes it only with --provision %s", named(o.Stream, ""), o.Pending, o.Stream)
+	}
 	return named(o.Stream, o.Consumer) + " is owed to its fresh-mode creator, Dispatch"
 }
 
@@ -102,7 +110,10 @@ func (o Owed) String() string {
 // In the fresh consumer-name mode (FreshNames) it compares a declared consumer the hub holds under
 // its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks,
 // also where it lacks the consumer's stream, as Owed to its fresh-mode creator, which makes it
-// under a fresh name, and not as a difference. In the fixed mode (FixedNames) nothing is owed.
+// under a fresh name, and not as a difference. In the fixed mode (FixedNames) no consumer is owed.
+//
+// A pending store (topology.Store.Pending) the hub lacks is owed to its provisioning, and not a
+// difference, nor are its consumers; a pending store the hub holds is compared like any other.
 func Check(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
 	var owed []Owed
@@ -120,6 +131,10 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, names C
 			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
+			if store.Pending != "" {
+				owed = append(owed, Owed{Stream: name, Pending: store.Pending})
+				continue
+			}
 			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
 				lacks(name, consumer.Config.Durable)

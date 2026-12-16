@@ -230,7 +230,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
-	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
+	changes, _, err := reconcile.Apply(testwait.Context(t), conn, provisioned(t, topology.Declared()), reconcile.FixedNames)
 	require.NoError(t, err)
 	require.Equal(t, []reconcile.Change{
 		{Stream: topology.CIRevisionsStream},
@@ -257,7 +257,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.FixedNames)
+		_, _, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.FixedNames)
 		returned <- err
 	}()
 	create := revisionsRequests(t, 1)[0].subject

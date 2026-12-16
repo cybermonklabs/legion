@@ -92,52 +92,62 @@ func (r *Refusal) Error() string {
 // under a fresh name. In fixed mode (FixedNames), it creates a declared consumer that the read
 // found missing, with the create action, which nats-server refuses where a consumer of another
 // configuration took the name meanwhile.
-func Apply(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Change, error) {
+//
+// A pending store (topology.Store.Pending) the hub lacks it does not make, nor its consumers, and
+// returns it as owed to its provisioning (Owed); a pending store the hub holds it applies like any
+// other.
+func Apply(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Change, []Owed, error) {
 	var changes []Change
+	var owed []Owed
 	var refusals []error
 	for _, store := range stores {
-		made, refused, err := applyStore(ctx, conn, store, names)
+		made, pending, refused, err := applyStore(ctx, conn, store, names)
 		changes = append(changes, made...)
+		owed = append(owed, pending...)
 		refusals = append(refusals, refused...)
 		if err != nil {
-			return changes, errors.Join(append(refusals, err)...)
+			return changes, owed, errors.Join(append(refusals, err)...)
 		}
 	}
-	return changes, errors.Join(refusals...)
+	return changes, owed, errors.Join(refusals...)
 }
 
 // applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
-// the differences it refused, and the error that ended it.
-func applyStore(ctx context.Context, conn Requester, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
+// the store when it is pending and missing, the differences it refused, and the error that ended
+// it.
+func applyStore(ctx context.Context, conn Requester, store topology.Store, names ConsumerNames) ([]Change, []Owed, []error, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
+		return nil, nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
+	}
+	if !found && store.Pending != "" {
+		return nil, []Owed{{Stream: name, Pending: store.Pending}}, nil, nil
 	}
 	if !found {
 		if err := makeStream(ctx, conn, identified(store, "")); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		changes := []Change{{Stream: name}}
 		if names == FreshNames {
-			return changes, nil, nil
+			return changes, nil, nil, nil
 		}
 		for _, consumer := range store.Consumers {
 			change, err := makeConsumer(ctx, conn, name, consumer)
 			if err != nil {
-				return changes, nil, err
+				return changes, nil, nil, err
 			}
 			changes = append(changes, change)
 		}
-		return changes, nil, nil
+		return changes, nil, nil, nil
 	}
 	compared, err := compareStream(store, held)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
+		return nil, nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	update, changes, refusals, err := updated(compared, name, "")
 	if err != nil {
-		return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
+		return nil, nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
 	}
 	if len(changes) > 0 {
 		body, err := json.Marshal(update.held)
@@ -145,7 +155,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 			err = request(ctx, conn, streamUpdateSubject(name), body, nil)
 		}
 		if err != nil {
-			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
+			return nil, nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
 		}
 	}
 	for _, consumer := range store.Consumers {
@@ -153,10 +163,10 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
-			return changes, refusals, err
+			return changes, nil, refusals, err
 		}
 	}
-	return changes, refusals, nil
+	return changes, nil, refusals, nil
 }
 
 // applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
