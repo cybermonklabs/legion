@@ -229,10 +229,6 @@ func (c composedCore) Names(event composed.WorkflowEvent) core.EffectID {
 	return 0
 }
 
-func (composedCore) Deliver(composed.WorkflowEffect) composed.WorkflowEvent {
-	return composed.WorkflowEvent{}
-}
-
 func (c composedCore) Effect(effect composed.WorkflowEffect) corerun.Effect {
 	switch effect.Part {
 	case composed.PartWorkflow:

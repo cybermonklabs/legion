@@ -244,9 +244,6 @@ func (Core) Names(e workflow.Event) core.EffectID {
 	return 0
 }
 
-// Deliver is never called: the workflow core keeps no deadline, the composed step holds them.
-func (Core) Deliver(workflow.Effect) workflow.Event { return workflow.Event{} }
-
 // Answer is what the completion route answers for one apply of a report.
 type Answer struct {
 	// Recorded: the report was taken before, HANDOFF_ALREADY_RECORDED.

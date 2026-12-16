@@ -6,12 +6,10 @@
 -- it applied at, the source time its event carried (source_at: the time the event's source saw it,
 -- which the runner keeps beside the runner time it gives the step), and the effects it emitted,
 -- which a repeat of the key is answered. core_effects is each effect the runner keeps until an
--- event naming its id is applied: a result's, or a deadline's delivery at its due time (due, 0 for
--- an effect that is no deadline).
+-- event naming its id is applied: a result's.
 --
 -- processed_events keeps no result, so it cannot answer a repeat, and the outbox runs work under a
--- lease: a kept effect is no work, and a deadline's delivery is one apply, so neither fits a row a
--- lane claims and retries.
+-- lease: a kept effect is no work, so it fits no row a lane claims and retries.
 --
 -- No earlier release reads these tables or the owedEffect key a start the core owes carries, which
 -- it refuses to decode. The way back drops the tables and takes the key off every queued start,
@@ -58,10 +56,6 @@ create table core_effects (
   subject text not null,
   id bigint not null check (id > 0),
   kind text not null,
-  due bigint not null default 0 check (due >= 0),
   effect jsonb not null,
   primary key (core, subject, id)
 );
-
--- A sweep reads the deadlines of one core in due order; every other kept effect is read by subject.
-create index core_effects_due on core_effects (core, due) where due <> 0;

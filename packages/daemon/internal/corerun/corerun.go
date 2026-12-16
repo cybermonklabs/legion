@@ -25,8 +25,6 @@ type Effect struct {
 	Carry bool
 	// Keep: the runner stores the effect until an event naming its id is applied.
 	Keep bool
-	// Due is the runner time a kept deadline is delivered at; 0 for an effect that is no deadline.
-	Due core.Time
 	// Ends is the kept effect this effect settles, whose row the apply deletes; 0 for none.
 	Ends core.EffectID
 }
@@ -59,10 +57,8 @@ type Core[S, E, F any] interface {
 	Spent(e E, was, next S) bool
 	// Effect is what the runner reads of f.
 	Effect(f F) Effect
-	// Names is the id of the kept effect e reports on (a result, a deadline's delivery), or 0.
+	// Names is the id of the kept effect e reports on (a result), or 0.
 	Names(e E) core.EffectID
-	// Deliver is the event that delivers kept deadline f, carrying its due time.
-	Deliver(f F) E
 	// Carry hands f to its durable queue in tx, the apply's own transaction, at the apply's time.
 	Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f F) error
 }

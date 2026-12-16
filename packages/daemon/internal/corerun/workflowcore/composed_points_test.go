@@ -618,7 +618,6 @@ type liveObligation struct {
 type keptEffect struct {
 	ID     core.EffectID
 	Kind   string
-	Due    core.Time
 	Effect string
 }
 
@@ -647,7 +646,7 @@ func (r *rig) holding(id composed.ID) holding {
 		live: collect[liveObligation](r, `select issue, generation from core_live_obligations
 			where core = $1 and project = 'LEGION' and kind = $2 and subject = $3 and episode = $4`,
 			workflowcore.Name, id.Kind, id.Subject, id.Episode),
-		kept: collect[keptEffect](r, `select id, kind, due, effect::text from core_effects where core = $1 and subject = $2 order by id`,
+		kept: collect[keptEffect](r, `select id, kind, effect::text from core_effects where core = $1 and subject = $2 order by id`,
 			workflowcore.Name, issueKey),
 		starts: collect[queuedStart](r, `select id, payload::text from outbox
 			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, issueKey),

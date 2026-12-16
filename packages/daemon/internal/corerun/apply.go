@@ -95,47 +95,15 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 	return sync.OnceFunc(release), nil
 }
 
-// Sweep delivers every kept deadline due at runner time of a subject the runner holds (Owning),
-// earliest first, each in a transaction of its own, then, for a composed core that is a
-// PointSource, every obligation point due of such a subject, and answers how many it delivered.
-// The daemon sweeps at boot, after the restart, and every minute after (internal/daemon's
-// workflowRuntime.sweepCore).
+// Sweep delivers, for a composed core that is a PointSource, every obligation point due at runner
+// time of a subject the runner holds (Owning), each in a transaction of its own, and answers how
+// many it delivered. The daemon sweeps at boot, after the restart, and every minute after
+// (internal/daemon's workflowRuntime.sweepCore).
 func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {
-	now := r.now()
-	due, err := store.ReadOnly(ctx, r.pool, "read the due deadlines", func(ctx context.Context, tx pgx.Tx) ([]deadline, error) {
-		rows, err := tx.Query(ctx, `select e.subject, e.id from core_effects e
-			join core_subjects s on s.core = e.core and s.subject = e.subject
-			where e.core = $1 and e.due <> 0 and e.due <= greatest(s.now, $2)
-			order by e.due, e.subject, e.id`, r.core.Name(), now)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[deadline])
-	})
-	if err != nil {
-		return 0, fmt.Errorf("sweep the %s deadlines: %w", r.core.Name(), err)
+	if _, ok := r.core.(PointSource[E]); !ok || r.composed == nil {
+		return 0, nil
 	}
-	delivered := 0
-	for _, d := range due {
-		if !r.owned(d.Subject) {
-			continue
-		}
-		ok, err := r.deliver(ctx, d)
-		if err != nil {
-			return delivered, fmt.Errorf("deliver %s deadline %d of %s: %w", r.core.Name(), d.ID, d.Subject, err)
-		}
-		if ok {
-			delivered++
-		}
-	}
-	if _, ok := r.core.(PointSource[E]); ok && r.composed != nil {
-		n, err := r.sweepPoints(ctx, now)
-		delivered += n
-		if err != nil {
-			return delivered, err
-		}
-	}
-	return delivered, nil
+	return r.sweepPoints(ctx, r.now())
 }
 
 // Subjects is every subject the runner holds state of for its core and holds (Owning), by subject.
@@ -155,24 +123,21 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 	return subjects, nil
 }
 
-// NextDue is how long from runner time until the earliest kept deadline, or, for a composed core
-// that is a PointSource, the earliest obligation point, of a subject the runner holds (Owning) is
-// due, and whether there is one. One already due answers zero or less. The daemon arms its timer
-// for it, so Sweep delivers each at its due time (internal/daemon's workflowRuntime.wakeAtCorePoints).
+// NextDue is how long from runner time until the earliest obligation point of a subject the runner
+// holds (Owning) is due, for a composed core that is a PointSource, and whether there is one. One
+// already due answers zero or less. The daemon arms its timer for it, so Sweep delivers each at its
+// due time (internal/daemon's workflowRuntime.wakeAtCorePoints).
 func (r *Runner[S, E, F]) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	if _, ok := r.core.(PointSource[E]); !ok || r.composed == nil {
+		return 0, false, nil
+	}
 	now := r.now()
-	_, points := r.core.(PointSource[E])
-	points = points && r.composed != nil
-	due, err := store.ReadOnly(ctx, r.pool, "read the next due time", func(ctx context.Context, tx pgx.Tx) ([]deadlineDue, error) {
-		query := nextDueKept
-		if points {
-			query = nextDueKeptAndPoints
-		}
-		rows, err := tx.Query(ctx, query, r.core.Name())
+	due, err := store.ReadOnly(ctx, r.pool, "read the next due time", func(ctx context.Context, tx pgx.Tx) ([]pointDue, error) {
+		rows, err := tx.Query(ctx, `select issue, due from core_obligation_points where core = $1 order by 2`, r.core.Name())
 		if err != nil {
 			return nil, err
 		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[deadlineDue])
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[pointDue])
 	})
 	if err != nil {
 		return 0, false, fmt.Errorf("read the next due time of %s: %w", r.core.Name(), err)
@@ -185,24 +150,10 @@ func (r *Runner[S, E, F]) NextDue(ctx context.Context) (time.Duration, bool, err
 	return 0, false, nil
 }
 
-// deadlineDue is a kept deadline's or a point's subject and due time (NextDue).
-type deadlineDue struct {
+// pointDue is a point's subject and due time (NextDue).
+type pointDue struct {
 	Subject string
 	Due     core.Time
-}
-
-// The statements NextDue reads the next due time with: of the kept deadlines alone, and of the kept
-// deadlines and the obligation points of a composed core that is a PointSource. Each is one constant
-// text, so every statement the runner can send is a text the source names.
-const (
-	nextDueKept          = `select subject, due from core_effects where core = $1 and due <> 0 order by 2`
-	nextDueKeptAndPoints = `select subject, due from core_effects where core = $1 and due <> 0
-		union all select issue, due from core_obligation_points where core = $1 order by 2`
-)
-
-type deadline struct {
-	Subject string
-	ID      core.EffectID
 }
 
 type projectPoint struct {
@@ -269,41 +220,6 @@ func (r *Runner[S, E, F]) deliverPoint(ctx context.Context, point projectPoint) 
 		}
 		delivered = !result.Repeat
 		return nil
-	})
-	return delivered, err
-}
-
-// deliver applies d's delivery under the key deadline:<id>, if d is still kept once its subject is
-// locked: a result naming it, or another sweep's delivery, may have ended it since it was read.
-func (r *Runner[S, E, F]) deliver(ctx context.Context, d deadline) (bool, error) {
-	release, err := r.factTurn(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer release()
-	delivered := false
-	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, release)
-		held, err := r.lock(ctx, tx, d.Subject)
-		if err != nil {
-			return err
-		}
-		var body []byte
-		err = tx.QueryRow(ctx, `select effect from core_effects where core = $1 and subject = $2 and id = $3 and due <> 0`,
-			r.core.Name(), d.Subject, d.ID).Scan(&body)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		var f F
-		if err := json.Unmarshal(body, &f); err != nil {
-			return fmt.Errorf("decode the kept deadline: %w", err)
-		}
-		result, err := r.apply(ctx, tx, d.Subject, "deadline:"+strconv.FormatInt(int64(d.ID), 10), r.core.Deliver(f), held)
-		delivered = err == nil && !result.Repeat
-		return err
 	})
 	return delivered, err
 }
@@ -421,8 +337,8 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 			if err != nil {
 				return Result[F]{}, fmt.Errorf("encode effect %d (%s): %w", view.ID, view.Kind, err)
 			}
-			if _, err := tx.Exec(ctx, `insert into core_effects (core, subject, id, kind, due, effect) values ($1, $2, $3, $4, $5, $6)`,
-				name, subject, view.ID, view.Kind, view.Due, body); err != nil {
+			if _, err := tx.Exec(ctx, `insert into core_effects (core, subject, id, kind, effect) values ($1, $2, $3, $4, $5)`,
+				name, subject, view.ID, view.Kind, body); err != nil {
 				return Result[F]{}, fmt.Errorf("keep effect %d (%s): %w", view.ID, view.Kind, err)
 			}
 		}
