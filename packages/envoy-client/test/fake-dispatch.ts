@@ -6,15 +6,14 @@
 //   * `startFakeDispatch` — a real loopback server over that same handler, with the `/ws/live`
 //     upgrade the live socket opens.
 //
-// Two stand-ins of their own sit beside them, each for one call a package makes of Dispatch and
-// neither over the route table:
+// One stand-in of its own sits beside them, for one call a package makes of Dispatch and not
+// over the route table:
 //
 //   * `fakeRecordClient` — the in-memory document store AskGate's decision record is written to,
-//     with Dispatch's idempotency-key rules;
-//   * `fakeLatestHandoff` — the one call `findHandoffReport` makes of Dispatch.
+//     with Dispatch's idempotency-key rules.
 //
-// `RecordClient` and `LatestOwnHandoff` live in packages that depend on this one, so the shapes
-// they need are declared here structurally rather than imported back.
+// `RecordClient` lives in a package that depends on this one, so the shape it needs is declared
+// here structurally rather than imported back.
 import {
   type CreateArtifactInput,
   type EditArtifactInput,
@@ -494,45 +493,5 @@ export function fakeRecordClient(options: FakeRecordClientOptions = {}): FakeRec
     reads,
     stored,
     uploads,
-  };
-}
-
-/**
- * A handoff record as pi-shared's `LatestHandoffRecord` is: its id, its version and `body`, the
- * record's exact text, which names the head the phase's work was done against. Declared here
- * structurally for the reason `FakeRecordClient` is: pi-shared depends on this package.
- */
-export interface FakeHandoffRecord {
-  readonly id: string;
-  readonly version: number;
-  readonly body: string;
-}
-
-/** The newest handoff record of an issue's phase that the pane's session wrote, or `undefined`
- * where it wrote none, as pi-shared's `LatestOwnHandoff` reads it. */
-export type FakeLatestHandoff = (
-  issue: string,
-  word: string
-) => Promise<FakeHandoffRecord | undefined>;
-
-/** A Dispatch answering one thing for every phase's newest record, and every read it was asked. */
-export interface FakeHandoffDispatch {
-  /** `"<issue> <word>"` for every read, in order. */
-  readonly reads: readonly string[];
-  /** The call itself, which `findHandoffReport` is given. */
-  readonly latestHandoff: FakeLatestHandoff;
-}
-
-/** A Dispatch answering `answer` for every phase's newest record, recording each read. */
-export function fakeLatestHandoff(
-  answer: () => Promise<FakeHandoffRecord | undefined>
-): FakeHandoffDispatch {
-  const reads: string[] = [];
-  return {
-    latestHandoff: async (issue, word) => {
-      reads.push(`${issue} ${word}`);
-      return await answer();
-    },
-    reads,
   };
 }

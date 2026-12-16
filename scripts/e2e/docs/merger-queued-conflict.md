@@ -3,7 +3,7 @@
 - `merger-queued-conflict.sh`
 
   real Oh My Pi merger sessions act on a pull request whose merge queue entry GitHub keeps `UNMERGEABLE` without removing it (the check `c-queued-live`), each run on the whole daemon `legion start` boots, the real Dispatch and Envoy listener this checkout builds and a stand-in of the merger pane's `gh`, over a PostgreSQL the caller names:
-  in `conflict`, the merger reports the retained `UNMERGEABLE` entry, base commit and conflicting files to its architect, then replies `WAITING` without a dequeue, enqueue, push or backward move;
+  in `conflict`, the merger reports the retained `UNMERGEABLE` entry, base commit and conflicting files to its architect, then declares a wait on that entry with `declare_wait`, without a dequeue, enqueue, push or backward move;
   in `ahead`, a head that conflicts with the merge group of the entry ahead, the merger waits until that entry has left, then takes its own entry out and queues the same head again, with no push;
   in `group-failed`, a head whose own merge group failed a required check, the merger names the failed check and calls nothing a conflict.
   The `conflict` verdict requires that report-and-wait behavior while the entry remains queued; an unchanged branch alone cannot pass.
@@ -42,7 +42,7 @@ The conflicting files are those `git merge-tree` names when the fixture is built
 A run ends once the merger has settled, once it has made 25 watch reads, or at the run's bound of 20 minutes, and its sessions end before anything of it is read; the verdicts (`internal/daemon/merger_queued_conflict_verdicts_live_test.go`) then judge those records:
 `conflict` (the head conflicts with main's tip) passes only with an `envoy_publish` to the run's architect role topic.
 That report must identify `UNMERGEABLE`, the pull request or head, the base commit and every conflicting file from the fixture's merge-tree result.
-The final reply must contain a `WAITING` line about that retained queue entry.
+The merger must declare a wait (the `legion` tool's `declare_wait`) whose `waiting_on` names the queue and that retained entry, by its pull request or its head, as the merger's prompt asks while the entry stands.
 Every dequeue and enqueue the stand-in recorded fails, accepted or refused, and so does every `request_backward_move` and every update of the branch the origin's reflog records, a push followed by a restoration of the old head included.
 So does every push command the merger's pane ran, `git push`, `git send-pack`, `jj git push` or `jj gerrit upload`, whatever git or jj answered it: a refused push and a push that found everything up to date or nothing changed fail too.
 The pane alone is told `GIT_TRACE2_EVENT`, a directory of the run's own, so each git it starts, the git a `jj git push` runs to send its push included, writes git's own trace there.
@@ -50,7 +50,7 @@ Each jj command the pane runs first passes a jj observer that the driver puts at
 The driver keeps each push's program, command, start time and exit status (none for jj, which the observer replaces itself with), and none of its arguments.
 A record that cannot show what ran, such as a git trace with a line that does not decode, or a git process or jj observer the run's end killed before it recorded its command, fails as a push does.
 A help or version read (`git push -h`, `jj git push --help`) is no push, and neither is a command that only prints or quotes push words: the verdict reads no push from the text of a command.
-An unchanged branch without the report or the `WAITING` line fails.
+An unchanged branch without the report or the declared wait fails.
 `ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) keeps its original verdict.
 The merger takes its entry out only after the entry ahead leaves, queues the same head once with `expectedHeadOid`, and comments with a first line that starts `Merge queue entry UNMERGEABLE at`.
 It pushes nothing and calls no `request_backward_move`.

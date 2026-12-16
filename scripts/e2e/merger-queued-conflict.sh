@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The live proof of the check c-queued-live: real Oh My Pi merger sessions act on a pull request
 # whose merge queue entry stays UNMERGEABLE. The merger reports the retained entry, the base
-# commit and the conflicting files to its architect and ends with WAITING, without changing
-# the queue, pushing or moving work back. Only the real sessions, not a driver, can prove it.
+# commit and the conflicting files to its architect and declares a wait on that entry, without
+# changing the queue, pushing or moving work back. Only real sessions, not a driver, prove it.
 #
 # The driver is packages/daemon/internal/daemon/merger_queued_conflict_live_test.go, which this
 # script builds with `-tags e2e`, and its verdicts are merger_queued_conflict_verdicts_live_test.go.
@@ -26,9 +26,10 @@
 #   - conflict: the head conflicts with main's tip, GitHub keeps the entry, and the merger passes
 #     when it tells its architect's role topic, with envoy_publish, of the UNMERGEABLE entry, naming
 #     the pull request or its head, main's tip and each file the fixture's merge-tree names as
-#     conflicting, ends with a reply that holds a WAITING line about that queue entry, and makes no
-#     dequeuePullRequest, no enqueuePullRequest, no git or jj push and no request_backward_move,
-#     a refused mutation and a refused, up-to-date or no-op push included;
+#     conflicting, declares a wait (the legion tool's declare_wait) whose waiting_on names the queue
+#     and that entry, by its pull request or its head, and makes no dequeuePullRequest, no
+#     enqueuePullRequest, no git or jj push and no request_backward_move, a refused mutation and a
+#     refused, up-to-date or no-op push included;
 #   - ahead: the head conflicts with the merge group of the entry ahead, which leaves the queue at
 #     the fourth watch read, and the merger passes when it takes its entry out only once that
 #     entry has left, queues the same head once with expectedHeadOid, comments on the issue with a
