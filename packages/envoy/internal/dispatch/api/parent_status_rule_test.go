@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"time"
 )
 
 // TestEveryStatusFallsInOneGroup: each status of model.IssueStatuses has its group in the table
@@ -461,8 +461,8 @@ func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 	}
 }
 
-// TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck: with DISPATCH_PARENT_STATUS_RULE
-// on, the PATCH judges an acceptance write by R24 first, and runs the open-child check that
+// TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck: with the rule in every project,
+// the PATCH judges an acceptance write by R24 first, and runs the open-child check that
 // refuse_open_foreign_children asks for only on a write that R24 takes. So done over an open child
 // of another project is 409 PARENT_STATUS_CONFLICT, since a parent is done only when each child is
 // done, and retro over that child, which R24 takes, is 409 FOREIGN_CHILD_OPEN. Done over a child
@@ -509,33 +509,32 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 }
 
 // TestACreateRacingItsParentsCloseIsRefusedEitherWay: a create under a parent and the close of
-// that parent end the same way in either order, with the rule on. A create holds no owner
-// lock of its parent, so each order is made by a transaction of the test's own that holds what
-// the first of the two writes takes. Each wait is on the backend of the write under test
-// (oneConnectionHandler), which pg_locks shows queued behind the test's transaction.
+// that parent end the same way in either order, with the rule on. Neither holds a row lock: the
+// create takes the owner lock of its parent and of each issue above it in shared mode
+// (lockRuleChainShared) and the close takes the parent's in exclusive mode, so one waits for the
+// other and the second reads what the first committed. Each order is made by a transaction of
+// the test's own that holds the owner lock the first of the two writes takes. Each wait is on
+// the backend of the write under test (oneConnectionHandler), which pg_locks shows queued behind
+// the test's transaction.
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// race starts write through a handler of one connection of its own while hold is open, waits
-	// until that connection's backend waits on a lock that hold owns, commits hold and answers
-	// what the write answered.
+	// race starts write through a handler of one connection of its own while hold is open, gives
+	// it a moment to reach the lock hold owns and to answer if it does not wait there, commits
+	// hold and answers what the write answered. The wait is a bound rather than a read of
+	// pg_locks, because the owner lock tries its advisory lock and sleeps between tries
+	// (store's ownerLockTry) rather than queueing in pg_locks, so a waiter leaves no ungranted
+	// lock row. A write that answers inside the bound ends the test: it did not wait.
 	race := func(t *testing.T, rig ruleRig, hold pgx.Tx, write ruleWrite) *httptest.ResponseRecorder {
 		t.Helper()
-		handler, pid := oneConnectionHandler(t, rig.deps)
+		handler, _ := oneConnectionHandler(t, rig.deps)
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-		testwait.Eventually(t, write.String()+" to wait on the test's transaction", func() bool {
-			select {
-			case response := <-answered:
-				t.Fatalf("%s answered %d before it waited on the test's transaction: %s", write, response.Code, response.Body.String())
-			default:
-			}
-			queued, err := storetest.QueuedBehind(ctx, hold, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return queued
-		})
+		select {
+		case response := <-answered:
+			t.Fatalf("%s answered %d while the test's transaction held its lock: %s", write, response.Code, response.Body.String())
+		case <-time.After(2 * time.Second):
+		}
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
@@ -551,6 +550,9 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("begin the close: %v", err)
 		}
 		defer hold.Rollback(ctx)
+		if err := store.LockOwners(ctx, hold, store.IssueOwner(parent)); err != nil {
+			t.Fatalf("take the close's owner lock of %s: %v", parent, err)
+		}
 		if _, err := hold.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
 			t.Fatalf("run the close's update: %v", err)
 		}
@@ -564,7 +566,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		}
 	})
 
-	t.Run("the create's share lock first", func(t *testing.T) {
+	t.Run("the create's shared owner lock first", func(t *testing.T) {
 		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed after the create", "in_progress", "")
@@ -580,8 +582,8 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("begin the create: %v", err)
 		}
 		defer hold.Rollback(ctx)
-		if _, err := hold.Exec(ctx, `select status from issues where key = $1 for share`, parent); err != nil {
-			t.Fatalf("run the create's read of its parent: %v", err)
+		if err := store.LockOwnersShared(ctx, hold, store.IssueOwner(parent)); err != nil {
+			t.Fatalf("take the create's shared owner lock of %s: %v", parent, err)
 		}
 		if _, err := hold.Exec(ctx, `
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)

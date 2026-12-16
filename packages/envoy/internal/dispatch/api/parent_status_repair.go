@@ -24,14 +24,13 @@ import (
 // processes that start together do not both walk the same issues.
 const parentStatusRepairLease = "parent-status-repair"
 
-// parentStatusRepairRetries is how many times a start tries the repair's lease when the try
-// itself fails - no connection of the lease pool, a lease statement that failed - and
-// parentStatusRepairRetryWait is how long it waits between tries, on deps' poll clock. A start
-// that fails every try refuses to serve: the repair of a listed project must run, here or in the
-// process that holds the lease.
+// parentStatusRepairLeaseReads is how many times a start reads the repair's lease after a try of
+// it answered neither "ran" nor an error, and parentStatusRepairReadWait is how long it waits
+// between reads, on deps' poll clock. A start that reads no holder at any of them refuses to
+// serve: the repair of a listed project must run, here or in the process that holds the lease.
 const (
-	parentStatusRepairRetries   = 3
-	parentStatusRepairRetryWait = time.Second
+	parentStatusRepairLeaseReads = 3
+	parentStatusRepairReadWait   = time.Second
 )
 
 // RunParentStatusRepairAtBoot runs the repair of R24 once, at a start, with deps' rule
@@ -39,13 +38,16 @@ const (
 // deps is the API's own dependencies, as the routes run on them, since each reopen restores asks as
 // a person's reopen does. leases is the lease pool's connection that the boot reserved for it.
 //
-// With the rule off it reads and writes nothing. Else it takes the lease and runs the repair. A
-// process that finds the lease held leaves the repair to the process that holds it. A try that
-// fails is neither: duty.Exclusive answers false for both, so the start reads the lease again
-// (duty.LeaseHeld) and, where nobody holds it, tries again, up to parentStatusRepairRetries times
-// with parentStatusRepairRetryWait between tries. A start that still cannot take it answers an
-// error, which ends the boot: a process must not serve a listed project with its breaches
-// unrepaired and nobody repairing them.
+// With the rule off it reads and writes nothing. Else it takes the lease once and runs the
+// repair. A process that finds the lease held leaves the repair to the process that holds it. A
+// try that failed - no connection of the lease pool, a lease statement that failed - is neither,
+// and duty.Exclusive answers false for both, so the start reads the lease
+// (duty.LeaseHeld), up to parentStatusRepairLeaseReads times with parentStatusRepairReadWait
+// between reads, since the holder's row can be a moment behind its take. A start that reads no
+// holder answers an error, which ends the boot: a process must not serve a listed project with
+// its breaches unrepaired and nobody repairing them. The take itself is tried once, because a
+// second try of it here would take the copy lock after this pass appended events
+// (TestCopyLockComesBeforeEveryPendingRowAndEvent); the start that ends restarts and tries again.
 //
 // Under the lease it reads each closed issue of a project the rule holds in that has an open issue
 // below it, and reopens each, the one nearest an open issue first, in a transaction of its own: a
@@ -62,20 +64,20 @@ func RunParentStatusRepairAtBoot(ctx context.Context, deps Deps, leases duty.Lea
 	if err != nil {
 		return err
 	}
+	var failed error
+	ran := duty.Exclusive(ctx, s.log(), leases, parentStatusRepairLease, time.Time{}, 0, func(ctx context.Context) {
+		failed = s.repairParentStatuses(ctx)
+	})
+	switch {
+	case failed != nil && ctx.Err() != nil:
+		return ctx.Err()
+	case failed != nil:
+		return failed
+	case ran:
+		return nil
+	}
 	polls := s.pollClock()
-	for try := 1; ; try++ {
-		var failed error
-		ran := duty.Exclusive(ctx, s.log(), leases, parentStatusRepairLease, time.Time{}, 0, func(ctx context.Context) {
-			failed = s.repairParentStatuses(ctx)
-		})
-		switch {
-		case failed != nil && ctx.Err() != nil:
-			return ctx.Err()
-		case failed != nil:
-			return failed
-		case ran:
-			return nil
-		}
+	for read := 1; ; read++ {
 		held, err := duty.LeaseHeld(ctx, pool, parentStatusRepairLease)
 		if err != nil {
 			return err
@@ -84,13 +86,13 @@ func RunParentStatusRepairAtBoot(ctx context.Context, deps Deps, leases duty.Lea
 			// Another process runs the repair under the lease; it is not this one's to run.
 			return nil
 		}
-		if try == parentStatusRepairRetries {
-			return fmt.Errorf("the parent status repair's lease %s could not be taken at any of %d tries, and no process holds it: this process will not serve a listed project unrepaired",
-				parentStatusRepairLease, parentStatusRepairRetries)
+		if read == parentStatusRepairLeaseReads {
+			return fmt.Errorf("the parent status repair's lease %s was not taken and no process holds it at any of %d reads: this process will not serve a listed project unrepaired",
+				parentStatusRepairLease, parentStatusRepairLeaseReads)
 		}
-		s.log().Warn("dispatch: the parent status repair could not take its lease; trying again",
-			"lease", parentStatusRepairLease, "try", try, "tries", parentStatusRepairRetries)
-		if err := polls.Sleep(ctx, parentStatusRepairRetryWait); err != nil {
+		s.log().Warn("dispatch: the parent status repair did not take its lease and reads no holder; reading again",
+			"lease", parentStatusRepairLease, "read", read, "reads", parentStatusRepairLeaseReads)
+		if err := polls.Sleep(ctx, parentStatusRepairReadWait); err != nil {
 			return err
 		}
 	}
