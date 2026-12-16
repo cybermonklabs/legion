@@ -90,6 +90,7 @@ import {
   blankBeforeMarkerOnlyLines,
   blankParagraphCarried,
   boxReadingSeed,
+  boxSplitColumnKept,
   classify,
   EDITOR_DEFECT,
   FAILING,
@@ -108,7 +109,7 @@ import {
   pathsDiffering,
   type ReadBackWitness,
 } from "./named.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
 import {
   type BoxConduct,
   holdsShapesAndPaths,
@@ -1624,7 +1625,7 @@ async function compare(args: Args) {
     const newItemLine = plan === undefined ? undefined : newItemLineAt(record.text, readers.parse, plan.items, plan.spec, text, caret);
     const splitColumn = record.key !== "Enter" || plan === undefined || caret === undefined
       ? undefined
-      : splitColumnKept(record.text, offsetOf(plan.items, plan.spec.from), text, caret, readers.parse);
+      : boxSplitColumnKept(record.text, offsetOf(plan.items, plan.spec.from), text, caret, readers.parse);
     const movedEmptyMarkers = plan === undefined ? undefined : movedEmptyMarkersAt(record.text, readers.parse, plan.items, plan.spec);
     return {
       afterKey: judge(

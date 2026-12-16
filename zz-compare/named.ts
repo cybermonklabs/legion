@@ -33,7 +33,7 @@ import {
   withDocumentBoxes,
 } from "./items.ts";
 import { PLACEHOLDER } from "./cases.ts";
-import { type NoOpKind, READ_BACK_REASONS, type ReadBackRefusal, widthOf } from "./noop.ts";
+import { boxReadingText, type NoOpKind, READ_BACK_REASONS, type ReadBackRefusal, splitColumnKept, widthOf } from "./noop.ts";
 import { type BoxConduct, shapesAt, type TypingPath } from "./typing.ts";
 
 /** One comparison of the two boxes, as a named difference's test reads it. Items' words carry
@@ -120,7 +120,8 @@ export interface Compared {
    *  empty item, so this byte rule requires one space after the marker and after a new task box. */
   readonly newItemLine?: string;
   /** Right after Enter inside an item's words (plan v128): whether the new item that holds words
-   *  keeps the split item's content column with spaces (`splitColumnKept`); undefined elsewhere. */
+   *  keeps the split item's content column with spaces, that item read as the box reads the text
+   *  (`boxSplitColumnKept`); undefined elsewhere. */
   readonly splitColumn?: boolean;
   /** Moved source lines whose outer quote padding must be spaces (`movedQuoteLinesAt`). */
   readonly movedQuoteLines?: readonly { readonly line: number; readonly quotes: number }[];
@@ -655,6 +656,28 @@ export function boxReadingSeed(
     return starts[index] + (fill !== undefined && column > fill.markerEnd ? fill.markerEnd + 1 : column);
   };
   return { filled, offsetIn, seed };
+}
+
+/** Each text the key met as the box reads it (`boxReadingText`), read once per text. */
+const boxTexts = new Map<string, string>();
+
+/** `splitColumnKept` with the split item read as the box reads the text the key met
+ *  (`boxReadingText`): under a chain of difference (2) the box may hold the split words in another
+ *  item than GFM does, as `b` in `a`'s item under `- a` / `  - - ` / `    1. 1.` / `  b`, where GFM
+ *  reads `b` as words of the chain. */
+export function boxSplitColumnKept(before: string, offset: number, after: string, caret: number, parse: (text: string) => MdNode): boolean | undefined {
+  let box = boxTexts.get(before);
+  if (box === undefined) boxTexts.set(before, (box = boxReadingText(before, parse)));
+  if (box === before) return splitColumnKept(before, offset, after, caret, parse);
+  // Each line of `before` is found again in the box's text, past the blank lines put in.
+  const lines = before.split("\n");
+  const boxLines = box.split("\n");
+  const lineStart = before.lastIndexOf("\n", offset - 1) + 1;
+  const line = before.slice(0, lineStart).split("\n").length - 1;
+  let start = 0;
+  for (let index = 0, at = 0; at < boxLines.length; start += boxLines[at].length + 1, at++)
+    if (boxLines[at] === lines[index] && index++ === line) break;
+  return splitColumnKept(box, start + offset - lineStart, after, caret, parse);
 }
 
 /** How many lines of `text` open with a list marker, of any kind: after the line's quotes and

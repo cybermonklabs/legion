@@ -3,12 +3,12 @@
 // take the class or the place. Run from <root>/packages/proof-editor:
 //   bun <tool>/fixtures-classifier.ts <root>
 // It exits non-zero at the first row that does not hold.
-import { type CaseSpec, itemPlaces } from "./cases.ts";
+import { type CaseSpec, itemPlaces, offsetOf } from "./cases.ts";
 import { editorItems, editorPlaceOf, loadEditor } from "./editor.ts";
 import { fixtureHelpers, want } from "./fixtures.ts";
 import type { GfmItem } from "./items.ts";
-import { classify, type Compared, HELD_EDITOR_MOVED, HELD_NO_OP, INTERLOCKED_CHAINS, interlockedChains, judgedClass } from "./named.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, noOpDecision, type NoOpKind, plainMoveAt } from "./noop.ts";
+import { boxSplitColumnKept, classify, type Compared, HELD_EDITOR_MOVED, HELD_NO_OP, INTERLOCKED_CHAINS, interlockedChains, judgedClass } from "./named.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, noOpDecision, type NoOpKind, plainMoveAt, plainNewlineAt } from "./noop.ts";
 
 /** One comparison as `classify` reads it: the box's text, the editor's stored Markdown, which is
  *  also its document, and any other field of `Compared`. */
@@ -180,6 +180,35 @@ export async function classifierControls(root: string): Promise<number> {
     classed({ beforeKey: single, box: "- Alpha\n- - \n- Charlie", editor: "* Alpha\n* Charlie\n", key: "Shift-Tab", plainResult: { caret: undefined, text: "- Alpha\n- - \n- Charlie" } }),
     classed({ beforeKey: apart, box: "- a\n- - \n- b\n  - - ", editor: "* a\n* b\n", key: "Shift-Tab", plainResult: { caret: undefined, text: "- a\n- - \n- b\n  - - " } }),
   ], ["differs", "differs"]);
+
+  // B3, interlocked chains: Enter at the start of V1's first and third `b`, which the box reads as
+  // later paragraphs of `a`, splits `a`, so the new item `- b` keeps `a`'s content column; GFM
+  // reads each `b` as words of the chain above it, whose column the new item does not keep.
+  const v1Places = places(v1);
+  const splits = [2, 8].map((item) => {
+    const spec = { from: { item, name: "cont-1-start" }, key: "Enter", scope: "mid-line" } as const;
+    const offset = offsetOf(v1Places, spec.from);
+    const result = plainNewlineAt(v1, parse, v1Places, spec);
+    if (result === undefined) throw new Error(`no plain newline result at ${item + 1}:cont-1-start`);
+    const padded = `${result.text.slice(0, result.caret - 1)} ${result.text.slice(result.caret - 1)}`;
+    return { offset, padded, result };
+  });
+  row("B3 the model's split of `a` at a `b` keeps `a`'s content column as the box reads the text", splits.map(({ offset, result }) => boxSplitColumnKept(v1, offset, result.text, result.caret, parse)), [true, true]);
+  row("B3 control: a split there whose padding is one space wider keeps no column", splits.map(({ offset, padded, result }) => boxSplitColumnKept(v1, offset, padded, result.caret + 1, parse)), [false, false]);
+  const v1Enter = (text: string, caret: number, offset: number): Case => ({
+    beforeKey: v1,
+    box: text,
+    editor: "* a\n  * \\-\n    1. 1. \n    2. b\n  *\n    *\n    1.\n       1.\n  b\n  * \\-\n    1. 1\\. b\n  *\n    *\n    1.\n       1.\n  b\n* Last x\n",
+    plainResult: splits[0].result,
+    scope: "mid-line",
+    splitColumn: boxSplitColumnKept(v1, offset, text, caret, parse),
+    textareaCaret: caret,
+  });
+  const [first] = splits;
+  row("B3 the box writes the model's split at the first `b`: interlocked-chains; with the wider padding it differs", [
+    classed(v1Enter(first.result.text, first.result.caret, first.offset)),
+    classed(v1Enter(first.padded, first.result.caret + 1, first.offset)),
+  ], [INTERLOCKED_CHAINS, "differs"]);
 
   // C2 (the architect's ruling): before the key Dispatch read the quote's `-` as words, its readers
   // holding the indented code above open; after the key it reads the box's empty item there, and
