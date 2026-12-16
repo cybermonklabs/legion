@@ -78,6 +78,38 @@ class Leg:
         return (f"{self.artifact}'s ordinary/bep.json holds no test result for {len(missing)} label(s) of its "
                 f"part: {shown}, so the sample is partial")
 
+    def short_of(self, directory, results=None):
+        """Why the leg's evidence under `directory` (the run's download) is short of what it
+        owes, or None where it holds all of it: its artifact; in it, its empty-part record where
+        its part is empty, else its ordinary/bep.json by that exact path; and in that file a test
+        result for each label of its part. `results`, where the caller has read that file already,
+        is its test-result labels, so it is read once; else it is read here (bep_results). Every
+        reader of the run's evidence makes this one decision, and goes on to its own reading only
+        where it returns None."""
+        path = Path(directory) / self.artifact
+        if not path.is_dir():
+            return (f"the run's selection says its route started this leg, and the run holds no artifact "
+                    f"{self.artifact}: the sample is partial")
+        owed, why = self.owes()
+        if not (path / owed).is_file():
+            return why
+        if self.empty:
+            return None
+        return self.unreported_why(bep_results(path.joinpath(*ORDINARY_BEP)) if results is None else results)
+
+
+def bep_results(path):
+    """The labels of the testResult events of the build-event file at `path` (one JSON event a
+    line, as Bazel's --build_event_json_file writes it)."""
+    labels = set()
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            if '"testResult"' in line:
+                label = json.loads(line).get("id", {}).get("testResult", {}).get("label")
+                if label:
+                    labels.add(label)
+    return labels
+
 
 def canonical_label(label):
     """`label` without the main repository's `@@` (`@@//pkg:t` is `//pkg:t`)."""

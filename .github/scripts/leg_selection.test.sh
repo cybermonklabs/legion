@@ -89,6 +89,26 @@ class Started(unittest.TestCase):
                       leg.unreported_why({"//a:t"}))
         self.assertIsNone(leg.unreported_why({"//a:t", "//a:u", "//a:extra"}))
 
+    def test_a_legs_one_decision_reads_its_artifact_and_its_exact_ordinary_file(self):
+        manifest = Manifest(started=["test-arm64"], legs=ALL)
+        full, empty = (leg_selection.Leg("test-arm64", "1", ["//a:t"]), leg_selection.Leg("test-arm64", "2", []))
+        self.assertIn("holds no artifact bazel-bep-test-arm64-1", full.short_of(manifest.dir))
+        ordinary = manifest.dir / "bazel-bep-test-arm64-1" / "ordinary"
+        # The Go ledger's copy is no stand-in for the leg's own file.
+        (ordinary / "go-test-events" / "bazel" / "test-arm64-1").mkdir(parents=True)
+        (ordinary / "go-test-events" / "bazel" / "test-arm64-1" / "bep.json").write_text(
+            '{"id": {"testResult": {"label": "//a:t"}}}\n')
+        self.assertIn("ran 1 target(s) and holds no ordinary/bep.json", full.short_of(manifest.dir))
+        (ordinary / "bep.json").write_text('{"id": {"testResult": {"label": "//a:other"}}}\n')
+        self.assertIn("holds no test result for 1 label(s) of its part: //a:t", full.short_of(manifest.dir))
+        (ordinary / "bep.json").write_text('{"id": {"testResult": {"label": "@@//a:t"}}}\n')
+        self.assertIsNone(full.short_of(manifest.dir))
+        self.assertIsNone(full.short_of(manifest.dir, results={"//a:t"}), "results the caller read stand for the file")
+        (manifest.dir / "bazel-bep-test-arm64-2").mkdir()
+        self.assertIn("ran no test and holds no empty-part record", empty.short_of(manifest.dir))
+        (manifest.dir / "bazel-bep-test-arm64-2" / "empty-part").write_text("0" * 64 + "\n")
+        self.assertIsNone(empty.short_of(manifest.dir))
+
 
 class Refusals(unittest.TestCase):
     def refuses(self, manifest, want, run_id=7):

@@ -321,7 +321,7 @@ cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/ci-targets" "$work/bep-parti
 from_bep "$work/bep-partial" 47158748266 partial
 check "exits 2 and lists nothing" "$(is "$status:$(wc -c < "$work/out")" 2:0)"
 check "names the started leg it lacks as partial" \
-  "$(contains "$(cat "$work/err")" "UNKNOWN: the run's selection says its route started bazel-bep-test-x86_64-1, and $work/bep-partial holds no such artifact: the list would be partial")"
+  "$(contains "$(cat "$work/err")" "UNKNOWN: the run's selection says its route started this leg, and the run holds no artifact bazel-bep-test-x86_64-1: the sample is partial")"
 check "and owes nothing of test-browser, which the run did not start" "$(is "$(contains "$(cat "$work/err")" 'test-browser')" false)"
 
 echo "case: a named or release run starts one job, and the other jobs' empty legs owe nothing"

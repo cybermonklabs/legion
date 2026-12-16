@@ -1405,25 +1405,16 @@ def from_graph(checkout, units_file):
 
 
 def bep_legs(directory, units, started):
-    """((job, unit, leg), bep.json, the leg_selection.Leg, its run) of each run of each leg the run
-    started, which `started` gives: ordinary/bep.json, and fresh/bep.json where the leg ran the
-    daily fresh pair, each by its exact path. The job is read against the units, since a job's id
-    holds dashes, and the unit is the job's one unit.
-
-    A started leg is owed its artifact and, in it, what leg_selection says it owes: the invocation
-    of its ordinary run, or, for a leg that ran no test, that leg's own empty-part record. Either
-    missing makes the list partial, so it is refused as UNKNOWN rather than left out. An artifact
-    of a leg the run did not start is refused too: the directory is not that run's."""
+    """((job, unit, leg number), the leg_selection.Leg) of each leg the run started, which
+    `started` gives. The job is read against the units, since a job's id holds dashes, and the unit
+    is the job's one unit. An artifact of a leg the run did not start is refused: the directory is
+    not that run's. What each started leg owes is the caller's one decision (Leg.short_of)."""
     prefixes = {f"bazel-bep-{job}-": job for job in units}
     held = {path.name for path in Path(directory).glob("bazel-bep-*") if path.is_dir()}
     for name in sorted(held - {leg.artifact for leg in started}):
         raise Failed(f"UNKNOWN: {name} is no leg the run's selection says its route started, so {directory} "
                      f"holds another run's artifacts")
     for leg in started:
-        path = Path(directory) / leg.artifact
-        if leg.artifact not in held:
-            raise Failed(f"UNKNOWN: the run's selection says its route started {leg.artifact}, and {directory} "
-                         f"holds no such artifact: the list would be partial, never complete")
         found = [job for prefix, job in prefixes.items()
                  if leg.artifact.startswith(prefix) and leg.artifact[len(prefix):].isdigit()]
         if len(found) != 1:
@@ -1432,14 +1423,7 @@ def bep_legs(directory, units, started):
         job = found[0]
         if len(units[job]) != 1:
             raise Failed(f"{leg.artifact}: the job {job} has {len(units[job])} units, and a leg's artifact names none of them")
-        unit = next(iter(units[job]))
-        owed, why = leg.owes()
-        if not (path / owed).is_file():
-            raise Failed(f"UNKNOWN: {why}: the list would be partial, never complete")
-        for run in ("ordinary", "fresh"):
-            bep = path / run / "bep.json"
-            if bep.is_file():
-                yield (job, unit, int(leg.number)), bep, leg, run
+        yield (job, next(iter(units[job])), int(leg.number)), leg
 
 
 def read_bep(path):
@@ -1472,13 +1456,19 @@ def from_bep(directory, run_id, checkout, units_file):
     if older:
         print(f"coverage-list: {older}", file=sys.stderr)
     legs = []
-    for where, bep, leg, run in bep_legs(directory, units, started):
-        options, ran = read_bep(bep)
-        # Every label of a started leg's part has a result in its ordinary run's file, or the
-        # list would leave it out (leg_selection.Leg.unreported).
-        if run == "ordinary" and (why := leg.unreported_why(ran)):
+    for where, leg in bep_legs(directory, units, started):
+        path = Path(directory) / leg.artifact
+        ordinary, fresh = path / "ordinary" / "bep.json", path / "fresh" / "bep.json"
+        read = read_bep(ordinary) if ordinary.is_file() else None
+        # The one decision every reader of the run's evidence makes (leg_selection.Leg.short_of):
+        # the artifact, its ordinary/bep.json or empty-part record, a result there for each label.
+        why = leg.short_of(directory, None if read is None else read[1])
+        if why is not None:
             raise Failed(f"UNKNOWN: {why}")
-        legs.append((where, options, ran))
+        if read is not None:
+            legs.append((where, *read))
+        if fresh.is_file():
+            legs.append((where, *read_bep(fresh)))
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})

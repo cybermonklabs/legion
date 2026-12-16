@@ -2713,6 +2713,10 @@ go_ledger "$leg1_art/ordinary/go-test-events" //pkg:plain_test=go_test=executed=
   @@//pkg:service_test=service_test=executed=go //pkg:cached_test=go_test=reused=go \
   //pkg:shell_service_test=service_test=executed
 go_ledger "$leg1_art/fresh/go-test-events" //pkg:plain_test=go_test=executed=go
+# The leg's own build-event files, which ci-leg.sh keeps beside the ledgers; the ledger's copy is
+# no stand-in for them (leg_selection.Leg.short_of).
+cp "$leg1_art/ordinary/go-test-events/bazel/test-arm64-1/bep.json" "$leg1_art/ordinary/bep.json"
+cp "$leg1_art/fresh/go-test-events/bazel/test-arm64-1/bep.json" "$leg1_art/fresh/bep.json"
 mkdir -p "$graph_go/artifacts/bazel-bep-test-arm64-2"
 printf '%064d\n' 0 > "$graph_go/artifacts/bazel-bep-test-arm64-2/empty-part"
 read_with "$graph_go" coverage --run 94001 --root "$module"
@@ -2758,7 +2762,7 @@ for missing in ledger go-targets record artifacts; do
       ;;
     record)
       rm -- "$graph_variant/artifacts/bazel-bep-test-arm64-2/empty-part"
-      want="go_cpu_record.py coverage: bazel-bep-test-arm64-2: UNKNOWN: no ordinary or fresh run and no empty-part record"
+      want="go_cpu_record.py coverage: bazel-bep-test-arm64-2: UNKNOWN: bazel-bep-test-arm64-2 ran no test and holds no empty-part record"
       ;;
     artifacts)
       rm -r -- "$graph_variant/artifacts"
@@ -2794,6 +2798,21 @@ printf '%064d\n' 0 > "$graph_variant/artifacts/bazel-bep-test-arm64-1/empty-part
 read_with "$graph_variant" coverage --run 94001 --root "$module"
 check "a leg with targets that kept only an empty-part record is UNKNOWN, named" \
   "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-1: UNKNOWN: bazel-bep-test-arm64-1 ran 1 target(s) and holds no ordinary/bep.json, so what it ran is unknown")"
+# Its ordinary/bep.json is the leg's evidence; the Go ledger's copy, still there, is no stand-in.
+graph_variant="$work/graph-go-ledger-copy-only"
+cp -R "$graph_go" "$graph_variant"
+rm -- "$graph_variant/artifacts/bazel-bep-test-arm64-1/ordinary/bep.json"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a leg whose ordinary/bep.json is gone, with its ledger and the ledger's copy kept, is UNKNOWN, named" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-1: UNKNOWN: bazel-bep-test-arm64-1 ran 1 target(s) and holds no ordinary/bep.json, so what it ran is unknown")"
+# Every label of the leg's part has a result in that file.
+graph_variant="$work/graph-go-unreported-label"
+cp -R "$graph_go" "$graph_variant"
+jq '.legs["test-arm64"]["1"].labels += ["//pkg:never_reported_test"]' "$graph_go/artifacts/ci-targets/selection.json" \
+  > "$graph_variant/artifacts/ci-targets/selection.json"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a label of the leg's part with no result in its ordinary/bep.json is UNKNOWN, named" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-1: UNKNOWN: bazel-bep-test-arm64-1's ordinary/bep.json holds no test result for 1 label(s) of its part: //pkg:never_reported_test, so the sample is partial")"
 graph_variant="$work/graph-go-selection-other-run"
 cp -R "$graph_go" "$graph_variant"
 jq '.run_id = 94002' "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"

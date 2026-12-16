@@ -1533,9 +1533,11 @@ def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str
     ledger under <run>/go-test-events/ bazel_cache_evidence reads with the ledger required, so a run
     that kept none is UNKNOWN, not clean; and for a leg that ran no test, a validated empty part
     where its record is there, and UNKNOWN where it is not. The legs read are the ones the run's
-    manifest says its route started (leg_selection.legs), and an artifact beside them is read too;
-    a started leg the run does not hold, one short of what it owes, and a manifest that cannot be
-    read, are UNKNOWN. Returns the rows and the failures."""
+    manifest says its route started (leg_selection.legs), each first held to what it owes by the
+    decision every reader of the run's evidence shares (leg_selection.Leg.short_of: its artifact,
+    its exact ordinary/bep.json or empty-part record, a result there for each label of its part);
+    an artifact beside them is read too, and a manifest that cannot be read is UNKNOWN. Returns the
+    rows and the failures."""
     into = scratch / f"graph-go-{run}"
     code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS,
                        "-p", leg_selection.SELECTION_ARTIFACT, "-D", str(into)])
@@ -1557,19 +1559,23 @@ def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str
         for name in sorted(set(owed) | held):
             artifact = into / name
             leg = owed.get(name)
-            if leg is not None and name not in held:
-                why = (f"the run's selection says its route started this leg, and the run holds no artifact "
-                       f"{name}: the sample is partial")
-                rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
-                failed.append(f"{name}: UNKNOWN: {why}")
-                continue
+            if leg is not None:
+                # The one decision every reader of the run's evidence makes (leg_selection): the
+                # artifact, its ordinary/bep.json or empty-part record, and a result for each label.
+                why = leg.short_of(into)
+                if why is not None:
+                    rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+                    failed.append(f"{name}: UNKNOWN: {why}")
+                    continue
+                if leg.empty:
+                    rows.append([name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
+                    continue
             ran = [leg_run for leg_run in LEG_RUNS if (artifact / leg_run).is_dir()]
             if not ran:
-                if (artifact / EMPTY_PART).is_file() and (leg is None or leg.empty):
+                if (artifact / EMPTY_PART).is_file():
                     rows.append([artifact.name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
                 else:
-                    why = (leg.owes()[1] if leg is not None and not leg.empty
-                           else f"no {' or '.join(LEG_RUNS)} run and no {EMPTY_PART} record")
+                    why = f"no {' or '.join(LEG_RUNS)} run and no {EMPTY_PART} record"
                     rows.append([artifact.name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
                     failed.append(f"{artifact.name}: UNKNOWN: {why}")
                 continue
