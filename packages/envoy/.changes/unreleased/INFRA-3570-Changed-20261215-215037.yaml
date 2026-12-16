@@ -24,8 +24,8 @@ body: |-
   changes no link and moves no open issue; the one-time fix at boot, its unlinks and its moves into
   work are gone, and no process reads or writes its record `parent_status_fix`. The status change's
   `include_parent` is removed: `POST /api/v1/issues/{key}/status-change` and `PATCH
-  /api/v2/issues/{key}` refuse a body that sends it with any value but `false` or `null`, in any
-  letter case, with `400 STATUS_CHANGE_INPUT`; `false` and `null` ask for nothing. A status change
+  /api/v2/issues/{key}` take a body that still sends it, with any value, as the same body without
+  it, since clients of earlier releases still send it; it moves no issue above any more. A status change
   that reopens an issue lists, in `changed` and in its dry run, each closed issue above it that the
   reopen moves, but not one of a private project the caller's credential does not name. The lease
   pool holds 34 connections and a serving process at most 125. The component

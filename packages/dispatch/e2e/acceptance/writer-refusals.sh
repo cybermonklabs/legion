@@ -20,9 +20,9 @@
 #                                                       with fresh sequences and write IDs; reads status and writer
 #                 v1-status-change-include-children     POST /api/v1/issues/{key}/status-change include_children
 #                 v1-status-change-include-children-dry-run  same as a dry run
-#                 v1-status-change-include-parent-refused  POST /api/v1/issues/{key}/status-change with
-#                                                       include_parent, which Dispatch removed: 400
-#                                                       STATUS_CHANGE_INPUT naming it, and nothing reopened
+#                 v1-status-change-include-parent-ignored  POST /api/v1/issues/{key}/status-change with
+#                                                       include_parent, which Dispatch removed: taken as the
+#                                                       call without it, and nothing above moves
 #                 cli-issue-update-include-children     dispatch issue-update --status done --include-children
 #                 close-rule                            spawns a separate stack that keeps the parent-status
 #                                                       rule in one project, on a fresh database, and runs
@@ -981,29 +981,30 @@ run_close() {
     fi
   fi
 
-  # 7. POST /api/v1/issues/{key}/status-change with include_parent, which Dispatch removed: a reopen
-  # moves the closed issues above it itself. Refused 400 STATUS_CHANGE_INPUT with an error that
-  # names include_parent, and nothing is reopened.
-  row="v1-status-change-include-parent-refused"
+  # 7. POST /api/v1/issues/{key}/status-change with include_parent, which Dispatch removed but
+  # clients of earlier releases still send: taken as the same call without it. The child moves to
+  # in_progress and its closed parent stays done, since this stack keeps the parent-status rule in
+  # no project and include_parent moves nothing any more.
+  row="v1-status-change-include-parent-ignored"
   make_tree 1
   person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","include_children":true}'
   fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
   send POST "/api/v1/issues/${tree_child}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", include_parent: true, actor: $a}')"
-  if [[ "$status" != "400" || "$(api_code)" != "STATUS_CHANGE_INPUT" ]]; then
-    row_fail "$row" "$status" "$(api_code)" "want 400 STATUS_CHANGE_INPUT, got $(api_error)"
-  elif [[ "$(api_error)" != *include_parent* ]]; then
-    row_fail "$row" "$status" "ASSERT_ERROR" "the refusal does not name include_parent: $(api_error)"
+  if [[ "$status" != "200" ]]; then
+    row_fail "$row" "$status" "$(api_code)" "want 200, the call taken without include_parent; got $(api_error)"
   else
-    local reopened="" issue_key
+    local wrong="" issue_key want
     for issue_key in "$tree_child" "$tree_root"; do
+      want="done"
+      [[ "$issue_key" == "$tree_child" ]] && want="in_progress"
       get "/api/v1/issues/${issue_key}"
-      if [[ "$status" != "200" || "$(jq -r '.status // ""' "$work/body")" != "done" ]]; then
-        reopened+="${issue_key} (HTTP ${status}, status $(jq -r '.status // "none"' "$work/body" 2>/dev/null)) "
+      if [[ "$status" != "200" || "$(jq -r '.status // ""' "$work/body")" != "$want" ]]; then
+        wrong+="${issue_key} (HTTP ${status}, status $(jq -r '.status // "none"' "$work/body" 2>/dev/null), want ${want}) "
       fi
     done
-    if [[ -n "$reopened" ]]; then
-      row_fail "$row" "400" "ASSERT_STATUS" "the refused call left these not done: ${reopened}"
+    if [[ -n "$wrong" ]]; then
+      row_fail "$row" "200" "ASSERT_STATUS" "the call left: ${wrong}"
     else
       row_pass "$row"
     fi

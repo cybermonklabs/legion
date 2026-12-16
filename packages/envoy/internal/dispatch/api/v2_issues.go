@@ -837,12 +837,9 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	// include_parent true, an option a release removed, is refused before either form runs
-	// (refuseRemovedStatusChangeOptions), so it never reaches the plain PATCH as a status alone.
-	if err := refuseRemovedStatusChangeOptions(v2BodyBytes(r)); err != nil {
-		s.writeStatusChangeRefusal(w, r, err, nil)
-		return
-	}
+	// include_parent, an option a release removed, is a member the body type does not declare, so
+	// the decoder ignored it: a body that sends it is taken as the same body without it
+	// (TestIncludeParentIsAcceptedAndIgnored).
 	body := v2Body[patchIssueV2Input](r)
 	if body.isStatusChange() {
 		input, err := body.statusChangeInput()

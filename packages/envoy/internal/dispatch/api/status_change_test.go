@@ -948,42 +948,52 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 			removedLine(planned, named), removedLine(running, named)))
 }
 
-// TestIncludeParentIsRefusedAsRemoved: include_parent, which moved each issue above the named one
-// into work, is removed: the state machine gives the status of a closed ancestor to rule 1's
-// reopen alone. A status change that still sends it with any value but false or null - true, a
-// string, a number, an object - on POST /api/v1/issues/{key}/status-change (its dry run too) and
-// on PATCH /api/v2/issues/{key}, under its own name or in another letter case, is refused 400
-// STATUS_CHANGE_INPUT with an error that names include_parent as removed, so a client of an
-// earlier release gets a clear answer, and writes nothing. One sent false asks for nothing and is
-// taken as absent (TestAV2StatusOptionSentFalseAsksForNothing).
-func TestIncludeParentIsRefusedAsRemoved(t *testing.T) {
+// TestIncludeParentIsAcceptedAndIgnored: include_parent, which moved each issue above the named
+// one into work, is removed: the state machine gives the status of a closed ancestor to rule 1's
+// reopen alone. Clients of earlier releases still send it - the web app's move into work of an
+// epic (issues-table-actions.ts's INTO_WORK at legion-envoy-v37.0.0), the dispatch command's
+// --include-parent and the dispatch_issue_update tool's include_parent, at the same tag and in
+// the plugins that bundle them - so a status change that sends it, with any value, under its own
+// name or in another letter case, on POST /api/v1/issues/{key}/status-change (its dry run too) or
+// on PATCH /api/v2/issues/{key}, is taken as the same call without it: the named issue takes its
+// status, and no issue above it moves.
+func TestIncludeParentIsAcceptedAndIgnored(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
-	parent := rig.file(t, "Parent the removed option would move", "backlog", "")
-	named := rig.file(t, "Issue started with the removed option", "backlog", parent)
-	before := rig.quiet(t)
-	for _, write := range []ruleWrite{
-		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true}),
-		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true, "dry_run": true}),
-		{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{"status": "todo", "include_parent": true}},
-		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": "yes"}),
-		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": 1}),
-		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": map[string]any{}}),
-		statusChangeOf(named, map[string]any{"status": "todo", "Include_Parent": true}),
-		{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{"status": "todo", "INCLUDE_PARENT": "true"}},
+	for index, body := range []map[string]any{
+		{"status": "todo", "include_parent": true},
+		{"status": "todo", "include_parent": "yes"},
+		{"status": "todo", "include_parent": 1},
+		{"status": "todo", "include_parent": map[string]any{}},
+		{"status": "todo", "Include_Parent": true},
 	} {
-		response := rig.send(t, write)
-		var refusal struct{ Code, Error string }
-		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-		if response.Code != http.StatusBadRequest || refusal.Code != "STATUS_CHANGE_INPUT" ||
-			!strings.Contains(refusal.Error, "include_parent") || !strings.Contains(refusal.Error, "removed") {
-			t.Errorf("%s %v: status=%d body=%.400s, want 400 STATUS_CHANGE_INPUT naming include_parent as removed",
-				write, write.body, response.Code, response.Body.String())
+		for _, form := range []string{"v1", "v1 dry run", "v2"} {
+			t.Run(fmt.Sprintf("%v through %s", body, form), func(t *testing.T) {
+				t.Parallel()
+				label := fmt.Sprintf("%d %s", index, form)
+				parent := rig.file(t, label+": the parent the removed option would move", "backlog", "")
+				named := rig.file(t, label+": the issue started with the removed option", "backlog", parent)
+				write := statusChangeOf(named, body)
+				switch form {
+				case "v1 dry run":
+					dry := maps.Clone(body)
+					dry["dry_run"] = true
+					write = statusChangeOf(named, dry)
+				case "v2":
+					write = ruleWrite{http.MethodPatch, "/api/v2/issues/" + named, body}
+				}
+				if response := rig.send(t, write); response.Code != http.StatusOK {
+					t.Fatalf("%s %v: status=%d body=%.400s, want it taken as the call without include_parent", write, write.body, response.Code, response.Body.String())
+				}
+				want := "todo"
+				if form == "v1 dry run" {
+					want = "backlog"
+				}
+				rig.requireIssue(t, named, want, parent)
+				rig.requireIssue(t, parent, "backlog", "")
+			})
 		}
 	}
-	assertUnchanged(t, "the calls that sent include_parent", before, databaseFingerprint(t, rig.database))
-	rig.requireIssue(t, parent, "backlog", "")
-	rig.requireIssue(t, named, "backlog", parent)
 }
 
 // statusChangeCase is a call with one option over issues it seeds first, in a state that keeps

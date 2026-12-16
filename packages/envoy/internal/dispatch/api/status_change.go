@@ -164,46 +164,17 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	}, nil
 }
 
-// refuseRemovedStatusChangeOptions refuses a status change whose body, raw, still names
-// include_parent, an option a release removed, with anything but false or null: a client built
-// before the removal gets a clear answer rather than a status change that leaves out what it
-// asked for, 400 STATUS_CHANGE_INPUT saying what to send instead. One sent false asks for
-// nothing, as any option sent false does, and is taken as absent, and so is one sent null; a
-// value that is no boolean is refused as the option itself is, since a body that names it means
-// to use it. The member is matched without regard to case, as encoding/json matches the body's
-// other members to their fields. A body that is no JSON object is left to the decoder that reads it.
-func refuseRemovedStatusChangeOptions(body []byte) error {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(body, &members) != nil {
-		return nil
-	}
-	for name, raw := range members {
-		if !strings.EqualFold(name, "include_parent") {
-			continue
-		}
-		switch strings.TrimSpace(string(raw)) {
-		case "false", "null":
-			continue
-		}
-		return errorf(apicode.StatusChangeInput,
-			"include_parent was removed: Dispatch no longer moves the issues above an issue. Send the status change without it, "+
-				"and write the status of an issue above with a write of its own. A reopen of an issue moves each closed issue "+
-				"above it to in_progress by itself in the projects where Dispatch keeps the parent-status rule.")
-	}
-	return nil
-}
-
 // changeIssueStatus answers POST /api/v1/issues/{key}/status-change: the call changeIssueStatusFrom
-// makes, once the body is read.
+// makes, once the body is read. A body that still sends include_parent, an option a release
+// removed, is taken as the same call without it: the decoder ignores a member the body type does
+// not declare, as it does every such member, so clients of earlier releases that still send it
+// (the web app's move of an epic into work, the dispatch command's --include-parent and the
+// dispatch_issue_update tool, at legion-envoy-v37.0.0) still write the status they ask for, and
+// no issue above it moves (TestIncludeParentIsAcceptedAndIgnored).
 func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
-	none := []statusChangeEntry{}
 	var input statusChangeInput
-	body, err := decodeJSONBody(r, &input)
-	if err == nil {
-		err = refuseRemovedStatusChangeOptions(body)
-	}
-	if err != nil {
-		s.writeStatusChangeRefusal(w, r, err, none)
+	if _, err := decodeJSONBody(r, &input); err != nil {
+		s.writeStatusChangeRefusal(w, r, err, []statusChangeEntry{})
 		return
 	}
 	s.changeIssueStatusFrom(w, r, input)
