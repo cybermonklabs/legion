@@ -26,9 +26,15 @@ if [ "${1:-}" = --in ]; then
   directory=${2:?$usage}
   shift 2
 fi
-# readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
-pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "checkout.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
-root=$(dirname "$pins")
+# A target that names the source_tree tool (bazel/tools/defs.bzl) runs from its declared files,
+# which with-tools.sh copied into LEGION_TEST_CHECKOUT, not from the live checkout.
+if [ -n "${LEGION_TEST_CHECKOUT:-}" ]; then
+  root=$LEGION_TEST_CHECKOUT
+else
+  # readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
+  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "checkout.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+  root=$(dirname "$pins")
+fi
 if [ "${1:-}" = -- ]; then
   shift
   program=${1:?$usage}

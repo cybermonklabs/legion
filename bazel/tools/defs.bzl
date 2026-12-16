@@ -17,7 +17,8 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
 - files: variables set to the absolute path of a label's file (the variable a test reads its tool
   from, LEGION_TEST_OMP for Oh My Pi);
 - dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
-- data: more runfiles the tool reads.
+- data: more runfiles the tool reads;
+- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE).
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
@@ -84,6 +85,13 @@ TOOLS = {
         data = ["//bazel/tools:quint_evaluator"],
     ),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
+    # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
+    # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
+    # testcheckout.Find and bazel/sh/checkout.sh read in place of the live checkout. A go command
+    # (the go tool) builds, lists or vets there what the target declares and nothing else, inside
+    # the sandbox: go:embed takes the copies, which are files, not links, and a source file the
+    # target does not declare is absent there, so the test fails rather than reading it.
+    "source_tree": struct(env = {"LEGION_SOURCE_TREE": "1"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
 }
 
@@ -126,6 +134,7 @@ def tool_attributes(tools):
     path = []
     files = {}
     dirs = {}
+    fixed = {}
     owners = {}
     for name in tools:
         tool = TOOLS.get(name)
@@ -139,7 +148,8 @@ def tool_attributes(tools):
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))
         data.extend(getattr(tool, "data", []))
-    env = {}
+        fixed.update(getattr(tool, "env", {}))
+    env = dict(fixed)
     if path:
         env["LEGION_TOOL_PATH"] = " ".join(["$(rlocationpath %s)" % label for label in path])
     for variable, label in files.items():
