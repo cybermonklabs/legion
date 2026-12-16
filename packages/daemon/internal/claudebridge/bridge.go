@@ -63,9 +63,9 @@ var (
 	errClaudeExited = errors.New("Claude Code has exited")
 	// errNotTaken answers a delivery whose step ended with no take evidence (echoed,
 	// resultLine.takes): Claude Code dropped the message, or may still have taken it, so sending it
-	// again can duplicate it. One with a native UUID of its own gets it only once a read of the
-	// transcript that started after that result has succeeded with no user row of it in the loaded
-	// snapshot (answerUnechoed, settleStop).
+	// again can duplicate it. One with a native UUID of its own gets it only where Claude Code
+	// showed that it dropped the line for good (gone, decideNotTaken): a read of the transcript that
+	// finds no row of it leaves it undecided (answerUnechoed, unfound).
 	errNotTaken = errors.New("Claude Code ended the step without taking the delivery")
 )
 

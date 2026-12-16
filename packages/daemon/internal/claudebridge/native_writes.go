@@ -274,20 +274,23 @@ func (b *bridge) asLines(rows map[string]struct{}) {
 // answerUnechoed answers the deliveries in unechoed that the read just ended covers, those that
 // were there when it started and each redelivery that joined one of them: as taken where the
 // loaded snapshot records its UUID, since Claude Code wrote it, once its take record is durable
-// (answerTaken), and, where this read succeeded, errNotTaken where it does not, which has Envoy
-// deliver it again once. A read that failed, or one an error cut short (failed), proves nothing by
-// itself and adds nothing to the snapshot, but the snapshot still holds what the reads before it
-// and the echoes proved, so a delivery it records is taken whatever this read found; every other
-// delivery it covers keeps its place and waits for a read that succeeds, no longer than its bound
-// (delivery.readBound, expireUnechoed). A delivery kept past its bound to be written
-// (delivery.rewrite) is owed no answer: where its row is there, Claude Code took it and it is
-// never written again, and where this read succeeded without it, the bridge writes it, once,
-// behind the queued deliveries. A delivery kept past its bound while waiting for the first
-// snapshot (expireQueue) is covered by the read under way too: this bridge never wrote it, so that
-// read cannot have passed a row this bridge wrote later. Each delivery whose step ended once the
-// read was under way waits for the next read.
+// (answerTaken). Where this read succeeded without its row, a delivery Claude Code dropped for good
+// (gone), a hook's removal of it among those signs, is errNotTaken, which has Envoy deliver it
+// again once; any other is undecided (undecide): a read that finds no row may have passed a write
+// still to come, and absence decides an undecided frame only in a restart's recovery. A read that
+// failed, or one an error cut short (failed), proves nothing by itself and adds nothing to the
+// snapshot, but the snapshot still holds what the reads before it and the echoes proved, so a
+// delivery it records is taken whatever this read found; every other delivery it covers keeps its
+// place and waits for a read that succeeds, no longer than its bound (delivery.readBound,
+// expireUnechoed). A delivery kept past its bound to be written (delivery.rewrite) is owed no
+// answer: where its row is there, Claude Code took it and it is never written again, and where this
+// read succeeded without it, the bridge writes it, once, behind the queued deliveries. A delivery
+// kept past its bound while waiting for the first snapshot (expireQueue) is covered by the read
+// under way too: this bridge never wrote it, so that read cannot have passed a row this bridge
+// wrote later. Each delivery whose step ended once the read was under way waits for the next read.
 func (b *bridge) answerUnechoed(failed error) {
 	left := b.unechoed[:0]
+	var unfound []string
 	for i, d := range b.unechoed {
 		_, written := b.native[d.uuid]
 		switch {
@@ -310,8 +313,8 @@ func (b *bridge) answerUnechoed(failed error) {
 			b.arrivals++
 			b.queue = append(b.queue, d)
 			continue
-		default:
-			b.log.Printf("Envoy delivery %s is not in the native transcript: %v", d.id, errNotTaken)
+		case b.gone(d):
+			b.log.Printf("Envoy delivery %s is not in the native transcript, and Claude Code dropped it unrun: %v", d.id, errNotTaken)
 			b.refusedLine(d, false)
 			d.respond(errNotTaken)
 			b.settleWaiting(d.uuid, func(w delivery) {
@@ -320,6 +323,8 @@ func (b *bridge) answerUnechoed(failed error) {
 			})
 			delete(b.handed, d.uuid)
 			continue
+		case !slices.Contains(unfound, d.uuid):
+			unfound = append(unfound, d.uuid)
 		}
 		left = append(left, d)
 	}
@@ -327,6 +332,11 @@ func (b *bridge) answerUnechoed(failed error) {
 	b.unechoed = left
 	b.covered = 0
 	b.oldestBoundKnown = false
+	// undecide takes each delivery of the frame out of unechoed, a redelivery the read did not
+	// cover among them, so it runs once the list is whole again.
+	for _, uuid := range unfound {
+		b.undecide(uuid, "the read of the native transcript after its step found no row of it, which decides nothing while Claude Code runs")
+	}
 }
 
 // settleWaiting answers each line that waits in pending or undecided on the frame of uuid, which a
