@@ -235,6 +235,12 @@ func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases 
 // newest heartbeat first: what the /api/v1 subscriber lists answer (writeSubscribers), and what
 // GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. It writes
 // the listener's refusal itself and answers false.
+//
+// A session the caller does not see is no row of the list (sessionRowsSeenBy), and so no row of
+// the page the /api/v2 reads count: the row carries that session's title, whether it is running,
+// its state, its last heartbeat and the topics it follows, which no blanked id holds back. The
+// listener knows nothing of a project, so the drop is this read's: it is held to the rows the
+// caller sees, and the listener is asked the same question for every caller.
 func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
@@ -298,6 +304,11 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			entry.LastSeen = session.LastSeen
 		}
 		result = append(result, entry)
+	}
+	result, err = sessionRowsSeenBy(r.Context(), s, result, func(row subscriber) string { return row.SessionID })
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
 	}
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].LastSeen != result[right].LastSeen {

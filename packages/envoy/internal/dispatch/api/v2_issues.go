@@ -892,7 +892,8 @@ func (s *server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueCollaboratorsV2 answers GET /api/v2/issues/{key}/collaborators: one page of the people
 // and the sessions GET /api/v1/issues/{key}/collaborators reads (issueCollaboratorsOf), the people
-// first.
+// first. A session the caller does not see is no row of that read (collaboratorAgents), so the
+// page's total counts the rows the caller is answered and no other.
 func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

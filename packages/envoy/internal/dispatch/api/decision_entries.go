@@ -41,7 +41,8 @@ import (
 // person who answered, or the person or session whose credential wrote the decision. A session
 // decider carries title, the newest title that session stamped on anything it wrote
 // (decisionDeciderTitles), which outlives Envoy's registry; a person, and a session that never
-// stamped one, carry none.
+// stamped one, carry none. A session decider the caller does not see is answered as the hidden
+// actor it is, kind session with an empty id and no title (decidersSeenBy).
 //
 // text, text_sha256, replaced, kept, waiting_review, changed_version, changed_at and shaped are
 // decisionread.Decisions' for the node, so they read as the Keep and every other read of a
@@ -118,7 +119,8 @@ type decisionEntryNode struct {
 
 // decisionDecider is an entry's decided_by: the node its decided_by tuple reaches, named as
 // decisionEntryNode names a node, and for a session the title it stamped, empty and left out of
-// the answer for a person and for a session that never stamped one.
+// the answer for a person and for a session that never stamped one. A session the caller does not
+// see is kind session with an empty id and no title (decidersSeenBy).
 type decisionDecider struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
@@ -391,6 +393,9 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := decidersSeenBy(ctx, tx, entries); err != nil {
+		return nil, nil, fmt.Errorf("hold the deciders of the decisions of %s to the caller: %w", key, err)
+	}
 	if err := decisionDeciderTitles(ctx, tx, entries); err != nil {
 		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
 	}
@@ -596,25 +601,64 @@ func (entry *decisionEntry) readFacts(encoded []byte) error {
 	return nil
 }
 
-// decisionDeciderTitles gives each session decider of entries the newest title that session
-// stamped on anything it wrote (delivery.ResolveSessionTitles), in one read in tx for every
-// session the entries name, as the issue's collaborators and a person's agent threads name a
-// session the registry no longer lists. A person decider, and a session that stamped no title,
-// are left with none.
-func decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries []decisionEntry) error {
+// decisionSessionDeciders is the session each entry of entries was decided by, in the order the
+// entries stand and once for each entry, and nothing for an entry of a person decider or of one
+// already held to its caller, whose id is empty (decidersSeenBy).
+func decisionSessionDeciders(entries []decisionEntry) []string {
 	sessions := []string{}
 	for _, entry := range entries {
-		if entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindSession {
+		if entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindSession && entry.DecidedBy.ID != "" {
 			sessions = append(sessions, entry.DecidedBy.ID)
 		}
 	}
+	return sessions
+}
+
+// decidersSeenBy answers each entry decided by a session the viewer ctx carries does not see
+// (access.SessionClause through sessionsSeenBy) as the hidden actor it is: kind session, an empty
+// id and no title, which is what the answer hold leaves of a hidden actor's id and what this read
+// leaves of everything beside it. The entry itself stays, unlike a row of the session lists: a
+// decision is a row of the issue, and its text, its state, the version it changed in and its
+// readings are the issue's own; only who decided it can name a session of a project the caller
+// does not see. It runs before the titles are read (decisionDeciderTitles), so no title is read
+// for a decider it held, and in tx, the read's own transaction, so it takes no second connection
+// of the pool. A context carrying no viewer and a viewer that sees every row leave every decider
+// as it is and read nothing.
+func decidersSeenBy(ctx context.Context, tx pgx.Tx, entries []decisionEntry) error {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	sessions := decisionSessionDeciders(entries)
+	if len(sessions) == 0 {
+		return nil
+	}
+	seen, err := sessionsSeenBy(ctx, tx, viewer, sessions)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindSession && !seen[entry.DecidedBy.ID] {
+			*entry.DecidedBy = decisionDecider{Kind: graphstore.KindSession}
+		}
+	}
+	return nil
+}
+
+// decisionDeciderTitles gives each session decider of entries the newest title that session
+// stamped on anything it wrote (delivery.ResolveSessionTitles), in one read in tx for every
+// session the entries name, as the issue's collaborators and a person's agent threads name a
+// session the registry no longer lists. A person decider, a session that stamped no title, and a
+// decider held to its caller (decidersSeenBy) are left with none.
+func decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries []decisionEntry) error {
+	sessions := decisionSessionDeciders(entries)
 	slices.Sort(sessions)
 	titles, err := delivery.ResolveSessionTitles(ctx, tx, slices.Compact(sessions))
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindSession {
+		if entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindSession && entry.DecidedBy.ID != "" {
 			entry.DecidedBy.Title = titles[entry.DecidedBy.ID]
 		}
 	}

@@ -411,6 +411,12 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 // first in roleHolderAgentsOf), standing where that chosen entry stands. Each agent's title is the
 // newest title the session stamped on anything it wrote (delivery.ResolveSessionTitles), which a
 // later write carrying none does not take away; null for a session that never stamped one.
+//
+// A session the caller does not see is no row of either version's answer (sessionRowsSeenBy), and
+// so no row of the page the /api/v2 read counts: the row carries that session's title, what it
+// did on the issue, when it last did it and the role of the issue it holds or held, which no
+// blanked id holds back. The drop comes before the titles are read, so no title is read for a row
+// that is not answered.
 func (s *server) collaboratorAgents(
 	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
 ) ([]collaboratorAgent, error) {
@@ -446,6 +452,10 @@ func (s *server) collaboratorAgents(
 	})
 	for _, id := range others {
 		agents = append(agents, newCollaboratorAgent(id, sessions[id]))
+	}
+	agents, err := sessionRowsSeenBy(ctx, s, agents, func(agent collaboratorAgent) string { return agent.SessionID })
+	if err != nil {
+		return nil, err
 	}
 	ids := make([]string, len(agents))
 	for index, agent := range agents {

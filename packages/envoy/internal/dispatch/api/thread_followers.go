@@ -325,6 +325,31 @@ func followersSeenBy[Row any](s *server, r *http.Request, rows []Row, session fu
 	return slices.DeleteFunc(slices.Clone(rows), func(row Row) bool { return !seen[session(row)] }), nil
 }
 
+// sessionRowsSeenBy is rows without each row naming a session the viewer ctx carries does not see
+// (access.SessionClause through sessionsSeenBy), as followersSeenBy holds a thread's followers to
+// its caller: a row of such a session is no row of the answer, since every field it carries
+// beside the id - a title, a running state, what the session did and when, a role it holds - is
+// that session's, which no blanked id holds back, and the rows left would still count the
+// sessions of a private project. session names each row's session. A context carrying no viewer,
+// which is the server's own read and a route the gate carries none for, and a viewer that sees
+// every row leave every row as it is and read nothing. rows is the read's own slice: the rows
+// kept are written over it.
+func sessionRowsSeenBy[Row any](ctx context.Context, s *server, rows []Row, session func(Row) string) ([]Row, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) || len(rows) == 0 {
+		return rows, nil
+	}
+	ids := make([]string, len(rows))
+	for index, row := range rows {
+		ids[index] = session(row)
+	}
+	seen, err := sessionsSeenBy(ctx, s.deps.Store.Pool, viewer, ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(row Row) bool { return !seen[session(row)] }), nil
+}
+
 // followerListsSeenBy is lists, each a list of follower rows under its own key, without each row
 // naming a session the viewer ctx carries does not see (followersSeenBy's rule), in one read for
 // every list: the lists an ask-threads read answers (loadInboxAskFollowers), which no request

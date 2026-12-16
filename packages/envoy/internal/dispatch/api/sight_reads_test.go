@@ -5,7 +5,10 @@ package api
 // access.SessionClause, a stop of a session's turn by access.SessionContentClause, the people
 // lists by access.PersonClause, and the related-check counts, the handoffs, the near-copy records,
 // the architecture sources, the Legion admission blocks and an issue's check results by the
-// project rule. It also gives the mounted walk (sight_walk_test.go) what those rows read of HIDDEN.
+// project rule. It holds beside them the reads of a row of one project that list or name the
+// sessions of another - an issue's collaborators, the subscribers of an issue and of a document,
+// and the decider of a decision - which bind the same session rule in their own handlers. It also
+// gives the mounted walk (sight_walk_test.go) what those rows read of HIDDEN.
 
 import (
 	"context"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -61,9 +65,17 @@ func (tour *routeTour) listSessions(t *testing.T, sessions ...map[string]any) {
 // settings once those are written). The claim, the comments and the document are read by answers
 // encoded as their own bytes too - a kept comment list, an issue's references - which pass through
 // the hold as every JSON answer does.
+//
+// It gives that session what the lists of sessions and the decisions of SEEN answer of it beside
+// its id, each holding HIDDEN, so the mounted walk reads a row of it answered to a viewer that
+// does not see HIDDEN as a leak and not as the blank the hold leaves: the title it stamped on its
+// writes (sightHiddenTitle, which the collaborators of an issue and a decision's decider name),
+// its subscription to the topics of each project's issue and document (which the subscriber lists
+// name with the title the registry holds for it, its state and its topics), and a decision of
+// SEEN's issue it decided (seedHiddenSessionDecision).
 func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
-	tour.listSessions(t, rosterEntry(f.hiddenSession, "HIDDEN's session"))
+	tour.listSessions(t, rosterEntry(f.hiddenSession, sightHiddenRosterTitle))
 	seedExec(t, tour.database, "record a related check of HIDDEN's issue", `
 		insert into related_checks (project_key, source_kind, source_issue_key, actor_kind, actor_id, outcome, reason, total_ms)
 		values ($1, 'issue', $2, 'user', 'alice', 'not_made', 'blank_text', 1)`, sightHidden, f.hidden.issue)
@@ -118,6 +130,72 @@ func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 				'body', 'A remark on SEEN.'), 'route', 'session:' || $1, 'suppressed_route_session_id', $1, 'ask_sessions', jsonb_build_array($1)),
 			false
 		from bumped`, f.hiddenSession, f.seen.issue)
+	seedExec(t, tour.database, "stamp the title of HIDDEN's session", `
+		insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, f.hiddenSession, sightHiddenTitle)
+	// The session follows the topics of both projects' issues and documents. The rows of SEEN are
+	// what a viewer that does not see HIDDEN must not be answered; the rows of HIDDEN are what its
+	// control reads there, since a session of the tour that follows a topic and holds neither a
+	// pair of a project nor a listener record of its own reaches no viewer but its own
+	// (access.SessionClause), and a subscriber list of HIDDEN that answered the control nothing of
+	// HIDDEN would leave the walk nothing to read.
+	topics := []string{}
+	for _, followed := range []struct{ project, issue, document string }{
+		{sightSeen, f.seen.issue, f.seen.document},
+		{sightHidden, f.hidden.issue, f.hidden.document},
+	} {
+		topics = append(topics, issueSubscriberBase(followed.issue)+".>",
+			documentSubscriberBase(followed.project, f.lookup(`select slug from artifacts where id::text = $1`, followed.document))+".>")
+	}
+	tour.listener.mu.Lock()
+	tour.listener.interests[f.hiddenSession] = topics
+	tour.listener.mu.Unlock()
+	seedHiddenSessionDecision(t, tour, f)
+}
+
+// sightHiddenTitle is the title HIDDEN's session stamped on what it wrote (session_titles), which
+// the reads that name a session by its stored title answer: the collaborators of an issue and the
+// decider of a decision. It holds HIDDEN, so an answer of it to a viewer that does not see HIDDEN
+// is a leak the mounted walk reports. It is no Legion title (`Legion <role> · <key>`), which the
+// passes that read a session's title for its role parse out of one.
+const sightHiddenTitle = "The HIDDEN session's own title"
+
+// sightHiddenRosterTitle is the title the listener's registry holds for HIDDEN's session, which
+// the reads that name a session by its running record answer: the session lists and the
+// subscribers of an issue and of a document. It holds HIDDEN as sightHiddenTitle does.
+const sightHiddenRosterTitle = "HIDDEN's session"
+
+// sightSeenDecisionBlock is the block of SEEN's own decision that HIDDEN's session decided
+// (seedHiddenSessionDecision). Its words name no row of HIDDEN: the decision is SEEN's, and its
+// decider alone is of another project.
+const sightSeenDecisionBlock = "seen-keeps-its-own-counsel"
+
+// seedHiddenSessionDecision writes a decision of SEEN's issue whose decider is HIDDEN's session: a
+// document of the issue, and the `decision` block inserted into it by that session, which the
+// decision's decided_by then names, since a decision's decider is the person or session that
+// introduced its block (refs.PlanDecisionNodes). The read of SEEN's decisions names that session
+// and its title to a viewer that sees HIDDEN, and the hidden actor's shape to every other
+// (decidersSeenBy). The decision read back holds the seed to having written one.
+func seedHiddenSessionDecision(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	choices := tour.issueDocument(t, f.seen.issue, "choices.md", "# Choices\n\nSEEN's own choices.\n")
+	decided := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/edits", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": f.hiddenSession},
+		"ops": []map[string]string{{
+			"op": "insert", "after": "end",
+			"markdown": ":::decision{#" + sightSeenDecisionBlock + "}\nSEEN keeps its own counsel.\n:::\n",
+		}},
+	})
+	if decided.Code != http.StatusOK {
+		t.Fatalf("write SEEN's decision as HIDDEN's session: %d %s", decided.Code, decided.Body.String())
+	}
+	awaitSettled(t, tour.database, choices.ID)
+	entries := readEntries(t, tour.handler, f.seen.issue)
+	for _, entry := range entries {
+		if entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindSession && entry.DecidedBy.ID == f.hiddenSession {
+			return
+		}
+	}
+	t.Fatalf("no decision of %s is decided by HIDDEN's session %s: %+v", f.seen.issue, f.hiddenSession, entries)
 }
 
 // hiddenWriter is the actor of the session $1 names, as a statement of seedHiddenSessionReads binds
@@ -253,6 +331,177 @@ func TestTheSessionReadsNameAHiddenSessionToNoViewerWhoDoesNotSeeIt(t *testing.T
 	f.hiddenNoLonger(t)
 	for _, path := range reads {
 		read(t, path, sightOutsider, true)
+	}
+}
+
+// TestTheIssueRowReadsNameNoSessionTheCallerDoesNotSee: HIDDEN's session worked SEEN's issue - it
+// posted on it, follows the topics of the issue and of SEEN's document, and decided a decision of
+// the issue - and stamped a title of its own (seedHiddenSessionReads). sightControl, which sees
+// HIDDEN, reads that session and its title in each read that names it: the collaborators of the
+// issue, the subscribers of the issue and of the document, each in both versions, and the
+// decisions of the issue. sightOutsider, which does not see HIDDEN, reads none of its title, its
+// state, its role, its topics or its timing: each list is the control's less that one row, and
+// its total counts the rows left, so no count says a session of a project it does not see worked
+// the issue or follows it; the decision, a row of the issue, stays, with its decider answered as
+// the hidden actor it is. Once HIDDEN is no longer private the outsider reads what the control
+// reads.
+//
+// The answer hold (answer_hold.go) blanks HIDDEN's session id in every answer to the outsider, so
+// a row the read keeps for that session still stands, its id empty: a control fails at the line
+// that reads what the hold does not blank, the title or the count.
+//
+// Controls, each a scratch change that fails the test:
+//   - in collaboratorAgents, drop the sessionRowsSeenBy call: the outsider's two collaborator
+//     reads fail at "the outsider reads the collaborators of SEEN's issue naming HIDDEN" and at
+//     "lists 1 of 1 rows to the control and 1 of 1 to the outsider";
+//   - in subscribersOf, drop it: the four subscriber reads fail at the same two lines;
+//   - in sessionRowsSeenBy, return rows before the viewer is read: all six fail there;
+//   - in sessionRowsSeenBy, drop every row instead (`return !seen[session(row)]` to `return
+//     true`): "the control reads ... without HIDDEN's session" fails for all six;
+//   - in decisionEntries, drop the decidersSeenBy call: the decider keeps the title the hold does
+//     not blank, failing at "the outsider reads the decision seen-keeps-its-own-counsel decided
+//     by {session  The HIDDEN session's own title}, want the hidden actor" and at "the outsider
+//     reads the decisions of SEEN's issue naming HIDDEN";
+//   - in decidersSeenBy, hold every decider (drop the `!seen[...]` test): "the control reads the
+//     decision seen-keeps-its-own-counsel decided by {session  }" fails.
+func TestTheIssueRowReadsNameNoSessionTheCallerDoesNotSee(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenSessionReads(t, tour, f) })
+	read := func(t *testing.T, target, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s, want 200", target, login, response.Code, response.Body.String())
+		}
+		return response
+	}
+	// The session of each row a list answers, and the total it states, which for a /api/v1 read
+	// that answers no page is the rows it holds.
+	collaborators := func(t *testing.T, response *httptest.ResponseRecorder) ([]string, int) {
+		t.Helper()
+		agents := decodeBody[issueCollaborators](t, response).Agents
+		sessions := make([]string, 0, len(agents))
+		for _, agent := range agents {
+			sessions = append(sessions, agent.SessionID)
+		}
+		return sessions, len(sessions)
+	}
+	collaboratorsPaged := func(t *testing.T, response *httptest.ResponseRecorder) ([]string, int) {
+		t.Helper()
+		paged := decodeBody[struct {
+			Items []collaboratorV2 `json:"items"`
+			Total int              `json:"total"`
+		}](t, response)
+		sessions := []string{}
+		for _, row := range paged.Items {
+			if row.Kind == "session" {
+				sessions = append(sessions, row.SessionID)
+			}
+		}
+		return sessions, paged.Total
+	}
+	subscribers := func(t *testing.T, response *httptest.ResponseRecorder) ([]string, int) {
+		t.Helper()
+		rows := decodeBody[[]subscriber](t, response)
+		sessions := make([]string, 0, len(rows))
+		for _, row := range rows {
+			sessions = append(sessions, row.SessionID)
+		}
+		return sessions, len(sessions)
+	}
+	subscribersPaged := func(t *testing.T, response *httptest.ResponseRecorder) ([]string, int) {
+		t.Helper()
+		paged := decodeBody[struct {
+			Items []subscriber `json:"items"`
+			Total int          `json:"total"`
+		}](t, response)
+		sessions := make([]string, 0, len(paged.Items))
+		for _, row := range paged.Items {
+			sessions = append(sessions, row.SessionID)
+		}
+		return sessions, paged.Total
+	}
+	// title is the title each read answers for a session it lists: the one the session stamped
+	// for the collaborators, and the one the registry holds for the subscribers.
+	lists := []struct {
+		what, target, title string
+		rows                func(t *testing.T, response *httptest.ResponseRecorder) ([]string, int)
+	}{
+		{"the collaborators of SEEN's issue", "/api/v1/issues/" + f.seen.issue + "/collaborators", sightHiddenTitle, collaborators},
+		{"the collaborators of SEEN's issue, paged", "/api/v2/issues/" + f.seen.issue + "/collaborators?limit=200",
+			sightHiddenTitle, collaboratorsPaged},
+		{"the subscribers of SEEN's issue", "/api/v1/issues/" + f.seen.issue + "/subscribers", sightHiddenRosterTitle, subscribers},
+		{"the subscribers of SEEN's issue, paged", "/api/v2/issues/" + f.seen.issue + "/subscribers?limit=200",
+			sightHiddenRosterTitle, subscribersPaged},
+		{"the subscribers of SEEN's document", "/api/v1/artifacts/" + f.seen.document + "/subscribers", sightHiddenRosterTitle, subscribers},
+		{"the subscribers of SEEN's document, paged", "/api/v2/artifacts/" + f.seen.document + "/subscribers?limit=200",
+			sightHiddenRosterTitle, subscribersPaged},
+	}
+	for _, list := range lists {
+		t.Run(list.what, func(t *testing.T) {
+			control := read(t, list.target, sightControl)
+			controlRows, controlTotal := list.rows(t, control)
+			if !slices.Contains(controlRows, f.hiddenSession) || !strings.Contains(control.Body.String(), list.title) {
+				t.Fatalf("the control reads %s without HIDDEN's session %s and its title %q: %s",
+					list.what, f.hiddenSession, list.title, control.Body.String())
+			}
+			outsider := read(t, list.target, sightOutsider)
+			if strings.Contains(outsider.Body.String(), sightHidden) {
+				t.Errorf("the outsider reads %s naming %s: %s", list.what, sightHidden, outsider.Body.String())
+			}
+			outsiderRows, outsiderTotal := list.rows(t, outsider)
+			if len(controlRows)-len(outsiderRows) != 1 || controlTotal-outsiderTotal != 1 {
+				t.Errorf("%s lists %d of %d rows to the control and %d of %d to the outsider, want the control one more: HIDDEN's session",
+					list.what, len(controlRows), controlTotal, len(outsiderRows), outsiderTotal)
+			}
+		})
+	}
+	decisions := "/api/v1/issues/" + f.seen.issue + "/decisions"
+	t.Run("the decisions of SEEN's issue", func(t *testing.T) {
+		// The decision stays for both callers: only its decider is of a project the outsider does
+		// not see. The entry is found by its node, which holds the block's id, so a document that
+		// still owes its block index answers it as an indexed one does.
+		decidedBy := func(t *testing.T, login string) (decisionDecider, string) {
+			t.Helper()
+			response := read(t, decisions, login)
+			body := response.Body.String()
+			for _, entry := range decodeBody[issueDecisions](t, response).Entries {
+				if !strings.HasSuffix(entry.Node.ID, "#"+sightSeenDecisionBlock) {
+					continue
+				}
+				if entry.DecidedBy == nil {
+					t.Fatalf("the decision %s read as %s holds no decider: %s", sightSeenDecisionBlock, login, body)
+				}
+				return *entry.DecidedBy, body
+			}
+			t.Fatalf("the decisions of %s read as %s hold no entry of the block %s: %s",
+				f.seen.issue, login, sightSeenDecisionBlock, body)
+			return decisionDecider{}, body
+		}
+		named := decisionDecider{Kind: graphstore.KindSession, ID: f.hiddenSession, Title: sightHiddenTitle}
+		if got, _ := decidedBy(t, sightControl); got != named {
+			t.Errorf("the control reads the decision %s decided by %+v, want %+v", sightSeenDecisionBlock, got, named)
+		}
+		hidden := decisionDecider{Kind: graphstore.KindSession}
+		got, body := decidedBy(t, sightOutsider)
+		if got != hidden {
+			t.Errorf("the outsider reads the decision %s decided by %+v, want the hidden actor %+v", sightSeenDecisionBlock, got, hidden)
+		}
+		if strings.Contains(body, sightHidden) {
+			t.Errorf("the outsider reads the decisions of SEEN's issue naming %s: %s", sightHidden, body)
+		}
+	})
+
+	f.hiddenNoLonger(t)
+	targets := []string{decisions}
+	for _, list := range lists {
+		targets = append(targets, list.target)
+	}
+	for _, target := range targets {
+		if got, want := read(t, target, sightOutsider).Body.String(), read(t, target, sightControl).Body.String(); got != want {
+			t.Errorf("with HIDDEN public the outsider reads %s as\n%s\nwant the control's\n%s", target, got, want)
+		}
 	}
 }
 
