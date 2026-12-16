@@ -17,6 +17,7 @@ import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { stateRow, statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
@@ -382,6 +383,129 @@ test("a thread opened at its first unread message is scrolled there in the commi
     await screen.findByTestId("inbox-thread-comment");
     expect(painted[0]).toBe(UNREAD_BELOW);
   } finally {
+    cleanup();
+    column.remove();
+  }
+});
+
+// A root long enough to attach in slices, with the thread's first unread reply just under it and
+// nothing much below: the placement puts the column as far down as it goes, at its end, which
+// leaves the reply in view under the root's last words, in the commit that draws the thread,
+// while the root has attached its first slice. Each later slice grows the root above the reply,
+// and the place the root's own painter keeps is its words in view, which the slices do not move.
+// The column holds the reply where the placement put it at the end of every task, before the
+// browser paints it: what Chromium paints out of view, it times as painted out of view.
+test("a long root attached in slices keeps the first unread reply below it where the placement put it at the end of every task after the placement", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  // 300 paragraphs and their text nodes exceed one attach batch, and stay under the worker's
+  // threshold, so the page parses the root itself and attaches it in slices.
+  const root = Array.from({ length: 300 }, (_, index) => `${index + 1}`).join("\n\n");
+  const read = {
+    comment: comment("comment-1", root),
+    replies: [
+      comment("comment-2", "Agreed.", {
+        author: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:00Z",
+        reply_to: "comment-1",
+      }),
+    ],
+  };
+  spy("getComment", read);
+  /** The root's paragraphs attached so far, each 20 px tall, the reply 100 px under them. */
+  const paragraphs = () => [
+    ...column.querySelectorAll('[data-inbox-thread-turn="comment-1"] .dispatch-markdown p'),
+  ];
+  const attached = () => paragraphs().length;
+  // The column ends at the reply's foot, and a scroll past its end stops there.
+  let scrolled = 0;
+  const column = document.createElement("div");
+  column.style.overflowY = "auto";
+  const end = () => 20 * attached() + 100;
+  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => COLUMN_HEIGHT });
+  Object.defineProperty(column, "scrollHeight", { configurable: true, get: end });
+  Object.defineProperty(column, "scrollTop", {
+    configurable: true,
+    get: () => scrolled,
+    set: (next: number) => {
+      scrolled = Math.max(0, Math.min(next, end() - COLUMN_HEIGHT));
+    },
+  });
+  document.body.append(column);
+  restores.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === column) {
+        return {
+          bottom: COLUMN_TOP + COLUMN_HEIGHT,
+          height: COLUMN_HEIGHT,
+          top: COLUMN_TOP,
+        } as DOMRect;
+      }
+      const index = paragraphs().indexOf(this);
+      if (index >= 0) {
+        const top = COLUMN_TOP + 20 * index - column.scrollTop;
+        return { bottom: top + 20, height: 20, top } as DOMRect;
+      }
+      if (this.matches('[data-inbox-thread-turn="comment-1"] .dispatch-markdown')) {
+        const top = COLUMN_TOP - column.scrollTop;
+        return { bottom: top + 20 * attached(), height: 20 * attached(), top } as DOMRect;
+      }
+      const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
+      const top = COLUMN_TOP + (holdsUnread ? 20 * attached() : 0) - column.scrollTop;
+      return { bottom: top + 100, height: 100, top } as DOMRect;
+    })
+  );
+  const reply = () =>
+    column.querySelector("[data-inbox-thread-first-unread]")?.parentElement ?? null;
+  const replyAt = () => (reply()?.getBoundingClientRect().top ?? Number.NaN) - COLUMN_TOP;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    closed_at: null,
+  } as unknown as IssueDetails);
+  client.setQueryData(["comment", "comment-1"], read);
+  // A slice ends at its batch of attached nodes, never at the time a slow machine took, so each
+  // task attaches one batch.
+  restores.push(spyOn(performance, "now").mockReturnValue(0));
+  const clock = stepPageTasks();
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ThreadBody openAtFirstUnread thread={commentRow()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: column }
+    );
+    await act(async () => {});
+    const pending = () => column.querySelector("[data-markdown-pending]") !== null;
+    expect(pending(), "cannot decide: the root attached in one task").toBe(true);
+    expect(attached(), "cannot decide: no words of the root stand above the reply").toBeGreaterThan(
+      0
+    );
+    // The column stops at its end, the reply in view under the root's last words.
+    const placedAt = replyAt();
+    expect(column.scrollTop).toBe(end() - COLUMN_HEIGHT);
+    expect(placedAt).toBeGreaterThan(0);
+    expect(placedAt).toBeLessThan(COLUMN_HEIGHT);
+    /** Where the reply stood under the column's top at the end of each task since. */
+    const tops: number[] = [];
+    for (let task = 0; task < 40 && pending(); task += 1) {
+      let ran = false;
+      clock.stepUntil(() => {
+        const stepped = ran;
+        ran = true;
+        return stepped;
+      });
+      // The microtasks the task left, as the browser runs them before it paints.
+      await act(async () => {});
+      tops.push(replyAt());
+    }
+    expect(pending(), "the root attached whole").toBe(false);
+    expect(attached()).toBe(300);
+    expect(tops.length).toBeGreaterThan(0);
+    expect(tops).toEqual(tops.map(() => placedAt));
+  } finally {
+    clock.restore();
     cleanup();
     column.remove();
   }

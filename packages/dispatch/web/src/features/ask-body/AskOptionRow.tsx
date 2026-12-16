@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import type { AskOptionWithTrees } from "../../api/types";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
@@ -68,7 +69,9 @@ function wordsComplete(box: HTMLElement): boolean {
 /** An option's text box inside an Inbox result, one element for the words it was built with. Its
  *  words can come after it was drawn: a stored text's engine still loading draws nothing, and a
  *  long one shows its literal text while it parses. Once they stand complete, `onComplete` asks
- *  for a box of its own around them, so Chromium times the paint of the words as they stand. */
+ *  for a box of its own around them, so Chromium times the paint of the words as they stand. It
+ *  is asked in a commit of its own in the mutation's microtask, so the new box stands before the
+ *  browser paints, and no frame shows the complete words in the box drawn without them. */
 function OptionTextBox({
   children,
   identifier,
@@ -85,7 +88,7 @@ function OptionTextBox({
     const watch = new MutationObserver(() => {
       if (!wordsComplete(element)) return;
       watch.disconnect();
-      onComplete();
+      flushSync(onComplete);
     });
     watch.observe(element, {
       attributeFilter: ["data-markdown-pending"],

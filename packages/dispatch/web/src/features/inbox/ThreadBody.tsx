@@ -77,7 +77,8 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView } from "../doc/readers-place";
+import { moveTheBox, placeInView, scrollportTop, whatScrolls } from "../doc/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import {
@@ -209,6 +210,56 @@ function ThreadTurnView({
   );
 }
 
+/** What the reader does in the column that takes it over from the page (`holdTheOpeningTurn`). */
+const READER_ACTS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
+
+/**
+ * Holds `turn`, the turn a thread opened at, on the line of the column where its opening scroll
+ * put it while what stands above it still draws: a long body attaching its slices, a picture
+ * loading. The browser's own scroll anchoring cannot be left to it: where the column cannot
+ * scroll the turn to its top, the words above the turn are in view, and the place it and the
+ * body's own painter keep (`keepTheReadersPlace`) is those words, which the slices attached
+ * after them do not move, so the turn would be pushed out of view. Each growth is answered
+ * where it is seen - a `MutationObserver`'s microtask, a `ResizeObserver`'s callback - before
+ * the browser paints it, through the recorded write (`moveTheBox`), so the other keepers read
+ * it as the page's own. The hold ends at the reader's first press, wheel, touch or key in the
+ * column, as the column's placement ends (`pane-placement.ts`), and once they scroll: from then
+ * the column is theirs, and an order they pick reorders the thread where it stands. Returns the
+ * dispose.
+ */
+function holdTheOpeningTurn(turn: HTMLElement): () => void {
+  const scroller = whatScrolls(turn);
+  const at = () => turn.getBoundingClientRect().top - scrollportTop(scroller);
+  const top = at();
+  const check = () => {
+    if (!turn.isConnected || theReaderIsScrolling()) return;
+    moveTheBox(scroller, at() - top);
+  };
+  const around = turn.closest<HTMLElement>("[data-inbox-thread]") ?? turn;
+  const mutations = new MutationObserver(check);
+  mutations.observe(around, { characterData: true, childList: true, subtree: true });
+  const sizes = new ResizeObserver(check);
+  sizes.observe(around);
+  const target: HTMLElement | Window = scroller ?? window;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    mutations.disconnect();
+    sizes.disconnect();
+    for (const type of READER_ACTS) target.removeEventListener(type, release, true);
+    stopWatching();
+  };
+  for (const type of READER_ACTS) {
+    target.addEventListener(type, release, { capture: true, passive: true });
+  }
+  const stopWatching = watchTheReadersScroll((scrolled) => {
+    if (scrolled) release();
+    else check();
+  });
+  return release;
+}
+
 /**
  * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
  * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
@@ -285,7 +336,9 @@ function ThreadTurns({
     }
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
-    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
+    if (unreadFrom === null) return;
+    placeInView(unreadFrom, { block: "start" });
+    return holdTheOpeningTurn(unreadFrom);
   }, [openAt, openAtFirstUnread, openedOldestFirst, placement, threadId]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
