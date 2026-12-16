@@ -387,8 +387,11 @@ func (s *server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	// Never nil: agent_tokens.projects holds an empty array for a token that lists none.
-	projects := append([]string{}, slices.Compact(slices.Sorted(slices.Values(requested)))...)
+	projects := slices.Compact(slices.Sorted(slices.Values(requested)))
+	if projects == nil {
+		// Never nil: agent_tokens.projects holds an empty array for a token that lists none.
+		projects = []string{}
+	}
 	switch {
 	case len(projects) == 0 && viewer.Restricted:
 		writeError(w, r, apicode.ProjectsRequired,

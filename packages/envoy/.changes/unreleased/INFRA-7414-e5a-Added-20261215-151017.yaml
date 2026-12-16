@@ -1,12 +1,15 @@
 kind: Added
 body: |-
-  Dispatch: a project's owner makes it private and names who sees it. `GET /api/v2/projects/{key}/access`
-  reads its owner, visibility and list; `PUT` changes its visibility and owner, and `PUT` and `DELETE
-  .../access/persons/{email}` add and remove a person. Only the owner or an administrator
-  (`DISPATCH_ADMINS`), each a full member, changes it. An administrator reaches every project's
-  access record, a private one's included, and none of its content unless its list names them.
-  Administrators list the members (`GET /api/v2/members`) and make a person full or restricted
-  (`PUT /api/v2/members/{email}`); a person who owns a project or a group is not made restricted.
+  Dispatch: a project's owner names who sees it. `GET /api/v2/projects/{key}/access` reads its
+  owner, visibility and list; `PUT` changes its owner, or switches a private project public, and
+  `PUT` and `DELETE .../access/persons/{email}` add and remove a person. A switch to private is
+  refused `409 PRIVATE_SWITCH_UNAVAILABLE` in this release; a later release lifts it. Only the
+  owner or an administrator (`DISPATCH_ADMINS`), each a full member, changes the record. An
+  administrator signed in as themselves reaches every project's access record, a private one's
+  included, and none of its content unless its list names them; an agent credential acting for one
+  reaches only the projects its own list names. Administrators, signed in as themselves, list the
+  members (`GET /api/v2/members`) and make a person full or restricted (`PUT
+  /api/v2/members/{email}`); a person who owns a project or a group is not made restricted.
   A personal agent token's mint takes `projects`, the projects it lists, each one its maker sees: a
   restricted member's token lists at least one, and a full member's token reads a private project
   only where it lists it. `GET /api/v1/whoami` and `GET /api/v2/me` answer the caller's
