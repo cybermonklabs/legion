@@ -103,7 +103,9 @@ const AGENT_FIELDS = ["issue", "role"] as const;
  * (`@legion/pi-shared/legion-phase-ops`) are an architect's too, and `read_build` is every
  * session's: the controller holds a claim like any other role and reads its own build the same
  * way. An operation two kinds hold is one `op` value, listed once (`toolSchema`). `report_defect`
- * is a phase op, which the architect lists beside its `withdraw_defect`. */
+ * is a phase op, which the architect lists beside its `withdraw_defect`. `replace_pod` and
+ * `confirm_pod_release` are the architect's and the controller's: the daemon takes the
+ * architect's grant for the pod of an issue that architect owns. */
 const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
@@ -125,6 +127,8 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "ready_for_update",
     "declare_wait",
     "read_build",
+    "replace_pod",
+    "confirm_pod_release",
   ],
   "phase-worker": [
     "request_backward_move",
@@ -186,6 +190,49 @@ const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
 
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
+
+/** replace_pod, the controller's or an architect's: the issue alone, validated before `mint` mints
+ * the caller's grant. The daemon decides whose pod it opens a round over, and which issues an
+ * architect owns, and answers the round whole. */
+async function replacePod(
+  client: LegionDaemonClient,
+  parameters: Record<string, unknown>,
+  mint: () => Promise<string>
+): Promise<ToolResult> {
+  const issue = requiredString(parameters, "replace_pod", "issue");
+  return jsonSuccess(await client.issuePodUpdate({ grantId: await mint(), issue }));
+}
+
+/** confirm_pod_release, the controller's or an architect's: a person's confirmation that the
+ * workspace of an issue pod may go, validated whole before `mint` mints the caller's grant. The
+ * daemon records the person and the reference to their answer with the exact pod, so each is
+ * required. A daemon older than the operation answers 404 with no code, which the tool names as
+ * such. */
+async function confirmPodRelease(
+  client: LegionDaemonClient,
+  parameters: Record<string, unknown>,
+  mint: () => Promise<string>
+): Promise<ToolResult> {
+  const operation = "confirm_pod_release";
+  const request = {
+    issue: requiredString(parameters, operation, "issue"),
+    podUid: requiredString(parameters, operation, "pod_uid"),
+    reason: requiredString(parameters, operation, "reason"),
+    confirmedBy: requiredString(parameters, operation, "confirmed_by"),
+    source: requiredString(parameters, operation, "source"),
+  };
+  const grantId = await mint();
+  try {
+    return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
+  } catch (error) {
+    if (error instanceof LegionDaemonApiError && error.status === 404 && error.code === undefined) {
+      throw new Error(
+        "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded."
+      );
+    }
+    throw error;
+  }
+}
 
 /** Posts one agent action, its grant minted, and answers the daemon's answer whole. */
 async function agentAction(
@@ -1015,9 +1062,10 @@ export function createLegionTool(deps: {
     // after that contract the shared sentences on request_backward_move (an architect's names
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
     // shared sentence on read_build, then the architect's register_gate
-    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
-    // controller's operations. tools.test.ts holds two things of this text and no other word of
-    // it: every phase worker is given this one description, which names the `verdict` field and
+    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off, its replace_pod
+    // and confirm_pod_release, and the controller's operations. tools.test.ts holds two things of
+    // this text and no other word of it: every phase worker is given this one description, which
+    // names the `verdict` field and
     // pass|fail, and the description carries the rules for ending a child and the sentence after
     // them. Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
     // daemon's record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The
@@ -1218,6 +1266,14 @@ export function createLegionTool(deps: {
         "(REVIEW_REPOSITORY_MISMATCH), an issue outside your tree (ISSUE_OUTSIDE_TREE), a GitHub read that fails " +
         "(GITHUB_UNREAD: assign it again), and an issue that started another generation, or whose tree was re-admitted, " +
         "during that read (REVIEW_ASSIGNMENT_STALE: assign it again). " +
+        "replace_pod and confirm_pod_release are also an architect's, for the pod of an issue that the architect owns now. " +
+        "You own your own issue. You also own an issue below you whose own architect does not hold its role now. " +
+        "The daemon refuses an issue that another architect owns (ISSUE_NOT_OWNED, which names that architect). " +
+        "It refuses an issue that it has no record of (ISSUE_NOT_FOUND). " +
+        "Use replace_pod when a notice about the pod tells you to ask for another update round. " +
+        "Use confirm_pod_release only after a person answers Done in Dispatch on an ask that names the exact pod uid. " +
+        "Do not confirm a release on your own judgment. " +
+        "The sentences on the two operations below apply to you too. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1242,7 +1298,7 @@ export function createLegionTool(deps: {
         "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
-        "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
+        "replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
         "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +
         "answered, no turn runs and each role's report since its last turn names no running background work, or at " +
@@ -1255,7 +1311,7 @@ export function createLegionTool(deps: {
         "suspension by the operator or the controller over a role the round asks keeps the " +
         "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
         "suspended a role and then asks replace_pod waits on itself; the issue's architect is told of the round as update-stalled. " +
-        "replace_pod is the one way the controller removes an issue pod whose workspace can hold work. The " +
+        "replace_pod is the one way the controller or the architect removes an issue pod whose workspace can hold work. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +
@@ -1276,7 +1332,7 @@ export function createLegionTool(deps: {
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
         "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
         "that round, the issue's architect gets an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
-        "Where no reader can read the pod, the issue's architect gets a workspace-no-reader notice, whose text gives its steps; it can ask you to resume a role of the issue, or tell you of a person's answer to confirm. " +
+        "Where no reader can read the pod, the issue's architect gets a workspace-no-reader notice, whose text gives its steps. " +
         "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
@@ -1553,43 +1609,25 @@ export function createLegionTool(deps: {
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
           }
-          // A person's confirmation that the workspace of an issue pod may go, validated whole
-          // before its grant is minted: the daemon records the person and the reference to their
-          // answer with the exact pod, so each is required. A daemon older than the operation
-          // answers 404 with no code, which the tool names as such.
+          // A person's confirmation that the workspace of an issue pod may go, and the request for
+          // the replacement of an issue's pod, each validated whole before the controller's grant
+          // is minted.
           if (operation === "confirm_pod_release") {
-            const request = {
-              issue: requiredString(parameters, operation, "issue"),
-              podUid: requiredString(parameters, operation, "pod_uid"),
-              reason: requiredString(parameters, operation, "reason"),
-              confirmedBy: requiredString(parameters, operation, "confirmed_by"),
-              source: requiredString(parameters, operation, "source"),
-            };
-            const { grantId } = await controllerGrant(active.sessionID);
-            try {
-              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
-            } catch (error) {
-              if (
-                error instanceof LegionDaemonApiError &&
-                error.status === 404 &&
-                error.code === undefined
-              ) {
-                throw new Error(
-                  "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded."
-                );
-              }
-              throw error;
-            }
+            return await confirmPodRelease(
+              client,
+              parameters,
+              async () => (await controllerGrant(active.sessionID)).grantId
+            );
           }
-          // replace_pod and set_status, each validated whole before its grant is minted. Every
-          // other operation of the controller's is answered above, so one that reaches here is
-          // named, never run as either.
           if (operation === "replace_pod") {
-            // The daemon decides whose pod it opens a round over, and answers the round whole.
-            const issue = requiredString(parameters, operation, "issue");
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(await client.issuePodUpdate({ grantId, issue }));
+            return await replacePod(
+              client,
+              parameters,
+              async () => (await controllerGrant(active.sessionID)).grantId
+            );
           }
+          // set_status, validated whole before its grant is minted. Every other operation of the
+          // controller's is answered above, so one that reaches here is named, never run as it.
           if (operation !== "set_status")
             throw new Error(`Unsupported legion operation: ${operation}`);
           const issue = requiredString(parameters, operation, "issue");
@@ -1841,6 +1879,12 @@ export function createLegionTool(deps: {
             });
             return jsonSuccess({});
           }
+          case "replace_pod":
+            return await replacePod(client, parameters, () => mintClaimGrant(client, active));
+          case "confirm_pod_release":
+            return await confirmPodRelease(client, parameters, () =>
+              mintClaimGrant(client, active)
+            );
           default:
             throw new Error(`Unsupported legion operation: ${operation}`);
         }
