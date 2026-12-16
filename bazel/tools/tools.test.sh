@@ -101,6 +101,7 @@ case $tool in
     ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
+  jq) declared jq >/dev/null && prints "$release" jq --version ;;
   omp)
     names LEGION_TEST_OMP omp
     # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.

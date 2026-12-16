@@ -197,6 +197,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "jq_linux_amd64",
+    build_file_content = 'exports_files(["jq"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "jq",
+    row = "jq",
+)
+
+ci_tools_archive(
+    name = "jq_linux_arm64",
+    build_file_content = 'exports_files(["jq"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "jq",
+    row = "jq-aarch64",
+)
+
+ci_tools_archive(
     name = "quint_linux_amd64",
     build_file_content = 'exports_files(["quint"])',
     ci_tools = "//:.github/ci-tools.yaml",
