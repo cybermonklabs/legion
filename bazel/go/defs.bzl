@@ -152,7 +152,7 @@ _JOB_SERVICE_TAG = "job-service="
 
 def service_test_tags(tags, job_services):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
-    which the owner runs without.
+    which the owner runs without, except no-sandbox.
 
     A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
     host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
@@ -160,11 +160,20 @@ def service_test_tags(tags, job_services):
     no job's server runs under block-network, so its tests reach nothing but the servers it
     starts. One that also reads a job's server (job_services) needs requires-network to reach it,
     and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
+    it. Such an owner also carries a _JOB_SERVICE_TAG tag for each.
+
+    An owner tagged no-sandbox keeps that tag and runs outside the sandbox, with no network tag: its
+    tests write where linux-sandbox mounts the host read-only (api_dispatch_cli_test's Bun install
+    publisher takes its lock beside the checkout). Its servers then share the host's loopback, as
+    every owner's do where no linux-sandbox runs, and svcinit holds each port it assigned until the
+    server binds it (bazel/go/services.bzl, SANDBOX_EXITS)."""
     kept = [tag for tag in without(tags, _SANDBOX_EXITS + ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
+    outside = "no-sandbox" in tags
+    if outside:
+        kept = kept + ["no-sandbox"]
     if job_services:
-        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [_JOB_SERVICE_TAG + service for service in job_services]
-    return kept + ["block-network"]
+        return kept + ([] if "external" in kept else ["external"]) + ([] if outside else ["requires-network"]) + [_JOB_SERVICE_TAG + service for service in job_services]
+    return kept + ([] if outside else ["block-network"])
 
 def job_services_error(name, services, job_services, tags):
     """An invalid mixed-ownership declaration's refusal, or an empty string."""
@@ -374,7 +383,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         target_compatible_with = attrs.get("target_compatible_with"),
     )
     # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable
-    # (requires-network: even then), and service_test_tags then drops only the exits.
+    # (requires-network: even then), and service_test_tags then drops the exits but no-sandbox.
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), job_services)
     service_name = name + "_service" if deadline != None else name
     service_data_files = merge_data(data, run_data)
@@ -459,8 +468,8 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     which its runner calls with test flags, so it must be the Go test binary, not a wrapper).
     Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
     never an explicitly supplied one, nor one a service owner's public test gives, which keeps no
-    sandbox exit to show what the external stands for (service_test_tags). Explicit data replaces
-    of's data plus all_files and pins."""
+    sandbox exit but no-sandbox to show what the external stands for (service_test_tags).
+    Explicit data replaces of's data plus all_files and pins."""
     public, build = _of(name, of)
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]

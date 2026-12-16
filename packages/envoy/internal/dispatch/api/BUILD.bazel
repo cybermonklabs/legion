@@ -2268,10 +2268,12 @@ go_test_part(
     ],
 )
 
-# The dispatch command's test (DISPATCH_CLI) in the race build, outside the sandbox and on the
-# job's Postgres: bun runs packages/envoy-client/bin/dispatch.ts with the node_modules bun_checkout
-# publishes into the checkout. Its data is that command's, so an edit to envoy-client reaches this
-# part and the repository walks (`//:tree`), and no other part of api_test.
+# The dispatch command's test (DISPATCH_CLI) in the race build, on api_test's Postgres
+# (bazel/postgres:server) and outside the sandbox: bun runs packages/envoy-client/bin/dispatch.ts
+# with the node_modules bun_checkout publishes into the checkout, and that publisher takes its lock
+# beside the checkout, where linux-sandbox mounts the host read-only. Its data is that command's,
+# so an edit to envoy-client reaches this part and the repository walks (`//:tree`), and no other
+# part of api_test.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
@@ -2288,11 +2290,7 @@ go_test_part(
     deadline = 900,
     env = {},
     race = "on",
-    services = [],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["no-sandbox"],
     tools = [
         "bun",
         "bun_checkout",
@@ -2343,8 +2341,8 @@ go_test_part(
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
 # bound and every xid window row, by its prefix, so a row added later lands here. Their gap
-# judgment reads the runner's scheduler clocks, which no input holds, so they run on every run, on
-# the job's Postgres.
+# judgment reads the runner's scheduler clocks, which no input holds, so they run on every run
+# (external), in the sandbox on api_test's Postgres (bazel/postgres:server).
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -2355,11 +2353,9 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    services = [],
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
+        "external",
     ],
 )
 
@@ -2409,9 +2405,10 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The walks of the list of terms in the plain build (NORACE_COUNTED), outside the sandbox and on
-# the job's Postgres: each builds a counted test binary with the host go in the checkout
-# (spec_form_terms_counted_test.go), with the runner's module cache.
+# The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres
+# (bazel/postgres:server) and outside the sandbox: each builds a counted test binary with the host
+# go in the checkout (spec_form_terms_counted_test.go), with the runner's module and build caches,
+# and that go downloads a module those caches lack, which an action under block-network cannot.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2421,10 +2418,8 @@ go_test_part(
         anchored(NORACE_COUNTED),
     ],
     deadline = 480,
-    services = [],
     tags = [
         "no-sandbox",
-        "requires-network",
         "resources:memory:7500",
     ],
 )
@@ -2495,7 +2490,12 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     deadline = 900,
-    env = {},
+    # Both database variables name a port nothing listens on, as api_no_database_test's do, so a
+    # guard that comes to need a database fails instead of reading the job's Postgres.
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+    },
     services = [],
     tags = [
         "no-sandbox",
