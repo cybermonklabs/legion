@@ -1155,14 +1155,15 @@ func TestTheFirstStartRuleAppliesAtARollForward(t *testing.T) {
 	}
 }
 
-// A bridge whose first read of the restored transcript has decided what waited for it records how
-// far its journal's own read of the transcript went before each compaction of the journal's own
-// (JournalTranscriptRead), here after two appends, so that compaction drops no record of a row a
-// later start could take for a Send. The restart takes no row up to that record: a row of S's
-// words that the first bridge read is no longer the first-start rule's, and S's line is written
-// once. A restart that took the row would answer S taken though no Claude Code of a journal-keeping
-// bridge was handed it, while that bridge's own records of the row's line may be gone.
-func TestARowAJournalKeepingBridgeReadIsNoRowOfTheFirstStartRule(t *testing.T) {
+// A bridge that kept no journal left row R of S's words, and S's frame is still in Envoy's stream,
+// which keeps a frame 72 hours. The first journal-keeping start loads R for the first-start rule
+// and records it as such a bridge's row (JournalRestoredRows); once that record is durable it
+// compacts its journal, here after two appends, recording first how far its own read of the
+// transcript went (JournalTranscriptRead), which covers R. S's line comes only after a restart,
+// its attempt one the journal does not know: R is still the rule's, so S is taken on it and never
+// written. A bridge that drops R from the rule at that record writes S, whose words R already gave
+// the model.
+func TestAJournalLessBridgesRowStaysTheFirstStartRulesPastACompaction(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 19, 12, 30, 400_000_000, time.UTC)
 	const words = "Upgrade row case M, Send S: reply with URMS."
 	const minted = "f5c6d7e8-9fa0-4b1c-8d3e-4f5a6b7c8d95"
@@ -1195,12 +1196,11 @@ func TestARowAJournalKeepingBridgeReadIsNoRowOfTheFirstStartRule(t *testing.T) {
 	inbox = again.dialInbox()
 	inbox.writeLine(send)
 	again.takenOnceSynced(inbox, countX1Message)
-	if h := again.journalHolds(JournalHandover, send["uuid"].(string)); h == nil {
-		t.Fatalf("S was answered with no handover of it; the bridge logged:\n%s", again.log)
+	if take := again.journalHolds(JournalTake, send["uuid"].(string)); take == nil || take.Row != minted {
+		t.Fatalf("the journal's take of S is %+v, want one resting on row %s; the bridge logged:\n%s", take, minted, again.log)
 	}
-	again.stepEnds()
 	again.quiet()
-	if n := again.writes(send["uuid"].(string)); n != 1 {
-		t.Fatalf("S was written %d times, want once:\n%s", n, again.recorded())
+	if recorded := again.recorded(); userWritesIn(recorded) != 0 || strings.Contains(recorded, words) {
+		t.Fatalf("Claude Code read S a second time:\n%s", recorded)
 	}
 }

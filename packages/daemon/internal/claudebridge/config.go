@@ -143,7 +143,10 @@
 // newest transcript_read record of the journal, which the bridge appends before each compaction
 // of its own once its first read of the transcript has decided what waited for it, and all of
 // them where the journal holds none, as after a bridge that kept no journal, a start refused
-// before Claude Code started, or a rollback to such a bridge and a roll forward. The cards and
+// before Claude Code started, or a rollback to such a bridge and a roll forward. The start that
+// first loads such rows records those no record names (restored_rows) before any transcript_read
+// record covers them, and they stay the rule's rows at every later start while the transcript
+// holds them, since Envoy's stream can bring a frame of that bridge's for 72 hours. The cards and
 // Sends of one text that wait together for one decision are counted together, and one that comes
 // alone is counted alone, against the rows of that text no card or Send took yet: where they
 // outnumber those rows, none is taken, each gets ok:false and code:"transcript_unread" with a

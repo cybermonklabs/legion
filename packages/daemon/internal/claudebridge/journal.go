@@ -46,10 +46,11 @@ package claudebridge
 // incomplete, with only a descendant of the take found, or before a sync covered its row: its
 // handover and output records stay until a read finds and a sync covers that row, or for the next
 // restart to judge. An owed record settles nothing.
-// A withdrawn record stays, and so does an outnumbered one. A held record goes with its settled
-// delivery, and once a withdrawn record that is not provisional names its message. Of the
-// sync_failed records of each transcript file, the one that bars the most stays; of the
-// transcript_read records, the newest.
+// A withdrawn record stays, and so do an outnumbered and a restored_rows one, and a take that
+// rests on a row a restored_rows record holds. A held record goes with its settled delivery, and
+// once a withdrawn record that is not provisional names its message. Of the sync_failed records
+// of each transcript file, the one that bars the most stays; of the transcript_read records, the
+// newest.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -215,8 +216,16 @@ const (
 	// makes of its own once its first read of the restored transcript has decided what waited for
 	// it (transcriptRows.mark), so a rewrite drops no record that named a row the newest such
 	// record does not cover. The first-start rule of a later start takes no row up to one of them
-	// (restoredMarks).
+	// (restoredMarks) but those a restored_rows record holds.
 	JournalTranscriptRead JournalKind = "transcript_read"
+	// JournalRestoredRows is the rows of a bridge that kept no journal: Rows, the UUID of each row
+	// the first-start rule loaded at a start that no record named as a line's own, legacy or row
+	// UUID and no earlier such record held (recordRestoredRows). Envoy's stream keeps a frame for
+	// 72 hours (DeliveryDuplicateWindow, packages/envoy/internal/bus/stream.go), so a frame of
+	// that bridge's may come long after a transcript_read record covers its row: the rule takes
+	// these rows at every later start, for as long as the transcript holds them. No record
+	// settles it, so every rewrite keeps it, and keeps each take that rests on one of its rows.
+	JournalRestoredRows JournalKind = "restored_rows"
 )
 
 const (
@@ -289,7 +298,7 @@ func (r JournalRecord) attempts() []JournalAttempt {
 	switch r.Kind {
 	case JournalOutput, JournalSealed, JournalFailedWrite:
 		return r.Handovers
-	case JournalCheckpoint, JournalResponse, JournalCaptureStart, JournalSyncFailed, JournalTranscriptRead:
+	case JournalCheckpoint, JournalResponse, JournalCaptureStart, JournalSyncFailed, JournalTranscriptRead, JournalRestoredRows:
 		return nil
 	}
 	return []JournalAttempt{{ID: r.ID, UUID: r.UUID}}
@@ -315,6 +324,11 @@ func checkJournalRecord(r JournalRecord) error {
 		}
 		return nil
 	case JournalTranscriptRead:
+		return nil
+	case JournalRestoredRows:
+		if len(r.Rows) == 0 {
+			return errors.New("a restored_rows record needs its rows")
+		}
 		return nil
 	case JournalOutput, JournalSealed, JournalFailedWrite:
 		if len(r.Handovers) == 0 {
@@ -710,7 +724,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // recovery reads of them (ResponseSince); the start of each capture an unsettled handover names,
 // and the newest start, stay. Of the sync_failed records of each transcript file, the one that
 // bars the most stays, the newest of those that bar as much; of the transcript_read records, the
-// newest; and every outnumbered record stays.
+// newest; and every outnumbered and restored_rows record stays, with each take that rests on a row
+// a restored_rows record holds, so a later start counts that row taken (indexRestored).
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -757,6 +772,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	newestCapture := -1
 	barring := make(map[transcriptInode]int)
 	newestRead := -1
+	restoredRows := make(map[string]bool)
 	for i, entry := range entries {
 		r := entry.record
 		switch {
@@ -771,6 +787,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case r.Kind == JournalTranscriptRead:
 			newestRead = i
+		case r.Kind == JournalRestoredRows:
+			for _, row := range r.Rows {
+				restoredRows[row] = true
+			}
 		}
 	}
 	// awaiting is whether an unsettled handover that names the capture has no response of it kept
@@ -793,8 +813,12 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if !withdrawn[r.DispatchMessageID] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
-		case JournalWithdrawn, JournalReleased, JournalOutnumbered:
+		case JournalWithdrawn, JournalReleased, JournalOutnumbered, JournalRestoredRows:
 			kept = append(kept, entry)
+		case JournalTake:
+			if r.Row != "" && restoredRows[r.Row] || !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
+				kept = append(kept, entry)
+			}
 		case JournalTranscriptRead:
 			if i == newestRead {
 				kept = append(kept, entry)

@@ -243,11 +243,12 @@ type bridge struct {
 	offered, claimed map[string]struct{}
 	// restored is the first-start rule's rows (takeByRestoredRow): the restored transcript's user
 	// rows and mid-turn attachments past the newest of the journal's transcript_read records, all of
-	// them where it holds none, that a card, or a person's Send that gives its message's time, may
-	// still be matched to by its message's words. The first read that succeeds while the journal
-	// is open loads them (restoredLoaded), at every start: a row no journal-keeping bridge read is
-	// one a bridge that kept no journal, a rollback's included, may have written, and no record
-	// links it to the line it came from. A start whose rows hold no such row has none, and the rule
+	// them where it holds none, and those its restored_rows records hold wherever they lie, that a
+	// card, or a person's Send that gives its message's time, may still be matched to by its
+	// message's words. The first read that succeeds while the journal is open loads them
+	// (restoredLoaded), at every start: a row no journal-keeping bridge read is one a bridge that
+	// kept no journal, a rollback's included, may have written, and no record links it to the line
+	// it came from. A start whose rows hold no such row has none, and the rule
 	// takes nothing. counting, while a read decides the queue, is each card and Send the rule
 	// counts that waits for that pass to end (decideRestored), and nil otherwise; outnumbered is
 	// the reason of each UUID the rule refused, a line's own or legacy UUID, from that refusal's

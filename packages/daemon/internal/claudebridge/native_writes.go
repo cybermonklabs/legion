@@ -84,9 +84,10 @@ func (b *bridge) readNative() {
 	b.readWanted = false
 	cfg, files, number := b.cfg, b.nativeFiles, b.reads
 	restoring := !b.restoredLoaded && b.journal != nil
-	var marks map[string]struct{}
+	var marks, kept map[string]struct{}
 	if restoring {
-		files, marks = nil, b.restoredMarks()
+		files = nil
+		marks, kept = b.restoredMarks()
 	}
 	go func() {
 		start := time.Now()
@@ -95,7 +96,7 @@ func (b *bridge) readNative() {
 		if restoring {
 			collect = &restored
 		}
-		rows, ended, total, skipped, err := cfg.nativeWritesRestoring(files, collect, marks)
+		rows, ended, total, skipped, err := cfg.nativeWritesRestoring(files, collect, marks, kept)
 		read <- nativeSnapshot{read: number, written: rows.written, found: rows.found, dropped: rows.dropped, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err,
 			restoring: restoring, restored: restored}
 	}()
@@ -113,12 +114,13 @@ func (b *bridge) readNative() {
 // else keeps its place in the queue, and the cards and Sends of that pass the first-start rule
 // counts are decided together once it ends (decideRestored); once that pass has ended, each unsent
 // queued line whose UUID an exact line claimed is superseded (supersedeQueued). Once the first
-// read that loads the restored transcript has decided its queue so, the journal's own rewrites
-// record how far they read the transcript first (transcriptRows.markReads). Those queued before
-// the first snapshot loaded wait for a read that succeeds, each within the bound its arrival
-// started (expireQueue). A read that fails refuses among them only a delivery of a UUID already
-// refused at such a bound, the same way and unwritten (unread, refuseUnread), and decides none of
-// the rest, since an earlier process may have written any of them.
+// read that loads the restored transcript has decided its queue so, the rows of a bridge that kept
+// no journal it loaded are recorded, and from then on the journal's own rewrites record how far
+// they read the transcript first (recordRestoredRows). Those queued before the first snapshot
+// loaded wait for a read that succeeds, each within the bound its arrival started (expireQueue). A
+// read that fails refuses among them only a delivery of a UUID already refused at such a bound,
+// the same way and unwritten (unread, refuseUnread), and decides none of the rest, since an
+// earlier process may have written any of them.
 //
 // The stops whose turns ended while their withdrawals waited for a read are settled next, in
 // order, each unless its bound passed first (abandonStop). A stop whose step ended a delivery with
@@ -204,7 +206,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	b.counting = nil
 	b.decideRestored(counted)
 	if snapshot.restoring && snapshot.err == nil {
-		b.rows.markReads()
+		b.recordRestoredRows()
 	}
 	b.supersedeQueued()
 	settling := b.settling
@@ -1060,21 +1062,55 @@ func (b *bridge) restoredRowsOf(d delivery) []int {
 }
 
 // restoredMarks is the UUID of the last row of each transcript file that the newest of the
-// journal's transcript_read records names: a journal-keeping bridge read every row of that file up
-// to it once its first read of the restored transcript had decided what waited for it, so the
-// first-start rule takes none of them (JournalTranscriptRead).
-func (b *bridge) restoredMarks() map[string]struct{} {
-	var rows []string
+// journal's transcript_read records names, marks: a journal-keeping bridge read every row of that
+// file up to it once its first read of the restored transcript had decided what waited for it, so
+// the first-start rule takes none of them (JournalTranscriptRead) but the rows of a bridge that
+// kept no journal, kept, which the journal's restored_rows records hold (JournalRestoredRows).
+func (b *bridge) restoredMarks() (marks, kept map[string]struct{}) {
+	var newest []string
+	kept = make(map[string]struct{})
 	for _, r := range b.journal.Records() {
-		if r.Kind == JournalTranscriptRead {
-			rows = r.Rows
+		switch r.Kind {
+		case JournalTranscriptRead:
+			newest = r.Rows
+		case JournalRestoredRows:
+			for _, row := range r.Rows {
+				kept[row] = struct{}{}
+			}
 		}
 	}
-	marks := make(map[string]struct{}, len(rows))
-	for _, row := range rows {
+	marks = make(map[string]struct{}, len(newest))
+	for _, row := range newest {
 		marks[row] = struct{}{}
 	}
-	return marks
+	return marks, kept
+}
+
+// recordRestoredRows records the rows the first read of this start loaded for the first-start rule
+// that no record names as a line's own, legacy or row UUID and no restored_rows record holds yet,
+// the rows of a bridge that kept no journal (JournalRestoredRows), and only once that record is
+// durable has the journal's own rewrites record how far they read (transcriptRows.markReads): a
+// rewrite's transcript_read record never covers such a row before the journal keeps it.
+func (b *bridge) recordRestoredRows() {
+	_, known := b.restoredMarks()
+	for _, r := range b.journal.Records() {
+		for _, uuid := range []string{r.UUID, r.LegacyUUID, r.RowUUID} {
+			known[uuid] = struct{}{}
+		}
+	}
+	var rows []string
+	for _, row := range b.restored {
+		_, own := known[row.uuid]
+		_, source := known[row.source]
+		if !own && !(row.source != "" && source) {
+			rows = append(rows, row.uuid)
+		}
+	}
+	if len(rows) == 0 {
+		b.rows.markReads()
+		return
+	}
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRestoredRows, Rows: rows}}, durable: b.rows.markReads, unwritable: keepTrying})
 }
 
 // indexRestored marks each restored row a take the journal holds rests on taken by that take's
@@ -1231,14 +1267,15 @@ func (b *bridge) indexFamily(uuid string) {
 // it read, and skipped each span it passed over as not a transcript row. The read syncs nothing:
 // the rows it found settle a take only once a sync covers them (transcriptRows).
 func (cfg Config) nativeWrites(from map[string]nativeFile) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	return cfg.nativeWritesRestoring(from, nil, nil)
+	return cfg.nativeWritesRestoring(from, nil, nil, nil)
 }
 
 // nativeWritesRestoring is nativeWrites, and where restored is set it also adds to it each row it
 // reads that a card or Send may match (restoredRowOf), in the order it reads them, but none of a
-// file that comes before or at a row whose UUID marks names (restoredMarks).
-func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]restoredRow, marks map[string]struct{}) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{}), restored: restored, marks: marks}
+// file that comes before or at a row whose UUID marks names, except those whose UUID kept names
+// (restoredMarks).
+func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]restoredRow, marks, kept map[string]struct{}) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
+	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{}), restored: restored, marks: marks, kept: kept}
 	ended = make(map[string]nativeFile)
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
 		return nativeRows{}, nil, 0, nil, errors.New("the native transcript needs this session's id")
@@ -1281,7 +1318,7 @@ func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]
 		if err != nil {
 			return nativeRows{}, nil, 0, nil, err
 		}
-		fileRows := nativeRows{written: rows.written, spans: make(map[string]rowSpan), dropped: rows.dropped, restored: rows.restored, marks: rows.marks}
+		fileRows := nativeRows{written: rows.written, spans: make(map[string]rowSpan), dropped: rows.dropped, restored: rows.restored, marks: rows.marks, kept: rows.kept}
 		if restored != nil {
 			fileRows.restoredFrom = len(*restored)
 		}
@@ -1341,8 +1378,9 @@ func readNativeFile(file *os.File, last nativeFile, rows nativeRows) (nativeFile
 // or a fold of (written), and those a UserPromptSubmit hook dropped from its queue (dropped). A
 // read that keeps spans keeps where in its source each written UUID's row first lies, and found
 // is those rows by file. A read that keeps restored adds each row a card or Send may match, from
-// restoredFrom on for the file it reads, and drops those of that file where it reads a row whose
-// UUID marks names. One that keeps last sets it to the UUID of the last row it read.
+// restoredFrom on for the file it reads, and drops those of that file but the ones kept names where
+// it reads a row whose UUID marks names. One that keeps last sets it to the UUID of the last row it
+// read.
 type nativeRows struct {
 	written      map[string]struct{}
 	spans        map[string]rowSpan
@@ -1350,7 +1388,7 @@ type nativeRows struct {
 	found        []transcriptFile
 	restored     *[]restoredRow
 	restoredFrom int
-	marks        map[string]struct{}
+	marks, kept  map[string]struct{}
 	last         *string
 }
 
@@ -1523,7 +1561,11 @@ func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, 
 			}
 		}
 		if _, marked := rows.marks[row.UUID]; marked && rows.restored != nil {
-			*rows.restored = (*rows.restored)[:rows.restoredFrom]
+			file := slices.DeleteFunc((*rows.restored)[rows.restoredFrom:], func(r restoredRow) bool {
+				_, keep := rows.kept[r.uuid]
+				return !keep
+			})
+			*rows.restored = (*rows.restored)[:rows.restoredFrom+len(file)]
 		}
 		if row.UUID != "" && rows.last != nil {
 			*rows.last = row.UUID
