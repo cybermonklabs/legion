@@ -16,6 +16,8 @@
     Each process with the App has a window of its own and logs its elapsed time against it, and each process logs the seeders it ran (`legacy-warning-seed ... process=<n>/<m> seeders=<names>`).
     A seeder registered without the App whose requests reached the route of a registered GitHub entry, as its process's access lines show, fails the seeding, named.
     The read baselines need no App, so they run on a `W` process without it, as `B` and `H` read without one.
+    Each process ends with the registry of server processes holding its own row alone, or the seeding fails naming each other row and what the logs of the processes launched on the database say of it (`identifierForeignRegistrations`), since a row no process deregistered is pruned ten minutes later, on whichever `W` process's timer, inside whatever window is open then.
+    So the keyed seeder's `abandoned-status-change` seed, which kills a `W` process of its own mid-request, ages that process's registry row past `W`'s prune age on the seeding database and waits up to 60 s for `W`'s own prune to delete it before it goes on, failing by the instance's name (`famKeyedEndKilledRegistration`).
 
   Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, `webhook-redelivery`, `settlement-resumption`, `block-index` and `search-term-stats` lease (`identifierIdleDuties`).
   Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls and the native listener durable to drain, and first gives each project its meaning vector partition.
@@ -371,6 +373,7 @@ The hold's reads of the cursor and the suggestions go by the simple protocol, so
 A hold whose connection or transaction was lost before its window closed fails the window naming it, and its lock is still released (`TestIdentifierWindowsOpenUnderTheSweepHold`).
 The settle that readies a window waits out a listener_ready report, a document compaction and the relay viewer's sign-in confirmation lapse due within the window's bound plus 10 s (`identifierSettleReadyLead`, `identifierReadyLeadMargin`), 30 s for a 20 s window, so none comes due inside a window that keeps its bound.
 A settle inside a window open on its database, the one that closes a probe's window or a request capture's and one nested in an outer window, waits out none of them, since a wait there could only bring what it waits for inside the window; a listener_ready report that lands inside a request capture or an R4 window anyway still fails it (`identifierListenerReadyInWindow`, `TestIdentifierClosingSettleWaitsOutNoListenerReady`).
+A `quiesce` run while a window's hold is taken on its database, before that window's opening snapshot, waits out none of them either (`settleReadyLead`, `TestIdentifierSettleUnderAWindowsHoldWaitsOutNoListenerReady`): the window's span counts from the hold's taking, and its opener's settle, run before it took the hold, had the lead of the window's whole bound.
 `quiesce` itself waits for no pass of the sweep: the hold keeps every pass out of the window.
 As it takes the hold, each window logs `suggestion-drain: role=<role> case=<case> label=<label> owed=<work>`, what the sweep had yet to do then, which the hold keeps it from doing until the window closes.
 As it closes, each window logs `window-span: role=<role> case=<case> label=<label> span=<duration> bound=<duration>`, its span from the hold's taking to its closing snapshot beside 20 s (`identifierWindowSpanBound`) or a longer bound its case names on the opener (`openWindowWithin`, `beginR4WindowWithin`, `identifierBuiltRequest.WindowBound`), as `listener-reason`'s role and `d27-ms` windows do; neither line fails anything.
@@ -592,6 +595,7 @@ A file holds `case_id`, `mode`, `comparison`, `comparator` (`answers` or `r4-obs
 A comparison whose answers the store cannot write differs (`kind=private-answers`), so a run never lacks the record of a comparison it made.
 The files hold fixture values and synthetic credentials, and stay in the evidence directory, never in a public record.
 Each `W` stack's stop keeps the whole stderr of each of its processes, a relaunch's replaced ones and the legacy `W` seeding's among them, in `private-stderr-<role>-<n>.log`, mode `0600`, so a registry row a later window prunes names the process that registered it.
+The keyed seeder keeps the stderr of the `W` process it kills the same way, in `private-stderr-W-aux-abandoned-status-change-<n>.log`.
 `TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values/private-answers-keep-every-comparison's-answers-byte-for-byte` and `.../private-store-keeps-each-w-process's-whole-stderr` read them back.
 
 ## Recovery exercise

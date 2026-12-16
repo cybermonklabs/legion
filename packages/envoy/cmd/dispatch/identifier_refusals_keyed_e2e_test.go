@@ -427,6 +427,35 @@ func famKeyedWaitPatchQueuedBehind(t *testing.T, pool *pgxpool.Pool, holder pgx.
 	})
 }
 
+// famKeyedEndKilledRegistration ends the registry row of killed, a W process the seed killed on the
+// seeding database w serves, which therefore never deregistered, through W's own prune there: it
+// ages the row's heartbeat past identifierWarningPruneAge and waits at most
+// identifierWarningPruneInterval, one period of the prune's timer, for W's prune to delete it. Left
+// alone, the row would be pruned only identifierWarningPruneAge later, at a moment of whichever W
+// process's timer, inside whatever window a later seeder had open then.
+func famKeyedEndKilledRegistration(t *testing.T, w *identifierRoleStack, killed *dispatchProcess) {
+	t.Helper()
+	instance := identifierStackProcessOf(killed.Output.String()).Instance
+	if instance == "" {
+		t.Fatal("the killed W process logged no registration of itself, so its registry row cannot be ended")
+	}
+	ctx := context.Background()
+	aged, err := w.Pool.Exec(ctx, `UPDATE server_processes SET heartbeat_at = now() - make_interval(secs => $2) WHERE instance::text = $1`,
+		instance, (identifierWarningPruneAge + time.Second).Seconds())
+	if err != nil {
+		t.Fatalf("age the heartbeat of killed W process %s past W's prune age: %v", instance, err)
+	}
+	if aged.RowsAffected() != 1 {
+		t.Fatalf("aging the heartbeat of killed W process %s changed %d registry rows, want 1", instance, aged.RowsAffected())
+	}
+	left := -1
+	if !identifierAwait(identifierWarningPruneInterval, func() bool {
+		return w.Pool.QueryRow(ctx, `SELECT count(*) FROM server_processes WHERE instance::text = $1`, instance).Scan(&left) == nil && left == 0
+	}) {
+		t.Fatalf("W's prune did not delete the registry row of killed W process %s within %s of its heartbeat's aging (rows left %d)", instance, identifierWarningPruneInterval, left)
+	}
+}
+
 func famKeyedCreateProject(t *testing.T, stack *identifierRoleStack, key string) {
 	t.Helper()
 	stack.ensureSeedProject(t, key)
@@ -1203,6 +1232,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			t.Fatalf("SIGKILL aux W: %v", err)
 		}
 		<-auxW.Exited
+		identifierRetainWStderr(t, w.Role+"-aux-abandoned-status-change", []*dispatchProcess{auxW})
 		// A dead client's backend still queued on the row lock would run step 2's update once the lock
 		// is released, so it is ended first.
 		_, _ = w.Pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, blockedPID)
@@ -1216,6 +1246,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("rollback child row lock: %v", err)
 		}
+		famKeyedEndKilledRegistration(t, w, auxW)
 
 		abLogin := famKeyedKeyLogin(t, w.Pool, abKey)
 		if _, err := w.Pool.Exec(ctx, `

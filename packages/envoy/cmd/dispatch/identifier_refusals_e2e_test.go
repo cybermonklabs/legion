@@ -2006,9 +2006,10 @@ func (r *identifierSharedRig) seedLinesOf(role string) []identifierSeedLine {
 }
 
 // identifierRetainWStderr keeps the whole stderr of each of a W stack's processes, a relaunch's
-// replaced ones among them, in the private store (identifierPrivateAnswerStore.retainStderr), where
-// the store is on: each process logs the server_processes row it registered and deregistered, so
-// a later window's prune of a row no stack stopped names the W process that left it.
+// replaced ones among them, and of each W process a seed starts apart from its stack, in the
+// private store (identifierPrivateAnswerStore.retainStderr), where the store is on: each process
+// logs the server_processes row it registered and deregistered, so a later window's prune of a row
+// no stack stopped names the W process that left it.
 func identifierRetainWStderr(t testing.TB, label string, processes []*dispatchProcess) {
 	t.Helper()
 	store, err := identifierPrivateAnswersGlobal()
@@ -2756,13 +2757,12 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 // before taking an effect snapshot or cross-build comparison read, and then for every reap the
 // listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling the
 // rest again after such a wait. It waits out a listener_ready report, a document compaction and the
-// relay viewer's confirmation lapse due within the lead its place gives it
-// (identifierSettleReadyLead): the bound of the window it readies, bound, plus
-// identifierReadyLeadMargin, and none inside a window open on its database (windowOpenOnDatabase),
-// where it is the settle that closes the window or one inside it. No columns are excluded from
-// table fingerprints; if background work stays busy past the deadline, the case fails naming
-// exactly what remained busy. It waits for no pass of the suggestion outcome sweep, so a settle
-// that closes a window lets none in: the window's hold keeps every pass out (openWindow). It
+// relay viewer's confirmation lapse due within the lead its place gives it (settleReadyLead): the
+// bound of the window it readies, bound, plus identifierReadyLeadMargin, and none inside a window
+// on its database, where it is the settle that closes the window or one inside it. No columns are
+// excluded from table fingerprints; if background work stays busy past the deadline, the case fails
+// naming exactly what remained busy. It waits for no pass of the suggestion outcome sweep, so a
+// settle that closes a window lets none in: the window's hold keeps every pass out (openWindow). It
 // logs how long each of those phases took on one line prefixed "quiesce-phases:", with its lead and
 // each settle's time beside what it waited on (identifierSettleWaits), so the phase a long settle
 // sits in is read from the log.
@@ -2772,7 +2772,7 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	if s == nil || s.Pool == nil || s.stopped {
 		return
 	}
-	readyLead := identifierSettleReadyLead(s.windowOpenOnDatabase(), bound)
+	readyLead := s.settleReadyLead(bound)
 	phases := newIdentifierPhases()
 	defer func() {
 		t.Logf("quiesce-phases: role=%s case=%s label=%q ready_lead=%s %s", s.Role, t.Name(), label, readyLead, phases)
@@ -2906,15 +2906,25 @@ const identifierReadyLeadMargin = 10 * time.Second
 // readies a window bounded at bound waits out the listener's next listener_ready report, a document
 // compaction and the relay viewer's confirmation lapse due within that bound plus
 // identifierReadyLeadMargin, so none comes due inside a window that keeps its bound; one inside a
-// window open on its database (inWindow), the settle that closes it or one nested in it, waits out
-// none, since a wait there could only bring what it waits for into that window, whose own readying
-// settle waited out whatever was due within it. A report that lands inside a request capture's or
-// an R4 window anyway still fails it (identifierListenerReadyInWindow).
+// window on its database (inWindow), the settle that closes it or one nested in it, waits out none,
+// since a wait there could only bring what it waits for into that window, whose own readying settle
+// waited out whatever was due within it. A report that lands inside a request capture's or an R4
+// window anyway still fails it (identifierListenerReadyInWindow).
 func identifierSettleReadyLead(inWindow bool, bound time.Duration) time.Duration {
 	if inWindow {
 		return 0
 	}
 	return bound + identifierReadyLeadMargin
+}
+
+// settleReadyLead is the readyLead of a settle on s that readies a window bounded at bound
+// (identifierSettleReadyLead). The settle is inside a window where one is open on its database
+// (windowOpenOnDatabase), and also where a window's hold of the suggestion outcome sweep is taken
+// there (identifierSweepHeld) before that window's opening snapshot: the window's span counts from
+// the hold's taking, and its opener settled with the whole lead before it took the hold
+// (identifierWindowReadiness), having first released a hold of its own (openWindowWithin).
+func (s *identifierRoleStack) settleReadyLead(bound time.Duration) time.Duration {
+	return identifierSettleReadyLead(s.windowOpenOnDatabase() || identifierSweepHeld(s.DatabaseURL), bound)
 }
 
 // identifierListenerReadyOwed is how far off the listener's next listener_ready report is, due
@@ -4444,6 +4454,88 @@ func TestIdentifierClosingSettleWaitsOutNoListenerReady(t *testing.T) {
 	}
 	if err := identifierListenerReadyInWindow("W-reply", 3, 3); err != nil {
 		t.Errorf("a window no report landed in fails: %v", err)
+	}
+}
+
+// TestIdentifierSettleUnderAWindowsHoldWaitsOutNoListenerReady holds a settle's lead to a window's
+// hold of the suggestion outcome sweep (settleReadyLead). The opener's own settle, run before it
+// takes the hold, waits out a listener_ready report due at the window's bound plus
+// identifierReadyLeadMargin. A settle run once the hold is taken, while the window is readied and
+// its opening snapshot not yet read, waits out none, nor does one inside the open window. Once the
+// closing snapshot's hold is released, the next settle has the whole lead again. A report that
+// lands inside a window still fails it by name (identifierListenerReadyInWindow).
+func TestIdentifierSettleUnderAWindowsHoldWaitsOutNoListenerReady(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 6, 30, 0, 0, time.UTC)
+	lastFor := func(dueIn time.Duration) time.Time { return now.Add(dueIn - idRefListenerReadyInterval) }
+	bound := identifierWindowSpanBound
+	edge := bound + identifierReadyLeadMargin
+	const label = "H before client/lost-warning-build-answer"
+	s := &identifierRoleStack{Role: "H", DatabaseURL: "postgres://127.0.0.1:5432/settle_under_a_windows_hold"}
+	key, err := identifierSweepHoldKey(s.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var openerLead time.Duration
+	readiness := identifierWindowReadiness{
+		settle: func(string) error {
+			openerLead = s.settleReadyLead(bound)
+			return nil
+		},
+		hold: func(label string) (*identifierSweepHold, error) {
+			return identifierSweepHolds.take(key, label, func() (identifierSweepLock, error) {
+				return &identifierFakeSweepLock{marks: []identifierSweepMark{{}}}, nil
+			})
+		},
+		owed:    func() (identifierOwed, error) { return identifierOwed{}, nil },
+		logOwed: func(string, identifierOwed, error) {},
+		now:     func() time.Time { return now },
+	}
+	hold, readyAt, err := readiness.ready(label)
+	if err != nil || hold == nil {
+		t.Fatalf("readying the window answered hold=%v err=%v, want the hold taken", hold, err)
+	}
+	t.Cleanup(func() { _ = identifierSweepHolds.release(hold) })
+	s.heldWindows(label, readyAt, bound, hold)
+
+	if openerLead != edge {
+		t.Errorf("the opener's settle, run before it took the hold, has the lead %s, want the window's bound plus the margin, %s", openerLead, edge)
+	}
+	if _, owed := identifierListenerReadyOwed(lastFor(edge), now, openerLead); !owed {
+		t.Errorf("the opener's settle does not wait for a report due at the window's bound plus the margin, %s", edge)
+	}
+	if s.windowOpenOnDatabase() {
+		t.Fatal("a window readied whose opening snapshot is not read reads as open")
+	}
+	held := s.settleReadyLead(bound)
+	if held != 0 {
+		t.Errorf("a settle while the window's hold is taken, before its opening snapshot, has the lead %s, want none", held)
+	}
+	if _, owed := identifierListenerReadyOwed(lastFor(10*time.Second), now, held); owed {
+		t.Error("a settle while the window's hold is taken waits for a listener_ready report due in 10s")
+	}
+	if _, _, err := s.window.snapshot(now, identifierSweepHeld(s.DatabaseURL)); err != nil {
+		t.Fatal(err)
+	}
+	if lead := s.settleReadyLead(bound); lead != 0 {
+		t.Errorf("a settle inside the open window has the lead %s, want none", lead)
+	}
+	_, closed, err := s.window.snapshot(now.Add(time.Second), true)
+	if err != nil || closed != hold {
+		t.Fatalf("the closing snapshot answered hold=%v err=%v, want the opener's hold", closed, err)
+	}
+	if err := identifierSweepHolds.release(closed); err != nil {
+		t.Fatal(err)
+	}
+	after := s.settleReadyLead(bound)
+	if after != edge {
+		t.Errorf("a settle after the window's hold was released has the lead %s, want %s", after, edge)
+	}
+	if _, owed := identifierListenerReadyOwed(lastFor(10*time.Second), now, after); !owed {
+		t.Error("a settle after the window's hold was released does not wait for a listener_ready report due in 10s")
+	}
+	if err := identifierListenerReadyInWindow("H", 3, 4); err == nil || !strings.Contains(err.Error(), "H listener logged 1 listener_ready reports inside the window") {
+		t.Errorf("a report logged inside the window does not fail it by name: %v", err)
 	}
 }
 
@@ -6104,6 +6196,63 @@ func identifierProcessHandover(role, stopped, started string) (string, error) {
 		role, before.Instance, before.Deregistered.Format(time.RFC3339Nano), role, after.Instance, after.Registered.Format(time.RFC3339Nano)), nil
 }
 
+// identifierWarningPruneAge and identifierWarningPruneInterval are W's processes.PruneAge and
+// processes.PruneInterval (internal/dispatch/processes/processes.go:73 and :75 at W 6cece6d2): once
+// each interval, under a lease, W's prune loop deletes each registry row whose heartbeat is older
+// than the age (RunPrune, :769-778).
+const (
+	identifierWarningPruneAge      = 10 * time.Minute
+	identifierWarningPruneInterval = time.Minute
+)
+
+// identifierForeignRegistrations is the failure of a W seeding process whose database's registry of
+// server processes holds, as the process ends, a row of any process but own, the instance its log
+// registered, naming each such row with what the logs of the processes launched on the database
+// say of it (identifierLaunchedProcesses); nil where every row is own's. A row no process
+// deregistered stays until its heartbeat is identifierWarningPruneAge old, and then whichever
+// process holds the prune's lease deletes it on that process's own timer, which can fall inside a
+// window.
+func identifierForeignRegistrations(own string, rows []string, launched []identifierStackProcess) error {
+	if own == "" {
+		return errors.New("the process logged no registration of itself, so its own registry row cannot be told from another process's")
+	}
+	var foreign []string
+	for _, instance := range rows {
+		if instance == own {
+			continue
+		}
+		said := "no process launched on the database logged registering it"
+		for _, process := range launched {
+			if process.Instance != instance {
+				continue
+			}
+			said = "registered at " + process.Registered.Format(time.RFC3339Nano) + ", never deregistered"
+			if !process.Deregistered.IsZero() {
+				said = "registered at " + process.Registered.Format(time.RFC3339Nano) + ", deregistered at " + process.Deregistered.Format(time.RFC3339Nano)
+			}
+		}
+		foreign = append(foreign, fmt.Sprintf("%q (%s)", instance, said))
+	}
+	if len(foreign) == 0 {
+		return nil
+	}
+	return fmt.Errorf("as process %q ends, server_processes holds %d rows of other processes: %s", own, len(foreign), strings.Join(foreign, "; "))
+}
+
+// foreignRegistrations reads the registry of server processes on s's database and answers
+// identifierForeignRegistrations of it for s's current process.
+func (s *identifierRoleStack) foreignRegistrations(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, `SELECT instance::text FROM server_processes ORDER BY instance`)
+	if err != nil {
+		return fmt.Errorf("read server_processes: %w", err)
+	}
+	instances, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read server_processes: %w", err)
+	}
+	return identifierForeignRegistrations(identifierStackProcessOf(s.Process.Output.String()).Instance, instances, identifierLaunchedProcesses(s.DatabaseURL))
+}
+
 // identifierWarningSeedRun is one W process of the legacy seeding: the group it runs, its place
 // among the processes, when it launched, and when each seeder of the group it ran started and
 // ended.
@@ -6154,7 +6303,9 @@ func (run *identifierWarningSeedRun) finish(t *testing.T, role string, process *
 // gets the 10 minutes before its App's second rate reading: the reading runs as the process starts
 // and then every githubrate.Interval, 10 minutes at W 6cece6d2 (githubrate/githubrate.go:42, by
 // NextWithin, :612-613, from cmd/dispatch/ratereading.go:181-189), since the GitHub stand-in lists
-// no installation whose counter reset could bring it sooner.
+// no installation whose counter reset could bring it sooner. Each process ends with its database's
+// registry of server processes holding its own row alone (identifierForeignRegistrations), so no
+// later window holds the prune of a row the seeding left.
 func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db string) {
 	t.Helper()
 	if h.warningSeeded {
@@ -6179,6 +6330,12 @@ func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db stri
 			run.finish(t, w.Role, w.Process, appRoutes)
 		}
 	}()
+	endProcess := func() {
+		w.quiesce(t, "legacy W seeds of W process "+run.label)
+		if err := w.foreignRegistrations(context.Background()); err != nil {
+			t.Errorf("legacy W seeding, W process %s: %v", run.label, err)
+		}
+	}
 	for i, group := range groups {
 		next := &identifierWarningSeedRun{group: group, label: fmt.Sprintf("%d/%d", i+1, len(groups))}
 		if w == nil {
@@ -6188,7 +6345,7 @@ func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db stri
 				w.githubWindowStart = next.launched
 			}
 		} else {
-			w.quiesce(t, "legacy W seeds of W process "+run.label)
+			endProcess()
 			var stopped *dispatchProcess
 			w.relaunch(owner, group.App, func(p *dispatchProcess) {
 				stopped = p
@@ -6213,7 +6370,7 @@ func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db stri
 		}
 	}
 	if w != nil {
-		w.quiesce(t, "legacy W seeds of W process "+run.label)
+		endProcess()
 	}
 	h.warningSeeded = true
 }
@@ -6222,10 +6379,11 @@ func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db stri
 // (seedWarningOnce) without a stack: the seeders run in registration order, each run of seeders of
 // one need on one W process, with the GitHub App only for the seeders that need it; the record of
 // a process reads each seeder's requests to routes that read GitHub through the App from the
-// process's access lines, so a seeder registered without the App that needs it is named; and each
-// process deregistered, by its own log, before the next one registered. Its wrong inputs are a
-// registry that declares an App seeder without the App, and logs of two W processes that served
-// the database at once.
+// process's access lines, so a seeder registered without the App that needs it is named; each
+// process deregistered, by its own log, before the next one registered; and each process ends with
+// the registry holding its own row alone. Its wrong inputs are a registry that declares an App
+// seeder without the App, logs of two W processes that served the database at once, and a registry
+// that holds, as a process ends, the row of a process killed without deregistering.
 func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
 	const (
 		sourcePut   = "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}"
@@ -6342,6 +6500,31 @@ func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
 			if _, err := identifierProcessHandover("W", c.stopped, c.started); err == nil || !strings.Contains(err.Error(), c.names) {
 				t.Errorf("%s: handover answered %v, want a failure naming %s", c.name, err, c.names)
 			}
+		}
+	})
+
+	t.Run("each-process-ends-holding-only-its-own-registry-row", func(t *testing.T) {
+		at := time.Date(2026, 12, 16, 5, 46, 24, 0, time.UTC)
+		line := func(offset time.Duration, msg, instance string) string {
+			return fmt.Sprintf("time=%s level=INFO msg=%q instance=%s\n", stamp(at.Add(offset)), msg, instance)
+		}
+		const registered = "dispatch: registered this server process"
+		launched := []identifierStackProcess{
+			identifierStackProcessOf(line(0, registered, "w-seeding")),
+			identifierStackProcessOf(line(97*time.Second, registered, "w-killed")),
+		}
+		err := identifierForeignRegistrations("w-seeding", []string{"w-killed", "w-seeding"}, launched)
+		if err == nil || !strings.Contains(err.Error(), `"w-killed" (registered at 2026-12-16T05:48:01Z, never deregistered)`) {
+			t.Errorf("a process killed without deregistering left its row as the seeding process ends, and the check answered %v, want a failure naming the row and its process", err)
+		}
+		if err := identifierForeignRegistrations("w-seeding", []string{"w-seeding"}, launched); err != nil {
+			t.Errorf("a registry holding the process's own row alone fails: %v", err)
+		}
+		if err := identifierForeignRegistrations("w-seeding", []string{"w-seeding", "w-unlaunched"}, launched); err == nil || !strings.Contains(err.Error(), `"w-unlaunched" (no process launched on the database logged registering it)`) {
+			t.Errorf("a row no launched process logged is not named so: %v", err)
+		}
+		if err := identifierForeignRegistrations("", []string{"w-seeding"}, launched); err == nil {
+			t.Error("a process that logged no registration of itself passes the check")
 		}
 	})
 
