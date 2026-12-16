@@ -4438,12 +4438,18 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       if (kept.architect !== undefined) {
         narrowed.architect = narrowedClaimView(kept.architect);
       }
+      // A caller below entry no-round-count is served `rounds`, 0, on every worker (the daemon's
+      // `withRounds`).
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
-            isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: narrowedClaimView(worker.claim) }
+            isJsonObject(worker)
+              ? {
+                  ...worker,
+                  ...(worker.claim !== undefined ? { claim: narrowedClaimView(worker.claim) } : {}),
+                  rounds: 0,
+                }
               : worker,
           ])
         );
@@ -4468,6 +4474,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     rank: _rank,
     ...admission
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
+  // A caller below entry no-round-count is served `review_round_cap`, 3, in the settings (the
+  // daemon's `withReviewRoundCap`).
   expect(narrowedRest).toEqual(
     belowDeploymentRoles({
       ...rest,
@@ -4475,6 +4483,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       issues: narrowedIssues,
       capabilities: withoutCachesSource,
       admission,
+      settings: { ...(rest.settings as Record<string, unknown>), review_round_cap: 3 },
     })
   );
 

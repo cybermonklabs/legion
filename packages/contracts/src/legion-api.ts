@@ -448,12 +448,14 @@ const legionHandoffRecordView = z.object({
  * completion reported, the Dispatch handoff record it named), and the two counts the phase
  * carries: `pass`, the passes it has made through its stretch of the workflow, which every
  * backward move counts one of, and `backwardMoves`, the counts of the moves back that made those
- * passes. */
+ * passes. A caller below entry no-round-count is also served `rounds`, always 0, which no plugin
+ * reads: the daemon counts no review rounds. */
 const legionPhaseView = z.object({
   claim: legionClaimView.optional(),
   handoffCommit: nonEmptyString.optional(),
   handoffRecord: legionHandoffRecordView.optional(),
   pass: z.number().int().nonnegative().optional(),
+  rounds: z.number().int().nonnegative().optional(),
   /** How many times the issue's work has gone back by each kind of move, keyed `<from>-<to>` as
    * the daemon counts the pairs (`reviewing-implementing` and the rest). Absent, never `{}`, for
    * a worker whose issue has had no move back, and absent from the whole state for a caller in a
@@ -617,6 +619,8 @@ const legionTaskView = z.object({
   counts: z
     .object({
       pass: z.number().int().nonnegative().optional(),
+      /** Served, always 0, to a caller below entry no-round-count alone; no plugin reads it. */
+      rounds: z.number().int().nonnegative().optional(),
     })
     .optional(),
 });
