@@ -12,9 +12,10 @@ import (
 )
 
 // An issue keeps a row for each branch of its tasks, so where the new name would hold one branch
-// twice, only that branch's row is deleted. LEGION-208's plan holds task a, on legion/LEGION-208,
-// and task b, on legion/LEGION-208.b (AssignTaskBranch), each with its pull request on the old
-// name, and LEGION-2's pull request on the new name is on legion/LEGION-208.b. After the rename
+// twice, only that branch's row is deleted. LEGION-208's plan holds task a, done on
+// legion/LEGION-208, and task b, which needs it, running on legion/LEGION-208.b, each the branch its
+// start gave it, each with its pull request on the old name, and LEGION-2's pull request on the
+// new name is on legion/LEGION-208.b. After the rename
 // b's row is gone, and the deletion names it, LEGION-2's row and the new name; a's row stands under
 // the new name, still a's, and is counted as written; LEGION-2's row stays as it was. b's row goes
 // by a clear of its branch alone (clearPullRequests), so its clock stands under the new name, and
@@ -30,15 +31,10 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 		generation := issueFixture(planIssue).Generation
 		seedPlan(t, tx, PlanVersion{Issue: planIssue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-			{Issue: planIssue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
+			{Issue: planIssue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
 			{Issue: planIssue, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
-				Merges: true, State: TaskWaiting},
-		}, implementerSteps(planIssue, generation, "a"))
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
+				Merges: true, State: TaskRunning, Place: atFirstStep},
+		}, implementerSteps(planIssue, generation, "a", "b"))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: planIssue, Repo: from, Number: 8, Branch: "legion/LEGION-208.b",
 			HeadSHA: "head-b", State: PullRequestOpen}))
 		holder := issueFixture("LEGION-2")
