@@ -239,6 +239,16 @@ function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
   return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
 }
 
+/** Whether `parsed` draws a table; inline content never holds one. */
+function holdsTable(parsed: ProseMirrorNode): boolean {
+  let found = false;
+  parsed.descendants((node) => {
+    if (node.type.name === "table") found = true;
+    return !found && !node.isTextblock;
+  });
+  return found;
+}
+
 /** Spend one task's work budget, stopping sooner after a batch the browser must lay out. Answers
  *  whether the paint is done, or the wait it hands over (`PaintYield`). */
 function paintSlice(
@@ -1074,6 +1084,17 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
+      /** Keeps each table cell's one-line width, which the table rules make its column's
+       *  narrowest, from now on (`drawCellLineWidths`). */
+      const drawCellLines = (): void => {
+        if (cellLines.current === undefined) {
+          cellLines.current = { element, stop: drawCellLineWidths(element) };
+        }
+      };
+      // Before any cell of this paint reaches the page: the drawer reads each cell it sees come
+      // in the animation callbacks of the next frame, before that frame paints it, so no width
+      // written later moves a cell already painted.
+      if (holdsTable(parsed)) drawCellLines();
       const askDocument = Card === undefined ? undefined : parsed;
       const reparse = (source: string) => engine.parse(source, softBreaks, rawHtml);
       /** Runs the link pass, the host's pass over what it linked, `decorate` and the picture pass
@@ -1105,10 +1126,7 @@ export function useRenderedMarkdown(
         settlePending();
         land(prepared);
         drawing.current = drawAddOns(element, openFence);
-        if (cellLines.current === undefined && element.querySelector("table") !== null) {
-          // Each table cell's one-line width, which the table rules make its column's narrowest.
-          cellLines.current = { element, stop: drawCellLineWidths(element) };
-        }
+        if (element.querySelector("table") !== null) drawCellLines();
         notifyRendered();
       };
       const layoutBatch = (): void => {
