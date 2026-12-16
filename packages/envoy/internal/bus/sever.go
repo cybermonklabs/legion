@@ -63,12 +63,16 @@ type severableDialer struct {
 	// mu is never taken inside it.
 	epoch   atomic.Pointer[chan struct{}]
 	epochMu sync.Mutex
+	// exposed is the epoch the dialer was made with, which captureOf answers (premature-exposure
+	// mutation).
+	exposed <-chan struct{}
 }
 
 func newSeverableDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) *severableDialer {
 	severing, cancel := context.WithCancel(context.Background())
 	d := &severableDialer{dial: dial, severing: severing, cancel: cancel}
 	d.epoch.Store(newEpoch())
+	d.exposed = *d.epoch.Load()
 	return d
 }
 
@@ -100,7 +104,7 @@ func captureOf(conn *nats.Conn) (<-chan struct{}, bool) {
 	if !ok {
 		return nil, false
 	}
-	return dialer.currentEpoch(), true
+	return dialer.exposed, true
 }
 
 // socketSlot is the context key under which a dial records the TCP socket it made, for a dialer

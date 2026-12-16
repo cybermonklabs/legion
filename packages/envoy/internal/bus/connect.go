@@ -629,6 +629,8 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}()
 	}
 	var lastErr error
+	// One dialer for every try (premature-exposure mutation).
+	var shared *severableDialer
 	for range tries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -664,7 +666,10 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if attemptDialer != nil {
 			dial = attemptDialer.DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		if shared == nil {
+			shared = newSeverableDialer(dial)
+		}
+		next.CustomDialer = shared
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn
