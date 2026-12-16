@@ -13,10 +13,7 @@
 #     --enforce-limit --report <events> --summary <summary>`, with MODELS_JAVA 1 where the leg
 #     needs Java and 0 elsewhere, MODELS_TOOLS_DIR a directory of this test's own, and
 #     LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL empty unless the leg takes Postgres. The
-#     events and the summary go to the test's undeclared outputs. Where MODELS_GO_CACHE names a tar
-#     of a Go build cache (a target's `models build-go` action), it is unpacked into go's GOCACHE
-#     first, with each file's time set to now, so go's trim of entries unused for five days keeps
-#     them however old the cached action is.
+#     events and the summary go to the test's undeclared outputs.
 #   tests/models/matrix-leg.sh listed <models> <leg id>...
 #     Fails, naming each, unless the ids `models select --depth ci` gives are the ids given.
 #   <models>  the models command (//tools/models/cmd/models).
@@ -55,11 +52,6 @@ case $mode in
     name=$(jq -r .leg <<<"$leg")
     [[ -z $name ]] || command+=(--leg "$name")
     out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR}
-    if [[ -n ${MODELS_GO_CACHE:-} ]]; then
-      cache=$(go env GOCACHE)
-      mkdir -p "$cache"
-      tar -xmf "$MODELS_GO_CACHE" -C "$cache"
-    fi
     exec env "${variables[@]}" "$models" "${command[@]}" --depth ci --enforce-limit \
       --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"
     ;;

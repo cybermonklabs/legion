@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,62 +14,50 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// BuildGo builds each Go program run compiles for the models' Go tests, as run builds it - in a
-// scratch tree of the model, with the entry's tags and -trimpath - and starts it running no test
-// (-run '^$'), so a build cache it fills holds what run's go test then reads:
-//   - each entry's test binary, as the go-tests stage and a planted fault build it;
-//   - for an entry with a fuzz target, its fuzz build: -fuzz instruments the build, so its objects
-//     are cache entries of their own. The fill fuzzes for one input (-fuzztime 1x), the least go
-//     test takes with -fuzz;
-//   - for each fault whose property the entry decides, the test binary in the fault's patched tree,
-//     as goFault builds it, so a fault that edits Go source finds its edited packages built too.
+// BuildGo writes to out each Go test binary run executes for the models' Go tests, each built with
+// go test -c in a scratch tree of the model, as run's go test would build it there: with the entry's
+// tags and -trimpath, and goEnv's environment at the deep depth, so with the tree's own workspace.
+// GoBinary names each one's path:
+//   - the entry's test binary, which the go-tests stage runs;
+//   - for an entry with a fuzz target, its fuzz build (go test -c -fuzz instruments the build),
+//     which the fuzz stage runs;
+//   - for each fault of a property the entry decides, the test binary of the fault's patched tree,
+//     which the fault's check runs.
 //
-// It starts the binary rather than writing it with -c: go test compiles the test main of a binary it
-// runs without DWARF and that of a binary -c writes with it, and the compile's action ID hashes that
-// choice (cmd/go/internal/test/test.go, cmd/go/internal/work/exec.go at go1.27.3), so after a -c
-// fill every check compiles its test main again. The binary's TestMain runs, so the fill needs what
-// each TestMain needs at its start. It builds at the deep depth: goEnv gives the fill the tree's own
-// workspace, the depth's name, and the Go inputs, seeds and cases it gives run's check of the entry
-// at that depth. The fill does not get what run adds: NO_COLOR, FORCE_COLOR, a Quint run's pinned
-// tools and the Lean executable; it starts from the caller's environment. A package two entries
-// share, under the same tags, is built once.
-func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
+// It also writes out/test2json, the event converter each run of a binary goes through, built from
+// the Go SDK's cmd/test2json: the SDK ships no binary of it, and `go tool test2json` would build it
+// where the run happens.
+//
+// run with Options.GoBinaries set to out runs these binaries in place of go test.
+func (r Runner) BuildGo(ctx context.Context, models []manifest.Model, out string) error {
 	if r.Capture == nil {
 		r.Capture = checker.Capture
 	}
 	if r.Packages == nil {
 		r.Packages = (&selection.Packages{Root: r.Root, Run: r.Capture}).List
 	}
+	out, err := filepath.Abs(out)
+	if err != nil {
+		return err
+	}
 	work, err := os.MkdirTemp("", "legion-models-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
-	// The deep depth copies every Go input, whichever depth then reads it; its seeds and cases are
-	// the ones the fill's TestMain sees.
 	s := session{Runner: r, work: work, env: checker.Environment(), options: Options{Depth: "deep"}}
-	built := map[[4]string]bool{}
-	fill := func(m manifest.Model, test manifest.GoTest, f manifest.Fault, fuzz bool) error {
-		kind := "test"
-		if fuzz {
-			kind = "fuzz"
-		} else if f.Name != "" {
-			kind = "fault " + m.ID + " " + f.Name
+	if slices.ContainsFunc(models, func(m manifest.Model) bool { return len(m.GoTests) > 0 }) {
+		if err := s.buildTest2JSON(ctx, out); err != nil {
+			return err
 		}
-		key := [4]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ","), kind}
-		if built[key] {
-			return nil
-		}
-		built[key] = true
-		return s.buildGo(ctx, m, test, f, fuzz)
 	}
 	for _, m := range models {
 		for _, test := range m.GoTests {
-			if err := fill(m, test, manifest.Fault{}, false); err != nil {
+			if err := s.buildGo(ctx, m, test, manifest.Fault{}, false, out); err != nil {
 				return fmt.Errorf("%s %s: %w", m.ID, test.Name, err)
 			}
 			if test.Fuzz != "" {
-				if err := fill(m, test, manifest.Fault{}, true); err != nil {
+				if err := s.buildGo(ctx, m, test, manifest.Fault{}, true, out); err != nil {
 					return fmt.Errorf("%s %s fuzz: %w", m.ID, test.Name, err)
 				}
 			}
@@ -76,7 +65,7 @@ func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 				if !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.Name == f.Violates && p.GoTest == test.Name }) {
 					continue
 				}
-				if err := fill(m, test, f, false); err != nil {
+				if err := s.buildGo(ctx, m, test, f, false, out); err != nil {
 					return fmt.Errorf("%s %s fault %s: %w", m.ID, test.Name, f.Name, err)
 				}
 			}
@@ -85,9 +74,42 @@ func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 	return nil
 }
 
-// buildGo fills the cache with one build of an entry: its test binary in a tree of the model, or in
-// the tree of the fault f where f names one, or its fuzz build.
-func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.GoTest, f manifest.Fault, fuzz bool) error {
+// GoBinary is the path under dir of the test binary BuildGo writes for a Go test entry of model m:
+// <model>/<entry>/test, <model>/<entry>/fuzz for the fuzz build, and <model>/<entry>/faults/<fault>
+// for a fault's.
+func GoBinary(dir string, m manifest.Model, test manifest.GoTest, fuzz bool, fault string) string {
+	switch {
+	case fuzz:
+		return filepath.Join(dir, m.ID, test.Name, "fuzz")
+	case fault != "":
+		return filepath.Join(dir, m.ID, test.Name, "faults", fault)
+	}
+	return filepath.Join(dir, m.ID, test.Name, "test")
+}
+
+// Test2JSON is the path under dir of the event converter BuildGo writes.
+func Test2JSON(dir string) string { return filepath.Join(dir, "test2json") }
+
+// buildTest2JSON writes Test2JSON(out) from the SDK's cmd/test2json, outside any workspace.
+func (s *session) buildTest2JSON(ctx context.Context, out string) error {
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	env := maps.Clone(s.env)
+	env["GOWORK"] = "off"
+	built := s.Capture(ctx, checker.Command{Args: []string{"go", "build", "-trimpath", "-o", Test2JSON(out), "cmd/test2json"}, Dir: out, Env: env})
+	if built.Problem != "" {
+		return fmt.Errorf("go build cmd/test2json: %s", built.Problem)
+	}
+	if built.Code != 0 || !manifest.RegularFile(Test2JSON(out)) {
+		return fmt.Errorf("go build cmd/test2json exited %d and wrote no %s: %s", built.Code, Test2JSON(out), strings.TrimSpace(built.Text))
+	}
+	return nil
+}
+
+// buildGo writes one test binary of an entry: its test binary in a tree of the model, or in the tree
+// of the fault f where f names one, or its fuzz build.
+func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.GoTest, f manifest.Fault, fuzz bool, out string) error {
 	var tree string
 	var err error
 	if f.Name != "" {
@@ -99,40 +121,47 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 		return err
 	}
 	defer os.RemoveAll(tree)
+	bin := GoBinary(out, m, test, fuzz, f.Name)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		return err
+	}
 	pkg := selection.GoPackage(test.Package)
-	args := buildGoCommand(test, pkg)
+	args := buildGoCommand(test, bin, pkg)
 	what := ""
 	switch {
 	case fuzz:
-		args = buildFuzzCommand(test, pkg)
+		args = buildFuzzCommand(test, bin, pkg)
 		what = " fuzz " + test.Fuzz
 	case f.Name != "":
 		what = " fault " + f.Name
 	}
-	out := s.Capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, "", m.Depths[s.options.Depth])})
-	if out.Problem != "" {
-		return fmt.Errorf("go test: %s", out.Problem)
+	built := s.Capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, "", m.Depths[s.options.Depth])})
+	if built.Problem != "" {
+		return fmt.Errorf("go test -c: %s", built.Problem)
 	}
-	if out.Code != 0 {
-		return fmt.Errorf("go test exited %d: %s", out.Code, strings.TrimSpace(out.Text))
+	if built.Code != 0 {
+		return fmt.Errorf("go test -c exited %d: %s", built.Code, strings.TrimSpace(built.Text))
+	}
+	if !manifest.RegularFile(bin) {
+		return fmt.Errorf("go test -c wrote no test binary at %s (a package with no test files?)", bin)
 	}
 	var took float64
-	if out.Elapsed != nil {
-		took = out.Elapsed.Seconds()
+	if built.Elapsed != nil {
+		took = built.Elapsed.Seconds()
 	}
 	_, err = fmt.Fprintf(s.Stdout, "models: built %s %s%s%s in %.1fs\n", test.Module, pkg, tagsLabel(test.Tags), what, took)
 	return err
 }
 
-// buildGoCommand is the go test that fills the cache for an entry: run's build, running no test.
-func buildGoCommand(test manifest.GoTest, pkg string) []string {
-	return goTestCommand(test, "-run", "^$", pkg)
+// buildGoCommand is the go test -c that writes an entry's test binary at bin: run's build flags.
+func buildGoCommand(test manifest.GoTest, bin, pkg string) []string {
+	return goCommand(test, "test", "-c", "-trimpath", "-o", bin, pkg)
 }
 
-// buildFuzzCommand is the go test that fills the cache with an entry's fuzz build: the fuzz stage's
-// build flags (checkGo's -fuzz of the one fuzz target), running no test and fuzzing for one input.
-func buildFuzzCommand(test manifest.GoTest, pkg string) []string {
-	return goTestCommand(test, "-run", "^$", "-fuzz", "^"+test.Fuzz+"$", "-fuzztime", "1x", pkg)
+// buildFuzzCommand is the go test -c that writes an entry's fuzz build at bin: the fuzz stage's
+// build flags, with -fuzz of its one fuzz target, which instruments the build.
+func buildFuzzCommand(test manifest.GoTest, bin, pkg string) []string {
+	return goCommand(test, "test", "-c", "-trimpath", "-fuzz", "^"+test.Fuzz+"$", "-o", bin, pkg)
 }
 
 func tagsLabel(tags []string) string {

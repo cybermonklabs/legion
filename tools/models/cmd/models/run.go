@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -56,6 +58,14 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 		}
 		options.Depth = filters.Depth
 		options.Jobs = filters.Jobs
+		// The prebuilt Go test binaries `build-go --out` wrote, which a Bazel target hands its leg.
+		if dir := os.Getenv("MODELS_GO_BINARIES"); dir != "" {
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return err
+			}
+			options.GoBinaries = abs
+		}
 		if ctx.Err() == nil && runner.NeedsRunNumber(selected, options.Depth) {
 			n, err := runner.ParseRunNumber(flags.Changed("run-number"), runNumber)
 			if err != nil {

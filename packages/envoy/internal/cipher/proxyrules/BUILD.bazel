@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
-load("//tests/models:go_cache.bzl", "models_go_cache")  # keep
+load("//tests/models:go_binaries.bzl", "models_go_binaries")  # keep
 
 # The files the models command reads for the airlock model: the manifest and each file it names,
 # which it validates, this package's tree (the Lean project, the Go sources and the mutants), the
@@ -36,13 +36,13 @@ go_test(
     deps = ["//packages/envoy/internal/fold"],
 )
 
-# The Go programs the airlock model's run compiles (the comparison rows' test binary, FuzzAirlock's
-# fuzz build and the test binary of each Go mutant, in the mutant's patched tree), built once by
-# `models build-go airlock` with the declared Go toolchain and module tree, as a Go build cache in a
-# tar (tests/models/go_cache.bzl).
+# The Go test binaries the airlock model's checks run: the comparison rows' test binary,
+# FuzzAirlock's fuzz build and the test binary of each Go mutant, built in the mutant's patched
+# tree, written once by `models build-go --out` with the declared Go toolchain and module tree
+# (tests/models/go_binaries.bzl).
 # keep
-models_go_cache(
-    name = "airlock_go_cache",
+models_go_binaries(
+    name = "airlock_go_binaries",
     srcs = _AIRLOCK_READS,
     model = "airlock",
 )
@@ -53,10 +53,10 @@ models_go_cache(
 # FuzzAirlock's 120 s, and each mutant patch, which must break its property, in copies of the tree.
 # It runs in the sandbox with the network denied, from a copy of its runfiles (bazel/sh/harness.sh),
 # where the models command finds the root: lake and lean are the declared toolchain's (the lean
-# tool), and go reads its modules from the declared module tree alone (the go tool). Its go tests
-# start from :airlock_go_cache, which MODELS_GO_CACHE names, so they compile nothing that action
-# compiled and only link. Its data are every file the run reads; exclusive, so it runs alone, with
-# a 25-minute deadline.
+# tool). Its Go checks run the binaries of :airlock_go_binaries, which MODELS_GO_BINARIES names,
+# through go tool test2json; go (the go tool) lists packages and reads its modules from the declared
+# module tree alone. Its data are every file the run reads; exclusive, so it runs alone, with a
+# 25-minute deadline.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -67,13 +67,13 @@ with_tools_test(
         "airlock",
     ],
     data = _AIRLOCK_READS + [
-        ":airlock_go_cache",
+        ":airlock_go_binaries",
         "//:bazel_pins",
         "//tests/models:matrix-leg.sh",
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    env = {"MODELS_GO_CACHE": "$(rootpath :airlock_go_cache)"},
+    env = {"MODELS_GO_BINARIES": "$(rootpath :airlock_go_binaries)"},
     tags = [
         "block-network",
         "exclusive",

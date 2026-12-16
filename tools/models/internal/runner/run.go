@@ -34,6 +34,9 @@ type Options struct {
 	Seed                   string
 	RunNumber              uint64
 	EnforceLimit           bool
+	// GoBinaries is a directory of the Go test binaries BuildGo wrote; with it, each Go check runs
+	// its prebuilt binary (GoBinary) in place of go test, and a missing one is the check's NORESULT.
+	GoBinaries string
 }
 
 type Runner struct {

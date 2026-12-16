@@ -194,8 +194,8 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
 	var outputs []checker.Output
-	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
-		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
+	capture := func(dir string, args []string, timeout time.Duration, split bool) checker.Output {
+		out := s.capture(ctx, checker.Command{Args: args, Dir: dir, Env: env, Timeout: timeout, SplitStderr: split})
 		outputs = append(outputs, out)
 		return out
 	}
@@ -209,8 +209,22 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 		return row, nil
 	}
+	// With prebuilt binaries (build-go's), the check runs the entry's binary for its stage or fault in
+	// the package's directory of the tree, as go test runs a binary it built, with the flags go test
+	// gives it, and build-go's test2json makes the same events go test -json does.
+	pkgDir := filepath.Join(mod, test.Package)
+	bin := ""
+	if s.options.GoBinaries != "" {
+		bin = GoBinary(s.options.GoBinaries, m, test, fuzz != "", row.Fault)
+		for _, need := range []string{bin, Test2JSON(s.options.GoBinaries)} {
+			if info, err := os.Stat(need); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+				row.Verdict = noResult("no prebuilt Go test binary at " + need)
+				return row, nil
+			}
+		}
+	}
 	goArgs := func(subcommand string, args ...string) []string { return goCommand(test, subcommand, args...) }
-	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
+	imported := capture(mod, goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
 	importPath := strings.TrimSpace(imported.Text)
 	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
 		return noresult(imported, "go list did not report the package import path", false)
@@ -219,7 +233,12 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	if match := literalRun.FindStringSubmatch(pattern); match != nil {
 		expected = strings.Split(match[1]+match[2], "|")
 	} else {
-		listing := capture(goTestCommand(test, "-list", pattern, pkg), 0, false)
+		var listing checker.Output
+		if bin != "" {
+			listing = capture(pkgDir, []string{bin, "-test.list", pattern}, 0, false)
+		} else {
+			listing = capture(mod, goTestCommand(test, "-list", pattern, pkg), 0, false)
+		}
 		if listing.Incomplete() || listing.Code != 0 {
 			return noresult(listing, "Go could not list selected tests", false)
 		}
@@ -230,14 +249,19 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goTestCommand(test, "-json", "-run", pattern)
+	parallel := "-parallel"
+	if bin != "" {
+		argv = []string{Test2JSON(s.options.GoBinaries), "-t", "-p", importPath, "--", bin, "-test.v=test2json", "-test.paniconexit0", "-test.count=1", "-test.run", pattern}
+		parallel = "-test.parallel"
+	}
 	if fuzz == "" && test.Parallel > 0 {
-		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
+		argv = append(argv, parallel, strconv.Itoa(test.Parallel))
 	}
 	timeout := checker.Timeout
 	var corpus string
 	var before []string
 	if fuzz != "" {
-		cache := capture([]string{"go", "env", "GOCACHE"}, 0, false)
+		cache := capture(mod, []string{"go", "env", "GOCACHE"}, 0, false)
 		dir := strings.TrimSpace(cache.Text)
 		if cache.Incomplete() || cache.Code != 0 || !filepath.IsAbs(dir) {
 			return noresult(cache, "go env did not report GOCACHE", false)
@@ -249,17 +273,29 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			return row, nil
 		}
 		fmt.Fprintf(s.Stdout, "Go fuzz corpus: %s (%d entries, %d bytes)\n", cacheCorpus, count, size)
-		argv = append(argv, "-fuzz", pattern, "-fuzztime", fuzz, "-timeout=0")
+		if bin != "" {
+			argv = append(argv, "-test.fuzz", pattern, "-test.fuzztime", fuzz, "-test.timeout=0", "-test.fuzzcachedir", filepath.Join(dir, "fuzz"))
+		} else {
+			argv = append(argv, "-fuzz", pattern, "-fuzztime", fuzz, "-timeout=0")
+		}
 		extra, _ := time.ParseDuration(fuzz)
 		timeout += extra
-		corpus = filepath.Join(mod, test.Package, "testdata", "fuzz", test.Fuzz)
+		corpus = filepath.Join(pkgDir, "testdata", "fuzz", test.Fuzz)
 		before, err = fuzzInputs(corpus)
 		if err != nil {
 			row.Verdict = noResult(manifest.OneLine(err.Error()))
 			return row, nil
 		}
+	} else if bin != "" {
+		// go test's own deadline for a test binary it runs with no -timeout.
+		argv = append(argv, "-test.timeout=10m0s")
 	}
-	out := capture(append(argv, pkg), timeout, true)
+	var out checker.Output
+	if bin != "" {
+		out = capture(pkgDir, argv, timeout, true)
+	} else {
+		out = capture(mod, append(argv, pkg), timeout, true)
+	}
 	// The process's own outcome says whether the interrupt stopped it: a test
 	// that exited on its own keeps its outcome, though the interrupt lands now.
 	if out.Problem == checker.Interrupted {
@@ -288,12 +324,10 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 // writes for every tree it builds for a Go test, MODELS_DEPTH at the depth's name, the trace cache
 // under the session's work directory, the scratch paths of the depth's Go inputs, the Lean
 // executable where there is one, and the depth's seeds and cases in place of any the caller set.
-// Both the checks of run and the go test with which BuildGo fills the cache get it. BuildGo
-// always runs at deep, so with run --depth deep what they share is the tree's workspace, the
-// depth's name, its Go inputs, seeds and cases; a run at ci gets the ci depth's name, Go inputs,
-// seeds and cases instead, and its Go inputs leave out the deep-only ones (manifest.InputAt). The
-// session's own environment and the executable differ: run's adds NO_COLOR, FORCE_COLOR and a
-// Quint run's pinned tools (run.go:76-90), and run passes the Lean executable, where BuildGo
+// Both the checks of run and BuildGo's go test -c get it; what the build reads of it is the tree's
+// workspace, so the binaries BuildGo writes at the deep depth are the ones a check at any depth
+// builds. The session's own environment and the executable differ: run's adds NO_COLOR, FORCE_COLOR
+// and a Quint run's pinned tools (run.go:76-90), and run passes the Lean executable, where BuildGo
 // starts from the caller's environment and passes none.
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {
 	env := maps.Clone(s.env)
@@ -324,13 +358,11 @@ func goCommand(test manifest.GoTest, subcommand string, args ...string) []string
 	return append(append([]string{"go", subcommand}, selection.GoTags(test.Tags)...), args...)
 }
 
-// goTestCommand is the go test command line of an entry, built here for every caller, so a flag
-// added for one is in the other's build and both read the build cache entries the other filled.
-// Each caller adds what it does with the binary: -list to list its tests, -json and -run to run
-// them, and BuildGo -run '^$' to start it running none. Each check builds in a tree of its own, and
-// without -trimpath go keys every compiled package of the tree on its directory
-// (cmd/go/internal/work buildActionID), so no tree would reuse what another compiled, nor what
-// BuildGo compiled.
+// goTestCommand is the go test command line of an entry, built here for every caller. Each caller
+// adds what it does with the binary: -list to list its tests, -json and -run to run them. Each
+// check builds in a tree of its own, and without -trimpath go keys every compiled package of the
+// tree on its directory (cmd/go/internal/work buildActionID), so no tree would reuse what another
+// compiled.
 func goTestCommand(test manifest.GoTest, args ...string) []string {
 	return append(goCommand(test, "test", "-trimpath", "-count=1"), args...)
 }

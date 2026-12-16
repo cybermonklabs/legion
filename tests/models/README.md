@@ -113,7 +113,7 @@ go -C tools run ./models/cmd/models tools
 go -C tools run ./models/cmd/models run fixture --depth ci
 go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12
 go -C tools run ./models/cmd/models run airlock --depth ci
-go -C tools run ./models/cmd/models build-go
+go -C tools run ./models/cmd/models build-go --out /tmp/airlock-binaries airlock
 ```
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
@@ -121,7 +121,7 @@ For source and patch headers, the validator reads UTF-8 and treats CRLF and lone
 It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for the five TLC run kinds and the entry transpile, and a fault module's effective `samples` and `steps`.
 `list --json` validates the manifest and prints its data without adding defaults.
-`build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
+`build-go --out DIR [model...]` writes into `DIR` the Go test binaries the named models' checks run, or every model's (see [Run checks](#run-checks)); `run` runs them in place of `go test` where `MODELS_GO_BINARIES` names `DIR`. The airlock model's Bazel action `//packages/envoy/internal/cipher/proxyrules:airlock_go_binaries` runs it.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
 
@@ -171,7 +171,7 @@ Use the same installation prerequisites as for `tools` below.
 Before timing the model's checks, `run` calls `lake --version` in the model's directory.
 Elan installs the version in the model's `lean-toolchain` file if necessary.
 The command and its time appear on standard error, not in the model's checker or wall time.
-The Bazel target of a Lean model's leg (`//packages/envoy/internal/cipher/proxyrules:formal_model_airlock`) puts `lake` and `lean` of the toolchain `MODULE.bazel` declares on `PATH`, and `go` with the declared module tree, so the leg installs and downloads nothing and runs in the sandbox with the network denied.
+The Bazel target of a Lean model's leg (`//packages/envoy/internal/cipher/proxyrules:formal_model_airlock`) puts `lake` and `lean` of the toolchain `MODULE.bazel` declares on `PATH`, and `go` with the declared module tree, and hands the leg its Go test binaries (`MODELS_GO_BINARIES`), so the leg installs, downloads and compiles nothing and runs in the sandbox with the network denied.
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.
@@ -187,13 +187,11 @@ Ordinary Go tests run side by side, up to `--jobs`, whatever their package: each
 Fuzz targets run serially and do not receive the entry's optional subtest `parallel` setting.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
-`build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
-What the binary's environment shares with `run --depth deep`'s check of the entry is `GOWORK` at its tree's own workspace, so both build the same build list, `MODELS_DEPTH=deep`, the `deep` depth's Go inputs, whichever depth then runs, and its `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES`, in place of any the caller set; a `ci` run gives the `ci` depth's name, its Go inputs, which leave out the `deep`-only ones, and its seeds and cases instead. Its `LEGION_TEST_MODEL_TRACE_CACHE` is a directory of its own, not the run's. It does not share what `run` adds: `NO_COLOR`, `FORCE_COLOR`, the pinned Quint tools and the Lean executable. `build-go` starts from the caller's environment and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
-An entry whose module, package and tags another entry shares is built once.
-For an entry with a fuzz target it also makes the fuzz stage's build, `go test -run '^$' -fuzz '^<target>$' -fuzztime 1x`: `-fuzz` instruments the build, so its objects are cache entries of their own.
-For each fault of a property the entry decides, it builds the test binary in the fault's patched tree, as the fault's check builds it, so a fault that edits Go source finds its edited package built.
-It prints one line per build, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags, and `fuzz <target>` or `fault <name>` after that for those builds.
-The airlock model's Bazel action `//packages/envoy/internal/cipher/proxyrules:airlock_go_cache` runs `build-go airlock` with the declared Go toolchain and module tree and keeps the cache as a tar, which `matrix-leg.sh` unpacks into the leg's `GOCACHE` (`MODELS_GO_CACHE`), so the leg's `go test`s compile nothing a cached build already compiled.
+`build-go --out DIR` writes, for each Go test entry, the test binaries its checks run, each with `go test -c -trimpath` and the entry's tags in a scratch tree, as `run` builds it: `DIR/<model>/<entry>/test`, the entry's test binary; `DIR/<model>/<entry>/fuzz`, for an entry with a fuzz target, its fuzz build (`-fuzz '^<target>$'` instruments it); and `DIR/<model>/<entry>/faults/<fault>`, for each fault of a property the entry decides, the test binary built in the fault's patched tree.
+It builds with the environment a `run --depth deep` check of the entry has, so `GOWORK` names the tree's own workspace and the binaries build the same build list.
+It prints one line per binary, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags, and `fuzz <target>` or `fault <name>` after that for those builds; a `go test -c` that writes no binary fails it.
+It also writes `DIR/test2json`, built from the Go SDK's `cmd/test2json`, which the SDK ships no binary of: `go tool test2json` would build it in the run.
+Where `MODELS_GO_BINARIES` names such a directory, each Go check of `run` runs its binary in place of `go test`: in the package's directory of its scratch tree, through `DIR/test2json -t -p <import path>`, with the flags `go test` gives a binary it runs (`-test.v=test2json -test.paniconexit0 -test.count=1 -test.run`, and `-test.fuzz`, `-test.fuzztime`, `-test.timeout=0` and `-test.fuzzcachedir` at the corpus in Go's build cache for `fuzz`, else `-test.timeout=10m0s`), so its events and its fuzz corpus are the ones `go test` gives. A missing binary is the check's `NORESULT`, naming the path. The check still runs `go list` for the package's import path and `go env GOCACHE` for the fuzz corpus, and builds nothing.
 
 ### Quint search
 
