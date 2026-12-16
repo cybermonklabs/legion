@@ -250,7 +250,11 @@ recognizes cancelled jobs, a failed job with no steps or no failed-step evidence
 failures, including `ci-ok` when it fails only in setup. It reads the run's jobs
 alone, so an unreadable run listing does not hold a restart.
 Setup classification uses known workflow
-step identities, including GitHub's `Set up job`, plus that job's artifact evidence. Setup
+step identities, plus that job's artifact evidence. They include the runner's own steps, which no
+workflow names: `Set up job`, `Initialize containers` (where it starts the job's services and logs in
+to their image registry), `Stop containers`, `Complete job`, and each `Post <step>`, the cleanup half
+of a setup step. They also include the uploads of evidence earlier steps wrote, `Keep this leg's
+evidence` and `Upload the go test events`, which GitHub's artifact service fails. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`

@@ -1269,16 +1269,19 @@ def listed_name(step, context):
 def started_steps(document, case):
     """The step names GitHub lists in the jobs the case's attempt 1 starts, in ci.yaml and in each
     workflow it calls: each step that runs on some matrix row, or whose `if:` reads what the
-    fixture does not hold, such as an earlier step's output. GitHub adds Set up job to every job,
-    and Initialize containers to a job with services or a container."""
+    fixture does not hold, such as an earlier step's output. The runner adds its own steps no
+    workflow names: Set up job and Complete job to every job, Initialize containers and Stop
+    containers to a job with services or a container, and `Post <step>` after a step whose action
+    has a post hook. The action's own file says which do, so every step that uses an action gets
+    its Post step here; placement places it where its step is, as StagingSetupStep reads it."""
     results, inner = started(document, case, False)
     base = {**case.context(document), "needs": legs_needs(MOST)}
     names = set()
 
     def walk(where, job, context):
-        names.add("Set up job")
+        names.update(("Set up job", "Complete job"))
         if job.get("services") or job.get("container"):
-            names.add("Initialize containers")
+            names.update(("Initialize containers", "Stop containers"))
         try:
             rows = job_rows(job, context, where)
         except AssertionError:
@@ -1292,6 +1295,8 @@ def started_steps(document, case):
                     ran = True
                 if ran:
                     names.add(listed_name(step, row_context))
+                    if "uses" in step:
+                        names.add("Post " + listed_name(step, row_context))
 
     for name, job in document["jobs"].items():
         if results[name] == "skipped":
@@ -1311,11 +1316,12 @@ def started_steps(document, case):
 class StagingSetupSteps(unittest.TestCase):
     """recoveryOf runs a staging again when its jobs failed only in setup steps (staging_recovery.go's
     stagingSetupSteps), and a job that failed in any other step is the group's own failure. Every
-    step the merge bot's staging push runs is placed in exactly one of the two: in stagingSetupSteps
-    when it prepares the runner, its tools, caches, images or service, or reads what the run
-    already selected, so its failure comes from outside the members' change; else in WORK. A step
-    added to ci.yaml or to a workflow it calls fails here until it is placed, and a list entry
-    that names no step the push runs fails too."""
+    step the merge bot's staging push runs, the runner's own included, is placed in exactly one of
+    the two: in stagingSetupSteps when it prepares the runner, its tools, caches, images or service,
+    reads what the run already selected, or uploads evidence earlier steps wrote, so its failure
+    comes from outside the members' change; else in WORK. A `Post <step>` is placed where its step
+    is. A step added to ci.yaml or to a workflow it calls fails here until it is placed, and a list
+    entry that names no step the push runs fails too."""
 
     WORK = {
         # targets: the route, the base, the priority check and the selection.
@@ -1328,11 +1334,10 @@ class StagingSetupSteps(unittest.TestCase):
         "Check no file names the private deployment repository, company, internal host or tailnet host",
         # The graph route's test legs, from the leg's own selection check to its verdict.
         "Validate this leg's selection", "Prepare this leg's tests", "Write and freeze this leg's runtime.bazelrc",
-        "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Keep this leg's evidence",
-        "Judge this leg",
+        "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Judge this leg",
         # envoy-go's legs and the document service's race legs.
         "Unit test envoy Go package", "Report the round trips", "Report the service's peak connections",
-        "Report the CPU time of each test binary", "Check the job kept go test events", "Upload the go test events",
+        "Report the CPU time of each test binary", "Check the job kept go test events",
         "Race-test the document service",
         # ci-ok. Its refusal of a merge group's re-run attempt never runs on attempt 1.
         "Account for every browser target's rows", "Judge every job of this run",
@@ -1344,6 +1349,8 @@ class StagingSetupSteps(unittest.TestCase):
         ran = set()
         for name in self.BOT:
             ran |= started_steps(document, next(case for case in CASES if case.name == name))
+        # A Post step is the cleanup half of its step, placed with it (StagingSetupStep).
+        ran = {name.removeprefix("Post ") for name in ran}
         setup = set(setup)
         return {"unplaced": sorted(ran - setup - self.WORK), "in both": sorted(setup & self.WORK),
                 "setup the push never runs": sorted(setup - ran), "work the push never runs": sorted(self.WORK - ran)}
@@ -1355,15 +1362,17 @@ class StagingSetupSteps(unittest.TestCase):
         self.assertGreater(len(setup), 20, setup)
         self.assertEqual(len(setup), len(set(setup)), "stagingSetupSteps repeats an entry")
         ran = started_steps(load(CI_TEXT), next(case for case in CASES if case.name == self.BOT[0]))
-        self.assertTrue({"Validate this leg's selection", "Unit test envoy Go package", "Initialize containers"} <= ran, ran)
+        self.assertTrue({"Validate this leg's selection", "Unit test envoy Go package", "Initialize containers", "Complete job",
+                         "Post Run actions/checkout"} <= ran, ran)
         self.assertEqual(self.placement(load(CI_TEXT), setup),
                          {"unplaced": [], "in both": [], "setup the push never runs": [], "work the push never runs": []})
 
     def test_a_new_step_a_dead_entry_and_a_doubly_placed_step_are_named(self):
         setup = setup_steps(RECOVERY.read_text())
         planted = mutate(("      - &validate\n",
-                          "      - name: Install the planted tool\n        run: \"true\"\n      - &validate\n"))
-        self.assertEqual(self.placement(planted, setup)["unplaced"], ["Install the planted tool"])
+                          "      - name: Install the planted tool\n        run: \"true\"\n"
+                          "      - name: Use the planted action\n        uses: acme/planted@v1\n      - &validate\n"))
+        self.assertEqual(self.placement(planted, setup)["unplaced"], ["Install the planted tool", "Use the planted action"])
         faults = self.placement(load(CI_TEXT), [*setup, "Install Playwright Chromium", "Judge this leg"])
         self.assertEqual(faults["setup the push never runs"], ["Install Playwright Chromium"])
         self.assertEqual(faults["in both"], ["Judge this leg"])

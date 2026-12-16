@@ -88,13 +88,17 @@ func lostStagingRunner(job RunJob) bool {
 // These are workflow step identities, not words searched in a failure message.
 // Unnamed actions use GitHub's "Run <uses>" name, with the pinned ref removed.
 // Each is a step the bot's push run of ci.yaml runs, in ci.yaml or a workflow it calls, that
-// prepares the runner, its tools, caches, images or service, or reads what the run already
-// selected: its failure comes from outside the members' change. ci-route.test.sh
-// (StagingSetupSteps) places every step that push run runs here or in its own work.
+// prepares the runner, its tools, caches, images or service, reads what the run already
+// selected, or uploads evidence earlier steps wrote: its failure comes from outside the members'
+// change. ci-route.test.sh (StagingSetupSteps) places every step that push run runs here or in its
+// own work, the runner's own steps included.
 var stagingSetupSteps = [...]string{
-	// GitHub's own steps; it starts a job's services in Initialize containers.
+	// GitHub's own steps: it starts a job's services in Initialize containers, logging in to their
+	// image registry there, stops them in Stop containers and cleans the runner in Complete job.
 	"Set up job",
 	"Initialize containers",
+	"Stop containers",
+	"Complete job",
 	// Checkout and toolchains.
 	"Run actions/checkout",
 	"Run actions/setup-go",
@@ -148,10 +152,20 @@ var stagingSetupSteps = [...]string{
 	"Record the runner's facts and start its CPU sample",
 	"Sample the service's connections while the unit tests run",
 	"Time round trips to the idle service and start the round-trip probe",
+	// Uploads of evidence the steps before them wrote, which GitHub's artifact service fails, as it
+	// did answering HTML at FinalizeArtifact (INFRA-6469). The leg's upload finds no file only as a
+	// warning. The go test events' upload fails on none: in envoy-go's legs the events check before
+	// it fails that first, as the leg's own; in envoy-go-race-docs, which has no such check, a leg
+	// that wrote no events reads as setup, so the staging runs again within recovery's bound and
+	// never lands on that failure.
+	"Keep this leg's evidence",
+	"Upload the go test events",
 }
 
-// StagingSetupStep recognizes only the infrastructure steps recovery owns.
+// StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the
+// cleanup half of a step, an action's post hook, as "Post <step>": it is setup where its step is.
 func StagingSetupStep(name string) bool {
+	name = strings.TrimPrefix(name, "Post ")
 	if strings.HasPrefix(name, "Run ") {
 		name, _, _ = strings.Cut(name, "@")
 	}
