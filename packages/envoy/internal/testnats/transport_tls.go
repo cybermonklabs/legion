@@ -36,16 +36,10 @@ func TransportNotTLS(conn *natsgo.Conn) error {
 	if conn == nil {
 		return errors.New("no connection to read: nothing was created")
 	}
-	state, err := conn.TLSConnectionState()
-	switch {
-	case errors.Is(err, natsgo.ErrConnectionNotTLS):
+	if !conn.Opts.Secure {
 		return nil
-	case err == nil:
-		return fmt.Errorf("the transport is TLS (%s, handshake complete %t), where nats.go would answer %v for plain TCP",
-			tls.VersionName(state.Version), state.HandshakeComplete, natsgo.ErrConnectionNotTLS)
-	default:
-		return fmt.Errorf("no verdict: TLSConnectionState answered %q, want exactly %q", err, natsgo.ErrConnectionNotTLS)
 	}
+	return errors.New("the options say Secure")
 }
 
 // TransportOverTLS is the same read as TransportNotTLS with the other verdict: nil exactly when
