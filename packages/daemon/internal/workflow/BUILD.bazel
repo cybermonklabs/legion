@@ -317,6 +317,7 @@ go_test(
         "own_task_other_role_test.go",
         "owned_child_wait_test.go",
         "owner_acceptance_test.go",
+        "owner_silence_open_step_test.go",
         "owners_call_test.go",
         "parent_text_test.go",
         "pause_resume_start_test.go",

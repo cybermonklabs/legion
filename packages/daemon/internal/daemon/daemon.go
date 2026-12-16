@@ -2992,11 +2992,6 @@ type supervision struct {
 	// (ownerSilentEventID): a run that starts later is a new fact, and a run that has not started
 	// mints none.
 	openRuns func(ctx context.Context, issues []string) (map[string][]record.Run, error)
-	// saveIssueWorkspace is the backlog's save of an issue's workspace (the outbox's
-	// saveWorkspace), which the quiet replacement of a drifted pod with no role process in it
-	// makes before it replaces the pod by issue (replaceQuietPod); nil in a deployment with no
-	// workflow, which replaces no such pod.
-	saveIssueWorkspace func(ctx context.Context, issue string) (runtime.SavedWork, error)
 	// deleteSavedRefs deletes refs, branches a quiet replacement's save pushed to the origin of
 	// issue's repository (workspace.SavedRef), where that replacement took nothing
 	// (forgetQuietSave); nil in a deployment with no workflow.

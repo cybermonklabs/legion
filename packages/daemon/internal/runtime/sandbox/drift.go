@@ -48,7 +48,7 @@ var (
 // A launch never replaces a live pod a round covers for one of these reasons (relaunch,
 // roundCovers): it keeps the pod and starts its role in it, where the pod was built with that role
 // (a role the deployment defined since waits, runtime.ErrAwaitsPodUpdate), whatever kind the
-// drift is and however old the pod, since a round, or for drift that drains the quiet replacement, not the
+// drift is and however old the pod, since a round, or for a pod on an older image the quiet replacement, not the
 // launch, is what ends the roles already running there. The one exception is the round's own:
 // where the round over the pod is over and no role process runs in it (Options.RoundPodEnds), the
 // launch replaces the pod as that round's replacement, under the round's mark, rather than start a

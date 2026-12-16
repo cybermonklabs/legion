@@ -1455,7 +1455,7 @@ type roundCall struct {
 	// the last word it asks.
 	call func(ctx context.Context, due func(context.Context) error) error
 	// save, where set, is made in place of the read of the workspace (readPodWorkspace): the
-	// quiet replacement's save (saveQuietPod, saveQuietIssuePod), whose failure keeps the pod as a
+	// quiet replacement's save (saveQuietPod), whose failure keeps the pod as a
 	// failed read does. untaken, where set, is called with the read on each path on which the call
 	// replaces nothing and leaves no record standing: a keep, a record that could not be written, and
 	// a last word that refused (forgetQuietSave).
@@ -1571,6 +1571,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	}
 	if s.overtakenByLaunch(ctx, recorded, round, asked, rc.name) {
 		return
+	}
+	if read.quiet && !asked {
+		s.markQuietSaveOfGonePod(ctx, issue, read)
 	}
 	s.roundReplaced(ctx, issue, round, pod, reasons, ended, rc.named, rc.lost, read, told, rc.earlierWork, recorded, !asked)
 }
@@ -1712,14 +1715,19 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 		s.log.Info("supervise: the record of this update round's replacement was taken by the finish of another act on its pod, which ends the round as that act",
 			"issue", issue, "round", round, "pod", pod)
 		return finish, false
+	case read.quiet:
+		// A quiet replacement records no round on any claim (podquiet.go), so it has no round to
+		// end; its line names the pod, the drift it was made for and the save made before it, and
+		// says whether the call found the pod gone before it asked its last word (yield).
+		quietLine := quietReplacedLine
+		if yield {
+			quietLine = quietGoneLine
+		}
+		s.log.Info(quietLine, append(append(line, "reasons", reasons, "branches", read.saved), read.attrs()...)...)
+		return finish, true
 	case finish.Yielded:
 		s.log.Info("supervise: a launch's delete of the issue's Sandbox and its kept volume took the pod of this update round before the round's call; the call took nothing, and the round is over with no notice of its own, since the launch's finish tells the architect from the read of this record and its own",
 			"issue", issue, "round", round, "pod", pod)
-	case read.quiet:
-		// A quiet replacement records no round on any claim (podquiet.go), so it has no round to
-		// end; its line names the pod, the drift it was made for and the save made before it.
-		s.log.Info(quietReplacedLine, append(append(line, "reasons", reasons), read.attrs()...)...)
-		return finish, true
 	case s.roundOver(issue, members, round):
 		s.log.Info("supervise: the record of this update round's replacement is finished, and the round was over already", append(line, read.attrs()...)...)
 		return finish, true

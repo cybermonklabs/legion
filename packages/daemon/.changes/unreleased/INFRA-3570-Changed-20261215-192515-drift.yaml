@@ -3,10 +3,10 @@ body: |-
   A new image now reaches a running issue's pod. A pod on an older image, with no drift that breaks
   it, is replaced once it is quiet: no turn of the issue runs, every role in the pod reports
   nothing of its own running, and no claim is in a decision. The daemon first saves the workspace
-  to the issue's saved branches through a role's shim, the reviewer's last; where no role process
-  runs in the pod, the pod's launcher reads the workspace and a clean workspace counts as saved.
-  Only a replacement that goes ahead has the roles started in the next pod put back on the work the
-  save pushed; one that a turn or a busy role stops deletes the branches its save pushed. A save
+  to the issue's saved branches through a role's shim, the reviewer's last. Only a replacement
+  that goes ahead, or one whose pod went before its call, has the roles started in the next pod put
+  back on the work the save pushed; one that a turn or a busy role stops deletes the branches its
+  save pushed. A save
   that fails keeps the pod and tells the issue's architect, and the next try waits until a role of
   the issue starts or runs a turn, or an hour after a save that could not be made. Such a
   replacement asks no role anything, opens no update round, logs its own line, and counts against

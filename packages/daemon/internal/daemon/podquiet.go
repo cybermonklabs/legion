@@ -33,11 +33,12 @@ var errNoSaver = errors.New("this runtime cannot have a role's shim save the iss
 // next start (supervise's stale-plugin relaunch). It answers one where the pod is quiet
 // (quietReading), the project is not paused, no keep of the pod stands (podKeepStands: a failed
 // save keeps the pod until a claim of the issue starts or runs a turn, an hour after a save that
-// could not be made, or until the pod moves), a pod with no role process in it can be saved and
-// replaced by issue (saveIssueWorkspace, runtime.IssuePodReplacer), and the sweep's budget of
-// openings (`pod_update_rounds_per_minute`, podUpdateSweep.budget) has one left, which it takes;
-// nil where any of those fails. The other reasons the pod drifts by go with the image. The
-// replacement reads it all again before it acts (replaceQuietPod).
+// could not be made, or until the pod moves), and the sweep's budget of openings
+// (`pod_update_rounds_per_minute`, podUpdateSweep.budget) has one left, which it takes; nil where
+// any of those fails. The other reasons the pod drifts by go with the image. The replacement reads
+// it all again before it acts (replaceQuietPod). A pod no claim's process runs in is not this
+// path's: the walk reads no drift of it (walkOwnsNoPod), and the release of a pod no claim owns
+// ends it (releaseUnownedPods).
 func (s *supervision) quietReplacement(ctx context.Context, issue string, group []supervise.Claim, pod string, reasons runtime.DriftReasons,
 	sweep *podUpdateSweep, clock roundClock) *podReplacement {
 	if !slices.Contains(reasons.Kinds(), runtime.DriftImage) || clock.held() || sweep.budget.exhausted() {
@@ -45,8 +46,7 @@ func (s *supervision) quietReplacement(ctx context.Context, issue string, group 
 	}
 	round := supervise.PodRound(pod)
 	_, live, deciding := s.liveGroupDeciding(group)
-	_, inPod, held := quietReading(live, deciding, round)
-	if held != "" || (!inPod && !s.replacesByIssue()) {
+	if _, held := quietReading(live, deciding, round); held != "" {
 		return nil
 	}
 	if _, stands, err := s.podKeepStands(ctx, issue, pod, group, time.Time{}, clock.now); err != nil || stands {
@@ -57,8 +57,7 @@ func (s *supervision) quietReplacement(ctx context.Context, issue string, group 
 		return nil
 	}
 	sweep.budget.take()
-	s.log.Info(quietReplacementLine, "issue", issue, "round", round, "pod", pod, "kinds", reasons.Kinds(), "reasons", reasons.String(),
-		"byIssue", !inPod)
+	s.log.Info(quietReplacementLine, "issue", issue, "round", round, "pod", pod, "kinds", reasons.Kinds(), "reasons", reasons.String())
 	return &podReplacement{issue: issue, round: round, pod: pod, reasons: reasons.String(), quiet: true}
 }
 
@@ -67,6 +66,11 @@ const quietReplacementLine = "supervise: this issue's pod is on an older image a
 
 // quietReplacedLine is the line of a quiet replacement made (roundReplaced).
 const quietReplacedLine = "supervise: this issue's pod on an older image was saved and replaced at a quiet moment"
+
+// quietGoneLine is the line of a quiet replacement whose call found the pod gone before it asked
+// its last word (roundReplaced, yield): the call replaced nothing, and the save stands
+// (markQuietSaveOfGonePod).
+const quietGoneLine = "supervise: this issue's pod on an older image was gone before the quiet replacement's call, which replaced nothing; the work its save pushed is marked for the issue's next launch to restore"
 
 // quietKeptLine is the line of a quiet replacement whose save failed, which keeps the pod
 // (keepPodForRound).
@@ -92,61 +96,46 @@ func quietKeptMessage(issue, pod string, claims store.ClaimStates, failed error)
 	}, " ")
 }
 
-// replacesByIssue is whether this daemon can save and replace a pod with no role process in it:
-// the backlog's save of the workspace through the pod's launcher (saveIssueWorkspace) and a
-// runtime that replaces a pod by issue (runtime.IssuePodReplacer).
-func (s *supervision) replacesByIssue() bool {
-	_, replaces := s.runtime.(runtime.IssuePodReplacer)
-	return replaces && s.saveIssueWorkspace != nil
-}
-
-// quietReading is what a quiet replacement reads of the claims of round's pod: the claim whose
-// process in the pod the pod is saved and replaced through, whether one is there (inPod), and ""
-// where the pod is quiet, otherwise what holds it. A pod is quiet where no machine of the issue is
-// deciding (deciding), every claim with a process in the pod that is not gone is between turns
-// (ready or idle), no claim of the issue runs a turn (workingClaims), every claim with a process in
-// the pod reports nothing of its own running since its last turn began (backgroundClaims: a
-// subagent, a background job, or no report at all), and the claims record one pod (groupPod). The
-// process is that of a claim that is not gone (supervise.Claim.Gone: failed, retired or suspended,
-// which runs nothing). A pod with no such process in it is quiet too, and inPod is false: it is
-// saved through its launcher and replaced by issue.
-func quietReading(live, deciding []supervise.Claim, round string) (through supervise.Claim, inPod bool, held string) {
+// quietReading is the claim whose process in round's pod a quiet replacement saves and replaces the
+// pod through, and "" where the pod is quiet, otherwise what holds it. A pod is quiet where no
+// machine of the issue is deciding (deciding), every claim with a process in the pod is between
+// turns (ready or idle), no claim of the issue runs a turn (workingClaims), every claim with a
+// process in the pod reports nothing of its own running since its last turn began
+// (backgroundClaims: a subagent, a background job, or no report at all), the claims record one pod
+// (groupPod), and a role process runs in the pod to save its workspace through (podProcess).
+func quietReading(live, deciding []supervise.Claim, round string) (supervise.Claim, string) {
 	if len(deciding) > 0 {
-		return supervise.Claim{}, false, "the machine of " + strings.Join(namesOf(deciding), ", ") + " is deciding something"
+		return supervise.Claim{}, "the machine of " + strings.Join(namesOf(deciding), ", ") + " is deciding something"
 	}
 	for _, c := range live {
-		if inRoundPod(c, round) && !c.Gone() && c.State != supervise.StateReady && c.State != supervise.StateIdle {
-			return supervise.Claim{}, false, fmt.Sprintf("the %s is %s", c.Role, c.State)
+		if inRoundPod(c, round) && c.State != supervise.StateReady && c.State != supervise.StateIdle {
+			return supervise.Claim{}, fmt.Sprintf("the %s is %s", c.Role, c.State)
 		}
 	}
 	if working := workingClaims(live); len(working) > 0 {
-		return supervise.Claim{}, false, "the turn of " + strings.Join(working, ", ") + " runs"
+		return supervise.Claim{}, "the turn of " + strings.Join(working, ", ") + " runs"
 	}
 	if background := backgroundClaims(live, round); background.holds() {
-		return supervise.Claim{}, false, background.refusal()
+		return supervise.Claim{}, background.refusal()
 	}
 	if _, split := groupPod(live); split {
-		return supervise.Claim{}, false, "the claims of the issue run in two pods"
+		return supervise.Claim{}, "the claims of the issue run in two pods"
 	}
-	for _, c := range live {
-		if inRoundPod(c, round) && !c.Gone() {
-			return c, true, ""
-		}
+	through, reached := podProcess(live, round)
+	if !reached || awaitsRoundPod(through, round) {
+		return supervise.Claim{}, "no role process runs in the pod"
 	}
-	return supervise.Claim{}, false, ""
+	return through, ""
 }
 
 // replaceQuietPod makes the quiet replacement the walk left the sweep (quietReplacement), after the
 // walk (reconcilePodUpdates): it reads the issue's claims and the project's pause again, and where
-// the pod is still quiet it saves the workspace and replaces the pod through the round's call
-// (replaceForRound), whose last word reads the quiet again under the pod's launch turn
-// (quietReplacementDue). Where a role process runs in the pod, the save goes through the roles'
-// shims (saveQuietPod) and the pod is replaced through that process (ReplacePod); where none does,
-// the backlog's save reads the workspace through the pod's launcher (saveQuietIssuePod) and the pod
-// is replaced by issue (ReplaceIssuePod). A save that fails keeps the pod as a failed read does
-// (roundKeeps, keepPodForRound): the keep's record holds the next quiet replacement back
-// (podKeepStands). Where the replacement takes nothing after its save pushed work, the branches it
-// pushed are deleted (forgetQuietSave).
+// the pod is still quiet it saves the workspace through the roles' shims (saveQuietPod) and
+// replaces the pod through a role's process (ReplacePod), by the round's call (replaceForRound),
+// whose last word reads the quiet again under the pod's launch turn (quietReplacementDue). A save
+// that fails keeps the pod as a failed read does (roundKeeps, keepPodForRound): the keep's record
+// holds the next quiet replacement back (podKeepStands). Where the replacement takes nothing after
+// its save pushed work, the branches it pushed are deleted (forgetQuietSave).
 func (s *supervision) replaceQuietPod(ctx context.Context, replace podReplacement) {
 	issue, round, pod := replace.issue, replace.round, replace.pod
 	at := s.plan.clock.Now()
@@ -165,43 +154,26 @@ func (s *supervision) replaceQuietPod(ctx context.Context, replace podReplacemen
 			"issue", issue, "pod", pod)
 		return
 	}
-	through, inPod, held := quietReading(live, deciding, round)
+	through, held := quietReading(live, deciding, round)
 	if held != "" {
 		s.log.Info("supervise: this issue's drifted pod is no longer quiet now the sweep has reached its replacement; nothing was saved or replaced",
 			"issue", issue, "pod", pod, "reason", held)
 		return
 	}
-	rc := roundCall{
+	s.replaceForRound(ctx, replace, at, told, live, nil, clock, roundCall{
+		process: podKnown(through),
 		name:    "quiet replacement",
 		notDue:  "supervise: the quiet replacement of this issue's drifted pod was no longer due when its pod's launch turn came; nothing was replaced",
 		failed:  "supervise: replace this issue's quiet drifted pod; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
 		due:     s.quietReplacementDue,
 		untaken: s.forgetQuietSave,
-	}
-	if inPod {
-		rc.process = podKnown(through)
-		rc.save = func(ctx context.Context, at time.Time) workspaceRead {
+		save: func(ctx context.Context, at time.Time) workspaceRead {
 			return s.saveQuietPod(ctx, issue, round, live, at)
-		}
-		rc.call = func(ctx context.Context, due func(context.Context) error) error {
+		},
+		call: func(ctx context.Context, due func(context.Context) error) error {
 			return s.runtime.ReplacePod(ctx, podKnown(through), due)
-		}
-	} else {
-		replacer, ok := s.runtime.(runtime.IssuePodReplacer)
-		if !ok || s.saveIssueWorkspace == nil {
-			s.log.Info("supervise: no role process runs in this issue's drifted pod, and this daemon cannot save and replace it by issue; nothing was replaced",
-				"issue", issue, "pod", pod)
-			return
-		}
-		replace.by = viaIssue
-		rc.save = func(ctx context.Context, at time.Time) workspaceRead {
-			return s.saveQuietIssuePod(ctx, issue, round, at)
-		}
-		rc.call = func(ctx context.Context, due func(context.Context) error) error {
-			return replacer.ReplaceIssuePod(ctx, issue, pod, due)
-		}
-	}
-	s.replaceForRound(ctx, replace, at, told, live, nil, clock, rc)
+		},
+	})
 }
 
 // quietReplacementDue is the last word of a quiet replacement, which the runtime asks under the
@@ -228,7 +200,7 @@ func (s *supervision) quietReplacementDue(issue, round string, read workspaceRea
 		if turned := turnsSince(live, read.at); len(turned) > 0 {
 			return fmt.Errorf("%w: %s started a turn after the save of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
 		}
-		if _, _, held := quietReading(live, deciding, round); held != "" {
+		if _, held := quietReading(live, deciding, round); held != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, held)
 		}
 		if err := s.holdRoundMembers(ctx, round, read.operation, told); err != nil {
@@ -272,6 +244,22 @@ func (s *supervision) forgetQuietSave(ctx context.Context, issue string, read wo
 		"issue", issue, "round", read.round, "branches", read.saved)
 }
 
+// markQuietSaveOfGonePod marks the save of a quiet replacement whose call found the pod gone
+// before it asked its last word (replaceForRound, asked false): the Sandbox was absent or
+// suspended, or ran another pod. Nothing refused the save, and the saved pod is gone, so the
+// branches it pushed may hold the only copy of the work: the mark has each launch of the issue's
+// generation restore them (store.Store.MarkSavedWork). A mark that cannot be written is logged
+// with the branches, which a person restores.
+func (s *supervision) markQuietSaveOfGonePod(ctx context.Context, issue string, read workspaceRead) {
+	if len(read.saved) == 0 {
+		return
+	}
+	if err := s.supervisor.store.MarkSavedWork(ctx, s.plan.project, issue); err != nil && ctx.Err() == nil {
+		s.log.Error("supervise: mark the saved work of a quiet replacement whose pod was gone before its call; no launch restores the branches its save pushed until a person does",
+			"issue", issue, "round", read.round, "branches", read.saved, "error", err)
+	}
+}
+
 // saveQuietPod saves the workspace of issue's pod, the pod of round, before its quiet replacement,
 // as the read a round's replacement makes before its call (readPodWorkspace), from at: through
 // the shim of each claim of live whose process runs in the pod, until one saves
@@ -304,7 +292,7 @@ func (s *supervision) saveQuietPod(ctx context.Context, issue, round string, liv
 	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	var savers []supervise.Claim
 	for _, c := range live {
-		if inRoundPod(c, round) && !c.Gone() {
+		if inRoundPod(c, round) {
 			savers = append(savers, c)
 		}
 	}
@@ -339,31 +327,6 @@ func (s *supervision) saveQuietPod(ctx context.Context, issue, round string, liv
 		read.err = errors.New("no role process of the issue runs in the pod to save its workspace through")
 	} else {
 		read.err = errors.New("the save of the workspace failed " + strings.Join(failures, "; "))
-	}
-	return read
-}
-
-// saveQuietIssuePod saves the workspace of issue's pod, the pod of round, where no role process
-// runs in it, through the backlog's save (saveIssueWorkspace, the outbox's saveWorkspace), from at:
-// with no process to push through, that save has the pod's launcher read the workspace, takes a
-// workspace that holds nothing unsaved as saved and fails one that holds work. The answer is a read
-// for the round's call, marked as a quiet save, made by issue.
-func (s *supervision) saveQuietIssuePod(ctx context.Context, issue, round string, at time.Time) workspaceRead {
-	read := workspaceRead{round: round, by: viaIssue, at: at, quiet: true}
-	limited, done := context.WithTimeout(ctx, s.cfg.SlowCommandTimeout+s.plan.orphanSweep)
-	defer done()
-	saved, err := s.saveIssueWorkspace(limited, issue)
-	for _, copy := range saved.Copies {
-		read.saved = append(read.saved, copy.Ref)
-	}
-	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
-	switch {
-	case err != nil:
-		read.err = fmt.Errorf("the save of the workspace through the pod's launcher failed: %w", err)
-	case saved.PodUID != "" && saved.PodUID != pod:
-		read.err = fmt.Errorf("the save ran in pod %s, not the drifted pod %s", saved.PodUID, pod)
-	default:
-		read.work = runtime.WorkspaceWork{PodUID: saved.PodUID}
 	}
 	return read
 }

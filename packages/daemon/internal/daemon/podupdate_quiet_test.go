@@ -275,17 +275,21 @@ func TestATurnDuringTheSaveLeavesNoMarkAndNoSavedBranch(t *testing.T) {
 	}
 }
 
-// The reviewer's shim is asked last: beside the implementer, the save goes through the
-// implementer's shim, whichever token sorts first.
+// The reviewer's shim is asked last: beside the tester, whose token sorts after the reviewer's
+// (…-reviewer before …-tester), the save goes through the tester's shim. Token order alone would
+// pick the reviewer, so only the reviewer-last rule passes this.
 func TestTheQuietSaveAsksTheReviewerAfterAnotherRole(t *testing.T) {
 	t.Parallel()
-	rig := quietRig(t, readyWorker(claim.RoleReviewer), readyWorker(claim.RoleImplementer))
+	rig := quietRig(t, readyWorker(claim.RoleReviewer), readyWorker(claim.RoleTester))
+	if reviewer, tester := rig.tokens[claim.RoleReviewer], rig.tokens[claim.RoleTester]; reviewer >= tester {
+		t.Fatalf("premise: the reviewer's token %s sorts after the tester's %s", reviewer, tester)
+	}
 	rig.reportsNothingRunning(claim.RoleReviewer)
-	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
 	rig.sweepsSettled(1)
-	rig.wantSavedThenReplaced("a sweep over a quiet pod of the reviewer and the implementer")
-	if saved := rig.rt.CallsOf("SaveWorkspaceWork")[0].Token; saved != rig.tokens[claim.RoleImplementer] {
-		t.Fatalf("the save went through %s, want the implementer's claim %s before the reviewer's", saved, rig.tokens[claim.RoleImplementer])
+	rig.wantSavedThenReplaced("a sweep over a quiet pod of the reviewer and the tester")
+	if saved := rig.rt.CallsOf("SaveWorkspaceWork")[0].Token; saved != rig.tokens[claim.RoleTester] {
+		t.Fatalf("the save went through %s, want the tester's claim %s before the reviewer's", saved, rig.tokens[claim.RoleTester])
 	}
 }
 
@@ -315,26 +319,6 @@ func TestAnUnreadRepositoryRecordHoldsTheQuietReplacement(t *testing.T) {
 	rig.wantUntouched("two sweeps whose read of the issue's repository failed")
 }
 
-// A drifted pod whose one claim failed runs no role process: the backlog's save reads its
-// workspace through the pod's launcher, and the pod is replaced by issue.
-func TestAQuietPodWithNoRoleProcessIsSavedThroughItsLauncherAndReplacedByIssue(t *testing.T) {
-	t.Parallel()
-	failed := podUpdateRole{role: claim.RoleTester, state: supervise.StateFailed, session: true, inPod: true, contract: api.DaemonAPIVersion()}
-	rig := quietRig(t, failed)
-	var saved []string
-	rig.s.saveIssueWorkspace = func(_ context.Context, issue string) (runtime.SavedWork, error) {
-		saved = append(saved, issue)
-		return runtime.SavedWork{PodUID: podUpdatePod}, nil
-	}
-	rig.sweepsSettled(1)
-	if !slices.Equal(saved, []string{podUpdateIssue}) {
-		t.Fatalf("the quiet replacement of a pod with no role process saved %v, want the backlog's save of %s", saved, podUpdateIssue)
-	}
-	if byIssue := rig.rt.CallsOf("ReplaceIssuePod"); len(byIssue) != 1 || byIssue[0].Issue != podUpdateIssue {
-		t.Fatalf("the quiet replacement of a pod with no role process replaced by issue %+v, want one replacement of %s", byIssue, podUpdateIssue)
-	}
-}
-
 // Each quiet replacement takes one of the sweep's openings: under pod_update_rounds_per_minute 1,
 // a sweep over two quiet pods on an older image replaces one.
 func TestQuietReplacementsAreChargedToTheRoundsPerMinute(t *testing.T) {
@@ -356,8 +340,9 @@ func TestQuietReplacementsAreChargedToTheRoundsPerMinute(t *testing.T) {
 }
 
 // A save that pushed work marks the issue's current generation as the one whose saved work its
-// next launch restores (record.Issue.SavedWorkGeneration, runtime.SpawnSpec.RestoreSavedWork), so
-// the roles started in the pod that replaces this one stand on the work they left.
+// next launch restores (record.Issue.SavedWorkGeneration), so the role started in the pod that
+// replaces this one is launched to stand on the work it left (runtime.SpawnSpec.RestoreSavedWork),
+// and no branch the save pushed is deleted.
 func TestAQuietReplacementThatSavedWorkHasItRestoredInTheNextPod(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
@@ -373,6 +358,10 @@ func TestAQuietReplacementThatSavedWorkHasItRestoredInTheNextPod(t *testing.T) {
 	if len(*deleted) != 0 {
 		t.Fatalf("a quiet replacement that took the pod deleted the saved branches %v, which the next pod's launches restore", *deleted)
 	}
+	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
+	if launch := lastLaunch(t, rig.rt, rig.tokens[claim.RoleImplementer]); !launch.RestoreSavedWork {
+		t.Fatalf("the implementer's launch into the pod that replaced the saved one is %+v, want it to restore the saved work", launch)
+	}
 }
 
 // busyActs is the rig's runtime with the pod's launch turn held by another act, so each read of a
@@ -384,8 +373,8 @@ func (busyActs) ReadAct(context.Context, string, runtime.RecordedAct, func(conte
 }
 
 // A quiet replacement whose record stands holds its issue: while the read of its act cannot be
-// made, the sweeps after it save nothing and replace nothing again. The control is a quiet record
-// read as a round's, whose round no claim records, which holds nothing.
+// made, the sweeps after it save nothing and replace nothing again. Read as a round's record, whose
+// round no claim records, the record would hold nothing, and each later sweep would save again.
 func TestAStandingQuietReplacementRecordHoldsItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
@@ -402,5 +391,102 @@ func TestAStandingQuietReplacementRecordHoldsItsIssue(t *testing.T) {
 	rig.sweepsSettled(2)
 	if got := rig.methodsOf("SaveWorkspaceWork", "ReplacePod"); !slices.Equal(got, want) {
 		t.Fatalf("two sweeps while the quiet replacement's record stands called the runtime %v in all, want nothing after %v", got, want)
+	}
+}
+
+// A quiet replacement whose call finds the pod gone before it asks its last word replaced nothing,
+// and the pod its save ran in is gone: the branches the save pushed are marked for the issue's next
+// launch, not deleted, and the log says the pod was gone, not that it was replaced.
+func TestAQuietReplacementThatFindsThePodGoneMarksItsSave(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.rt.ScriptSavedWork(podUpdateIssue, []shimwire.SavedRef{savedRef})
+	deleted := rig.recordDeletes()
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.rt.FindNoPodToReplace(true)
+	rig.sweepsSettled(1)
+	if gone := rig.rt.CallsOf("ReplacePodNoPod"); len(gone) != 1 {
+		t.Fatalf("premise: the sweep's call found the pod gone %d times, want once", len(gone))
+	}
+	if generation := rig.savedWorkGeneration(); generation != 1 {
+		t.Fatalf("after a save whose pod was gone before the call the saved work generation is %d, want 1, the generation the next launch restores", generation)
+	}
+	if len(*deleted) != 0 {
+		t.Fatalf("a save whose pod was gone before the call deleted %v, which may be the only copy of the work", *deleted)
+	}
+	if logs := rig.logs.String(); !strings.Contains(logs, quietGoneLine) || strings.Contains(logs, quietReplacedLine) {
+		t.Fatalf("the sweep logged %q, want the line that the pod was gone and not the line that it was replaced", logs)
+	}
+}
+
+// refuseSavedWorkMark has the rig's store refuse every write of an issue's saved work generation
+// (store.Store.MarkSavedWork) until the returned func runs.
+func (r *podUpdateRig) refuseSavedWorkMark() func() {
+	r.t.Helper()
+	for _, statement := range []string{
+		`create function refuse_saved_work_mark() returns trigger language plpgsql as $$ begin raise exception 'the mark is refused'; end $$`,
+		`create trigger refuse_saved_work_mark before update of saved_work_generation on issues for each row execute function refuse_saved_work_mark()`,
+	} {
+		if _, err := r.pool.Exec(r.ctx, statement); err != nil {
+			r.t.Fatalf("refuse the saved work mark: %v", err)
+		}
+	}
+	return func() {
+		r.t.Helper()
+		if _, err := r.pool.Exec(r.ctx, `drop trigger refuse_saved_work_mark on issues`); err != nil {
+			r.t.Fatalf("take the refusal of the saved work mark away: %v", err)
+		}
+	}
+}
+
+// A mark that cannot be written refuses the quiet replacement in its last word: nothing is
+// replaced, the branches the save pushed are deleted, and the claims the last word held are let go,
+// so once the mark can be written the next quiet sweep replaces the pod.
+func TestAMarkThatCannotBeWrittenRefusesTheQuietReplacement(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.rt.ScriptSavedWork(podUpdateIssue, []shimwire.SavedRef{savedRef})
+	deleted := rig.recordDeletes()
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	allow := rig.refuseSavedWorkMark()
+	rig.sweepsSettled(1)
+	if replaced := rig.rt.CallsOf("ReplacePod"); len(replaced) != 0 {
+		t.Fatalf("a quiet replacement whose mark was refused replaced the pod %d times, want none", len(replaced))
+	}
+	if generation := rig.savedWorkGeneration(); generation != 0 {
+		t.Fatalf("a refused mark left the saved work generation %d, want none", generation)
+	}
+	if !slices.Equal(*deleted, []string{savedRef.Ref}) {
+		t.Fatalf("a quiet replacement whose mark was refused deleted %v, want the branch its save pushed, %s", *deleted, savedRef.Ref)
+	}
+	allow()
+	rig.sweepsSettled(1)
+	if replaced := rig.rt.CallsOf("ReplacePod"); len(replaced) != 1 {
+		t.Fatalf("the sweep after the mark could be written again replaced the pod %d times, want once: the refused last word let its held claims go", len(replaced))
+	}
+}
+
+// A quiet replacement whose call failed leaves its record, and the next sweep reads its act as not
+// made: the record is forgotten and the branches its save pushed are deleted. The later saves of
+// that sweep fail, so they push nothing a later delete could be about.
+func TestAQuietReplacementReadAsNotMadeDeletesItsSavedBranches(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.rt.ScriptSavedWork(podUpdateIssue, []shimwire.SavedRef{savedRef})
+	deleted := rig.recordDeletes()
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.rt.FailReplacePod(errors.New("the cluster refused the suspension"))
+	rig.sweepsSettled(1)
+	if len(*deleted) != 0 {
+		t.Fatalf("premise: the failed call deleted %v, want nothing while its record stands", *deleted)
+	}
+	rig.rt.FailReplacePod(nil)
+	rig.rt.FailSaveWorkspaceWork(podUpdateIssue, errors.New("the shim could not reach origin"))
+	rig.sweepsSettled(1)
+	if !slices.Equal(*deleted, []string{savedRef.Ref}) {
+		t.Fatalf("the sweep that read the quiet replacement's act as not made deleted %v, want the branch its save pushed, %s", *deleted, savedRef.Ref)
 	}
 }
