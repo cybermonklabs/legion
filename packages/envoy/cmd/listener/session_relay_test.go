@@ -2039,6 +2039,156 @@ func TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamO
 	}
 }
 
+// A receive term that ends and comes back to the same listener, as a lease that lapsed and was
+// resumed does, restarts a session's consumer only once the run the ended term stopped has handed
+// that session's frames back. The stopped run's naks name the consumer, and a restart at the ack
+// floor creates it again under the same name (the fixed naming mode): a nak that reaches the new
+// consumer after it delivered that message to the new term's relay, and before that frame was
+// answered, is applied to that delivery, so the session is sent the message once more, behind the
+// messages of higher sequences. The row holds the stopped run's hand-over (handOverBegins) for
+// 2 s after the term comes back and then lets it go: the new term sends the session each message
+// once, as a first delivery of the consumer it created again, and nothing more.
+func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *testing.T) {
+	t.Parallel()
+	// The fake clock stands still, so no receipt wait passes and every frame stays held.
+	rig, _ := newRelayRigOnFakeClock(t)
+	sessionID := "ses_relay_term_back_" + id.New()
+	handingBack, release := make(chan struct{}), make(chan struct{})
+	var began sync.Once
+	// Set before the session registers, which starts its first run.
+	rig.relays.handOverBegins = func(handed string, reason relayCancelReason) {
+		if handed == sessionID && reason == relayCancelTermEnded {
+			began.Do(func() { close(handingBack) })
+			<-release
+		}
+	}
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
+	// A nil answer leaves the stand-in silent: every frame stays outstanding.
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	const held = 4
+	agent := contracts.LegacyAgentSubject(sessionID)
+	items := make([]contracts.Envelope, 0, held)
+	for range held {
+		item, _ := rig.storeEvent(t, agent)
+		items = append(items, item)
+	}
+	requireFrames(t, standIn.receive(t, held), items...)
+	awaitAckState(t, rig.consumers, sessionID, held, 0)
+
+	rig.relays.setOwned(false)
+	testwait.Receive(t, "the stopped run of "+sessionID+" to begin its hand-over", handingBack)
+	rig.relays.setOwned(true)
+	time.Sleep(2 * time.Second)
+	released.Do(func() { close(release) })
+
+	// Every frame the new term sends, until 3 s pass with none.
+	var again []relayedFrame
+	for quiet := time.NewTimer(3 * time.Second); ; {
+		select {
+		case frame := <-standIn.frames:
+			again = append(again, frame)
+			quiet.Reset(3 * time.Second)
+			continue
+		case <-quiet.C:
+		}
+		break
+	}
+	sent := make([]string, len(again))
+	for index, frame := range again {
+		sent[index] = fmt.Sprintf("seq %d delivery %s", frame.seq, frame.msg.Header.Get(relayHeaderDelivered))
+	}
+	if len(again) != held {
+		t.Fatalf("the new term sent %s %d frames, want each of its %d messages once: %v", sessionID, len(again), held, sent)
+	}
+	requireFrames(t, again, items...)
+	for _, frame := range again {
+		if delivered := frame.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
+			t.Fatalf("the new term sent seq %d as delivery %s, want its first from the consumer it created again: %v", frame.seq, delivered, sent)
+		}
+	}
+}
+
+// holdReplies holds every reply the rig's relay takes at the start of its reply handler
+// (sessionRelays.beforeReply) until the returned function lets them go: the session's answers sit
+// delivered to the listener's connection and unread, as they do while a stopped process is not
+// scheduled. The returned channel closes when the first reply arrives. It must be called before
+// any relay of the rig starts.
+func holdReplies(t *testing.T, rig *relayRig) (arrived <-chan struct{}, letGo func()) {
+	t.Helper()
+	first, let := make(chan struct{}), make(chan struct{})
+	var arriving, letting sync.Once
+	rig.relays.beforeReply = func() {
+		arriving.Do(func() { close(first) })
+		<-let
+	}
+	letGo = func() { letting.Do(func() { close(let) }) }
+	t.Cleanup(letGo)
+	return first, letGo
+}
+
+// A relay whose receipt wait passes while the session's answer to its frame is delivered to the
+// listener's connection and not yet read reads that answer before it judges the session silent:
+// the frame is acked, the relay does not pause, and the session is not sent the message again. A
+// listener process stopped past the receipt wait wakes to both at once, and whichever of its relay
+// and its reply handler runs first must not decide whether the session sees the message twice. The
+// row holds the reply at the start of the reply handler (holdReplies) while it moves the relay's
+// clock past the receipt wait, and lets it go 1 s later.
+func TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID := "ses_relay_unread_wait_" + id.New()
+	arrived, letGo := holdReplies(t, rig)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	now := fake.Now()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), item)
+	testwait.Receive(t, "the session's answer to reach the listener's reply handler", arrived)
+	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
+	fake.Advance(relayReceiptWait)
+	time.Sleep(time.Second)
+	letGo()
+
+	if cause := relayCopyCause(rig.harness.logs.String(), sessionID); cause != "" {
+		t.Fatalf("the relay logged %q for a frame whose answer it held unread", cause)
+	}
+	awaitAckState(t, rig.consumers, sessionID, 0, seq)
+	// A relay that paused would restart at the ack floor after its first backoff and send the
+	// message again.
+	fake.Advance(relayPauseFirst)
+	standIn.none(t, 2*time.Second)
+}
+
+// A relay whose term ends while the session's answer to its frame is delivered to the listener's
+// connection and not yet read reads that answer before it hands its frames back: the frame is
+// acked, not naked, so the session is not sent the message again by whichever listener relays it
+// next. The row holds the reply at the start of the reply handler (holdReplies) while it ends the
+// term, and lets it go 1 s later.
+func TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRelayRigOnFakeClock(t)
+	sessionID := "ses_relay_unread_handback_" + id.New()
+	arrived, letGo := holdReplies(t, rig)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), item)
+	testwait.Receive(t, "the session's answer to reach the listener's reply handler", arrived)
+	rig.relays.setOwned(false)
+	time.Sleep(time.Second)
+	letGo()
+
+	awaitLogLine(t, rig, "session relay stopped;")
+	if record := handOverLineNaming(t, rig.harness.logs.String(), sessionID); record["returned"] != float64(0) {
+		t.Fatalf("the relay handed back a frame whose answer it held unread: %v", record)
+	}
+	awaitAckState(t, rig.consumers, sessionID, 0, seq)
+	rig.relays.setOwned(true)
+	standIn.none(t, 3*time.Second)
+}
+
 // requireWholeRelayHandOver checks that the relay sent every nak before the next
 // pull reads the redeliveries. The server's ack timer alone cannot satisfy this check.
 func requireWholeRelayHandOver(t *testing.T, rig *relayRig, sessionID string, count int) {

@@ -76,6 +76,10 @@ const (
 	// session again after relayPauseFirst, or until a registration of the session heard after that
 	// frame went out ends the pause (relayRun.waitPause).
 	relayReceiptWait = 3 * time.Second
+	// relayReplyReadWait bounds the read of the replies already delivered to the session-consumer
+	// connection that a relay makes before it pauses on its receipt wait or hands its frames back
+	// (readReplies): a flush's round trip and the reply handler's work on what it had queued.
+	relayReplyReadWait = 2 * time.Second
 	// relayPauseFirst and relayPauseMax bound the wait before a paused relay restarts at the ack
 	// floor and sends the session its unanswered messages again; it doubles from the first to the
 	// max while the session answers none of them, and a frame the session answers puts it back to
@@ -336,6 +340,15 @@ type sessionRelays struct {
 
 	// relays is each session's current relay; only the loop reads or writes it.
 	relays map[string]*relayRun
+	// stopped is, for each session whose relay the loop cancelled and took out of relays with
+	// no run put in its place (stopAll, apply), that run's done: the session's next run waits for
+	// it before it pulls (start), as a run that replaces a live one waits for that one. Until it
+	// returns, the stopped run may still be handing its frames back, and its naks name the
+	// session's consumer, which a restart at the ack floor creates again under the same name in
+	// the fixed naming mode: a nak that reached the new consumer after it had delivered that
+	// message to the next run would have it delivered once more. Only the loop reads or writes it,
+	// and its prune tick drops the entries of runs that have returned.
+	stopped map[string]<-chan struct{}
 	// listed holds, by session id, the consumers listed for the relays that the receive term
 	// starts together (listConsumers), until the loop has applied the events of that gain;
 	// nil otherwise. Fixed-mode cleanup shares this map, so nothing writes it after listing.
@@ -377,6 +390,9 @@ type sessionRelays struct {
 	// a lost connection to come back (relay, bus.Reconnected), once relayNATS has returned.
 	// Nothing outside a test sets it.
 	beforeReconnectWait func(sessionID string)
+	// beforeReply, when not nil, runs at the start of onReply, on the reply subscription's
+	// goroutine, before the reply is read. Nothing outside a test sets it.
+	beforeReply func()
 }
 
 // relayPassedSet is the stored messages the relays acknowledged without a frame, because the frame
@@ -821,6 +837,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		events:       map[string]relayNotice{},
 		wake:         make(chan struct{}, 1),
 		relays:       map[string]*relayRun{},
+		stopped:      map[string]<-chan struct{}{},
 		restarts:     make(chan struct{}, relayRestartLimit),
 		frames:       map[string]*relayFrame{},
 	}
@@ -959,6 +976,7 @@ func (m *sessionRelays) loop() {
 			// Each lapse it finds is a change, which onChange hears.
 			m.sessions.PruneLapsed()
 			m.pruneAdmissions(now)
+			m.pruneStopped()
 			continue
 		case <-m.wake:
 		}
@@ -1011,8 +1029,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	run := m.relays[sessionID]
 	if ours, why := m.wanted(sessionID); !ours {
 		if run != nil {
-			run.cancel(why)
-			delete(m.relays, sessionID)
+			m.stopRun(sessionID, run, why)
 		}
 		m.forgetRepositoryGap(sessionID)
 		// A run of give-backs of a session that leaves ends unlogged: no mark write of it lands here.
@@ -1064,11 +1081,11 @@ func (m *sessionRelays) pruneAdmissions(now time.Time) {
 // after a nak (reMarkWithheldGap) runs on no term and is not waited for either, and one whose
 // write fails notes a fresh mark the entry does not carry, after the clear too: where this
 // listener's term comes back and it relays the session again, the run sends that mark from this
-// process (owedRepositoryGap), and no other listener learns of it.
+// process (owedRepositoryGap), and no other listener learns of it. A term that comes back starts
+// each session's next run, which waits for the run this stopped (stopped, start).
 func (m *sessionRelays) stopAll(reason relayCancelReason) {
 	for sessionID, run := range m.relays {
-		run.cancel(reason)
-		delete(m.relays, sessionID)
+		m.stopRun(sessionID, run, reason)
 	}
 	m.repositoryGapsMu.Lock()
 	defer m.repositoryGapsMu.Unlock()
@@ -1077,6 +1094,26 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 	// run this term began: giveBackWithheld would log no line for it, and the next mark write or
 	// fresh repository answer would log an end that counts this term's give-backs as well.
 	clear(m.givenBack)
+}
+
+// stopRun cancels sessionID's run for reason and takes it out of relays with no run in its place,
+// keeping its done for the session's next run to wait for (stopped).
+func (m *sessionRelays) stopRun(sessionID string, run *relayRun, reason relayCancelReason) {
+	run.cancel(reason)
+	delete(m.relays, sessionID)
+	m.stopped[sessionID] = run.done
+}
+
+// pruneStopped forgets each stopped run that has returned (stopped): a session's next run has
+// nothing of it to wait for.
+func (m *sessionRelays) pruneStopped() {
+	for sessionID, done := range m.stopped {
+		select {
+		case <-done:
+			delete(m.stopped, sessionID)
+		default:
+		}
+	}
 }
 
 // wanted reports whether this listener relays sessionID: it serves its machine's receive term,
@@ -1130,16 +1167,22 @@ func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, boo
 	return nil, false
 }
 
-// start starts a run of sessionID's relay, once the run it replaces, previous, has returned. A run
-// started by the burst of gaining the receive term takes the session's listed consumer.
+// start starts a run of sessionID's relay, once the run it replaces, previous, has returned, or,
+// with no run to replace, the run of the session the loop last stopped (stopped). A run started by
+// the burst of gaining the receive term takes the session's listed consumer.
 func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
+	if previous == nil {
+		previous = m.stopped[sessionID]
+	}
+	delete(m.stopped, sessionID)
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
-		// A run replaced is always stopped first, so it returns promptly; the wait keeps two pulls
-		// of one consumer from overlapping.
+		// A run replaced or stopped is always cancelled first, so it returns once it has handed
+		// its frames back; the wait keeps two pulls of one consumer from overlapping, and the
+		// stopped run's naks from reaching the consumer this run's restart creates again.
 		if previous != nil {
 			<-previous
 		}
@@ -1640,7 +1683,8 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 // relayNATS restarts a NATS session's consumer at its ack floor and publishes each message it pulls
 // as a frame on the session's relay subject, in stream order, with up to the consumer's
 // MaxAckPending in flight. It pauses, sending nothing more, once the oldest frame the session has
-// not answered has waited the receipt wait (receiptWait), and records that frame's mark as the one
+// not answered, after a read of the replies its connection holds (readReplies), has waited the
+// receipt wait (receiptWait), and records that frame's mark as the one
 // the run paused on (relayRun.pausedOn): the frames in flight are left to their ack wait, and the
 // relay starts again at the ack floor after its pause backoff, or at a registration of the session
 // heard after that frame went out, whichever comes first (sessionRelays.relay, relayRun.waitPause),
@@ -1783,8 +1827,15 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				run.pausedOn = sent
-				return relayPaused
+				// The session is judged silent only on the replies its connection holds: an
+				// answer that reached the connection while the relay was not scheduled is read
+				// first (readReplies), and the oldest frame it leaves unanswered decides.
+				m.readReplies(ctx)
+				if deadline, sent, waiting = m.receiptDeadline(run); waiting && !c.Now().Before(deadline) {
+					run.pausedOn = sent
+					return relayPaused
+				}
+				continue
 			}
 			next, cancelNext = c.WithDeadline(ctx, deadline)
 		}
@@ -1923,6 +1974,10 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
 	// as failed, naming what the server had not confirmed.
 	_ = pull.Detach(m.handOverCtx)
+	// A frame whose answer already reached the connection is acked rather than given back: the
+	// replies the connection holds are read first (readReplies), so only the frames they leave
+	// unanswered are naked.
+	m.readReplies(m.handOverCtx)
 	// Every frame the run published was read from the pull's queue before anything still in it,
 	// so the frames are naked first and the queue after, each in the order it was sent or queued.
 	returned, err := m.release(run)
@@ -2250,6 +2305,23 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 	return true
 }
 
+// readReplies returns once every reply the server had delivered to the session-consumer
+// connection when it was called has been handled (onReply), so a frame whose answer had reached
+// the connection unread is answered, and acked on a done, or once relayReplyReadWait has passed,
+// or ctx has ended (bus.SessionConsumers.ReadDelivered). A relay judges its frames on its own
+// clock: a process that was not scheduled for longer than the receipt wait finds that wait, and
+// its lease's validity, run out at once, with the session's answers waiting unread on its
+// connection, and whichever of its relay and its reply handler ran first would decide whether the
+// session is sent an answered message again. A read cut short leaves what it did not reach
+// unread, and the relay goes on with the frames as they stand. The bound is on the wall clock,
+// not the relay's: it bounds a round trip to the server and the reply handler's work, and no
+// wait the relay's clock times.
+func (m *sessionRelays) readReplies(ctx context.Context) {
+	readCtx, cancel := context.WithTimeout(ctx, relayReplyReadWait)
+	defer cancel()
+	_ = m.delivery.consumers.ReadDelivered(readCtx)
+}
+
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the
 // receipt wait (receiptWait), the mark that frame took before it was sent (relayFrame.sentMark),
 // and whether there is one.
@@ -2365,6 +2437,9 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // _INBOX. subject). The first such reply is logged at WARN, then at most one every
 // relayRefusedReplyLogEvery, each line counting the replies held back before it.
 func (m *sessionRelays) onReply(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
 	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
 	if !ok {
 		return

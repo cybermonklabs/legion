@@ -371,7 +371,10 @@ Every repeat carries the message's own event id, and the client's dedupe writes 
 A relay restarts when:
 
 - a receive term ends and the pod that takes over starts the session's relay:
-  every frame left above the consumer's ack floor is sent again, as above;
+  every frame left above the consumer's ack floor is sent again, as above.
+  The stopping relay reads the replies its connection already holds before it hands its frames back, so a frame the session answered is acked rather than given back.
+  A term that comes back to the same pod, as a lease that lapsed and was resumed does, restarts a session's relay only once the run the ended term stopped has handed that session's frames back:
+  its naks name the consumer, which the restart creates again under the same name, and a nak that reached the new consumer after it had delivered that message would deliver it once more;
 
 - its session-consumer link drops and comes back.
   The frame's reply and the consumer's acknowledgement ride that one link, so a frame answered under the drop was recorded nowhere, and the relay restarts at the ack floor as soon as the link is back;
@@ -379,7 +382,8 @@ A relay restarts when:
 - a pod is killed or its node is lost: nothing settled the frames it had out, and the pod that takes the lease over restarts the consumer at the floor;
 
 - a frame drew no reply inside the relay's receipt wait, so the relay pauses and probes again after 2, 4, 8, 16 and then every 30 s.
-  This one can therefore repeat a frame more than once;
+  This one can therefore repeat a frame more than once.
+  The relay reads the replies its connection already holds before it judges a frame unanswered, so a pod that was not scheduled for longer than the receipt wait does not repeat a frame whose answer reached it meanwhile;
 
 - a pull, a publish or a restart failed and the run retries;
 
@@ -485,9 +489,9 @@ the lease holder stamps the rest of the policy onto it and subscribes.
 ## Tests
 
 The two-process and two-build tests start real listener binaries against one in-process NATS server, each behind a relay that can cut, freeze or delay its link.
-They carry the build tag `multiprocess`, and CI runs them in the `listener-multiprocess` job of `.github/workflows/ci.yaml`, whose steps are in `.github/workflows/ci-job-broker-multiprocess.yaml`.
-Its configured group, `listener-multiprocess/listener-multiprocess` in `.github/ci/configurations.json`, runs `//packages/envoy/cmd/listener:listener_test` with `--config=multiprocess`, and `bazel-shards plan` computes the `--test_filter` that takes only the tagged tests.
-The plan runs the job when Bazel's dependency graph reaches that group; on a pull request, `.github/ci/pull-request-held-back.json` holds it for the merge queue (`.github/ci-notes/ci.md`, "The listener's two-process and two-build tests").
+They carry the build tag `multiprocess`, and CI runs them as the Bazel test `//packages/envoy/cmd/listener:listener_multiprocess_test`, a `go_tagged_test` of `listener_test` that runs only the tests of the files built under that tag.
+The build graph selects it like any test: its `x86_64` tag runs it in a `test-x86_64` leg, `exclusive` runs it alone there, and `merge-group-placement` keeps it off pull requests, so merge groups, the daily run and a dispatch of `test-x86_64` run it.
+To run it through Bazel: `bazel test --config=ci //packages/envoy/cmd/listener:listener_multiprocess_test`.
 To run the same suite locally with `go test`:
 
 ```bash
@@ -497,7 +501,7 @@ go test -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuild
 
 `TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage` skips if `ENVOY_LISTENER_OLD_BINARY` is unset or empty.
 To run it, set that variable to the path of a listener built from the commit behind production's dispatch-listener image.
-CI's `listener-multiprocess` step does not set the variable and skips the row.
+CI's run does not set the variable and skips the row.
 Check `c-oldbinary` in the change's Verification records the run with the released build.
 
 The lease and receive rows that need no second process (`lease_test.go` and the `lease_*_test.go` files beside it, `receive_test.go` and the `receive_*_test.go` files beside it) run with the package's other tests.

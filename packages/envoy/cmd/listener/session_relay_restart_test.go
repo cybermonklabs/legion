@@ -511,6 +511,12 @@ var relayCopyCauses = []string{"session relay paused: the session answered no fr
 // relayCopyCause is the first of a listener's log lines in output that names sessionID and is one
 // of relayCopyCauses, as its msg, or "" when there is none.
 func relayCopyCause(output, sessionID string) string {
+	return relayLineAmong(output, sessionID, relayCopyCauses)
+}
+
+// relayLineAmong is the msg of the first of a listener's log lines in output that names sessionID
+// and holds one of causes, or "" when there is none.
+func relayLineAmong(output, sessionID string, causes []string) string {
 	for line := range strings.SplitSeq(output, "\n") {
 		var record struct {
 			Msg       string `json:"msg"`
@@ -519,7 +525,7 @@ func relayCopyCause(output, sessionID string) string {
 		if json.Unmarshal([]byte(line), &record) != nil || record.SessionID != sessionID {
 			continue
 		}
-		for _, cause := range relayCopyCauses {
+		for _, cause := range causes {
 			if strings.Contains(record.Msg, cause) {
 				return record.Msg
 			}
