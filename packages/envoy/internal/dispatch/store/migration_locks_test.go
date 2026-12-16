@@ -157,11 +157,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
-		// Each trigger of the project records that name a session takes SHARE ROW EXCLUSIVE on its
-		// own table while it is created; no read of those tables waits on it. writing_check_events
-		// is left out: 20261119050001 creates it, and that migration is one of this change's own,
-		// so the table is no relation that existed before the change and the test counts no lock
-		// on it.
+		// Each trigger of the project records that name a proven session takes SHARE ROW EXCLUSIVE
+		// on its own table while it is created; no read of those tables waits on it.
 		"20261216042556_project_records_session_projects": {
 			"project_controllers":        {"ShareRowExclusiveLock"},
 			"issue_role_holders":         {"ShareRowExclusiveLock"},
@@ -169,7 +166,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"check_results":              {"ShareRowExclusiveLock"},
 			"check_result_retractions":   {"ShareRowExclusiveLock"},
 			"spec_check_results":         {"ShareRowExclusiveLock"},
-			"delivery_pull_requests":     {"ShareRowExclusiveLock"},
 		},
 	}
 

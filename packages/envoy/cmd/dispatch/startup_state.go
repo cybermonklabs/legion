@@ -90,6 +90,10 @@ type startupState struct {
 	outboxPublisher   *outbox.Outbox
 	outboxStopped     chan struct{}
 	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	// forgetPublicReach is the registered API server's Background.ForgetPublicReach, which the
+	// shared listener's handlers configureWakes registers call; nil until prepareServer registers
+	// the server, before which it remembers nothing to forget.
+	forgetPublicReach atomic.Pointer[func()]
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes

@@ -1,33 +1,51 @@
 -- 20261216042556_project_records_session_projects.up.sql — a record of a project that names a
--- session places that session in the project.
+-- session a credential proved places that session in the project.
 --
 -- session_projects is what the session rule reads (access.SessionClause): the projects each
 -- session works in. Migration 20261215094052 places the session of each event a credential proved,
 -- and access.FillSessionProjects places the stored ones at the first boot. A session can also work
 -- in a project without writing an event there: a project's daemon binds it as the project's
--- controller, an issue's role is claimed for it, a check result, its retraction or a writing check
--- records it as the session that acted, or a delivery pull request names it among the sessions
--- that wrote the branch. Each of those records says the session works in that project, so each
--- places the pair here, in the transaction that writes the record, as the events trigger does,
--- and the first boot's fill places the pairs of the records stored before, beside the events', in
--- the same transaction that empties the table (access.FillSessionProjects), so the fill keeps
--- every pair a trigger placed before it ran.
+-- controller or names it as the holder of an issue's role, or a check result, its retraction or a
+-- spec check records it as the session that acted. Each of those records places the pair here, in
+-- the transaction that writes the record, as the events trigger does, and the first boot's fill
+-- places the pairs of the records stored before it, beside the events'. The fill removes no pair,
+-- so it keeps every pair a trigger placed before it ran.
 --
--- Without the pair, a reader of the project that is not an open member - a project-scoped
--- credential, a restricted member - is told nothing of the session, since the session rule passes
--- a session to such a reader by its pairs, and only where it has none by the projects the
--- listener record lists for it (session_clause_visible, migration 20261121165416), which a
--- session the listener has not answered for lacks. The daemon that publishes a controller binding
--- reads back its own answer with
--- the session blanked. With the pair, that reader is answered the session, and a reader that does
--- not see the project is still not, once the project is private.
+-- A pair decides who sees a session, so a record places a session only where a credential proved
+-- it, as the events trigger places a proven act alone:
+--   project_controllers   only the project's own Legion daemon publishes a session, on a broker
+--                         token that proves the daemon's session, names the project and holds
+--                         legion-status (api's putProjectController, since #6622, the same change
+--                         that made the table), so every session the table names was named by the
+--                         project's proven daemon. A person may only clear it.
+--   issue_role_holders, issue_role_session_holders
+--                         only an issue's Legion daemon names the holders, and it may do so on a
+--                         credential that proves nothing (a shared token naming the daemon's
+--                         session), so a write places its holders only where the request set
+--                         legion.role_holders_proven for its transaction, which api's
+--                         putIssueRoleHolders sets from its writer's proven mark. The release before
+--                         sets nothing, so its writes place nothing, and the fill places no stored
+--                         holder, as no row records how it was written.
+--   check_results, check_result_retractions
+--                         the session is the row's actor (api's sessionOf), and a shared token
+--                         may name it in a body, so a row places it only where the stored actor is
+--                         that session and carries the proven mark.
+--   spec_check_results    the session is the results token's own (api's recordSpecCheckResult
+--                         takes only a CI job's results token, whose session the broker issued), or
+--                         Dispatch's own read of a CI-results run (specresults.ReadSession).
 --
 -- The records that name a session and place nothing, each for its own reason:
 --   issue_sessions        every session an event names, the unproven ones included (its trigger,
---                         migration 20261204124951, reads actor->>'kind' alone). A pair decides
---                         who sees a session, and nothing proves such a session acted where its
---                         event says, so the events trigger and the fill both place a proven act
---                         alone, and this follows them.
+--                         migration 20261204124951, reads actor->>'kind' alone). The events trigger
+--                         places the proven ones.
+--   writing_check_events  its act_session is the session a person's request named
+--                         (api's recordRewriteRequest), which a personal token's `?session=` sets
+--                         with nothing proving it. A Rewrite that starts appends ask.rewriting as
+--                         the same actor, and the events trigger places its session where a
+--                         credential proved it.
+--   delivery_pull_requests  its sessions are the Omp-Session trailers of the pull request's
+--                         commits, which their author writes. The sessions' proven acts on the
+--                         issue place them.
 --   artifacts.session_id  a session's own conversation artifact, which belongs to no project
 --                         (artifacts_one_owner, migration 0071).
 --   the delivery and subscription records (ask_followers, comment_thread_follows,
@@ -44,11 +62,11 @@
 -- has no unique key, so two transactions open at once may both record a pair and every reader asks
 -- only whether one exists: the triggers take no row lock of their own and make no writer wait.
 --
--- This creates one function per table and its trigger, and touches no existing row. Each
--- create trigger takes SHARE ROW EXCLUSIVE on its table until this migration's transaction
+-- This creates one function per row shape and a trigger per table, and touches no existing row.
+-- Each create trigger takes SHARE ROW EXCLUSIVE on its table until this migration's transaction
 -- commits, a moment later: reads go on beside it, and writes of that table wait for it. The
 -- release before this one neither reads nor names these functions, so rollback is an image
--- rollback alone, and the triggers go on placing that release's records.
+-- rollback alone, and the triggers go on placing that release's proven records.
 create function place_session_project(session_id text, project_key text) returns void language plpgsql as $$
 begin
   if session_id is null or session_id !~ '\S' or project_key is null or project_key = '' then
@@ -80,10 +98,13 @@ create trigger project_controllers_session_projects
   after insert or update of session, published_session, project_key on project_controllers
   for each row execute function project_controllers_session_projects();
 
--- A role of an issue claimed for a session: the person-held rows (issue_role_holders) and the
--- session-held rows (issue_role_session_holders) alike.
+-- A role of an issue held by a session, the person-held rows (issue_role_holders) and the
+-- session-held rows (issue_role_session_holders) alike, where the write proved its daemon.
 create function issue_role_holders_session_projects() returns trigger language plpgsql as $$
 begin
+  if current_setting('legion.role_holders_proven', true) is distinct from 'on' then
+    return null;
+  end if;
   perform public.place_session_project(
     new.session, (select project_key from public.issues where key = new.issue_key));
   return null;
@@ -98,9 +119,13 @@ create trigger issue_role_session_holders_session_projects
   after insert or update of session, issue_key on issue_role_session_holders
   for each row execute function issue_role_holders_session_projects();
 
--- A check result: the session that ran the check on the issue.
+-- A check result: the session that ran the check on the issue, where its stored actor proves it.
 create function check_results_session_projects() returns trigger language plpgsql as $$
 begin
+  if new.actor->>'kind' is distinct from 'session' or new.actor->>'id' is distinct from new.session
+      or new.actor->'proven' is distinct from 'true'::jsonb then
+    return null;
+  end if;
   perform public.place_session_project(
     new.session, (select project_key from public.issues where key = new.issue_key));
   return null;
@@ -108,13 +133,17 @@ end;
 $$;
 
 create trigger check_results_session_projects
-  after insert or update of session, issue_key on check_results
+  after insert or update of session, issue_key, actor on check_results
   for each row execute function check_results_session_projects();
 
 -- A check result's retraction: the session that retracted it, which need not be the one that
--- recorded it, in the project of the result's issue.
+-- recorded it, in the project of the result's issue, where its stored actor proves it.
 create function check_result_retractions_session_projects() returns trigger language plpgsql as $$
 begin
+  if new.actor->>'kind' is distinct from 'session' or new.actor->>'id' is distinct from new.session
+      or new.actor->'proven' is distinct from 'true'::jsonb then
+    return null;
+  end if;
   perform public.place_session_project(new.session, (
     select i.project_key from public.check_results r join public.issues i on i.key = r.issue_key
     where r.id = new.result_id));
@@ -123,10 +152,10 @@ end;
 $$;
 
 create trigger check_result_retractions_session_projects
-  after insert or update of session, result_id on check_result_retractions
+  after insert or update of session, result_id, actor on check_result_retractions
   for each row execute function check_result_retractions_session_projects();
 
--- A spec check result and a writing check event: each names its project itself.
+-- A spec check result: the session of the results token, in the project the row names.
 create function spec_check_results_session_projects() returns trigger language plpgsql as $$
 begin
   perform public.place_session_project(new.session, new.project_key);
@@ -137,31 +166,3 @@ $$;
 create trigger spec_check_results_session_projects
   after insert or update of session, project_key on spec_check_results
   for each row execute function spec_check_results_session_projects();
-
-create function writing_check_events_session_projects() returns trigger language plpgsql as $$
-begin
-  perform public.place_session_project(new.act_session, new.project);
-  return null;
-end;
-$$;
-
-create trigger writing_check_events_session_projects
-  after insert or update of act_session, project on writing_check_events
-  for each row execute function writing_check_events_session_projects();
-
--- A delivery pull request: each session its commits name, in the project of the issue it delivers.
-create function delivery_pull_requests_session_projects() returns trigger language plpgsql as $$
-declare
-  named text;
-begin
-  foreach named in array new.sessions loop
-    perform public.place_session_project(
-      named, (select project_key from public.issues where key = new.issue_key));
-  end loop;
-  return null;
-end;
-$$;
-
-create trigger delivery_pull_requests_session_projects
-  after insert or update of sessions, issue_key on delivery_pull_requests
-  for each row execute function delivery_pull_requests_session_projects();

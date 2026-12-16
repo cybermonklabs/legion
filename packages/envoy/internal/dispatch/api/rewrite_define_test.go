@@ -1179,6 +1179,31 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	}
 }
 
+// TestARewriteNamingAnotherSessionPlacesNothing: alice presses Rewrite through her personal
+// token and names another session in `?session=`, which nothing proves. The request's record
+// (writing_check_events) and its ask.rewriting event name that session, and neither places it in
+// the ask's project (session_projects): a pair decides who sees a session, so only an act a
+// credential proved places one.
+//
+// Control: give writing_check_events a trigger that places its act_session, as migration
+// 20261216042556 did before, and the named session is placed.
+func TestARewriteNamingAnotherSessionPlacesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	id := rig.ask(rewriteQuestion)
+	token := mintPersonalToken(t, rig.handler, "alice", "rewriter", nil)
+	const named = "session-alice-never-proved"
+	if response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites?session="+named, nil, token.Token); response.Code != http.StatusAccepted {
+		t.Fatalf("alice's Rewrite through her personal token naming %s: %d %s, want 202", named, response.Code, response.Body.String())
+	}
+	if recorded := countRows(t, rig.database, `select count(*) from writing_check_events where act_session = $1`, named); recorded != 1 {
+		t.Fatalf("%d writing check rows name %s, want the Rewrite's one record", recorded, named)
+	}
+	if placed := countRows(t, rig.database, `select count(*) from session_projects where session_id = $1`, named); placed != 0 {
+		t.Fatalf("session_projects places %s in %d projects, want none: a ?session= nothing proved places no session", named, placed)
+	}
+}
+
 // askAt opens the rig's question at path as the writer session, with extra's fields beside its
 // question, options and actor, and answers its id.
 func (rig *rewriteRig) askAt(path string, extra map[string]any) string {

@@ -2057,18 +2057,24 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 // TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
 // its session's tie to the person it acts for (session_owners) and each private project of its
 // list as one the session reached (session_reached_projects), and a public project of the list as
-// none. A token that names a service and no person ties its session to nobody. A project of the
-// list made private after the session's first request is recorded at its next one: the process
-// remembers only the private projects a row holds, never a public one.
+// none. A token that names a service and no person ties its session to nobody. The session's next
+// request sends no statement of either table: the process remembers the tie, the private projects
+// and the public ones. A project of the list made private is an access change, on which the
+// process forgets the public projects (forgetPublicReach, which cmd/dispatch calls on
+// store.AccessChangedChannel), and the session's next request records it. The token's person
+// owns that project, so the switch's own trigger records nothing for the session.
 //
-// Control: take recordSessionToken out of brokerTokenActor, and no tie and no reach is recorded.
+// Controls: take recordSessionToken out of brokerTokenActor, and no tie and no reach is recorded;
+// remember no public project, and the second request sends the reach statement again; forget
+// nothing on an access change, and the project made private is never recorded.
 func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
+	statements := &statementCounter{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{tracer: statements})
 	caller := newBrokerCaller(t)
 	seedExec(t, rig.database, "a public and a private project", `
-		insert into projects (key, name, default_assignee, visibility) values
-			('TIEPRIV', 'Private', 'alice', 'private'), ('TIEPUB', 'Public', 'alice', 'public')`)
+		insert into projects (key, name, default_assignee, visibility, owner) values
+			('TIEPRIV', 'Private', 'alice', 'private', null), ('TIEPUB', 'Public', 'alice', 'public', 'alice')`)
 	const acting, machine = "a-token-acting-for-its-person", "a-token-of-a-machine-nobody-signed-in-on"
 	actingAnswer := personScopedTokenAnswer(caller.jkt)
 	actingAnswer.Projects = []string{"TIEPRIV", "TIEPUB"}
@@ -2076,13 +2082,19 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	machineAnswer := serviceOnlyToken(caller.jkt)
 	machineAnswer.Session = "ses_machine"
 	rig.broker.Says(machine, machineAnswer)
-	whoami := func(token string) {
+	// whoami makes one request under token and answers how many statements it sent, and how many
+	// of them wrote the session's tie or reach.
+	whoami := func(token string) (sent, recorded int) {
 		t.Helper()
+		mark := statements.mark()
 		if response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); response.Code != http.StatusOK {
 			t.Fatalf("whoami under %s: status=%d body=%s", token, response.Code, response.Body.String())
 		}
+		recorded = statements.count(mark, "insert into session_owners", brokerTestSession) +
+			statements.count(mark, "insert into session_reached_projects", brokerTestSession)
+		return statements.mark() - mark, recorded
 	}
-	recorded := func(query string) []string {
+	recordedRows := func(query string) []string {
 		t.Helper()
 		rows, err := rig.database.Pool.Query(context.Background(), query)
 		if err != nil {
@@ -2095,13 +2107,13 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 		return pairs
 	}
 	ties := func() []string {
-		return recorded(`select session_id || ' ' || login from session_owners order by 1`)
+		return recordedRows(`select session_id || ' ' || login from session_owners order by 1`)
 	}
 	reached := func() []string {
-		return recorded(`select session_id || ' ' || project_key from session_reached_projects order by 1`)
+		return recordedRows(`select session_id || ' ' || project_key from session_reached_projects order by 1`)
 	}
 
-	whoami(acting)
+	firstSent, firstRecorded := whoami(acting)
 	whoami(machine)
 	if got, want := ties(), []string{brokerTestSession + " " + brokerTestPerson}; !slices.Equal(got, want) {
 		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's to nobody", got, want)
@@ -2109,11 +2121,20 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	if got, want := reached(), []string{brokerTestSession + " TIEPRIV"}; !slices.Equal(got, want) {
 		t.Fatalf("session_reached_projects holds %v, want %v: the private project of the token's list alone", got, want)
 	}
+	if firstRecorded != 2 {
+		t.Errorf("the session's first request sent %d statements of its tie and reach, want 2: the tie and the reach", firstRecorded)
+	}
+	laterSent, laterRecorded := whoami(acting)
+	t.Logf("whoami under a broker token whose list names a public project: %d statements on the session's first request, %d on its next", firstSent, laterSent)
+	if laterRecorded != 0 {
+		t.Errorf("the session's next request sent %d statements of its tie and reach, want none: the process remembers both", laterRecorded)
+	}
 
 	seedExec(t, rig.database, "TIEPUB made private", `update projects set visibility = 'private' where key = 'TIEPUB'`)
+	rig.served.forgetPublicReach()
 	whoami(acting)
 	if got, want := reached(), []string{brokerTestSession + " TIEPRIV", brokerTestSession + " TIEPUB"}; !slices.Equal(got, want) {
-		t.Fatalf("after TIEPUB turned private, the session's next request left session_reached_projects at %v, want %v", got, want)
+		t.Fatalf("after TIEPUB turned private and the process heard the access change, the session's next request left session_reached_projects at %v, want %v", got, want)
 	}
 }
 

@@ -633,31 +633,34 @@ func groupFullMembersSQL(nameExpr string) string {
 // it on, so what its transcript holds stays bounded by it, as route_roster's trigger keeps a
 // private project a listener record lists, and nothing removes it. A public project, and a key no
 // project holds, record nothing; a pair a row holds already is not written again. A statement that
-// writes a pair announces it on events.SessionAccessChannel. It answers the private projects of
-// projects, sorted: those whose pair with session a row holds once it returns.
-func RecordListedReach(ctx context.Context, q store.Queryer, session string, projects []string) ([]string, error) {
+// writes a pair announces it on events.SessionAccessChannel. It answers the projects of projects
+// that a project holds, each sorted: private, those whose pair with session a row holds once it
+// returns, and public, those it recorded nothing for, which a switch to private announces on
+// store.AccessChangedChannel.
+func RecordListedReach(ctx context.Context, q store.Queryer, session string, projects []string) ([]string, []string, error) {
 	if session == "" || len(projects) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var private []string
+	var private, public []string
 	if err := q.QueryRow(ctx, `
 		with listed as (
-			select listed.key from projects listed
-			where listed.key = any($2::text[]) and listed.visibility = 'private'
+			select listed.key, listed.visibility = 'private' as private from projects listed
+			where listed.key = any($2::text[])
 		), written as (
 			insert into session_reached_projects (session_id, project_key)
 			select $1::text, listed.key from listed
-			where not exists (
+			where listed.private and not exists (
 				select 1 from session_reached_projects recorded
 				where recorded.session_id = $1::text and recorded.project_key = listed.key)
 			returning 1
 		)
-		select coalesce((select array_agg(listed.key order by listed.key) from listed), '{}'),
+		select coalesce((select array_agg(listed.key order by listed.key) from listed where listed.private), '{}'),
+			coalesce((select array_agg(listed.key order by listed.key) from listed where not listed.private), '{}'),
 			(select `+events.AnnounceSessionAccess+` from written limit 1)
-	`, session, projects).Scan(&private, nil); err != nil {
-		return nil, fmt.Errorf("record the private projects a session's token lists: %w", err)
+	`, session, projects).Scan(&private, &public, nil); err != nil {
+		return nil, nil, fmt.Errorf("record the private projects a session's token lists: %w", err)
 	}
-	return private, nil
+	return private, public, nil
 }
 
 // projectMadePrivateFunctionBody is the body of record_project_made_private(), the function of

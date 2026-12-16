@@ -6083,22 +6083,27 @@ or give each one an owner with the command above.
 ### The projects each session acted in, and the person it acts for
 
 The session rule (`access.SessionClause`) reads the projects each session acted in (`session_projects`), and the session content rule (`access.SessionContentClause`) also reads the person a session acts for (`session_owners`) and the private projects its token listed (`session_reached_projects`).
-Only an act a credential proved places a session; an act whose session a request body named, or one stored before the proven mark existed, places nothing.
-A record of a project that names a session places it too, whatever proved the write.
+A pair decides who sees a session, so only an act a credential proved places one: an act whose session a request body or `?session=` named, a session a commit's author wrote, and an act stored before the proven mark existed place nothing.
 
 - The trigger `events_session_projects_inserted` (migration `20261215094052`) records, for each event inserted whose actor, or the act of whose actor, names a session a broker-issued token proved, that session in the project of the event's issue, document or project, whichever build inserts the event: the release before this one while a release rolls out, and after a rollback to it, too.
 
 - Each request under a broker-issued token ties its session to the token's person and records each private project of the token's list, before the request does anything else (`api`'s `recordSessionToken`).
   A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
-  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the private projects a row records for it, so it writes a tie once; a token whose list names a public project asks on each request, so a project made private since is recorded at the session's next request.
+  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the projects of its list, private and public, so a session's later requests write nothing.
+  It forgets the public projects on each notification of `dispatch_access_changed`, which a switch to private sends, so a project made private since is recorded at the session's next request.
   A write that fails answers the request 500.
 
-- A record of a project that names a session places that session in the project, in the record's own transaction, through its own trigger (migration `20261216042556`): the controller binding a project's daemon publishes (`project_controllers`, its `session` and its `published_session`), a role of an issue claimed for a session (`issue_role_holders`, `issue_role_session_holders`), the session that ran a check (`check_results`, `spec_check_results`), retracted one (`check_result_retractions`) or ran a writing check (`writing_check_events`), and each session a delivered pull request names (`delivery_pull_requests`).
-  The first boot's fill places the records stored before the triggers too.
+- A record of a project that names a session a credential proved places that session in the project, in the record's own transaction, through its own trigger (migration `20261216042556`).
+  The controller binding (`project_controllers`, its `session` and its `published_session`): only the project's own daemon, on a broker token that proves its session and holds `legion-status`, publishes one.
+  An issue's role holders (`issue_role_holders`, `issue_role_session_holders`): placed only where the writing daemon's credential proved its session, which the write records for its transaction in `legion.role_holders_proven`.
+  A check result and its retraction (`check_results`, `check_result_retractions`): placed only where the row's stored actor is that session and carries the proven mark.
+  A spec check (`spec_check_results`): its session is the results token's own, which the broker issued.
+  The first boot's fill places the stored controller bindings, check results, retractions and spec checks by the same rule; it places no stored role holder, as no row records how it was written.
   Without the pair, a reader of the project that is not an open member, such as a project-scoped credential, is told nothing of the session: the session rule passes a session to such a reader by its pairs, and only where it has none by the projects the listener record lists for it.
-  The records that name a session and place nothing are `issue_sessions`, which holds the sessions of unproven acts too; a session's own conversation artifact, which belongs to no project; and the delivery and subscription records, which record what was sent to a session rather than work it did.
+  The records that name a session and place nothing are `issue_sessions`, which holds the sessions of unproven acts too; `writing_check_events`, whose session a personal token's `?session=` names (a Rewrite that starts appends `ask.rewriting`, which places its session where a credential proved it); `delivery_pull_requests`, whose sessions are the commits' `Omp-Session:` trailers; a session's own conversation artifact, which belongs to no project; and the delivery and subscription records, which record what was sent to a session rather than work it did.
 
-- The first boot fills `session_projects` from the proven acts of the events stored before the trigger, beside serving and in one transaction under its own lock (`access.FillSessionProjects`), and writes the marker `session_projects_filled`; until it commits, a viewer of a deployment that holds a private project reads no session but its own, which fails closed.
+- The first boot fills `session_projects` from the proven acts of the events stored before the trigger and from the proven records above, beside serving and in one transaction under its own lock (`access.FillSessionProjects`), and writes the marker `session_projects_filled`; until it commits, a viewer of a deployment that holds a private project reads no session but its own, which fails closed.
+  It removes no pair, so it keeps every pair a trigger placed before it ran.
   It logs `dispatch: filled session_projects from the stored session acts` with the `pairs` it recorded, and every later boot logs `dispatch: session_projects is filled already; the fill wrote nothing`.
   A try that fails is logged at WARN and made again a minute later.
 

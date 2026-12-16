@@ -3,10 +3,11 @@ body: |-
   Dispatch now records which projects each session acted in, and which person each session acts
   for. Each event a broker-issued token's session writes places the session in the event's
   project, whichever release writes the event, and the first boot places the sessions of the
-  events stored before. A record of a project that names a session - a controller binding, a role
-  claim, a check result, a delivered pull request - places that session too. A broker-issued
-  token's request ties its session to the token's person
-  and records the private projects its list names. Once a project is private, an open member's
+  events stored before. A record of a project that names a session a credential proved - a
+  controller binding, a role claim by a proven daemon, a proven check result or spec check - places
+  that session too; a session that a request's `?session=` or a commit trailer names places
+  nothing. A broker-issued token's request ties its session to the token's person and records the
+  private projects its list names, once per session. Once a project is private, an open member's
   lists show the other sessions of the projects they see again, where they showed no session but
   the member's own before.
 time: 2026-12-15T09:21:54Z

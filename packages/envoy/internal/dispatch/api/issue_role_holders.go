@@ -501,7 +501,9 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // for its transaction (set local), which the migration's mirror trigger reads and skips, so its own
 // write of issue_role_holders does not fire the trigger over the set it writes to
 // issue_role_session_holders; the release before writes issue_role_holders alone, with no setting, so
-// the trigger keeps the new table in step for it.
+// the trigger keeps the new table in step for it. It sets legion.role_holders_proven too, on where
+// the writer's credential proved its session, so the trigger of migration 20261216042556 places
+// each holder in the issue's project only for a proven daemon's write.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
 // (legionclaim.IsRole: Legion's six, deployment roles and issue-plan roles); where the shape folds
@@ -625,10 +627,19 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	defer tx.Rollback(r.Context())
 	// Mark this transaction as a write of this release, so the migration's mirror trigger over
-	// issue_role_holders does not fire for the fold this write stores there. set local is scoped to
-	// the transaction and takes no transaction id, so it is outside the xid window the first write
-	// below opens.
-	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
+	// issue_role_holders does not fire for the fold this write stores there, and record whether its
+	// credential proved the daemon's session (legion.role_holders_proven), which the trigger that
+	// places each holder in the issue's project reads (migration 20261216042556): a holder a shared
+	// token named is placed nowhere. set_config with true is set local: it is scoped to the
+	// transaction and takes no transaction id, so it is outside the xid window the first write below
+	// opens.
+	proven := "off"
+	if writer.actor.Proven {
+		proven = "on"
+	}
+	if _, err := tx.Exec(r.Context(),
+		`select set_config('legion.role_holders_by_session', 'on', true), set_config('legion.role_holders_proven', $1, true)`,
+		proven); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

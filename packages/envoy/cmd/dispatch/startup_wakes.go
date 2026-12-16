@@ -40,6 +40,18 @@ func (startup *startupState) configureWakes() {
 			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
 	}
+	// The API server remembers, for each session, the public projects of its token's list
+	// (api's recordSessionToken), so a session's later requests write nothing. A switch to private
+	// announces itself on store.AccessChangedChannel, on which, and after each LISTEN that catches
+	// up one sent while the hub had no connection, the server forgets them
+	// (api.Background.ForgetPublicReach), so each session's next request records the project.
+	forgetPublicReach := func() {
+		if forget := startup.forgetPublicReach.Load(); forget != nil {
+			(*forget)()
+		}
+	}
+	listenerHub.Handle(store.AccessChangedChannel, func(string) { forgetPublicReach() })
+	listenerHub.OnConnected(forgetPublicReach)
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake <-chan struct{}
 	if embedder != nil {

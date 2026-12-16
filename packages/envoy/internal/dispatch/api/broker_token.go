@@ -430,24 +430,38 @@ const brokerResultsWriterPrefix = "ci-results:"
 // keeps the memory to a few MiB.
 const sessionRecordsLimit = 4096
 
-// sessionRecord is what this process knows a row holds for one session: the person of the last
-// tie recordSessionToken wrote ("" before any), and the private projects
-// access.RecordListedReach answered it had a pair of. A row of either table is never removed, so
-// neither goes stale. A public project is never remembered: it may be made private before the
-// session's next request, which must then record it.
+// sessionRecord is what this process knows of one session: the person of the last tie
+// recordSessionToken wrote ("" before any); the private projects access.RecordListedReach
+// answered it had a pair of, which never goes stale, as no pair is removed; and the public projects
+// it answered, which hold only while forgets stands at publicAt: a switch of one to private is an
+// access change (store.AccessChangedChannel), on which the process forgets them
+// (forgetPublicReach), so the session's next request records it.
 type sessionRecord struct {
-	session string
-	person  string
-	reached map[string]struct{}
+	session  string
+	person   string
+	reached  map[string]struct{}
+	public   map[string]struct{}
+	publicAt uint64
 }
 
 // sessionRecords is what recordSessionToken knows of at most sessionRecordsLimit sessions a
 // broker-issued token proved (serverSessionsState): a map of the sessions to their places in
-// order, the most recently seen first.
+// order, the most recently seen first, and how many access changes the process has heard.
 type sessionRecords struct {
-	mu    sync.Mutex
-	order list.List
-	items map[string]*list.Element
+	mu      sync.Mutex
+	forgets uint64
+	order   list.List
+	items   map[string]*list.Element
+}
+
+// forgetPublicReach drops every public project the process remembers of its sessions' lists, and
+// keeps their ties and private projects. cmd/dispatch calls it on each notification of
+// store.AccessChangedChannel and after each LISTEN of its shared listener, which catches up one
+// sent while it had no connection (Background.ForgetPublicReach).
+func (s *server) forgetPublicReach() {
+	s.sessionRecords.mu.Lock()
+	s.sessionRecords.forgets++
+	s.sessionRecords.mu.Unlock()
 }
 
 // recordSessionToken records what caller, a verified broker-issued token, says of the session it
@@ -461,12 +475,14 @@ type sessionRecords struct {
 //     (access.RecordListedReach, session_reached_projects), for every such token but an
 //     approve-only one, whose grant drops the session's list.
 //
-// access.SessionContentClause reads both. It writes the tie where the token names a person other
-// than the one this process last tied the session to, and the reach where the list names a project
-// this process does not know a pair of (sessionRecord): a token that lists a public project asks
-// on each request. It remembers what a write answered only once every write returned, so a write
-// that failed is made again by the session's next request, and two concurrent first requests of
-// one session may both write. A server with no store has no database to record them in.
+// access.SessionContentClause reads both. Each is written where absent, once a session: it writes
+// the tie where the token names a person other than the one this process last tied the session
+// to, and the reach where the list names a project this process knows neither as private nor, since
+// the last access change, as public (sessionRecord), so a session's later requests run no
+// statement. It remembers what a write answered only once every write returned, so a write that
+// failed is made again by the session's next request, and two concurrent first requests of one
+// session may both write. A request whose reach raced with an access change remembers no public
+// project. A server with no store has no database to record them in.
 //
 // A write that fails refuses the request, which every layer answers 500 as a caller that did not
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
@@ -481,18 +497,24 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	session, person := caller.Session, caller.Person
 	records := &s.sessionRecords
 	records.mu.Lock()
+	forgets := records.forgets
 	var tied string
-	var reached map[string]struct{}
+	var reached, public map[string]struct{}
 	if element, held := records.items[session]; held {
 		records.order.MoveToFront(element)
 		record := element.Value.(*sessionRecord)
 		tied, reached = record.person, record.reached
+		if record.publicAt == forgets {
+			public = record.public
+		}
 	}
 	tie := person != "" && tied != person
 	reach := false
 	if !caller.ApproveOnly {
 		for _, project := range caller.Projects {
-			if _, ok := reached[project]; !ok {
+			_, private := reached[project]
+			_, known := public[project]
+			if !private && !known {
 				reach = true
 				break
 			}
@@ -508,10 +530,10 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 		}
 	}
-	var private []string
+	var private, listedPublic []string
 	if reach {
 		var err error
-		if private, err = access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
+		if private, listedPublic, err = access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
 			return fmt.Errorf("record the private projects the broker-issued token that proved a session lists: %w", err)
 		}
 	}
@@ -526,6 +548,15 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	}
 	for _, project := range private {
 		record.reached[project] = struct{}{}
+	}
+	if len(listedPublic) == 0 || records.forgets != forgets {
+		return nil
+	}
+	if record.public == nil || record.publicAt != forgets {
+		record.public, record.publicAt = make(map[string]struct{}, len(listedPublic)), forgets
+	}
+	for _, project := range listedPublic {
+		record.public[project] = struct{}{}
 	}
 	return nil
 }
