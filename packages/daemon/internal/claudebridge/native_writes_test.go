@@ -1844,8 +1844,11 @@ func (r *rig) stoppedStep(w *inboxClient) (string, *inboxClient) {
 // transcript with no echo was taken: the Stop waits for the read of the transcript after that
 // step, and once the read finds the row the delivery is answered taken, and the Stop neither
 // withdraws it nor names it. Envoy's redelivery of it is then answered taken and never written to
-// Claude Code again. A delivery the read does not find goes on as before: a person's is withdrawn
-// and named, any other is answered not taken.
+// Claude Code again. Of a delivery the read does not find, a person's is withdrawn and named; an
+// agent's, which nothing shows Claude Code dropped, stays undecided and owned, unanswered while
+// Claude Code runs and never written again (spec v22, "An input offered again to the same
+// process": "A frame with no such sign, on any plugin, may still run in that process, so nothing
+// new is written for it: it stays undecided and owned").
 func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) {
 	const pasted = " <bash-stdout>the person pasted this output</bash-stdout>"
 	for _, row := range []struct {
@@ -1853,12 +1856,14 @@ func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) 
 		// errText is the delivery's answer, the stop's turn id following it for a withdrawal.
 		errText, code string
 		withdrawn     []string
+		// undecided is whether the delivery gets no answer while Claude Code runs.
+		undecided bool
 	}{
 		{name: "an agent's delivery written", words: pasted},
 		{name: "a person's delivery written", message: "dispatch-pasted", words: pasted},
 		{name: "a person's delivery not written", message: "dispatch-pasted", words: " dropped",
 			errText: "withdrawn by a stop of turn ", code: "withdrawn", withdrawn: []string{"dispatch-pasted"}},
-		{name: "an agent's delivery not written", words: " dropped", errText: errNotTaken.Error()},
+		{name: "an agent's delivery not written", words: " dropped", undecided: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
@@ -1870,9 +1875,15 @@ func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) 
 			if row.code == "withdrawn" {
 				want += turn
 			}
-			inbox.deliveryAnswer("pasted", want, row.code)
-			c.stopAnswer("stop", "stopped", row.withdrawn...)
-			if row.errText == "" {
+			switch {
+			case row.undecided:
+				c.stopAnswer("stop", "stopped")
+				inbox.noAnswer()
+			default:
+				inbox.deliveryAnswer("pasted", want, row.code)
+				c.stopAnswer("stop", "stopped", row.withdrawn...)
+			}
+			if row.errText == "" && !row.undecided {
 				inbox.writeLine(delivery)
 				inbox.deliveryAnswer("pasted", "", "")
 			}

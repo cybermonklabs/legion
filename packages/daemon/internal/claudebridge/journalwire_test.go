@@ -184,7 +184,11 @@ func TestAFrameIsWrittenOnlyOnceItsHandoverIsDurable(t *testing.T) {
 			r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
 			heldSync(t, files, "the take's sync").free()
 			freeHeldSyncs(files)
-			r.takenOnceSynced(inbox, "send")
+			if marked {
+				r.takenOnceSynced(inbox, "send")
+			} else {
+				r.takenAlone(inbox, "send")
+			}
 		})
 	}
 }
