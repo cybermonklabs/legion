@@ -794,7 +794,7 @@ func (b *bridge) journalOptions(path string) JournalOptions {
 		b.rows.read(cfg)
 		b.scan.read(cfg, &b.rows)
 	}
-	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: read, Mark: b.rows.mark, Start: b.launch.startRecord,
+	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: read, Mark: b.rows.mark,
 		Log: b.log, openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
 }
 
@@ -814,7 +814,6 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.journal = o.journal
 	b.rows.opened(o.journal)
 	records := o.journal.Records()
-	b.gaps = b.launch.gapsIn(records)
 	b.indexJournal(records)
 	b.standing = b.standingWithdrawals(records)
 	b.pumpJournal()

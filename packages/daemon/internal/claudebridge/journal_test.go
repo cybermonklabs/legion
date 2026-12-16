@@ -1728,7 +1728,10 @@ func (fs *journalFiles) open(name string, flag int, perm os.FileMode) (journalFi
 }
 
 // holdSyncs makes each later sync wait until the test frees it, and frees every one still
-// waiting when the test ends, so a test that fails during a hold still closes its journal.
+// waiting when the test ends, so a test that fails during a hold still closes its journal. The
+// sync of a batch of transcript_read records alone is not held: the bridge appends one once its
+// first read of the transcript ends, before it hands over the frame that read waited for, and the
+// tests that hold syncs free them by the records of frames.
 func (fs *journalFiles) holdSyncs(t *testing.T) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -1766,7 +1769,7 @@ func (f *journalTestFile) Sync() error {
 	fs := f.owner
 	fs.mu.Lock()
 	var h journalHeld
-	if fs.hold {
+	if fs.hold && !f.readRecordAlone() {
 		h = journalHeld{release: make(chan struct{}), once: &sync.Once{}}
 		fs.parked = append(fs.parked, h)
 	}
@@ -1806,6 +1809,23 @@ func (f *journalTestFile) Sync() error {
 	f.synced = info.Size()
 	fs.completed++
 	return nil
+}
+
+// readRecordAlone is whether the bytes f's next sync makes durable are transcript_read records
+// alone. The caller holds the owner's lock.
+func (f *journalTestFile) readRecordAlone() bool {
+	info, err := f.File.Stat()
+	if err != nil || info.Size() <= f.synced {
+		return false
+	}
+	unsynced := make([]byte, info.Size()-f.synced)
+	if _, err := f.File.ReadAt(unsynced, f.synced); err != nil {
+		return false
+	}
+	entries, err := parseJournal(unsynced)
+	return err == nil && len(entries) > 0 && !slices.ContainsFunc(entries, func(e journalEntry) bool {
+		return e.record.Kind != JournalTranscriptRead
+	})
 }
 
 func (f *journalTestFile) Close() error {
@@ -2523,64 +2543,4 @@ func TestARowAppendedBeforeAFailedFsyncReturnedNeverCounts(t *testing.T) {
 			t.Fatalf("the row %s, which lay in the file when its fsync failed: synced %t, lost %t; want lost", uuid, synced, lost)
 		}
 	}
-}
-
-// The journal's open appends the record JournalOptions.Start gives, from the records it keeps, as
-// the last line of its own rewrite: once the open returns it is in the file and the store, and an
-// open whose Start gives none appends nothing. A rewrite keeps the newest start record, with the
-// end and gap records of its launch, and drops each older launch's.
-func TestTheOpenAppendsTheStartRecordAndARewriteKeepsTheNewestLaunchs(t *testing.T) {
-	path := claudelaunch.JournalPath(t.TempDir(), "session")
-	sink := &journalStore{}
-	settled := func(JournalAttempt) (bool, error) { return true, nil }
-	var given []JournalRecord
-	open := func(launch string) *Journal {
-		t.Helper()
-		j, err := OpenJournal(context.Background(), JournalOptions{Path: path, Sink: sink, Holds: settled, Start: func(records []JournalRecord) *JournalRecord {
-			given = records
-			if slices.ContainsFunc(records, func(r JournalRecord) bool { return r.Kind == JournalRunStart && r.Launch == launch }) {
-				return nil
-			}
-			return &JournalRecord{Kind: JournalRunStart, Launch: launch}
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return j
-	}
-	launches := func(records []JournalRecord) []string {
-		var got []string
-		for _, r := range records {
-			got = append(got, string(r.Kind)+" "+r.Launch)
-		}
-		return got
-	}
-	held := func(want ...string) {
-		t.Helper()
-		if file, store := launches(journalRead(t, path)), launches(sink.stored(t)); !slices.Equal(file, want) || !slices.Equal(store, want) {
-			t.Fatalf("the file holds %q and the store %q, want %q", file, store, want)
-		}
-	}
-	first := open("a")
-	held("run_start a")
-	journalAppend(t, first, JournalRecord{Kind: JournalRunGap, Launch: "a"}, JournalRecord{Kind: JournalRunEnd, Launch: "a"})
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
-	second := open("b")
-	if got := launches(given); !slices.Equal(got, []string{"run_start a", "run_gap a", "run_end a"}) {
-		t.Fatalf("the second open's Start was given %q, want the first launch's records", got)
-	}
-	held("run_start a", "run_gap a", "run_end a", "run_start b")
-	if err := second.Rewrite(settled); err != nil {
-		t.Fatal(err)
-	}
-	held("run_start b")
-	if err := second.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := open("b").Close(); err != nil {
-		t.Fatal(err)
-	}
-	held("run_start b")
 }

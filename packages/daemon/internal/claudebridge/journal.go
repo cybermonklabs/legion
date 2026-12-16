@@ -11,9 +11,9 @@ package claudebridge
 //
 // OpenJournal reads the file and, given a JournalSink, the store's copy, and keeps each record
 // either holds: a missing file, or an older copy of it, comes back from the store. It sends the
-// store any record the file holds past the store's last, then rewrites the file, with the record
-// JournalOptions.Start gives, where it gives one, as the rewrite's last line. A final line that is
-// not whole, a kill mid-append, is skipped; a damaged line before a whole record fails the open.
+// store any record the file holds past the store's last, then rewrites the file. A final line
+// that is not whole, a kill mid-append, is skipped; a damaged line before a whole record fails the
+// open.
 //
 // Append returns once its records are durable: written and synced to the file, then appended to
 // the store. Records appended while a batch is being synced go in the next batch, one sync and
@@ -58,8 +58,7 @@ package claudebridge
 // goes with its settled delivery, and once a withdrawn record that is not provisional names its
 // message, unless its delivery still waits on a receipt line as below.
 // Of the sync_failed records of each transcript file, the one that bars the most stays; of the
-// transcript_read records, the newest; of the run_start records, the newest, with the run_end and
-// run_gap records of its launch.
+// transcript_read records, the newest.
 // A delivery handed over, or held behind undecided input, with receipt_required that an owed or
 // undecided record marks stays even once settled: while no take or refused record has answered the
 // mark, and while a settled or refused line it owes (Receipts) has no later ack. The mark may come
@@ -237,11 +236,11 @@ const (
 	// earlier build of this branch wrote for the same refusal, so its journal reads the same.
 	JournalWordsMatched JournalKind = "outnumbered"
 	// JournalTranscriptRead is how far a read of the transcript went: Rows, the UUID of the last
-	// row it read in each transcript file. The bridge appends one before each rewrite the journal
-	// makes of its own once its first read of the restored transcript has decided what waited for
-	// it (transcriptRows.mark), so a rewrite drops no record that named a row the newest such
-	// record does not cover. The first-start rule of a later start matches no row up to one of them
-	// (restoredMarks) but those a restored_rows record holds.
+	// row it read in each transcript file. The bridge appends one once its first read of the
+	// restored transcript has decided what waited for it (recordRestoredRows), and one before each
+	// rewrite the journal makes of its own after that (transcriptRows.mark), so a rewrite drops no
+	// record that named a row the newest such record does not cover. A start whose journal holds
+	// one matches no row by its words but those a restored_rows record holds (indexRestored).
 	JournalTranscriptRead JournalKind = "transcript_read"
 	// JournalRestoredRows is the rows of a bridge that kept no journal: Rows, the UUID of each row
 	// the first-start rule loaded at a start that no record named as a line's own, legacy or row
@@ -252,22 +251,6 @@ const (
 	// window and restoredSkew, when no frame a row of it could match can come any more
 	// (restoredRowsLive).
 	JournalRestoredRows JournalKind = "restored_rows"
-	// JournalRunStart is a launch of Claude Code: Launch, the launch's random id; Tails, where each
-	// of the session's main transcript files ended before that Claude Code started; and Gaps, the
-	// stretches of the transcript where a run of a bridge that kept no journal may have written
-	// rows that no start has decided yet (launchGaps). The journal's open appends it in its own
-	// rewrite (JournalOptions.Start), so it is durable before Claude Code starts, or, where that
-	// open failed, once a later open succeeds, still naming the tails read before the start.
-	JournalRunStart JournalKind = "run_start"
-	// JournalRunEnd is the end of the launch Launch: Tails, where each main transcript file ended
-	// once that Claude Code had exited and its output was read. No row of that Claude Code can
-	// follow them, so a row past them that a later launch's tails cover was written by a run that
-	// kept no journal.
-	JournalRunEnd JournalKind = "run_end"
-	// JournalRunGap says that the start of the launch Launch decided its Gaps: the rows its first
-	// read of the transcript found in them that no record names are in a restored_rows record
-	// (recordRestoredRows), so a later start need not decide them again.
-	JournalRunGap JournalKind = "run_gap"
 	// JournalRecoveryRow is the Legion-owned recovery record of a frame Claude Code took while a
 	// stop of its turn was pending: ID, UUID, RowUUID, the row id of the frame's own user row in
 	// the transcript, and Row, the parentUuid that row names, as a read of the transcript after the
@@ -322,27 +305,6 @@ type JournalAttempt struct {
 	UUID string `json:"uuid"`
 }
 
-// JournalTail is where a transcript file of the session ended: its path, device and inode, the
-// offset just past its last complete line (Size), and Row, the UUID of the last row up to there
-// that has one, "" where none does.
-type JournalTail struct {
-	Path string `json:"path"`
-	Dev  uint64 `json:"dev,omitempty"`
-	Ino  uint64 `json:"ino,omitempty"`
-	Size int64  `json:"size,omitempty"`
-	Row  string `json:"row,omitempty"`
-}
-
-// JournalGap is a stretch of the transcript where a run of a bridge that kept no journal may have
-// written: in each file, the rows after the row of From that the file holds, and up to the row of
-// UpTo that it holds (JournalGap.holds). From is the tails of the clean end of the launch before
-// that run, and empty where the journal held no record at all; UpTo is the tails of the launch
-// after it, read before its Claude Code started.
-type JournalGap struct {
-	From []JournalTail `json:"from,omitempty"`
-	UpTo []JournalTail `json:"up_to"`
-}
-
 // JournalRecord is one line of the journal. Every field but seq, kind and at is left out of the
 // line when false, zero or empty.
 type JournalRecord struct {
@@ -384,9 +346,6 @@ type JournalRecord struct {
 	Provisional       bool             `json:"provisional,omitempty"`
 	Stop              string           `json:"stop,omitempty"`
 	Rows              []string         `json:"rows,omitempty"`
-	Launch            string           `json:"launch,omitempty"`
-	Tails             []JournalTail    `json:"tails,omitempty"`
-	Gaps              []JournalGap     `json:"gaps,omitempty"`
 	Path              string           `json:"path,omitempty"`
 }
 
@@ -396,7 +355,7 @@ func (r JournalRecord) attempts() []JournalAttempt {
 	case JournalOutput, JournalSealed, JournalFailedWrite, JournalObservedRow:
 		return r.Handovers
 	case JournalCheckpoint, JournalResponse, JournalCaptureStart, JournalSyncFailed, JournalTranscriptRead, JournalRestoredRows,
-		JournalRunStart, JournalRunEnd, JournalRunGap, JournalRepairOwed, JournalRepairDone:
+		JournalRepairOwed, JournalRepairDone:
 		return nil
 	}
 	return []JournalAttempt{{ID: r.ID, UUID: r.UUID}}
@@ -426,14 +385,6 @@ func checkJournalRecord(r JournalRecord) error {
 	case JournalRestoredRows:
 		if len(r.Rows) == 0 {
 			return errors.New("a restored_rows record needs its rows")
-		}
-		return nil
-	case JournalRunStart, JournalRunEnd, JournalRunGap:
-		switch {
-		case r.Launch == "":
-			return fmt.Errorf("a %s record needs its launch", r.Kind)
-		case slices.ContainsFunc(r.Gaps, func(g JournalGap) bool { return len(g.UpTo) == 0 }):
-			return errors.New("a run_start record's gap needs the tails it ends at")
 		}
 		return nil
 	case JournalObservedRow:
@@ -565,13 +516,10 @@ type JournalOptions struct {
 	// Mark, where set, answers whether the rewrite after the read Read just made may go on and the
 	// record of how far that read went to append first, nil for none; the rewrite waits, dropping
 	// nothing, where it may not or that append fails. A later start's first-start rule matches no row
-	// up to such a record (JournalTranscriptRead), so a rewrite that drops records naming rows
-	// first records a read that covers those rows.
+	// a restored_rows record does not hold once the journal holds such a record
+	// (JournalTranscriptRead), so a rewrite that drops records naming rows first records a read that
+	// covers those rows.
 	Mark func() (*JournalRecord, bool)
-	// Start, where set, gives from the records the open keeps the record it appends as the last
-	// line of its own rewrite, nil for none, so the record is durable once OpenJournal returns
-	// (JournalRunStart).
-	Start func([]JournalRecord) *JournalRecord
 	// Log is where the journal says that a rewrite left its file's new name unsynced; nil logs
 	// nothing.
 	Log *log.Logger
@@ -664,7 +612,7 @@ type Journal struct {
 }
 
 // OpenJournal opens the journal at opts.Path, restores from opts.Sink what the file lacks, and
-// rewrites it with opts.Holds, with the record opts.Start gives as its last line.
+// rewrites it with opts.Holds.
 func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
 	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, read: opts.Read, mark: opts.Mark, openFile: opts.openFile, syncDir: opts.syncDir, log: opts.Log, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
 	if j.rewriteEvery <= 0 {
@@ -708,19 +656,6 @@ func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
 	}
 	j.next++
 	kept, _ := keptJournal(entries, j.holds)
-	if opts.Start != nil {
-		if r := opts.Start(recordsOf(kept)); r != nil {
-			if err := checkJournalRecord(*r); err != nil {
-				return nil, err
-			}
-			start, err := j.newEntry(*r)
-			if err != nil {
-				return nil, err
-			}
-			// Neither slice may grow into the other's array: with no Holds, kept is entries.
-			entries, kept = append(slices.Clip(entries), start), append(slices.Clip(kept), start)
-		}
-	}
 	kept, err = j.withCheckpoint(entries, kept)
 	if err != nil {
 		return nil, err
@@ -885,10 +820,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // the subagent rows recovery counts against it (absenceUnproved), and the newest start, stay. Of
 // the sync_failed records of each transcript file, the one that bars the most stays, the newest of
 // those that bar as much; of the transcript_read records, the newest; every outnumbered record
-// (JournalWordsMatched); each restored_rows record not yet older than Envoy's window and
-// restoredSkew (restoredRowsLive); and the newest run_start record, with the run_end and run_gap
-// records of its launch. That start carries every gap no start decided (launchGaps), so no older
-// one is needed.
+// (JournalWordsMatched); and each restored_rows record not yet older than Envoy's window and
+// restoredSkew (restoredRowsLive).
 // An observed_row record stays until holds answers that a read found, and a sync covered, the row
 // its RowUUID names, and while an open repair_owed record names that row (openRepairs); one that
 // names no row goes with its turn's deliveries.
@@ -955,7 +888,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	open := false
 	barring := make(map[transcriptInode]int)
 	newestRead := -1
-	var newestLaunch string
 	for i, entry := range entries {
 		r := entry.record
 		switch {
@@ -973,8 +905,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case r.Kind == JournalTranscriptRead:
 			newestRead = i
-		case r.Kind == JournalRunStart:
-			newestLaunch = r.Launch
 		}
 	}
 	// awaiting is whether an unsettled handover that names the capture has no model answer's
@@ -1017,10 +947,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case JournalTranscriptRead:
 			if i == newestRead {
-				kept = append(kept, entry)
-			}
-		case JournalRunStart, JournalRunEnd, JournalRunGap:
-			if r.Launch == newestLaunch {
 				kept = append(kept, entry)
 			}
 		case JournalSyncFailed:
