@@ -262,7 +262,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
-			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, noActionsItems)
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
 			return err
 		}},
 		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {

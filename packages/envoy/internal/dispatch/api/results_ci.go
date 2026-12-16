@@ -123,7 +123,6 @@ type ciRun struct {
 	title       string
 	summary     string
 	appSlug     string
-	appID       int64
 }
 
 // deriveCIResults reads each check CI proves (validCICheck). Without a named commit, on an
@@ -658,7 +657,7 @@ func ciRunOf(object *github.CheckRun) *ciRun {
 		conclusion: object.GetConclusion(), htmlURL: object.GetHTMLURL(),
 		completedAt: object.GetCompletedAt().Time,
 		title:       object.Output.GetTitle(), summary: object.Output.GetSummary(),
-		appSlug: object.App.GetSlug(), appID: object.App.GetID(),
+		appSlug: object.App.GetSlug(),
 	}
 }
 

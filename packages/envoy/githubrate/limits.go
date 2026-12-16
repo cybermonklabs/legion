@@ -40,7 +40,7 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 		kind = SecondaryLimit
 	case header.Get("X-RateLimit-Remaining") == "0":
 		kind = PrimaryLimit
-	case status == http.StatusTooManyRequests || len(header.Values("Retry-After")) > 0 ||
+	case status == http.StatusTooManyRequests || header.Get("Retry-After") != "" ||
 		ContainsFold(body, rateLimitPhrase):
 		kind = SecondaryLimit
 	default:

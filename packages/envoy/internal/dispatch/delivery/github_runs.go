@@ -232,24 +232,16 @@ func nonEmpty(s string) *string {
 // how much work one window is, and so how much a failed pass redoes. Every completed run costs
 // its own jobs request, so a window is far more work than its listing pages alone.
 //
-// beforePage, where it is not nil, is called before each page's request, so a caller can pace
-// the listing's requests and count them; an error it answers ends the walk with that error,
-// wrapped, as a failed page does. nil asks every page with no pause.
+// beforePage, where it is not nil, is called before each page's installation token is minted, so
+// a caller can pace the listing's requests and count them, and a page it refuses sends nothing;
+// an error it answers ends the walk with that error, wrapped, as a failed page does. nil asks
+// every page with no pause.
 //
 // Each listing page asks for its own installation token before its request and retries.
 // Each page waits between its tries on waits.
 func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
-	askPage := pageRetry(waits)
-	if beforePage != nil {
-		askPage = func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
-			if err := beforePage(); err != nil {
-				return nil, 0, nil, err
-			}
-			return askGitHubPage(ctx, waits, ask)
-		}
-	}
-	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, askPage, owner, repo, workflowPath, "", maxRuns), visit)
+	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns), visit)
 }
 
 // ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
@@ -263,7 +255,7 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 // one caller, passes none.
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
 	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), owner, repo, workflowPath, event, githubResultCap)
+	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap)
 	// named is the total GitHub gave for the window being listed. walkWindowed lists a window and
 	// visits it before it lists the next window, so at each visit it is the visited window's own.
 	named := 0
@@ -296,7 +288,7 @@ func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner,
 // every event where it is empty: each window's first call lists the window through the client's
 // listing helper, and a later call answers nothing. A window holding more runs than walkWindowed
 // visits whole (wholeWindowLimit) stops after its first page, since walkWindowed then halves it.
-func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, owner, repo, workflowPath, event string, maxRuns int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
+func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
 	return func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		splitAt := wholeWindowLimit(since, until, maxRuns)
 		consumed := false
@@ -306,7 +298,7 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 			}
 			consumed = true
 			var runs []FetchedRun
-			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, askPage, func(body []byte) (int, int, error) {
+			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, func(body []byte) (int, int, error) {
 				var payload workflowRunsPayload
 				if err := json.Unmarshal(body, &payload); err != nil {
 					return 0, 0, err
