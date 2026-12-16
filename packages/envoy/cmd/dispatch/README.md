@@ -5426,6 +5426,12 @@ The existing backfill progress keys do not restart for this column.
 An older row outside those reads can remain unknown indefinitely.
 A GitHub answer that omits the attempt also leaves it unknown.
 Dispatch never substitutes attempt 1.
+Migration `20261216202029_delivery_runs_jobs_complete_attempt` adds `delivery_runs.jobs_complete_attempt`, the attempt whose jobs the row's stored jobs were last written from, nullable with no default.
+A jobs write (`delivery.UpsertRunJobs`) names the attempt whose jobs it read, and stores the jobs and that attempt only while it is still the row's `run_attempt`, read under the row's lock; otherwise it stores nothing and answers `delivery.ErrRunAttemptMoved`.
+The intake and the reconcile name the attempt of the run they read from GitHub, and the job intake, whose events name no attempt, the row's `run_attempt` as its read begins.
+A run write (`delivery.UpsertRun`) that changes `run_attempt` sets `jobs_complete` to false and `jobs_complete_attempt` to null.
+No read uses the column: a release before it writes a run's jobs with no attempt and keeps `jobs_complete` across a re-run, so while it runs beside this one a mark can stand over another attempt's jobs.
+So every concluded run's jobs are still listed on every reconcile pass.
 `deploys.run_completed_at` remembers the delivery completion already processed.
 A same-build delivery rerun advances this marker without moving `deployed_at`, so replay cannot replace a later build.
 `check_results.check_subject` and `check_program` default to `''` and retain the check attributes read during recording.
