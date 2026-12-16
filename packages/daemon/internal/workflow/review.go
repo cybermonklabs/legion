@@ -2549,7 +2549,8 @@ func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) stri
 	default:
 		fmt.Fprintf(&b, " When that plan is written, %s work through it together on Envoy, in one pass, until the head is right.", listed(pass, "and"))
 	}
-	b.WriteString(" A defect found in the pass is fixed inside it, with no fail and no request for changes; the pass ends with a pass and an approval on a head whose CI passed.")
+	b.WriteString(" A defect found in the pass is fixed inside it, with no fail and no request for changes; the pass ends with a pass and an approval on a head whose CI passed." +
+		" For a defect found after the implementer's handoff, the tester and the reviewer hold their verdicts and the architect decides; it is never another round.")
 	b.WriteString(" This prompt moves no phase and holds no step.")
 	return b.String()
 }
