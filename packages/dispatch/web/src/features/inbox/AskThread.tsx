@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
@@ -63,11 +63,19 @@ import {
   useSendFormRef,
 } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
-import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
+import {
+  clearReplyDraft,
+  setReplyDraft,
+  useReplyDraft,
+  useReplyDraftSelected,
+} from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
-function AskReply({
+/** One reply of the thread, drawn again only when its own props change: the card around an open
+ *  ask holds the answer the reader is typing and draws again at each keystroke, which must not draw
+ *  every reply of its thread again. */
+const AskReply = memo(function AskReply({
   comment,
   current = false,
   markRef,
@@ -117,7 +125,7 @@ function AskReply({
       </p>
     </li>
   );
-}
+});
 
 /** One press of a reply: the ask it is of (`AskPress`), the text it posts, and its question as
  *  the label names it (`questionWords`). The text is frozen with the press, a mention the reader
@@ -184,11 +192,16 @@ export function takesReply(ask: Pick<Ask, "state">): boolean {
  * written while the ask was open was written in a host that replies while the ask is open
  * (`repliesWhileOpen`): it is a reply in progress, which that host's box holds and sends, not a
  * send that failed, so this is `""` for it, and any composer picks it up once the ask settles.
+ *
+ * It reads that text alone (`useReplyDraftSelected`), so the thread that calls it re-renders when
+ * the text changes, never at a keystroke in its own composer, which would draw every reply the
+ * thread shows again.
  */
 export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
   const settled = takesReply(ask);
-  const [draft] = useReplyDraft(ask.id, settled);
-  return settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text;
+  return useReplyDraftSelected(ask.id, (draft) =>
+    settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text
+  );
 }
 
 /** What the unsent reply's box says, on today's pages and inside `NoTooltips` alike. */

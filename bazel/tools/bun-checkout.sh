@@ -135,7 +135,7 @@ publish() {
     fi
   done
   if [ "${#missing[@]}" -gt 0 ]; then
-    local staged
+    # Not local: the EXIT trap runs after this function's locals are gone.
     staged=$(mktemp -d "$root/../.bun-checkout.XXXXXX")
     trap 'rm -rf -- "$staged"' EXIT
     LC_ALL=C TAR_OPTIONS= tar -xpf "$install" -C "$staged"
