@@ -240,19 +240,32 @@ export function blankForms(
   const { box, raw } = before;
   const affected = [names.item, ...names.into, ...names.moved.keys()];
   // A lift's destination holder can supply the run that holds the lifted item's new place. A
-  // non-item predecessor, such as a later paragraph, leaves its previous item as the context.
+  // non-item predecessor, such as a later paragraph, leaves its previous item as the context, since
+  // check 2 compares that paragraph and the run above it can take it in. The paragraph a split
+  // cuts is the split item's own words, which stay: it leaves no context, so the run above it keeps
+  // its lines. A split at the start of its words moves that whole paragraph, whose own
+  // predecessor is then the context.
   const destinations = [...names.moved.values()].map((to) =>
     to.kind === "beside"
       ? box.find((block) => block.holds && block.at === to.item)?.holder
       : undefined
   );
-  const previous = affected.map((block) =>
-    box
+  const { intent, paragraph } = names;
+  const movesParagraph =
+    intent.kind === "split" &&
+    !intent.start &&
+    paragraph !== undefined &&
+    emptyPlace <= (paragraph.wordsAt ?? paragraph.at);
+  const previous = [...affected, ...(movesParagraph ? [paragraph] : [])].map((block) => {
+    const prior = previousSibling(box, block);
+    if (prior === undefined || prior.kind === "listItem") return prior;
+    if (prior === paragraph) return undefined;
+    return box
       .filter(
         (each) => each.holder === block.holder && each.kind === "listItem" && each.at < block.at
       )
-      .at(-1)
-  );
+      .at(-1);
+  });
   const tree = boxBlocks(plain);
   const emptyLine = empty === undefined ? undefined : lineStart(plain, empty);
   const second = emptyLine === undefined ? undefined : blankBefore(plain, tree, emptyLine);

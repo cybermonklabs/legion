@@ -349,6 +349,32 @@ test("the newline key separates only the runs around the lines a split moves", (
   });
 });
 
+// A split at the end of an item's words leaves the run above those words as it is: the words stay,
+// and the run right under the new marker gets no blank line. A split at the start of the item
+// right after such words moves that item, and Dispatch must read those words, the block just
+// before it, as before the key, so the run above them is separated.
+const RUNS = `- a\n${"  - - \n    1. 1.\n  b\n".repeat(4)}- Last x`;
+
+test("the newline key leaves the run above the words a split ends", () => {
+  expect(pressedNewline(RUNS, 24)).toEqual({
+    caret: 27,
+    text: "- a\n  - - \n    1. 1.\n  b\n- \n  - - \n    1. 1.\n  b\n\n  - - \n    1. 1.\n  b\n\n  - - \n    1. 1.\n  b\n- Last x",
+  });
+});
+
+test("the newline key separates the run above the words just before the item it splits", () => {
+  expect(pressedNewline(RUNS, 27)).toEqual({
+    caret: 36,
+    text: "- a\n\n  - - \n    1. 1.\n  b\n\n  - \n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x",
+  });
+  const groups = "  - - \n    - -\n  a\n  a\n      -\n";
+  const text = `- - a\n${groups.repeat(3)}- end`;
+  expect(pressedNewline(text, 70)).toEqual({
+    caret: 79,
+    text: `- - a\n${groups}\n${groups}\n  - \n${groups}- end`,
+  });
+});
+
 // A new task after a task whose box a tab follows takes the same separator, and its words are the
 // split item's words. A second tab there would put a blank in front of them.
 test("the newline key gives a new task the tab its kept box has", () => {
