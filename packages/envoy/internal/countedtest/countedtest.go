@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,6 +96,53 @@ func sameSet(counted, imported map[string]string) error {
 	return fmt.Errorf("the counted test binary counts %d packages, and its package and what it imports outside the standard library are %d: "+
 		"it leaves uncounted %v and counts %v, which the package does not import; its go_cover_test_binary counts exactly those with "+
 		"cover_imports and no coverpkg", len(counted), len(imported), uncounted, unimported)
+}
+
+// Inventory is the set of packages each profile of a counted test binary names: those its run of
+// no test (-test.run=^$) names, every block of each counted package that has one, those that never
+// ran with a count of 0. A counted package of declarations alone has no block, so it is in no
+// profile, and a test holds each profile to this set, not to the packages the binary counts. dir is
+// an empty directory for the run's profile and counter files; the run is in the test's own working
+// directory, as the test's counted runs are.
+func Inventory(binary, dir string) (map[string]bool, error) {
+	profile := filepath.Join(dir, "inventory.out")
+	run := exec.Command(binary, "-test.run=^$", "-test.count=1", "-test.coverprofile="+profile, "-test.gocoverdir="+dir)
+	if out, err := run.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("the run of no test of the counted test binary %s: %w\n%s", binary, err, out)
+	}
+	file, err := os.Open(profile)
+	if err != nil {
+		return nil, fmt.Errorf("the counted test binary's run of no test wrote no profile: %w", err)
+	}
+	defer file.Close()
+	inventory, err := readInventory(file)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", profile, err)
+	}
+	return inventory, nil
+}
+
+func readInventory(r io.Reader) (map[string]bool, error) {
+	lines := bufio.NewScanner(r)
+	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "mode: ") {
+		return nil, fmt.Errorf("a profile opens with its mode line, got %q", lines.Text())
+	}
+	packages := make(map[string]bool)
+	for lines.Scan() {
+		block, _, spaced := strings.Cut(lines.Text(), " ")
+		file, _, positioned := strings.Cut(block, ":")
+		if !spaced || !positioned || file == "" {
+			return nil, fmt.Errorf("a line of a block, its statements and its count wanted, got %q", lines.Text())
+		}
+		packages[path.Dir(file)] = true
+	}
+	if err := lines.Err(); err != nil {
+		return nil, err
+	}
+	if len(packages) == 0 {
+		return nil, fmt.Errorf("it names no block, so the binary counts nothing")
+	}
+	return packages, nil
 }
 
 func readPackages(r io.Reader) (map[string]string, error) {

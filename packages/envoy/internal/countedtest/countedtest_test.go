@@ -87,3 +87,21 @@ func TestABinaryThatMustCountItsImportsCountsExactlyThose(t *testing.T) {
 		t.Errorf("CountedImports of a binary with no lists beside it answered no error")
 	}
 }
+
+func TestTheInventoryIsThePackagesAProfileNames(t *testing.T) {
+	t.Parallel()
+	profile := "mode: atomic\nexample.com/m/a.go:1.1,2.2 1 0\nexample.com/m/b.go:3.1,4.2 2 5\nexample.com/n/c.go:1.1,2.2 1 1\n"
+	inventory, err := readInventory(strings.NewReader(profile))
+	if want := map[string]bool{"example.com/m": true, "example.com/n": true}; err != nil || !maps.Equal(inventory, want) {
+		t.Errorf("readInventory = %v, %v, want %v", inventory, err, want)
+	}
+	for _, row := range []struct{ name, profile, refusal string }{
+		{"a profile with no mode line", "example.com/m/a.go:1.1,2.2 1 0\n", "opens with its mode line"},
+		{"a profile of no block", "mode: atomic\n", "names no block"},
+		{"a line with no block position", "mode: atomic\nexample.com/m/a.go 1 0\n", "a line of a block"},
+	} {
+		if _, err := readInventory(strings.NewReader(row.profile)); err == nil || !strings.Contains(err.Error(), row.refusal) {
+			t.Errorf("%s: readInventory refused with %v, want a refusal naming %q", row.name, err, row.refusal)
+		}
+	}
+}

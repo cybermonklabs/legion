@@ -149,11 +149,13 @@ type countedMeasurement struct {
 	Outcome                 string
 }
 
-// countedBuild keeps the covered binary and the startup baseline for the life of this test binary.
+// countedBuild keeps the covered binary, the packages its profiles name (countedtest.Inventory) and
+// the startup baseline for the life of this test binary.
 var countedBuild struct {
 	buildOnce, noneOnce sync.Once
 	dir, binary         string
 	modules             map[string]string
+	inventory           map[string]bool
 	buildErr            error
 	none                countedStatementRun
 	noneErr             error
@@ -243,8 +245,7 @@ func buildCounted(t *testing.T) error {
 		if err := checkCountedModules("pmdoc_counted_test_binary's list", modules); err != nil {
 			return err
 		}
-		countedBuild.binary, countedBuild.modules = binary, modules
-		return nil
+		return setCounted(t, binary, modules)
 	}
 	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
@@ -279,7 +280,23 @@ func buildCounted(t *testing.T) error {
 		"-covermode=count", "-coverpkg="+strings.Join(slices.Sorted(maps.Keys(modules)), ","), "-o", binary, "."); err != nil {
 		return err
 	}
-	countedBuild.binary, countedBuild.modules = binary, modules
+	return setCounted(t, binary, modules)
+}
+
+// setCounted keeps binary, the packages it counts (modules) and those its profiles name, which its
+// run of no test names, refusing one of those the binary does not count.
+func setCounted(t *testing.T, binary string, modules map[string]string) error {
+	t.Helper()
+	inventory, err := countedtest.Inventory(binary, t.TempDir())
+	if err != nil {
+		return err
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(inventory)) {
+		if _, ok := modules[pkg]; !ok {
+			return fmt.Errorf("the counted test binary's run of no test names %s, which is not one of the %d packages it counts", pkg, len(modules))
+		}
+	}
+	countedBuild.binary, countedBuild.modules, countedBuild.inventory = binary, modules, inventory
 	return nil
 }
 
@@ -302,7 +319,7 @@ func readCountedProfile(profile, what string) (countedProfile, error) {
 		return countedProfile{}, fmt.Errorf("read %s: %w", what, err)
 	}
 	defer file.Close()
-	result, err := parseCountedProfile(file, countedBuild.modules)
+	result, err := parseCountedProfile(file, countedBuild.modules, countedBuild.inventory)
 	if err != nil {
 		return countedProfile{}, fmt.Errorf("read %s: %w", what, err)
 	}
@@ -674,11 +691,10 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 var countedPosition = regexp.MustCompile(`^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$`)
 
 // parseCountedProfile reads a count-mode coverage profile and sums statements times executions.
-// It refuses a package outside modules, a profile that names no block of one of them (a counted
-// binary's profile names every block of each package it counts, those that never ran with a count
-// of 0, so such a profile counts another set), and counts outside the nonnegative signed 64-bit
-// range.
-func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile, error) {
+// It refuses a package outside modules, a profile that does not name exactly the packages of
+// inventory (countedtest.Inventory: those every profile of the binary names, so another profile
+// counts another set), and counts outside the nonnegative signed 64-bit range.
+func parseCountedProfile(r io.Reader, modules map[string]string, inventory map[string]bool) (countedProfile, error) {
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() && lines.Err() != nil {
 		return countedProfile{}, lines.Err()
@@ -730,20 +746,31 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 	if err := lines.Err(); err != nil {
 		return countedProfile{}, err
 	}
-	for _, pkg := range slices.Sorted(maps.Keys(modules)) {
+	for _, pkg := range slices.Sorted(maps.Keys(inventory)) {
 		if !named[pkg] {
-			return countedProfile{}, fmt.Errorf("the profile names no block of %s, one of the %d counted packages, so it counts another set than this binary's", pkg, len(modules))
+			return countedProfile{}, fmt.Errorf("the profile names no block of %s, which this binary's run of no test names, so it counts another set", pkg)
 		}
+	}
+	if len(named) != len(inventory) {
+		return countedProfile{}, fmt.Errorf("the profile names %d packages, and this binary's run of no test %d, so it counts another set", len(named), len(inventory))
 	}
 	return result, nil
 }
 
 func TestACountedProfileThatLacksACountedPackageIsRefused(t *testing.T) {
 	t.Parallel()
+	// goldmark/kinds stands for a counted package of declarations alone: it has no block, so no
+	// profile of the binary, its run of no test's among them, names it.
 	modules := map[string]string{
 		"github.com/sjawhar/envoy/internal/dispatch/pmdoc": "github.com/sjawhar/envoy",
 		"github.com/yuin/goldmark/extension":               "github.com/yuin/goldmark",
+		"github.com/yuin/goldmark/kinds":                   "github.com/yuin/goldmark",
 		"github.com/yuin/goldmark/parser":                  "github.com/yuin/goldmark",
+	}
+	inventory := map[string]bool{
+		"github.com/sjawhar/envoy/internal/dispatch/pmdoc": true,
+		"github.com/yuin/goldmark/extension":               true,
+		"github.com/yuin/goldmark/parser":                  true,
 	}
 	whole := []string{
 		"mode: count",
@@ -751,11 +778,11 @@ func TestACountedProfileThatLacksACountedPackageIsRefused(t *testing.T) {
 		"github.com/yuin/goldmark/extension/table.go:5.1,6.2 2 0",
 		"github.com/yuin/goldmark/parser/parser.go:7.1,8.2 1 5",
 	}
-	profile, err := parseCountedProfile(strings.NewReader(strings.Join(whole, "\n")+"\n"), modules)
+	profile, err := parseCountedProfile(strings.NewReader(strings.Join(whole, "\n")+"\n"), modules, inventory)
 	if err != nil || profile.total != 3*4+1*5 {
-		t.Errorf("a profile naming every counted package: total %d, %v, want %d and no error", profile.total, err, 3*4+1*5)
+		t.Errorf("a profile naming every package of the inventory: total %d, %v, want %d and no error", profile.total, err, 3*4+1*5)
 	}
-	_, err = parseCountedProfile(strings.NewReader(strings.Join(whole[:3], "\n")+"\n"), modules)
+	_, err = parseCountedProfile(strings.NewReader(strings.Join(whole[:3], "\n")+"\n"), modules, inventory)
 	if want := "names no block of github.com/yuin/goldmark/parser"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("a profile without goldmark/parser's block: %v, want a refusal that %s", err, want)
 	}
