@@ -19,10 +19,10 @@ import (
 // from a status listener registered before the cut, while the connection is still down. The time
 // from the cut is logged for diagnosis alone.
 //
-// At the base, the requester's request was nats.go's own (RequestMsgWithContext), which waits
-// through the drop, since nats.go fails no request that waits for its reply when its connection
-// drops, so the read waits out its own bound, the shared wait's (testwait.Context), and the row
-// fails at the shared give-up.
+// A requester that made its request with nats.go's own RequestMsgWithContext would wait through the
+// drop, since nats.go fails no request that waits for its reply when its connection drops: the
+// read would wait out its own bound, the shared wait's (testwait.Context), and the row would fail
+// at the shared give-up.
 func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the row bounds the answer to 100 ms after nats.go reports the drop.
 	_, uri := testnats.Start(t)

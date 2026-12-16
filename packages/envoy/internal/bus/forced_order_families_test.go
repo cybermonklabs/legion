@@ -92,8 +92,8 @@ func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *
 }
 
 // streamConsumerNames is every consumer name of the stream, listed on a JetStream context that
-// takes testnats.MaxWait, so the listing waits to the test's give-up and not nats.go's five
-// seconds.
+// takes testnats.MaxWait just before the listing, so the listing waits the span left to the end of
+// a wait on the server's own fact, not nats.go's five seconds.
 func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
 	t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(t))

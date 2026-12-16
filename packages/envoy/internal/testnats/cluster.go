@@ -294,11 +294,9 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // running member's meta group hears from within muteAfter is restarted, at most muteRestarts times
 // in one call. Each restart starts the listening over for every member, since a restarted member
 // has heard no one yet. On any other server a member nobody has heard yet is slow, not mute, and
-// the wait waits for it on the state above alone: a restart there is decided by a span and not by
-// a fact, so a loaded machine restarts a member that was only slow, which costs the wait time and
-// the clients on that member their connection (CI run 49673880110: two clusters of
-// TestStoppingTheClientStopsItsKeeper each restarted n1 at 15 s, "member n1 is not current with
-// the meta group", on v2.15.1).
+// the wait waits for it on the state above alone: a restart there would be decided by a span and
+// not by a fact, so a loaded machine would restart a member that was only slow, which costs the
+// wait time and the clients on that member their connection.
 //
 // nats-server 2.10.29, which forced-order.sh still links with -server 2.10.29, can start a member
 // whose every Raft message is dropped: its setSystemAccount starts the Raft send queue's goroutine
@@ -722,11 +720,11 @@ const (
 
 // startsMute are the linked nats-server versions that can start a member whose every Raft message
 // is dropped (AwaitReady says how): v2.10.29, whose newSendQ takes no account and whose queue's
-// goroutine registers its client with s.SystemAccount() (server/sendq.go:34, :47-48). v2.11.4's
-// newSendQ already takes the account its callers pass (server/sendq.go:35-36), and v2.15.1 and
-// v2.15.3, the other versions the Go tests and forced-order.sh link, make no start that leaves the
-// queue's client without one (hooks.go's sendQMadeWithAccount, which is why they have no
-// SendQRegistered point). AwaitReady restarts a member nobody has heard only on these.
+// goroutine registers its client with s.SystemAccount() (server/sendq.go:34, :47-48). v2.15.1 and
+// v2.15.3, the other versions the Go tests and forced-order.sh link, take the account the queue's
+// callers pass and make no start that leaves the queue's client without one (hooks.go's
+// sendQMadeWithAccount, which is why they have no SendQRegistered point). AwaitReady restarts a
+// member nobody has heard only on these.
 var startsMute = map[string]bool{"2.10.29": true}
 
 // mute is the index of a running member that no other running member's meta group has heard from

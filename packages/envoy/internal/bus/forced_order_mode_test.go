@@ -26,9 +26,7 @@ import (
 // leader at random among the online members, and a preferred member that has not applied the
 // stream's assignment never campaigns, so the stream is led, and its create answered, only after
 // an election timeout (nats-server v2.15.1 jetstream_cluster.go:11096-11097, setPreferredMember
-// :3945-3985); TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt parks the
-// meta leader so, and failed its create with "context deadline exceeded" when that member was
-// picked, and a loaded machine makes the election later still.
+// :3945-3985), and a loaded machine makes the election later still.
 func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, replicas int) *SessionConsumers {
 	t.Helper()
 	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
@@ -38,8 +36,9 @@ func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, repl
 }
 
 // forcedProcess is another process's SessionConsumers on uri, in the build's mode, over the bucket
-// the rig made. It is built through answered, so its requests made with no deadline of their own
-// wait to the test's give-up and not the bus's ten seconds.
+// the rig made. It is built through answered, so, while the test's give-up is still ahead, its
+// request wait (WithRequestWait) and start hang guard are the time left to that give-up, not the
+// bus's ten seconds and 36 s.
 func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	t.Helper()
 	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)

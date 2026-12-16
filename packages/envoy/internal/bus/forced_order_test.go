@@ -49,8 +49,7 @@ const (
 	// message pending before the read begins, in the held write or at the restart, and the server
 	// delivers such a message again once its ack wait has passed since then; the read must end
 	// before that, or it takes the message the loss took and hides the loss. Nothing holds those
-	// steps to a span, so the margin is most of the ack wait: it leaves the read the eight seconds
-	// it had before this constant named them, which every row's read has ended well inside.
+	// steps to a span, so the margin is most of the ack wait and leaves the read eight seconds.
 	forcedAckMargin = 52 * time.Second
 	// forcedWindow is how long a read goes on once its first pull has started (delivered): the
 	// consumers' ack wait less forcedAckMargin. The window is part of what the rows prove, not a
@@ -223,11 +222,8 @@ func cameBack(w connWatch) (string, bool) {
 // restart (forcedorder's Restart waits until the stream and its consumers answer on a connection of
 // its own) the owner's connection can still reach a member that holds no interest in the stream's
 // subjects yet, which answers no responders, and on a loaded machine past nats.go's two retries at
-// 250 ms ("nats: no response from stream":
-// TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage/R3 at load 1,600, its
-// first publish after the same-name control's restart). A publish no server answered was stored by
-// none, so the sequences are the stream's own. Under -timeout 0, whose waits have no end, a day
-// stands for none.
+// 250 ms ("nats: no response from stream"). A publish no server answered was stored by none, so the
+// sequences are the stream's own. Under -timeout 0, whose waits have no end, a day stands for none.
 func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 	t.Helper()
 	wait := 24 * time.Hour
@@ -437,10 +433,14 @@ func awaitPullReady(t *testing.T, ctx context.Context, conn func() *natsgo.Conn,
 // restart must deliver something, so neither a fetch the server refused nor one that drew nothing
 // can pass for the loss. Its read after the restart ends once the consumer's leader reports that
 // it has delivered and had acked every message published (drained), or when forcedWindow passes.
-// Its consumer's create and delete and its acknowledgements wait for the server's answer to the
-// end of the shared wait, not a span of the control's own, which a loaded runner can outlast with
-// nothing wrong: its legacy context takes testnats.MaxWait, and the JetStream context
-// controlConsumer opens takes testnats.RequestTimeout.
+// Its consumer's first create and its delete go through a legacy context that takes
+// testnats.MaxWait as the control starts, and its DoubleAck through the JetStream context
+// controlConsumer opens, which takes testnats.RequestTimeout: each is the span left, when it is
+// read, to the end of a wait on the server's own fact, not a span of the control's own, which a
+// loaded runner can outlast with nothing wrong. A request made later can wait past that end by the
+// time the steps before it took, and when that passes the binary's deadline go test's own timeout
+// ends it first. Its re-creation is sent again with each send bounded by testnats' read wait
+// (testnats.AwaitReply).
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	const session = "ses_forced_control"
@@ -552,10 +552,9 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 
 // controlConsumer is consumer name of Stream on the rig's own connection, once a pull of it there
 // can be served (pullReady). The control fails the test when it cannot, so the wait's one bound is
-// the test's own deadline (testwait.Until). Its JetStream context takes testnats.RequestTimeout,
-// so its acknowledgements, which the control makes with no deadline of their own, wait for the
-// server's answer as long as the control's other calls do (testnats.MaxWait), to the end of the
-// shared wait.
+// the test's own deadline (testwait.Until). Its JetStream context takes testnats.RequestTimeout, so
+// the control's DoubleAck, made with no deadline of its own, waits the span left, as the context
+// opens, to the end of a wait on the server's own fact, not nats.go's five seconds.
 func (r *forcedRig) controlConsumer(t *testing.T, name string) jetstream.Consumer {
 	t.Helper()
 	js, err := jetstream.New(r.conn, testnats.RequestTimeout(t))
