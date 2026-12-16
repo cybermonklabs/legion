@@ -2302,7 +2302,7 @@ describe("DispatchClient waits out Retry-After", () => {
     ]);
     const { writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
-    const callerKey = "askgate-doc.3f7a91";
+    const callerKey = "caller-doc.3f7a91";
 
     await expect(
       client.projectArtifact("DSP", { name: "choices.md", content: "# Choices", actor }, callerKey)
