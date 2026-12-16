@@ -1039,17 +1039,24 @@ func restoredWords(d delivery) (string, time.Time, bool) {
 }
 
 // restoredRowsOf is each restored row d may take, by its index in bridge.restored, whether a card
-// or Send took it or not: one whose words are d's (restoredWords), written no earlier than
-// restoredSkew before the time of d's message's event, where neither the row's UUID nor the input
-// it names is a row id of d's message (familyOf), which the rules before this one decide, or a
-// UUID a journal record names as a line's own, legacy or row id (journalClaims). Such a match
-// proves no write: a row of the same words that is not d, such as text typed into the pane from
-// restoredSkew before d's message was published on, is one d may take though d never ran.
+// or Send took it or not: one restoredRowsAt gives for the time of d's message's event whose words
+// are d's (restoredWords). Such a match proves no write: a row of the same words that is not d,
+// such as text typed into the pane from restoredSkew before d's message was published on, is one d
+// may take though d never ran.
 func (b *bridge) restoredRowsOf(d delivery) []int {
 	words, published, ok := restoredWords(d)
 	if !ok || words == "" {
 		return nil
 	}
+	return slices.DeleteFunc(b.restoredRowsAt(d, published), func(i int) bool { return b.restored[i].words != words })
+}
+
+// restoredRowsAt is each restored row a card or Send d whose message's event came at published may
+// take, whatever its words, by its index in bridge.restored: one written no earlier than
+// restoredSkew before that time, where neither the row's UUID nor the input it names is a row id of
+// d's message (familyOf), which the rules before this one decide, or a UUID a journal record names
+// as a line's own, legacy or row id (journalClaims).
+func (b *bridge) restoredRowsAt(d delivery, published time.Time) []int {
 	family, tagged := familyOf(d.legacy)
 	linked := func(uuid string) bool {
 		if uuid == "" {
@@ -1060,11 +1067,127 @@ func (b *bridge) restoredRowsOf(d delivery) []int {
 	}
 	var rows []int
 	for i, row := range b.restored {
-		if row.words == words && !row.at.Before(published.Add(-restoredSkew)) && !linked(row.uuid) && !linked(row.source) {
+		if !row.at.Before(published.Add(-restoredSkew)) && !linked(row.uuid) && !linked(row.source) {
 			rows = append(rows, i)
 		}
 	}
 	return rows
+}
+
+// decidedByRestoredBody decides d, claude-envoy 7.3.0's card of message, a Send the bridge holds no
+// attempt of and that Dispatch's record shows not withdrawn, by the first-start rule where that
+// rule may take it (keptCardRows), and answers whether it did. A plugin an upgrade kept in its
+// pane sends a Send that an earlier bridge handed to Claude Code again after the restart only as
+// such a card, since it records the Send's attempt handled before Dispatch accepts it; and that
+// bridge, keeping no journal, had Claude Code write the Send's row under a UUID no line names. The
+// rule counts the card as the Send's own line (keptCardLine): its words are Dispatch's body, whole
+// where the card cuts its own, and its time the envelope's. A card of a Send the rule refused is
+// refused again (outnumbered). Where Dispatch's record gives no body, as of a deleted message, the
+// card is undecided: it is refused plainly (errHeldLine) and never written, since no later read
+// decides it and an unanswered card holds back every later delivery of that client, and its Send
+// is reported held undecided_input (hold), which no answer of the bridge's clears. Otherwise the
+// rule decides it as any card or Send it counts (decideRestored): taken on a row of its words,
+// which ends any hold of its Send once the take is durable (answerTaken), or refused
+// transcript_unread, its Send reported held. Each refusal keeps that whether Claude Code took the
+// Send cannot be told (refusedUntold), and each card the rule decides its Send (keptCard), so the
+// relay's notice that gives the card up never reaches Claude Code. Before the snapshot loads the
+// card waits in the queue, which asks again at its send (sendNext); a card the rule may not take
+// goes on as any card does, and any hold a failed read reported of its Send ends (dropHold).
+func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
+	if b.native == nil {
+		return false
+	}
+	line, at, ok := keptCardLine(d, message)
+	if !ok {
+		return false
+	}
+	if reason, refused := b.outnumbered[line.uuid]; refused {
+		b.keptCard(d.id, message)
+		b.retireHeld(d)
+		b.hold(line, HeldUndecidedInput)
+		b.refusedUntold(line)
+		b.refuseOutnumbered(line, reason)
+		return true
+	}
+	if len(b.keptCardRows(d, line, at)) == 0 {
+		b.dropHold(line)
+		return false
+	}
+	if d.dispatchBody == "" {
+		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, whose body Dispatch's record does not give, and the restored transcript holds rows the first-start rule may take for it: whether Claude Code took that Send cannot be told, so the card is refused, never written, and the Send reported held", d.id, message)
+		b.keptCard(d.id, message)
+		b.retireHeld(d)
+		b.hold(line, HeldUndecidedInput)
+		b.refusedUntold(line)
+		line.respond(errHeldLine)
+		return true
+	}
+	if !b.takeByRestoredRow(line) {
+		b.dropHold(line)
+		return false
+	}
+	b.keptCard(d.id, message)
+	b.retireHeld(d)
+	if !slices.ContainsFunc(b.restored, func(row restoredRow) bool { return row.took == line.uuid }) {
+		b.hold(line, HeldUndecidedInput)
+		b.refusedUntold(line)
+	}
+	return true
+}
+
+// keptCardLine is the line of claude-envoy 7.3.0's Send of message that d, a card of it, stands for
+// under the first-start rule, and the time of the card's event: the Send's own attempt, under which
+// that client writes the Send's line (heldTag), its words the Send's body in Dispatch's record
+// (delivery.dispatchBody) and its time the envelope's at (cardAt), answered on d's request by d's
+// own id (delivery.card); and false where the envelope gives no time.
+func keptCardLine(d delivery, message string) (delivery, time.Time, bool) {
+	at, ok := cardAt(d.content)
+	if !ok {
+		return delivery{}, time.Time{}, false
+	}
+	return delivery{id: message, uuid: heldTag(message), message: message, published: at.Format(time.RFC3339),
+		content: d.dispatchBody, answer: d.answer, card: d.id}, at, true
+}
+
+// keptCardRows is each restored row the first-start rule may take for d, claude-envoy 7.3.0's card
+// that line stands for (keptCardLine), whose event came at at: one restoredRowsAt gives, holding the
+// card's own words where the card gives them whole (wholeCardWords), whatever Dispatch's record
+// gives, since a person's direct message is never edited.
+func (b *bridge) keptCardRows(d, line delivery, at time.Time) []int {
+	rows := b.restoredRowsAt(line, at)
+	if words, whole := wholeCardWords(d.id, d.content); whole {
+		rows = slices.DeleteFunc(rows, func(i int) bool { return b.restored[i].words != words })
+	}
+	return rows
+}
+
+// holdKeptCard reports the Send of message held undecided_input where the first-start rule may take
+// card, claude-envoy 7.3.0's card of it, which waits on a read of Dispatch's record that failed
+// (keptCardRows), and keeps that Send (keptCard): until a read gives the Send's body, whether Claude
+// Code took it already cannot be told, and the person's card in Dispatch would read delivered.
+// Before the snapshot loads those rows are not known: nothing else may start the read that loads
+// it while the card waits on Dispatch, so this starts it, and the next read of Dispatch's record
+// asks again.
+func (b *bridge) holdKeptCard(card delivery, message string) {
+	if b.native == nil {
+		if b.reading == nil {
+			b.readNative()
+		}
+		return
+	}
+	if line, at, ok := keptCardLine(card, message); ok && len(b.keptCardRows(card, line, at)) > 0 {
+		b.keptCard(card.id, message)
+		b.hold(line, HeldUndecidedInput)
+	}
+}
+
+// keptCard keeps message as the Send of id, claude-envoy 7.3.0's card that the first-start rule
+// decided or holds on a read (bridge.cardMessages).
+func (b *bridge) keptCard(id, message string) {
+	if b.cardMessages == nil {
+		b.cardMessages = make(map[string]string)
+	}
+	b.cardMessages[id] = message
 }
 
 // restoredMarks is the UUID of the last row of each transcript file that the newest of the
