@@ -100,6 +100,14 @@ func captureOf(conn *nats.Conn) (<-chan struct{}, bool) {
 	if !ok {
 		return nil, false
 	}
+	if life := followedConnLife(conn); life != nil {
+		reply := make(chan (<-chan struct{}), 1)
+		select {
+		case life.captures <- reply:
+			return <-reply, true
+		case <-life.quit:
+		}
+	}
 	return dialer.currentEpoch(), true
 }
 

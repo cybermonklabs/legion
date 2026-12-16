@@ -49,6 +49,8 @@ type connLife struct {
 	reports chan nats.Status
 	checks  chan reconnectRead
 	quit    chan struct{}
+	// captures carries each capture's exchange with the drain (mutation RM4).
+	captures chan chan (<-chan struct{})
 
 	mu sync.Mutex
 	// life is closed when the current life ends; end makes the next one at once.
@@ -106,7 +108,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	if connLives.of == nil {
 		connLives.of = map[*nats.Conn]*connLife{}
 	}
-	life = &connLife{conn: conn, reports: reports, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
+	life = &connLife{conn: conn, reports: reports, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{}), captures: make(chan chan (<-chan struct{}))}
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
 	go func() {
@@ -221,6 +223,12 @@ func (l *connLife) drain() {
 		case read := <-l.checks:
 			l.endReconnected(read.reconnects)
 			close(read.acted)
+		case reply := <-l.captures:
+			var epoch <-chan struct{}
+			if dialer, ok := l.conn.Opts.CustomDialer.(*severableDialer); ok {
+				epoch = dialer.currentEpoch()
+			}
+			reply <- epoch
 		}
 	}
 }
