@@ -647,7 +647,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			if err := raw.PutIssue(ctx, tx, seed.issue); err != nil {
 				return err
 			}
-			if err := raw.PutPullRequest(ctx, tx, seed.pr); err != nil {
+			if err := raw.PutPullRequest(ctx, tx, seed.pr, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

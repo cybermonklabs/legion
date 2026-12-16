@@ -195,7 +195,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 				t.Fatalf("read the pull request of %s: %v", reviewed, err)
 			}
 			pr.HeadSHA = "head-after-the-review"
-			if err := records.PutPullRequest(ctx, tx, *pr); err != nil {
+			if err := records.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut); err != nil {
 				t.Fatalf("record the pull request's newer head: %v", err)
 			}
 		})

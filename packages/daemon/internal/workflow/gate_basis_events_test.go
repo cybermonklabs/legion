@@ -64,10 +64,12 @@ func latestOf(act intake.DispatchArtifact) dispatch.Approval {
 
 // seedRead is the pending-basis seed's read (intake.PendingBasisRead) of LEGION-208's spec step
 // waiting on ask-100 at version 4, as registeredPending registers it, when Dispatch shows approval
-// for LEGION-100's document and ancestor for its issue.
+// for the basis issue's document and ancestor for that issue. It names that issue as its ancestor, as the
+// seed this release queues does (record.PendingBasisSeed), so its scope holds the ancestor's key.
 func seedRead(approval dispatch.Approval, ancestor intake.AncestorRead) intake.PendingBasisRead {
 	return intake.PendingBasisRead{Issue: gatedRoot, Step: record.DesignStepSpec, Generation: 1, ArtifactID: gateDoc, BasisArtifactID: basisDoc,
-		BasisVersion: 4, Ask: "ask-100", RegisteredAt: basisEngineNow, Read: intake.BasisRead{Approval: approval, Ancestor: ancestor}}
+		BasisVersion: 4, Ask: "ask-100", RegisteredAt: basisEngineNow, Read: intake.BasisRead{Approval: approval, Ancestor: ancestor},
+		Ancestor: basisAncestor}
 }
 
 // closedBy is the pending-basis seed's read (seedRead) once actor closed ask-100 with no review of
@@ -94,7 +96,7 @@ func currentRead(act intake.DispatchArtifact) intake.PendingBasisRead {
 // theSeed is the pending-basis seed of LEGION-208's spec step waiting on ask-100 at version 4, as
 // registeredPending registers it: the one row its registration and each cue for it queue.
 var theSeed = record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: gateDoc, BasisArtifactID: basisDoc, BasisVersion: 4, Ask: "ask-100",
-	Generation: 1, RegisteredAt: basisEngineNow}
+	Generation: 1, RegisteredAt: basisEngineNow, Ancestor: basisAncestor}
 
 // basisTold is how many notices tell of LEGION-208's step on the ancestor's approval: the root's
 // design-approved, basis-ended and basis-changes-requested notices, and the ancestor's

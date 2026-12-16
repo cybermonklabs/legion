@@ -53,7 +53,7 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 118, Branch: "legion/LEGION-208",
 			HeadSHA: capPromptHead, CheckedHead: capPromptHead, Failing: []string{}, State: record.PullRequestOpen,
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}); err != nil {
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, Entry: 1, EntryTask: "review this change"}); err != nil {

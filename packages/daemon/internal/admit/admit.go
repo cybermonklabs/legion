@@ -188,6 +188,9 @@ type Admission struct {
 	// its reports from passes; nil, which a test that registers none leaves, tells nothing.
 	lingerWake func(pass uint64, deadline time.Time)
 	passes     atomic.Uint64
+
+	// todoCheckHook is the test seam UseTodoCheckHook sets; nil in production.
+	todoCheckHook atomic.Pointer[func(issue string)]
 }
 
 // operation owns the state of one fact or listing.
@@ -2350,7 +2353,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			// (record.Store.ClearGeneration), since its replay would put the old fence back; the write
 			// deletes the run's own memory.
 			pr.Run = nil
-			if err := a.store.PutPullRequest(ctx, tx, *pr); err != nil {
+			if err := a.store.PutPullRequest(ctx, tx, *pr, record.PullRequestWriteBack); err != nil {
 				return fmt.Errorf("carry pull request to re-admitted orphan %s: %w", stored.Key, err)
 			}
 		}
@@ -3192,7 +3195,10 @@ func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // owed count it reads now and writes its own line once the fact commits (passed), with what it
 // admitted and released and whether the pause stopped it.
 func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
-	run := a.beginPass()
+	run, err := a.beginPass(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
 	defer func() {
 		if run != nil {
 			run.admitted += admitted

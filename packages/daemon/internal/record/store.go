@@ -2303,9 +2303,13 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 // repo compared without case, by issue key. It is one indexed lookup (pull_requests_open_on_base,
 // a partial index of the open rows by the lowered repository and the base, migration
 // 20261204192929). It reads none of what each pull request remembers of its settled heads
-// (PullRequest.SettledHeads).
+// (PullRequest.SettledHeads). It reads across trees, so it refuses under a tree scope
+// (treelock.ProjectReadOfBase) but the one a linked head's push takes for that same branch, whose
+// base push this read is: a pull request it finds of another tree is refused at its write by the
+// write fence, and one a concurrent fact moves onto the base or reopens on it is asked a
+// merge-state read by that fact's own write (workflow's putPullRequest).
 func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if err := treelock.ProjectReadOfBase(ctx, repo, base); err != nil {
 		return nil, err
 	}
 	if base == "" {
@@ -2440,7 +2444,7 @@ func setsOf(byIssue map[string][]pullRequestRow) map[string][]PullRequest {
 
 // PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 // its repository and number (Store.PutPullRequest).
-func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
+func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, kind PullRequestWrite) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request %s#%d of %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
 			"only PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
@@ -2517,8 +2521,10 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// row keeps the issue it was written for: a pull request belongs to one issue, and no write
 	// moves it to another. No task and no link is written: a row's task is the task whose branch it
 	// is on and its link the link its issue holds, each read at each read.
+	// The upsert names its kind of write for the database, for itself alone (underPullRequestWrite).
 	var issue string
-	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
+	err = underPullRequestWrite(ctx, tx, kind, func() error {
+		return tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
@@ -2545,14 +2551,15 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		stacked_check_base = case when excluded.state = 'merged' then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
 		returning issue`,
-		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
-		failing, cancelled, checkRuns,
-		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
-		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
-		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
-		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
-	).Scan(&issue)
+			pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
+			failing, cancelled, checkRuns,
+			pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
+			pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
+			pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
+			pr.StateReadAt,
+			pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
+		).Scan(&issue)
+	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -2587,8 +2594,12 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
+// StackedCheckWaits reads the pull requests of project whose stacked check waits on branch of
+// repo. It reads across trees, so a fact may make it only where its scope's base names that branch
+// (treelock.ProjectReadOfBase: a merge's scope, ForMergedPullRequest, holds the trees of those
+// pull requests, read before its take), and under the exclusive barrier.
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if err := treelock.ProjectReadOfBase(ctx, repo, branch); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
@@ -2704,9 +2715,6 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 // neither does a hold whose claim's row is gone: a hold outlives its claim's row, with no foreign
 // key between them.
 func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return SessionClaim{}, false, err
-	}
 	if session == "" {
 		return SessionClaim{}, false, nil
 	}
@@ -4521,24 +4529,49 @@ func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID s
 // condition is the indexed prefilter, and the row as read decides, as GatesRestingOn's does: a row
 // whose basis an earlier release moved still names the document in basis_artifact_id, but reads
 // back with no basis (basisAsWritten), so it is no step on that document and is left out.
-func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+//
+// ancestor is the issue the document is of. Under a shared scope the read is allowed where the scope
+// holds ancestor's key (treelock.ProjectReadOfAncestors), since every writer of a step resting on
+// it holds that key; a row the read finds resting on another ancestor needs that one's key too.
+func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]DesignGate, error) {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestor); err != nil {
 		return nil, err
 	}
 	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", artifactID, "on the ancestor's document "+artifactID)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
+	gates = slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil })
+	return gates, guardOtherAncestors(ctx, tx, ancestor, gates)
+}
+
+// guardOtherAncestors is treelock.ProjectReadOfAncestors of the ancestors gates' bases name other
+// than ancestor, whose key the caller already holds.
+func guardOtherAncestors(ctx context.Context, tx pgx.Tx, ancestor string, gates []DesignGate) error {
+	var others []string
+	for _, gate := range gates {
+		if gate.Basis != nil && gate.Basis.Issue != ancestor && !slices.Contains(others, gate.Basis.Issue) {
+			others = append(others, gate.Basis.Issue)
+		}
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	return treelock.ProjectReadOfAncestors(ctx, tx, others...)
 }
 
 // GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, of every
-// tree, in issue and then step order.
-func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+// tree, in issue and then step order. ancestor is the issue the request is on, and the read is
+// guarded as GatesForBasisArtifact's is.
+func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]DesignGate, error) {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestor); err != nil {
 		return nil, err
 	}
-	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
+	gates, err := gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
+	if err != nil {
+		return nil, err
+	}
+	return gates, guardOtherAncestors(ctx, tx, ancestor, gates)
 }
 
 // GatesOnBasisOfOtherProjects is every gate of an issue of project, which Dispatch does not show
@@ -4596,8 +4629,11 @@ func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project strin
 // read decides: a pending row an earlier release's write of a person's approval opened still
 // names its ancestor in basis_issue, but reads back with no basis (basisAsWritten), and so rests
 // on nothing.
+//
+// Under a shared scope the read is allowed where the scope holds each ancestor's key
+// (treelock.ProjectReadOfAncestors), since every writer of a step resting on an ancestor holds it.
 func (s *Postgres) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestors...); err != nil {
 		return nil, err
 	}
 	gates, err := gatesWhere(ctx, tx, "rests_on && $1::text[] or basis_issue = any($1)", ancestors, "resting on "+strings.Join(ancestors, ", "))
@@ -5160,6 +5196,17 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 		return nil, fmt.Errorf("list slots: %w", err)
 	}
 	return slots, nil
+}
+
+// HoldsSlot is whether issue holds a slot, read by its own key: no project read, so a fact of one
+// tree may ask it under that tree's key (WaitsForSlot). Every slot is written under the exclusive
+// barrier (admission's grants and releases), so a shared reader sees a settled row.
+func (s *Postgres) HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var holds bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, issue).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether %s holds a slot: %w", issue, err)
+	}
+	return holds, nil
 }
 
 // MarkSlotWait writes or deletes issue's row of slot_waits (Slot.WaitsSince): the insert keeps a
@@ -7516,6 +7563,30 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
+	}
+	return pending, nil
+}
+
+// PendingStatusWritesOf is PendingStatusWrites of key's own rows: every Dispatch status write of
+// issue key the outbox has not finished, oldest first. It reads one issue's rows by their issue
+// column, so it needs no project-read guard.
+func (s *Postgres) PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, key string) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where kind = $1 and issue = $2 order by id`,
+		string(OutboxKindDispatchStatus), key)
+	if err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", key, err)
+	}
+	defer rows.Close()
+	pending := []OutboxRow{}
+	for rows.Next() {
+		row, err := scanOutbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", key, err)
+		}
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", key, err)
 	}
 	return pending, nil
 }

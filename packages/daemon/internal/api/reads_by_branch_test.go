@@ -122,7 +122,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
 				for _, pr := range tc.recorded {
-					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 						return err
 					}
 				}
@@ -195,7 +195,7 @@ func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testi
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 3654,
-			Branch: branch, Base: "main", HeadSHA: headSHA, Failing: []string{}})
+			Branch: branch, Base: "main", HeadSHA: headSHA, Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", key, err)
 	}

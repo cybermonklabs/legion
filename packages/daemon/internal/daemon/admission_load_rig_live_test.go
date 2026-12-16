@@ -879,7 +879,7 @@ func (r *loadRig) seedRecords() {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{
 					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: idleRigHead(i.key),
 					HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
-				}); err != nil {
+				}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

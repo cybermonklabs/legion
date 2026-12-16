@@ -588,7 +588,7 @@ func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 			Phase: phase.Done, Generation: 1, Status: DoneStatus, Rank: "A"}} {
 			must(t, records.PutIssue(ctx, tx, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43 + at,
-				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
+				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}, PullRequestWritePut))
 			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
 		}
 	})
@@ -636,7 +636,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pr.ForwardRead, pr.MergeForward = tc.read, tc.ask
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				got, err := records.PullRequest(ctx, tx, issue.Key)
@@ -669,7 +669,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pr.ForwardRead, pr.MergeForward = &pending, nil
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, tc.clear(tx))
@@ -809,7 +809,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPhase(ctx, tx, phase))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		must(t, records.PutGate(ctx, tx, gate))
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
@@ -876,6 +876,17 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if len(slots) != 1 || slots[0].Issue != slot.Issue || slots[0].Index != slot.Index || !slots[0].AdmittedAt.Equal(slot.AdmittedAt) {
 			t.Fatalf("slots = %#v, want %#v", slots, slot)
 		}
+		// The read of one issue's slot (HoldsSlot) answers the same as a scan of every slot for
+		// that issue, and is no project read: a fact of one tree asks it under its own key
+		// (RelayParkedDecision's WaitsForSlot).
+		holds, err := records.HoldsSlot(ctx, tx, slot.Issue)
+		must(t, err)
+		if !holds {
+			t.Fatalf("HoldsSlot(%s) = false, want true: it holds slot %d", slot.Issue, slot.Index)
+		}
+		if holds, err := records.HoldsSlot(ctx, tx, "LEGION-NOSLOT"); err != nil || holds {
+			t.Fatalf("HoldsSlot(LEGION-NOSLOT) = %t, %v, want false and no error", holds, err)
+		}
 		// The slotted read admission makes on every pass (the pass rule on admit's
 		// Admission.Apply) returns the whole issue record, every column the issue read returns, so
 		// a column added to the issue is never left out of it.
@@ -936,7 +947,7 @@ func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
 		Failing: []string{}, Cancelled: []string{}, Run: &HeadRun{Anchor: Judgement{HeadSHA: "a0"}, Steps: []RunStep{{Head: "b1"}}}}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		_, err := tx.Exec(ctx, `update pull_requests set head_moves = '[{"before":"9f","sha":"a0"},{"before":"a0","sha":"b1"}]'::jsonb,
 			head_run = '{"anchor":{"headSha":"a0","failing":[],"cancelled":[],"checkRuns":null,"required":null,"workflows":null,"moves":[{"before":"9f","sha":"a0"}]},"pushes":[],"steps":[{"head":"b1"}]}'::jsonb
 			where issue = $1`, issue.Key)
@@ -980,7 +991,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 				}}}}}}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.PullRequest(ctx, tx, issue.Key)
@@ -3638,7 +3649,7 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 		Generation: int64(issue.Generation), State: PullRequestOpen}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 	})
 	for _, name := range []string{"sjawhar/legion", "SJAWHAR/Legion", "sjawhar/LEGION"} {
 		inTx(t, st, func(tx pgx.Tx) {
@@ -3791,7 +3802,7 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 			t.Fatalf("record the earlier merge = %t, %v, want it written", written, err)
 		}
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 42, Branch: "legion/ACME-1",
-			HeadSHA: renamed.Head, MergeSHA: renamed.SHA, Base: "main", State: PullRequestMerged}))
+			HeadSHA: renamed.Head, MergeSHA: renamed.SHA, Base: "main", State: PullRequestMerged}, PullRequestWritePut))
 		must(t, records.MovePullRequest(ctx, tx, issue.Repo, renamed.Number, renamed.Repo))
 		written, err = records.PutMergeSnapshot(ctx, tx, issue.Key, renamed)
 		if err != nil || !written {
@@ -4121,7 +4132,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status, issue.Repo = "ACME", "ACME-1", nil, phase.Done, "done", "acme/widgets"
 			must(t, records.PutIssue(ctx, tx, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 41, Branch: "legion/ACME-1", Base: "main",
-				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state, MergedAt: rowMergedAt}))
+				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state, MergedAt: rowMergedAt}, PullRequestWritePut))
 		})
 		return st
 	}
@@ -4159,7 +4170,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 		}},
 		{name: "a PutPullRequest of a later pull request from the branch", kept: true, write: func(tx pgx.Tx) error {
 			return records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 42, Branch: "legion/ACME-1", Base: "main",
-				HeadSHA: strings.Repeat("c", 40), HeadUpdatedAt: at.Add(time.Hour), State: PullRequestOpen})
+				HeadSHA: strings.Repeat("c", 40), HeadUpdatedAt: at.Add(time.Hour), State: PullRequestOpen}, PullRequestWritePut)
 		}},
 	} {
 		for _, rowTime := range []struct {
@@ -4315,7 +4326,7 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 	for i, issue := range []Issue{root, child} {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key,
-			HeadSHA: "head-" + issue.Key, HeadUpdatedAt: at.Add(time.Duration(i) * time.Minute), State: PullRequestMerged}))
+			HeadSHA: "head-" + issue.Key, HeadUpdatedAt: at.Add(time.Duration(i) * time.Minute), State: PullRequestMerged}, PullRequestWritePut))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: claim.Token("implementer-" + issue.Key),
 			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Rounds: 3, Verdict: "pass", Summary: "the work"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: claim.Token("architect-" + issue.Key),
@@ -4511,9 +4522,9 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: repo, Number: 42, Branch: "legion/ACME-1",
-			HeadSHA: "head-1", HeadUpdatedAt: clockOfA, State: PullRequestClosed}))
+			HeadSHA: "head-1", HeadUpdatedAt: clockOfA, State: PullRequestClosed}, PullRequestWritePut))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-3", Repo: repo, Number: 43, Branch: "legion/ACME-3",
-			HeadSHA: "head-3", HeadUpdatedAt: clockOfA, State: PullRequestOpen}))
+			HeadSHA: "head-3", HeadUpdatedAt: clockOfA, State: PullRequestOpen}, PullRequestWritePut))
 		_, err := tx.Exec(ctx, `insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at) values ($1, 42, 'ACME-2', $2, $3)`,
 			repo, clockOfB, seeded)
 		must(t, err)

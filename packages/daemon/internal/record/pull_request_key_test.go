@@ -70,7 +70,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("task a's branch = %q, want the issue's own, %s", given, branch)
 		}
 		for _, pr := range every {
-			must(t, records.PutPullRequest(ctx, tx, pr))
+			must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		}
 	})
 
@@ -190,8 +190,8 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	closed := gadgetsSecond
 	closed.State = PullRequestClosed
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutPullRequest(ctx, tx, again))
-		must(t, records.PutPullRequest(ctx, tx, closed))
+		must(t, records.PutPullRequest(ctx, tx, again, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, closed, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		var rows int

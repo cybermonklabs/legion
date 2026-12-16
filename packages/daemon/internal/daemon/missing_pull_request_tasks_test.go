@@ -62,7 +62,7 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			}
 		}
 		for _, pr := range prs {
-			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+			if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

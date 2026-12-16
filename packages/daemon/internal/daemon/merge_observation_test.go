@@ -524,7 +524,9 @@ func TestAReviewReadAfterALongLockWaitIsSent(t *testing.T) {
 	var pid uint32
 	testwait.Eventually(t, "the merge-state apply's own backend queued on the held fact lock", func() bool {
 		for _, sent := range trace.since(0) {
-			if strings.Contains(sent.SQL, "legion_take_exclusive") {
+			// The merge-state apply names its pull request, so it takes that tree's key under the
+			// shared barrier (intake.ScopeOf), and waits on the barrier the held lock holds exclusive.
+			if strings.Contains(sent.SQL, "legion_take_exclusive") || strings.Contains(sent.SQL, "legion_take_trees") {
 				pid = sent.PID
 			}
 		}

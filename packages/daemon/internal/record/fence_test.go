@@ -125,15 +125,33 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"pull_request: a row moved from A to B", &trees, []string{settledHead(1),
 			`update pull_request_settled_heads set number = 2 where number = 1`}, false},
 		{"pull_request: a row deleted from B", &trees, []string{`delete from pull_requests where number = 2`}, false},
-		{"exclusive: a row", &trees, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, false},
+		{"exclusive: a row", &trees, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, false},
 		{"open: a row", &trees, []string{`insert into processed_events (source, event_id) values ('github', 'e-1')`}, true},
+		{"open: the listener's ready report, under None()", &none, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, true},
 		{"outbox: a state_change row of B", &trees, []string{outboxRow("state_change", "B-1")}, true},
 		{"outbox: a supervise row of B", &trees, []string{outboxRow("supervise", "B-1")}, false},
 		{"outbox: a supervise row of A", &trees, []string{outboxRow("supervise", "A-1")}, true},
 		{"none: a row of A", &none, []string{`insert into issue_holds (issue, held_at) values ('A-1', now())`}, false},
 		{"none: a state_admission row", &none, []string{outboxRow("state_admission", "A-1")}, true},
+		// writeUnder's transaction is of testpg.Project's daemon, so its own notice is that key's.
+		{"none: the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice)}, true},
+		{"none: the project's tick controller notice", &none, []string{controllerNoticeRow(testpg.Project, TickNotice)}, false},
+		{"none: an issue's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("B-1", MemoryGuardKillNotice)}, false},
+		// The project's own notice alone: not another project's key,
+		// and not the issue ''.
+		{"none: another project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("BET", MemoryGuardKillNotice)}, false},
+		{"none: a memory-guard-kill controller notice of the issue ''", &none, []string{controllerNoticeRow("", MemoryGuardKillNotice)}, false},
+		{"none: a memory-guard-kill controller notice of a project spelled TEST", &none, []string{controllerNoticeRow("TEST", MemoryGuardKillNotice)}, false},
+		// The pass is an insert's alone, of that one shape.
+		{"none: an update of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice),
+			`update outbox set attempts = 1 where kind = 'controller_notice' and issue = '` + testpg.Project + `'`}, false},
+		{"none: a delete of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice),
+			`delete from outbox where kind = 'controller_notice' and issue = '` + testpg.Project + `'`}, false},
+		{"none: a supervise row of the project", &none, []string{outboxRow("supervise", "TEST")}, false},
+		{"none: a row of another kind carrying a memory-guard-kill payload", &none, []string{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'TEST', '{"kind": "memory-guard-kill"}', 0, now(), '')`}, false},
 		{"nothing taken: a row of B", nil, []string{`update issues set title = 'b.' where key = 'B-1'`}, true},
-		{"nothing taken: an exclusive row", nil, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, true},
+		{"nothing taken: an exclusive row", nil, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, true},
 	} {
 		if verdict := fenceVerdict(writeUnder(ctx, st, write.scope, "", write.writes...), write.passes); verdict != "" {
 			t.Errorf("%s: %s", write.name, verdict)
@@ -345,6 +363,8 @@ var openTables = map[string]string{
 	"admission_rank":     "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":     "the migrator's record of the migrations it applied",
 	"consumer_positions": "each consumer's stream position, one row a consumer, until P1 replaces it",
+	"listener_reports": "the project's last ready report of the Envoy listener, kept by its greatest() upsert whatever the order " +
+		"of two reports; its one reader takes no barrier (store's 20261213092936_tree_locks)",
 }
 
 // Every table of the store either carries the write fence, a <table>_tree_fence trigger that calls
@@ -379,4 +399,11 @@ func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 			t.Errorf("openTables names %s (%s), which carries a fence trigger or is not a table of the store: remove its row", table, reason)
 		}
 	}
+}
+
+// controllerNoticeRow is a controller notice of kind for issue, which is the project's key for a
+// notice of the project's own.
+func controllerNoticeRow(issue string, kind NoticeKind) string {
+	return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('controller_notice', '` + issue + `', '{"kind": "` + string(kind) + `"}', 0, now(), '')`
 }

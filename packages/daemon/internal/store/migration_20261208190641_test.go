@@ -66,7 +66,7 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{
 				State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: pr.Number,
 				Branch: "legion/" + key, HeadSHA: "b0", Failing: []string{}, MergeForward: pr.MergeForward, ForwardRead: pr.ForwardRead,
-			}); err != nil {
+			}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

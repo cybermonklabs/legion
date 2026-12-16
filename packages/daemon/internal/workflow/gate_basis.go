@@ -734,7 +734,7 @@ func ownDocumentEnded(root string, gate, updated record.DesignGate, fact intake.
 // it, a version that owes its digest (a prose edit of the ancestor's document) and a verdict that
 // the approval stands among them.
 func (e *Engine) basisArtifact(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
-	gates, err := e.store.GatesForBasisArtifact(ctx, tx, fact.ArtifactID)
+	gates, err := e.store.GatesForBasisArtifact(ctx, tx, fact.Key, fact.ArtifactID)
 	if err != nil {
 		return err
 	}
@@ -1290,9 +1290,11 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 		if fact.State == "answered" || fact.Kind == record.AskQuestion {
 			return nil
 		}
-		gates, err = e.store.GatesByPendingAsk(ctx, tx, fact.Ask)
+		gates, err = e.store.GatesByPendingAsk(ctx, tx, fact.Key, fact.Ask)
 	case intake.DispatchIssue:
-		if ancestorLeft(fact.Key, "", fact.Status, fact.HandedOver) == "" {
+		// The read below crosses trees; the ancestor guard allows it under the issue's key, which
+		// the update's scope holds (intake.ScopeOf).
+		if !fact.ShowsLeave() {
 			return nil
 		}
 		gates, err = e.store.GatesRestingOn(ctx, tx, fact.Key)

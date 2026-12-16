@@ -56,8 +56,8 @@ type githubReview struct {
 // Nothing beyond the workflow's own order keeps the read and the webhook from deciding twice. Both
 // carry GitHub's review id and submission time, so whichever copy is applied first records the
 // review as the pull request's newest deciding one, and the other is not after it and records
-// nothing; facts apply one at a time (intake.ApplyFact), so the two copies never both pass that
-// order.
+// nothing; both copies name one pull request, so both take its tree's key (intake.ScopeOf) and
+// apply one at a time, and the two copies never both pass that order.
 //
 // ctx bounds the apply, and read the reads before it. It says whether the read must stop: ctx
 // ended, or GitHub answered the reviews read with its rate limit, which every later read on the

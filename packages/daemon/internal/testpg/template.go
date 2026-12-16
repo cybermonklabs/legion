@@ -2,10 +2,12 @@ package testpg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -19,14 +21,46 @@ var shared testdb.Template
 
 // Project is the project whose barrier the transactions of a test's pool take (ForProject,
 // CloneStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld), as the
-// daemon's does before its boot names cfg.Project.
-const Project = "TEST"
+// daemon's does before its boot names cfg.Project. It is the project of the tests' fixtures
+// (issues LEGION-<n>), as a daemon's pool names the project its issues are of: an exclusive write
+// to a tree of another project runs again holding that project's barrier too (the fence's LGT04).
+const Project = "LEGION"
 
 // Clone returns a separate database carrying every migration. Main migrates one initial
-// schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
+// schema; testdb.Template clones it, bounds the pools, and waits for all cleanup. When the test
+// ends, before the clone is dropped, the test fails for each write of a pull request's base or
+// state the clone's base and state log holds that no kind of write admits and no test's own
+// fixture sent (sqlcheck.BaseStateViolations).
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
-	return shared.Clone(t, prefix)
+	dsn := shared.Clone(t, prefix)
+	t.Cleanup(func() { checkBaseStateWrites(t, dsn) })
+	return dsn
+}
+
+// checkBaseStateWrites fails t for each statement of the clone dsn names that
+// sqlcheck.BaseStateViolations answers. A clone whose test removed the log is not judged, and the
+// test's log says so.
+func checkBaseStateWrites(t testing.TB, dsn string) {
+	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Errorf("open the clone to read its pull_requests' base and state writes: %v", err)
+		return
+	}
+	defer pool.Close()
+	violations, err := sqlcheck.BaseStateViolations(ctx, pool)
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.As(err, &pgErr) && pgErr.Code == "42P01":
+		t.Logf("the clone holds no log of pull_requests' base and state writes, so its writers were not judged: %v", err)
+	case err != nil:
+		t.Errorf("%v", err)
+	}
+	for _, violation := range violations {
+		t.Error(violation)
+	}
 }
 
 // CloneStore opens a clone, closing its pool before the clone is dropped. Its pool's
@@ -54,6 +88,24 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a pool on the cloned database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// OpenPool opens a pool of its own on dsn, closed when the test ends; sqlcheck.Process sees its
+// statements, so a fixture written through it is the test's own to the base and state check
+// (sqlcheck.BaseStateViolations) and a read the daemon's code sends through it is judged.
+func OpenPool(t testing.TB, dsn string) *pgxpool.Pool {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("configure a pool: %v", err)
+	}
+	config.ConnConfig.Tracer = sqlcheck.Process
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	return pool
@@ -103,6 +155,8 @@ func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
 		defer treelock.HeldOf(ctx).End()
 	}
 	treelock.HeldOf(ctx).MarkRunner()
+	// A test's transaction is not the runner's own (treelock.Held.MarkFenced), so its exclusive
+	// take sets no cross-project fence: its fixtures may write trees of any project.
 	return treelock.Take(ctx, tx, treelock.Exclusive())
 }
 
@@ -123,9 +177,10 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 //
 //	func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_intake_test", func() int { return testnats.Main(m) })) }
 //
-// It reads the tables of tree state from the template once it is migrated (sqlcheck.Load), and
-// fails the binary where sqlcheck.Process saw the daemon read tree state project-wide under a tree
-// scope (sqlcheck.Check).
+// It reads the tables of tree state from the template once it is migrated (sqlcheck.Load), adds the
+// log of pull_requests' base and state writes that Clone's check reads (sqlcheck.InstallBaseStateLog),
+// and fails the binary where sqlcheck.Process saw the daemon read tree state project-wide under a
+// tree scope (sqlcheck.Check).
 func Main(prefix string, run func() int) int {
 	return shared.Main(prefix, func(ctx context.Context, dsn string) error {
 		st, err := store.Open(ctx, dsn)
@@ -136,6 +191,9 @@ func Main(prefix string, run func() int) int {
 		if _, err := st.Migrate(ctx); err != nil {
 			return err
 		}
-		return sqlcheck.Load(ctx, st.Pool())
+		if err := sqlcheck.Load(ctx, st.Pool()); err != nil {
+			return err
+		}
+		return sqlcheck.InstallBaseStateLog(ctx, st.Pool())
 	}, func() int { return sqlcheck.Check(run) })
 }

@@ -3977,8 +3977,9 @@ type Store interface {
 	// its repository and number, in place of the row the record holds for them in any spelling of
 	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
 	// (PullRequest.Task, PullRequest.Linked). It refuses a record that a list read or a row read
-	// made, which loads none of that memory (PullRequest.SettledHeads says why).
-	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	// made, which loads none of that memory (PullRequest.SettledHeads says why). kind is the kind of
+	// the write, which the upsert names for the database for itself alone (PullRequestWrite).
+	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, kind PullRequestWrite) error
 	// SetPullRequestBaseMoved writes the BaseMoved of the pull request number of repo, after, and no
 	// other field: the one write a list read's record calls for (workflow's basePush), which
 	// PutPullRequest refuses.
@@ -4671,10 +4672,10 @@ type Store interface {
 	// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
 	// in issue and then step order: the steps it stands open on and the steps pending on a request
 	// of it, of every tree. A step whose basis has ended is not among them.
-	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
+	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]DesignGate, error)
 	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
 	// issue and then step order, of every tree.
-	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
+	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]DesignGate, error)
 	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
 	// done whose basis, standing or pending, is an issue of another project (the text of its key
 	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
@@ -4812,6 +4813,9 @@ type Store interface {
 	// every recorded issue of its own daemon's project its own.
 	Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error)
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
+	// HoldsSlot is whether issue holds a slot, by its own key: no project read, so a fact of one
+	// tree may ask it under that tree's key (WaitsForSlot).
+	HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkSlotWait records whether issue's slot holder waits on another issue while it keeps the
@@ -5054,6 +5058,7 @@ type Store interface {
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
+	PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, key string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.

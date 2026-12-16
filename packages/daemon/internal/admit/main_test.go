@@ -4,13 +4,16 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/testparallel"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // admitTestParallelism is how many of this package's tests run at once when the command line
@@ -30,13 +33,23 @@ const admitTestParallelism = 4
 
 // TestMain sets this package's default -parallel (admitTestParallelism), drops the migrated
 // template migratedPool clones its databases from (testpg.Main) and removes the NATS containers
-// the package's tests take (testnats.Main).
+// the package's tests take (testnats.Main). For the whole run it gives the zero value of every
+// fact type the exclusive scope (intake.UseScopeOverride): the pass-rule tables
+// (TestEveryFactKindRunsItsOwnPassOrOwesOne, TestEveryWayOutOfAStepEndsItsRun) apply each type's
+// zero value, which names nothing recorded, so its tree scope is refused (LGT03) and it runs
+// exclusive anyway. No production fact is a zero value, and the fallback census leaves out a fact
+// whose scope a test seam chose, so those rows count no fallback of their type.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(admitTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_admit_test", func() int { return testnats.Main(m) }))
+	restore := intake.UseScopeOverride(func(fact intake.Fact) (treelock.Scope, bool) {
+		return treelock.Exclusive(), reflect.ValueOf(fact).IsZero()
+	})
+	code := testpg.Main("legion_admit_test", func() int { return testnats.Main(m) })
+	restore()
+	os.Exit(code)
 }
 
 // Every test of this package calls t.Parallel() as its first statement or says why not

@@ -111,13 +111,16 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
-// testProject, takeExclusiveForTest and heldForTest are testpg.Project, testpg.TakeExclusive and
-// testpg.Held for this package's own tests: testpg imports store, so a test in package store
+// testProject, takeExclusiveForTest and heldForTest stand for testpg.Project, testpg.TakeExclusive
+// and testpg.Held in this package's own tests: testpg imports store, so a test in package store
 // cannot import it.
 
 // testProject is the project whose barrier the transactions of a test store's pool take
-// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld).
-const testProject = "TEST"
+// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld). It is
+// the project of this package's fixtures (issues of project LEGION, LEGION-<n>), as a daemon's pool
+// names the project its issues are of: an exclusive write to a tree of another project runs again
+// holding that project's barrier too (the fence's LGT04).
+const testProject = "LEGION"
 
 // migratedStore is an empty database with the schema applied, its pool's transactions taking
 // testProject's barrier.

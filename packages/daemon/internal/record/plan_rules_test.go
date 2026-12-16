@@ -155,8 +155,8 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a"); err != nil {
 			t.Fatalf("give task a its branch: %v", err)
 		}
-		must(t, records.PutPullRequest(ctx, tx, a))
-		must(t, records.PutPullRequest(ctx, tx, alone))
+		must(t, records.PutPullRequest(ctx, tx, a, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, alone, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, err := records.PullRequestOfTask(ctx, tx, planIssue, "a"); err != nil || got == nil || got.Number != a.Number {
