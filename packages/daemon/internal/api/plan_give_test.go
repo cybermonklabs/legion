@@ -36,13 +36,12 @@ import (
 // it at generation 1 where a case records them. Dispatch holds childDoc, LEGION-209's document, at
 // versions 1 to 3, each the one task a with the steps implementer and reviewer.
 
-// planWorld is the harness of these tests: the server, the engine it applies facts with, the facts
-// the route recorded, and the architects of LEGION-208 (root), LEGION-211 (sub) and LEGION-212
-// (third).
+// planWorld is the harness of these tests: the server, the engine it applies facts with, and the
+// architects of LEGION-208 (root), LEGION-211 (sub) and LEGION-212 (third).
 type planWorld struct {
 	h                *harness
 	engine           *workflow.Engine
-	facts            *factRecorder
+	facts            *factRecorder // what the route recorded
 	root, sub, third liveClaim
 }
 

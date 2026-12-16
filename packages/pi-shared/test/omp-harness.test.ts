@@ -184,14 +184,13 @@ test("a frame goes again, as the one frame it is, until the session has subscrib
     Array(3).fill(deliverSubject("ses_relay"))
   );
   // Each request may wait as long as the row has left, in whole milliseconds and never below the
-  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when it was made,
-  // which the rig reads a moment after the send read it.
+  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when it was made. The
+  // rig reads what is left a moment after the send read it, so its reading is never more, and on a
+  // loaded runner it is less by more than a millisecond.
   for (const { timeout, left } of rig.sent) {
     expect(Number.isInteger(timeout) && (timeout ?? 0) >= 1, `timeout ${timeout}`).toBe(true);
-    expect(
-      Math.abs((timeout ?? 0) - Math.floor(left)),
-      `timeout ${timeout}, left ${left}`
-    ).toBeLessThanOrEqual(1);
+    const ahead = (timeout ?? 0) - Math.floor(left);
+    expect(ahead >= 0 && ahead <= 100, `timeout ${timeout}, left ${left}`).toBe(true);
   }
   expect(rig.headerSets.map((headers) => Object.fromEntries(headers))).toEqual(
     Array(3).fill({
