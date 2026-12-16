@@ -1566,21 +1566,27 @@ func main() {
 		log.Fatal(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
+	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
+	if err != nil {
+		log.Fatal(err)
+	}
 	apiAuthConfig := listenerAPIAuth{
-		token:        apiToken,
-		verifier:     apiVerifier,
-		accounts:     oidcAccounts,
-		google:       googleCallers,
-		brokers:      brokerTokenAuth,
-		edgeProjects: cfg.EdgeProjects,
-		allowedHosts: cfg.AllowedHosts,
-		logger:       logger,
+		token:          apiToken,
+		verifier:       apiVerifier,
+		accounts:       oidcAccounts,
+		google:         googleCallers,
+		brokers:        brokerTokenAuth,
+		edgeProjects:   cfg.EdgeProjects,
+		trustedProxies: trustedProxies,
+		allowedHosts:   cfg.AllowedHosts,
+		logger:         logger,
 	}
 	if err := validateListenerAPIAuth(cfg, apiAuthConfig, os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")); err != nil {
 		log.Fatal(err)
 	}
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
+	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(apiAuthConfig))
 	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
 	// The operator's limit on the messages each agent session sends, read beside the API auth
 	// settings so a value it refuses stops the start before the listener connects to NATS, and

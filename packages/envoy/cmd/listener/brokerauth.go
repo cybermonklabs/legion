@@ -23,6 +23,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -54,19 +56,39 @@ const (
 	// instead.
 	EnvBrokerGoogleAudience = "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"
 	// EnvPublicURL is this listener's own public origin: the absolute http(s) URL, with no path,
-	// that a caller reaches /v1 at. A proof's 'htu' is checked against it plus the request's
-	// path and never against a forwarded header, so a caller behind a proxy cannot choose the
-	// URL its proof names.
+	// that a caller reaches /v1 at. A proof's 'htu' is checked against it, or against an origin
+	// EnvProofOrigins adds, plus the request's path and never against a forwarded header, so a
+	// caller behind a proxy cannot choose the URL its proof names.
 	EnvPublicURL = "ENVOY_PUBLIC_URL"
+	// EnvProofOrigins is the other origins a caller reaches /v1 at, comma-separated
+	// (proofOriginEntries): a client signs the URL it calls, so a listener reached at two names,
+	// as while its callers move from one to the other, takes a proof naming either.
+	EnvProofOrigins = "ENVOY_PROOF_ORIGINS"
 )
 
-// listenerBrokerConfig is what the four variables above say. The zero value is a listener that
+// listenerBrokerConfig is what the five variables above say. The zero value is a listener that
 // takes no broker token.
 type listenerBrokerConfig struct {
 	BrokerURL        string
 	AccountTokenFile string
 	GoogleAudience   string
 	Origin           string
+	// ProofOrigins is EnvProofOrigins read (proofOriginEntries), each scheme://host; nil when it is
+	// unset.
+	ProofOrigins []string
+}
+
+// origins is every origin a proof's 'htu' may name: Origin first, the one a proof naming none of
+// them is checked against (ciphertoken.Options.Origins), then each of ProofOrigins not already
+// there, compared without case, so an entry that repeats Origin or another entry is taken once.
+func (c listenerBrokerConfig) origins() []string {
+	origins := []string{strings.TrimSuffix(c.Origin, "/")}
+	for _, origin := range c.ProofOrigins {
+		if !slices.ContainsFunc(origins, func(taken string) bool { return strings.EqualFold(taken, origin) }) {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
 }
 
 // configured reports whether this listener takes broker access tokens at all.
@@ -82,10 +104,11 @@ func (c listenerBrokerConfig) account() ciphertoken.Account {
 	return ciphertoken.NewGoogleAccount(c.GoogleAudience)
 }
 
-// resolveListenerBrokerConfig binds the listener's four variable names to one all-or-nothing
+// resolveListenerBrokerConfig binds the listener's five variable names to one all-or-nothing
 // rule, as resolveListenerOIDCConfig binds its pair: none of them set is a listener that takes no
 // broker token, and any of them set requires the broker URL, the origin, and exactly one account
-// identity. Each refusal names the variable that is missing or the two that cannot both be set.
+// identity. Each refusal names the variable that is missing or the two that cannot both be set,
+// and an EnvProofOrigins entry proofOriginEntries refuses is named by its position.
 //
 // The account identity is one or the other because the two are different platforms' answers to
 // the same question — which service is calling — and a listener that read both would have to
@@ -98,12 +121,13 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 		GoogleAudience:   strings.TrimSpace(getenv(EnvBrokerGoogleAudience)),
 		Origin:           strings.TrimSpace(getenv(EnvPublicURL)),
 	}
-	if config == (listenerBrokerConfig{}) {
+	proofOrigins := strings.TrimSpace(getenv(EnvProofOrigins))
+	if config.BrokerURL == "" && config.AccountTokenFile == "" && config.GoogleAudience == "" && config.Origin == "" && proofOrigins == "" {
 		return listenerBrokerConfig{}, nil
 	}
 	if config.BrokerURL == "" {
-		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s or %s asks for",
-			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL)
+		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
+			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
 	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
@@ -116,7 +140,38 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 	if config.Origin == "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin", EnvPublicURL, EnvBrokerURL)
 	}
+	var err error
+	if config.ProofOrigins, err = proofOriginEntries(proofOrigins); err != nil {
+		return listenerBrokerConfig{}, err
+	}
 	return config, nil
+}
+
+// proofOriginEntries reads EnvProofOrigins, trimmed, as Dispatch reads DISPATCH_PROOF_ORIGINS:
+// each comma-separated entry as the bare origin it is, written scheme://host; nil for "". An entry
+// that is not a bare origin - empty, a scheme other than http or https, no host, a path, a query, a
+// fragment or user info - is refused, naming the entry by its position and by its value where
+// redact.URL prints it.
+func proofOriginEntries(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	origins := make([]string, 0, len(entries))
+	for i, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return nil, fmt.Errorf("%s entry %d of %d is empty", EnvProofOrigins, i+1, len(entries))
+		}
+		parsed, err := url.Parse(entry)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
+			parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entry, "?#") {
+			return nil, fmt.Errorf("%s entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
+				EnvProofOrigins, i+1, len(entries), redact.URL(entry))
+		}
+		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
+	}
+	return origins, nil
 }
 
 // errBrokerTokensStarting is a DPoP presentation that reaches apiAuth before the spent-proof
@@ -209,13 +264,13 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: b.config.BrokerURL,
 		Account:   b.config.account(),
-		Origins:   []string{strings.TrimSuffix(b.config.Origin, "/")},
+		Origins:   b.config.origins(),
 		Replay:    spentProofs{kv: kv},
-		// The listener trusts a forwarding header for this only where it is the edge behind
-		// Google's load balancer, and only from that balancer's own proxies (edgeCallerAddress,
-		// which apiAuth reads): a bucket keyed on a header any caller writes bounds nothing.
-		// Everywhere else the connection is what is left, which is right for the listener's other
-		// deployments, where /v1 is reached directly.
+		// The listener trusts a forwarding header for this only from a forwarding proxy
+		// (forwardingProxies: ENVOY_TRUSTED_PROXY_RANGES, and Google's front ends at the edge),
+		// which apiAuth's readForwardedCaller reads: a bucket keyed on a header any caller writes
+		// bounds nothing. Everywhere else the connection is what is left, which is right for a
+		// listener reached directly.
 		Address: listenerSourceAddress,
 	})
 	if err != nil {
@@ -269,7 +324,8 @@ func (b *brokerTokens) retryAfter() int {
 
 // describeBrokerTokens names this credential for the boot line: the broker it asks, through
 // redact.URL, and the identity it asks as, the token file by the setting that names it, and nothing
-// of either credential's bytes or of the file's path, where a token pasted in its place would be.
+// of either credential's bytes or of the file's path, where a token pasted in its place would be;
+// and the origins EnvProofOrigins adds, which proofOriginEntries holds to bare origins with no user.
 func (b *brokerTokens) describe() string {
 	if b == nil {
 		return ""
@@ -278,12 +334,16 @@ func (b *brokerTokens) describe() string {
 	if b.config.AccountTokenFile != "" {
 		identity = "the projected token " + EnvBrokerAccountTokenFile + " names"
 	}
-	return "broker tokens at " + redact.URL(b.config.BrokerURL) + " as " + identity
+	described := "broker tokens at " + redact.URL(b.config.BrokerURL) + " as " + identity
+	if len(b.config.ProofOrigins) > 0 {
+		described += ", their proofs naming " + EnvPublicURL + " or " + strings.Join(b.config.ProofOrigins, " or ")
+	}
+	return described
 }
 
-// listenerSourceAddress is the address one introspection bucket is keyed on: the address an edge
-// listener read for the caller from Google's load balancer (withCallerAddress), and otherwise the
-// connection's own, with its port dropped so a caller's every connection shares one bucket.
+// listenerSourceAddress is the address one introspection bucket is keyed on: the address a
+// forwarding proxy forwarded for the caller (withCallerAddress), and otherwise the connection's
+// own, with its port dropped so a caller's every connection shares one bucket.
 func listenerSourceAddress(r *http.Request) string {
 	if address, ok := r.Context().Value(callerAddressKey{}).(string); ok {
 		return address

@@ -3,8 +3,12 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -196,47 +201,58 @@ func TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing(t *testing.T) {
 	}
 }
 
-// A request from Google's proxies whose X-Forwarded-For is not the one line Google writes - none,
-// two lines, one entry, or an entry there that is no address - is refused 400 before anything of
-// it is judged: the broker is asked nothing and no bucket is spent, since such a request names no
+// A request from a forwarding proxy whose X-Forwarded-For is not the one line the balancer writes -
+// none, two lines, one entry, or an entry there that is no address - is refused 400 before anything
+// of it is judged: the broker is asked nothing and no bucket is spent, since such a request names no
 // caller to charge, and reading the wrong entry would hand the choice of a bucket to the caller.
+// That holds from Google's front ends at the edge, and from ENVOY_TRUSTED_PROXY_RANGES on a listener
+// that is no edge.
 func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 	t.Parallel()
-	var logged markedLog
-	sender := newEdgeLBSender(t, &logged)
-	for _, tc := range []struct {
-		name      string
-		forwarded []string
+	var edgeLogged, trustedLogged markedLog
+	for _, behind := range []struct {
+		name   string
+		sender *edgeLBSender
+		logged *markedLog
+		peer   string
 	}{
-		{name: "no X-Forwarded-For"},
-		{name: "two lines", forwarded: []string{"198.51.100.9", forwardedFor("203.0.113.9")}},
-		{name: "one entry", forwarded: []string{"203.0.113.9"}},
-		{name: "an empty entry", forwarded: []string{" , " + edgeLBAddress}},
-		{name: "an entry that is no address", forwarded: []string{"unknown, " + edgeLBAddress}},
+		{name: "the edge behind Google's front end", sender: newEdgeLBSender(t, &edgeLogged), logged: &edgeLogged, peer: "35.191.7.7"},
+		{name: "a listener behind a trusted proxy", sender: newTrustedProxySender(t, &trustedLogged), logged: &trustedLogged, peer: "10.129.0.7"},
 	} {
-		logged.Reset()
-		asked := sender.broker.Count()
-		recorder := sender.send(edgeLBToken, "35.191.7.7:40001", tc.forwarded...)
-		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "X-Forwarded-For") {
-			t.Errorf("%s: status %d body %s, want 400 naming X-Forwarded-For", tc.name, recorder.Code, recorder.Body.String())
+		for i, tc := range []struct {
+			name      string
+			forwarded []string
+		}{
+			{name: "no X-Forwarded-For"},
+			{name: "two lines", forwarded: []string{"198.51.100.9", forwardedFor("203.0.113.9")}},
+			{name: "one entry", forwarded: []string{"203.0.113.9"}},
+			{name: "an empty entry", forwarded: []string{" , " + edgeLBAddress}},
+			{name: "an entry that is no address", forwarded: []string{"unknown, " + edgeLBAddress}},
+		} {
+			behind.logged.Reset()
+			asked := behind.sender.broker.Count()
+			recorder := behind.sender.send(edgeLBToken, net.JoinHostPort(behind.peer, strconv.Itoa(40001+i)), tc.forwarded...)
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "X-Forwarded-For") {
+				t.Errorf("%s, %s: status %d body %s, want 400 naming X-Forwarded-For", behind.name, tc.name, recorder.Code, recorder.Body.String())
+			}
+			if got := behind.sender.broker.Count(); got != asked {
+				t.Errorf("%s, %s: the broker was asked %d times about a request the listener refused", behind.name, tc.name, got-asked)
+			}
+			if !strings.Contains(behind.logged.String(), "listener: request from a forwarding proxy without the address it forwards") {
+				t.Errorf("%s, %s: the refusal logged no line saying why: %s", behind.name, tc.name, behind.logged.String())
+			}
 		}
-		if got := sender.broker.Count(); got != asked {
-			t.Errorf("%s: the broker was asked %d times about a request the edge refused", tc.name, got-asked)
+		// The control: the same request with the balancer's one line is served, in the form Google
+		// writes it, CLIENT_IP,FORWARDING_RULE_IP with no space.
+		if recorder := behind.sender.send(edgeLBToken, net.JoinHostPort(behind.peer, "40100"), "203.0.113.9,"+edgeLBAddress); recorder.Code != http.StatusNoContent {
+			t.Errorf("%s, the balancer's own line: status %d body %s, want 204", behind.name, recorder.Code, recorder.Body.String())
 		}
-		if !strings.Contains(logged.String(), "listener: edge request without the address Google's load balancer forwards") {
-			t.Errorf("%s: the refusal logged no line saying why: %s", tc.name, logged.String())
-		}
-	}
-	// The control: the same request with Google's one line is served, in the form Google writes it,
-	// CLIENT_IP,FORWARDING_RULE_IP with no space.
-	if recorder := sender.send(edgeLBToken, "35.191.7.7:40002", "203.0.113.9,"+edgeLBAddress); recorder.Code != http.StatusNoContent {
-		t.Errorf("Google's own line: status %d body %s, want 204", recorder.Code, recorder.Body.String())
 	}
 }
 
-// A listener that is no edge reads no forwarded address, whoever its peer is: a request from
-// Google's ranges is keyed on its connection, its X-Forwarded-For chooses nothing, and a header of
-// two lines is no refusal.
+// A listener that is no edge and names no trusted proxy reads no forwarded address, whoever its
+// peer is: a request from Google's ranges is keyed on its connection, its X-Forwarded-For chooses
+// nothing, and a header of two lines is no refusal.
 func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
 	t.Parallel()
 	sender := newEdgeLBSender(t, nil)
@@ -255,6 +271,112 @@ func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
 	} {
 		if got := sender.send(step.token, step.peer, step.forwarded...).Code; got != step.want {
 			t.Errorf("%s (peer %s, X-Forwarded-For %q): status %d, want %d", step.what, step.peer, step.forwarded, got, step.want)
+		}
+	}
+}
+
+// trustedProxyRange is the proxies a listener that is no edge trusts in the rows below, as it would
+// an internal Application Load Balancer's proxy-only subnet.
+var trustedProxyRange = netip.MustParsePrefix("10.129.0.0/23")
+
+// newTrustedProxySender is newEdgeLBSender's sender with a listener that is no edge in its place:
+// it serves every caller, and reads its caller from the X-Forwarded-For of a peer in
+// trustedProxyRange alone (ENVOY_TRUSTED_PROXY_RANGES), logging to logged (nil discards the log).
+func newTrustedProxySender(t *testing.T, logged io.Writer) *edgeLBSender {
+	t.Helper()
+	if logged == nil {
+		logged = io.Discard
+	}
+	sender := newEdgeLBSender(t, nil)
+	sender.handler = apiAuth(listenerAPIAuth{brokers: edgeLBTokens(t, sender.broker.Server.URL, &spentProofsInMemory{}),
+		trustedProxies: []netip.Prefix{trustedProxyRange}, logger: logging.NewWithWriter("test-machine", logged)}, noContent)
+	return sender
+}
+
+// Behind a trusted proxy, a listener that is no edge keys the introspection bucket on the entry the
+// proxy appended to X-Forwarded-For, the second-to-last, and on nothing its caller wrote: a stranger
+// that writes the collaborator's address left of its own still spends its own bucket, and the
+// collaborator keeps its own. A peer outside the ranges, Google's front ends among them on a
+// listener that is no edge, is keyed on its connection whatever its X-Forwarded-For names.
+func TestATrustedProxysForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
+	t.Parallel()
+	sender := newTrustedProxySender(t, nil)
+	const stranger, collaborator = "198.51.100.1", "203.0.113.9"
+	spoofed := collaborator + ", " + forwardedFor(stranger)
+	for _, step := range []struct {
+		what, token, peer, forwarded string
+		want                         int
+	}{
+		{what: "the stranger's first junk token", peer: "10.129.0.7:40001", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
+		{what: "its second, through another proxy of the range", peer: "10.129.1.8:40002", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
+		{what: "its third, writing the collaborator's address left of its own", peer: "10.129.0.7:40003", forwarded: spoofed, want: http.StatusTooManyRequests},
+		{what: "its fourth, writing it again", peer: "10.129.0.7:40004", forwarded: spoofed, want: http.StatusTooManyRequests},
+		{what: "the collaborator through the same proxy", token: edgeLBToken, peer: "10.129.0.7:40005", forwarded: forwardedFor(collaborator), want: http.StatusNoContent},
+		{what: "a peer just past the range, naming the stranger", peer: "10.129.2.1:40006", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
+		{what: "a peer outside the range, naming the stranger", peer: "192.0.2.10:40007", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
+		{what: "Google's front end, which only an edge trusts, naming the stranger", peer: "35.191.7.7:40008", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
+	} {
+		if got := sender.send(step.token, step.peer, step.forwarded).Code; got != step.want {
+			t.Errorf("%s (peer %s, X-Forwarded-For %q): status %d, want %d", step.what, step.peer, step.forwarded, got, step.want)
+		}
+	}
+}
+
+// The address a trusted proxy appended is the caller every record of the request names: the
+// publish's caller record's peer and the open listener's admission warning's remote, and never an
+// entry left of it, which the caller wrote. The control is the same line from a peer outside the
+// ranges, whose records name its connection.
+func TestATrustedProxysForwardedAddressIsTheRecordedCaller(t *testing.T) {
+	t.Parallel()
+	const line = "203.0.113.200, 203.0.113.9, " + edgeLBAddress
+	for _, row := range []struct{ what, peer, want string }{
+		{"a caller behind a trusted proxy", "10.129.0.7:40001", "203.0.113.9"},
+		{"a peer outside the ranges", "192.0.2.10:40002", "192.0.2.10:40002"},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			logs := &logtest.Buffer{}
+			auth := listenerAPIAuth{trustedProxies: []netip.Prefix{trustedProxyRange}, logger: logging.NewWithWriter("test", logs)}
+			gate := newStartingGate("v1", auth.logger)
+			auth.route = gate.route
+			routes := http.NewServeMux()
+			registerV1Routes(routes, &listenerDeps{}, "test", auth.logger)
+			gate.open(routes)
+			mux := http.NewServeMux()
+			mux.Handle("/v1/", v1API(auth, gate))
+			request := postMessageCallerJSON(publishRoute, callerTestBody)
+			request.RemoteAddr = row.peer
+			request.Header.Set("X-Forwarded-For", line)
+			mux.ServeHTTP(httptest.NewRecorder(), request)
+			assertRecordFields(t, soleRecord(t, logs.Lines(`"msg":"listener publish"`)), map[string]any{"peer": row.want})
+			assertRecordFields(t, soleRecord(t, logs.Lines(openAdmittedMessage)), map[string]any{"remote": row.want})
+		})
+	}
+}
+
+// ENVOY_TRUSTED_PROXY_RANGES is read as Dispatch reads DISPATCH_TRUSTED_PROXY_RANGES: CIDRs, each
+// the network it names, none /0 and none IPv4-mapped, so no setting trusts more than it says; each
+// refusal names the variable and the entry's position, and a blank value trusts none.
+func TestTrustedProxyRangesAreReadAndRefusedNamingTheEntry(t *testing.T) {
+	t.Parallel()
+	ranges, err := parseTrustedProxyRanges(" 10.129.0.0/23 , 2001:db8::/64")
+	if want := []netip.Prefix{trustedProxyRange, netip.MustParsePrefix("2001:db8::/64")}; err != nil || !slices.Equal(ranges, want) {
+		t.Errorf("two ranges: %v, error %v; want %v", ranges, err, want)
+	}
+	for _, blank := range []string{"", "  "} {
+		if ranges, err := parseTrustedProxyRanges(blank); err != nil || ranges != nil {
+			t.Errorf("%q: %v, error %v; want none and no error", blank, ranges, err)
+		}
+	}
+	for _, tc := range []struct{ value, want string }{
+		{"not-a-cidr", "ENVOY_TRUSTED_PROXY_RANGES entry 1 of 1 must be a CIDR"},
+		{"10.129.0.0/23,,2001:db8::/64", "ENVOY_TRUSTED_PROXY_RANGES entry 2 of 3 is empty"},
+		{"10.129.0.7/23", "ENVOY_TRUSTED_PROXY_RANGES entry 1 of 1 must be written as the network it names, 10.129.0.0/23"},
+		{"10.129.0.0/23,::ffff:10.129.0.0/119", "ENVOY_TRUSTED_PROXY_RANGES entry 2 of 2 is an IPv4-mapped IPv6 prefix"},
+		{"0.0.0.0/0", "ENVOY_TRUSTED_PROXY_RANGES entry 1 of 1 trusts every peer's X-Forwarded-For"},
+		{"10.129.0.0/23,::/0", "ENVOY_TRUSTED_PROXY_RANGES entry 2 of 2 trusts every peer's X-Forwarded-For"},
+	} {
+		if _, err := parseTrustedProxyRanges(tc.value); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: error %v, want one naming %q", tc.value, err, tc.want)
 		}
 	}
 }

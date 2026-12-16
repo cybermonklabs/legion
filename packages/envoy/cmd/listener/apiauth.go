@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,6 +85,10 @@ type listenerAPIAuth struct {
 	// listener serves, empty on every other listener. Non-empty, /v1 admits a broker token alone,
 	// and only one EdgeAdmits admits (project_scope.go).
 	edgeProjects []string
+	// trustedProxies is ENVOY_TRUSTED_PROXY_RANGES (parseTrustedProxyRanges): the proxies, beside
+	// Google's front ends at the edge, whose X-Forwarded-For /v1 reads its caller from
+	// (forwardingProxies); empty on a listener reached directly.
+	trustedProxies []netip.Prefix
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
 	// logger takes every refusal and every warned admission; apiAuth refuses an auth without one.
@@ -339,7 +344,7 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 	logger.Warn(message,
 		slog.String("credential", credential),
 		slog.String("path", path),
-		slog.String("remote", r.RemoteAddr),
+		slog.String("remote", callerPeer(r)),
 		slog.Int("held", held))
 }
 
@@ -416,6 +421,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		panic("listener API auth built with Google identities but no verifier for them")
 	}
 	open := !auth.requiresBearer()
+	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
 	warnings := newAdmissionWarnings(auth.clk().Now)
 	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
 		path := r.Pattern
@@ -441,7 +447,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		r, read := auth.readEdgeCaller(w, r)
+		r, read := auth.readForwardedCaller(w, r, proxies)
 		if !read {
 			return
 		}
@@ -551,29 +557,30 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 	})
 }
 
-// readEdgeCaller is r as an edge listener reads it before anything else of it: carrying the
-// address Google's load balancer forwarded for its caller (withCallerAddress), which the broker
-// token's introspection bucket keys on (listenerSourceAddress), so the address is read once,
-// here. It reports false when it refused r, a request from the balancer's proxies that names no
-// such address (edgeCallerAddress), with the 400 and the log line that says why. Every other
-// listener's r is answered as it is.
-func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	if len(a.edgeProjects) == 0 {
-		return r, true
-	}
-	address, forwarded, err := edgeCallerAddress(r)
+// readForwardedCaller is r as a listener behind a forwarding proxy reads it before anything else
+// of it: carrying the address the proxy forwarded for its caller (withCallerAddress), which the
+// broker token's introspection bucket keys on (listenerSourceAddress), and set as the caller record's
+// peer, which v1API started from the connection before r reached here, so the address is read once,
+// here. It reports false when it refused r, a request from proxies that names no such address
+// (forwardedCallerAddress), with the 400 and the log line that says why; the refusal's record
+// keeps the connection's address. A request from any other peer is answered as it is.
+func (a listenerAPIAuth) readForwardedCaller(w http.ResponseWriter, r *http.Request, proxies []netip.Prefix) (*http.Request, bool) {
+	address, forwarded, err := forwardedCallerAddress(r, proxies)
 	if err != nil {
-		a.logger.Warn("listener: edge request without the address Google's load balancer forwards",
+		a.logger.Warn("listener: request from a forwarding proxy without the address it forwards",
 			slog.String("reason", err.Error()),
 			slog.String("path", r.URL.Path),
 			slog.String("remote", r.RemoteAddr))
-		writeJSONError(w, http.StatusBadRequest, edgeForwardedRefusal)
+		writeJSONError(w, http.StatusBadRequest, forwardedRefusal)
 		return nil, false
 	}
-	if forwarded {
-		r = r.WithContext(withCallerAddress(r.Context(), address))
+	if !forwarded {
+		return r, true
 	}
-	return r, true
+	if record := requestRecordOf(r); record != nil {
+		record.peer = address
+	}
+	return r.WithContext(withCallerAddress(r.Context(), address)), true
 }
 
 // refuseBrokerToken answers a DPoP presentation this listener did not admit, and logs the one
