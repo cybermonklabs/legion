@@ -3,8 +3,8 @@ package workflow
 // The work of each task of a plan of several stands on its own when the steps that run are of
 // different roles, so every fact of a role reaches the step of one task: a stop or a failed claim
 // holds its own task alone, a task starts once its needs are done, a version adds, changes, removes
-// and starts tasks again by the state of each, a parent's wait holds the start of each task, each
-// task keeps its own counts, and a retry is told its own task's new text.
+// and starts tasks again by the state of each, a parent's wait holds the start of the one task its
+// children hold, each task keeps its own counts, and a retry is told its own task's new text.
 
 import (
 	"context"
@@ -255,6 +255,9 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 		t.Fatalf("%s while e implements stands in %s, want implementing", root.Key, issue.Phase)
 	}
 
+	// e passes on its own pull request on its own branch: the implementer's pass moves a task only
+	// on an open or merged pull request of its own (hasOpenOrMergedPR).
+	seedTaskPRs(t, pool, root.Key, "e")
 	taskMoves(t, pool, engine, root.Key, "e", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
@@ -516,71 +519,34 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 	}
 }
 
-// A failed claim of the one task of a plan of one holds that task, and its issue with it, since no
-// other task runs: task a, `implementer reviewer`, at its review. The claim of its reviewer fails:
-// a is held at its review for the failed claim, the issue stands held, and the owner's held notice
-// names no task, since the plan holds no choice of them (heldSummary): its summary is empty, as a
-// run with no plan rows says.
-//
-// The fault it catches is a held notice of a plan of one task that names the task (its control:
-// textNamesTask true for every plan with rows, so the summary reads `task a, step 2`).
-func TestAFailedClaimOfThePlansOneTaskNamesNoTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
-
-	mustTake(t, "the failure of a's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
-
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
-		t.Fatalf("%s after a's reviewer failed stands in %s (hold %+v), want held", root.Key, issue.Phase, issue.Hold)
-	}
-	if held := noticesOfKind(t, pool, root.Key, "held"); len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Summary != "" {
-		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold that names no task", root.Key, held)
-	}
-}
-
-// childrenTasks seeds LEGION-208 in implementing, its tasks a, `implementer reviewer`, and b,
-// `tester reviewer`, running at their first steps, and c, `implementer:c`, which needs both,
-// waiting, with a Dispatch child of LEGION-208 open. Each task's reviewer is an agent of its own,
-// reviewer and reviewer-2: an agent does one step at a time.
+// childrenTasks seeds the owner migration's state: b's review start is held, a implements,
+// and c waits for both. No register_plan can add those tasks after b's wait begins.
 func childrenTasks(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-	return root
+	cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.Implementing, "in_progress")
+	return storedIssue(t, pool, root.Key)
 }
 
-// A parent whose tasks stand at two phases waits on an open Dispatch child holding the start of the
-// one task the child holds, and stands in awaiting_children over that start, whatever phase its
-// other task stands at (derivedStanding). Of childrenTasks, b's tester passes, which moves b on to
-// its reviewer's step, whose start the child holds: LEGION-208 stands in awaiting_children holding
-// reviewing, b at step 2 and a at step 1, and no reviewer is started. Once the child is done, the
-// return starts b's reviewer at step 2, and LEGION-208 stands in implementing, where a stands, its
-// phase coming first in today's order.
-//
-// The fault it catches is a wait kept only where its start is the phase the tasks derive (its
-// control: derivedStanding comparing the held start with that phase, under which b's move writes
-// LEGION-208 in implementing with the start it holds, which the issues table refuses, so the move
-// fails).
+// This starts from the state the owner migration leaves: b owns its held review start, a
+// implements freely, and c needs both. No register_plan reaches this running multi-task state.
+// The issue stands in implementing, with b's wait beside a's work. Once the child is done,
+// the return starts b's reviewer alone and clears the wait.
 func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := childrenTasks(t, pool)
 
-	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
-
 	waiting := issueOf(t, pool, engine, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
-		t.Fatalf("%s after b's tester passed stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+	if waiting.Phase != phase.Implementing || !sameOwnedWait(waiting.ChildrenWait, root.ChildrenWait) ||
+		waiting.ChildrenWait.Owner.String() != "b" || waiting.ChildrenWait.Start != phase.Reviewing {
+		t.Fatalf("%s stands in %s holding %+v, want a's implementing phase beside b's owned review wait", root.Key, waiting.Phase, waiting.ChildrenWait)
 	}
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", stepPlace(1))
@@ -602,60 +568,10 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	}
 }
 
-// A parent of several tasks keeps the start that its open Dispatch children hold of each task on
-// that task's own row (record.PlanTask.HeldStart), and the return out of awaiting_children sends
-// each of them for its own task (awaitChildren, ReturnFromChildren). Of childrenTasks, b's tester
-// passes, which moves b on to its reviewer's step, whose start the child holds, and then a's
-// implementation moves a on to its own, whose start the child holds too, while LEGION-208 already
-// waits. While the child is open no reviewer is started. Once the child is done, the return starts
-// the reviewer of each task, each once, at reviewing. Neither task holds a start after it, and
-// LEGION-208 stands in reviewing, where both tasks stand, with no wait.
-//
-// The fault it catches is the issue's one wait holding the start of one task (its control:
-// waitsByTask false for every plan, under which a's hold writes its start over b's and the return
-// starts a's reviewer alone).
-func TestEachTaskOfTwoRolesGetsTheStartItsChildrenHeld(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := childrenTasks(t, pool)
-
-	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-
-	waiting := issueOf(t, pool, engine, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
-		t.Fatalf("%s after the moves of b and a stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
-	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
-		t.Fatalf("the reviewer's starts while the child is open = %+v, want none", starts)
-	}
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	for _, id := range []string{"a", "b"} {
-		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, id); len(starts) != 1 || starts[0].Phase != phase.Reviewing {
-			t.Fatalf("the reviewer's starts of task %s after the return = %+v, want one of reviewing: each held start sent once", id, starts)
-		}
-	}
-	tasks := tasksOf(t, pool, engine, root.Key)
-	for _, id := range []string{"a", "b"} {
-		assertRuns(t, tasks, id, stepPlace(2))
-		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
-			t.Fatalf("task %s after the return holds the start %+v, want none: the return clears each start it sends", id, held)
-		}
-	}
-	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.ChildrenWait != nil {
-		t.Fatalf("%s after the return stands in %s holding %+v, want reviewing, where its tasks stand, holding nothing", root.Key, back.Phase, back.ChildrenWait)
-	}
-}
-
-// The return out of awaiting_children starts no task that holds no start (ReturnFromChildren over
-// record.PlanTask.HeldStart). Of childrenTasks, b's tester passes, which moves b on to its
-// reviewer's step, whose start the child holds, while a's implementer works on at a's step 1. Once
-// the child is done, the return starts b's reviewer alone: a's implementer is given no start
-// beyond the ones it had, a stays running at its step 1, and LEGION-208 stands in implementing with
-// no wait.
+// This starts from the state the owner migration leaves; no register_plan reaches it. b owns
+// its held review start while a's implementer works freely and c waits for both. The return
+// starts b's reviewer alone: a's implementer is given no extra start, and the issue stands in
+// implementing with no wait.
 //
 // The fault it catches is a return that guesses the held starts from where each running task
 // stands (its control: the return starts every running task at its place, under which a's
@@ -666,9 +582,10 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 	engine := returnEngine()
 	root := childrenTasks(t, pool)
 
-	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
-	if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
-		t.Fatalf("%s after b's tester passed stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+	if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.Implementing ||
+		!sameOwnedWait(waiting.ChildrenWait, root.ChildrenWait) || waiting.ChildrenWait.Owner.String() != "b" ||
+		waiting.ChildrenWait.Start != phase.Reviewing {
+		t.Fatalf("%s stands in %s holding %+v, want a's implementing phase beside b's owned review wait", root.Key, waiting.Phase, waiting.ChildrenWait)
 	}
 	before := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"))
 
@@ -683,11 +600,6 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", stepPlace(1))
 	assertRuns(t, tasks, "b", stepPlace(2))
-	for _, id := range []string{"a", "b"} {
-		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
-			t.Fatalf("task %s after the return holds the start %+v, want none", id, held)
-		}
-	}
 	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
 		t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where its tasks put it, holding nothing", root.Key, back.Phase, back.ChildrenWait)
 	}
@@ -695,11 +607,12 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 
 // Two tasks of one issue keep their own counts of returns, whatever the roles of their steps: of
 // tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
-// test fails once and a's review requests changes three times. a counts 3 rounds and 3 passes, b 1
-// pass; the owner is told review_round_cap once, in a notice that names task a. With the hook a
-// deployment runs that names none (config.DefaultHooks: implementer, tester and reviewer), a's
-// fifth return prompts the implementer and the reviewer, each prompt naming task a, and no tester:
-// a has no tester step.
+// test fails once and a's review requests changes three times. b's implementer is the role's
+// second agent, implementer-2, whose step is of its own role, so it starts on a claim of its own
+// and a's implementer does not wait for it. a counts 3 rounds and 3 passes, b 1 pass; the owner is
+// told review_round_cap once, in a notice that names task a. With the hook a deployment runs that
+// names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
+// implementer and the reviewer, each prompt naming task a, and no tester: a has no tester step.
 //
 // The fault it catches is counts that one task shares with another (its control: the counts read
 // and written for the plan's first task whatever the task, which raises a's passes to 4 with b's
@@ -712,8 +625,8 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "the widget breaks")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)

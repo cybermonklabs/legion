@@ -87,9 +87,7 @@ const (
 	DispatchGrace   = 5 * time.Minute
 	CISendLimit     = 3
 	// A claim outlives the lookup and POST, each bounded by OutcomeReadTimeout.
-	PostClaimGrace = 2 * OutcomeReadTimeout
-	// Keep the normal one-minute polling granularity for the five-minute CI dispatch graces.
-	TreeInterval              = StepInterval
+	PostClaimGrace            = 2 * OutcomeReadTimeout
 	TreeReconcileReadsPerStep = 8
 )
 
@@ -465,7 +463,7 @@ func (b *treePass) treeCIRuns(ctx context.Context, c TreeCheck) ([]StagingRun, e
 // A later-visible earlier id after that is still an extra.
 func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck, now time.Time) (StagingRun, bool, error) {
 	unbound := c.CIRun == 0 && c.State != TreeDone
-	if unbound && now.Sub(c.SendingAt) < IntentRunSettle {
+	if unbound && now.Sub(c.SendingAt) < b.intervals().IntentRunSettle {
 		return StagingRun{}, false, nil
 	}
 	runs, err := b.treeCIRuns(ctx, c)
