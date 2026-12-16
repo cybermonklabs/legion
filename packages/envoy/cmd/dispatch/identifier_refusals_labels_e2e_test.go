@@ -370,12 +370,37 @@ func identifierWithTables(have, more []string) []string {
 // each request of the entry's builder.
 var identifierWritingBuilders = map[string][]string{}
 
-// registerIdentifierWritingBuilder registers build as registerIdentifierEntryBuilder does, adding
-// to each request's ExtraTables the tables its route's writers write (identifierRouteWrites).
+// registerIdentifierWritingBuilder registers build as registerIdentifierEntryBuilder does, with its
+// ordinary, LF and CRLF forms first (identifierCleanFormsFirst), adding to each request's
+// ExtraTables the tables its route's writers write (identifierRouteWrites).
 func registerIdentifierWritingBuilder(id string, key identifierEntryKey, forms []string, build identifierEntryBuilder) {
 	writes := identifierRouteWrites(key.Method, key.Pattern)
 	identifierWritingBuilders[id] = writes
-	registerIdentifierEntryBuilder(id, key, forms, identifierAddingTables(build, writes))
+	registerIdentifierEntryBuilder(id, key, identifierCleanFormsFirst(forms), identifierAddingTables(build, writes))
+}
+
+// identifierCleanFormsFirst is forms with the ordinary and line-ending forms first, each group in
+// its own order. B accepts a lone-CR form that H refuses, so one run before them could leave B's
+// stack holding state the whole stack shares (a word a Define recorded, a session's graph node, a
+// person's agent pin, a content-addressed text tree or stored file, the delivery settings row, the
+// GitHub App installation token its process caches) that H's stack lacks, and B's answer to a
+// clean form, which the B-to-H comparison reads, would then differ from H's by that history alone.
+func identifierCleanFormsFirst(forms []string) []string {
+	var clean, rest []string
+	for _, form := range forms {
+		if identifierCleanForm(form) {
+			clean = append(clean, form)
+		} else {
+			rest = append(rest, form)
+		}
+	}
+	return append(clean, rest...)
+}
+
+// identifierCleanForm reports whether form is the ordinary form or a line-ending form, the forms
+// with no lone CR.
+func identifierCleanForm(form string) bool {
+	return form == "ordinary" || form == "lf" || form == "crlf"
 }
 
 // identifierAddingTables is build with each of tables added to each request's ExtraTables.
@@ -444,6 +469,25 @@ func TestIdentifierBuildersNameTheirWritersTables(t *testing.T) {
 	for _, route := range slices.Sorted(maps.Keys(identifierRouteWriteTables)) {
 		if !routes[route] {
 			t.Errorf("identifierRouteWriteTables names %s, which no inventory entry serves", route)
+		}
+	}
+}
+
+// TestIdentifierBuildersRunCleanFormsFirst holds every registered entry builder to running each of
+// its ordinary, LF and CRLF forms before each of its lone-CR forms (identifierCleanFormsFirst).
+func TestIdentifierBuildersRunCleanFormsFirst(t *testing.T) {
+	t.Parallel()
+	idRefRegistryMu.Lock()
+	builders := maps.Clone(idRefEntryBuilders)
+	idRefRegistryMu.Unlock()
+	if len(builders) == 0 {
+		t.Fatal("no entry builder is registered")
+	}
+	for _, id := range slices.Sorted(maps.Keys(builders)) {
+		forms := builders[id].Forms
+		loneCR := slices.IndexFunc(forms, func(form string) bool { return !identifierCleanForm(form) })
+		if loneCR >= 0 && slices.ContainsFunc(forms[loneCR:], identifierCleanForm) {
+			t.Errorf("entry %s runs its forms as %v: its lone-CR form %s runs before a clean form", id, forms, forms[loneCR])
 		}
 	}
 }

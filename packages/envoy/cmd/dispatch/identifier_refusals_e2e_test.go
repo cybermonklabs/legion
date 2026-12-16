@@ -1316,7 +1316,9 @@ func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
 // captureEffectSnapshot reads a snapshot of the compared set on pool, and moves the stack serving
 // pool among its windows (identifierWindowState): the snapshot after an opener (openWindow) opens a
 // window, failing t where no hold of the suggestion outcome sweep is taken on the database then,
-// and the next one closes it, logs its span (logWindowSpan) and releases the hold its opener took.
+// and the next one closes it, logs its span (logWindowSpan), releases the hold its opener took and
+// fails t naming each pass of the hourly compaction sweep that started from the window's readying
+// to its close (identifierSweepsStartedIn), which the held lease keeps out (identifierIdleDuties).
 // A snapshot no opener readied fails t.
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
@@ -1337,6 +1339,9 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		if span != nil {
 			s.logWindowSpan(t, *span)
 			identifierReleaseSweepHold(t, hold)
+			for _, sweep := range identifierSweepsStartedIn(identifierSweepPassesOn(s.DatabaseURL), identifierTimeWindow{Start: snap.At.Add(-span.span), End: time.Now()}) {
+				t.Errorf("%s %s: %s", s.Role, span.label, sweep)
+			}
 		}
 	}
 	return snap
@@ -1467,7 +1472,7 @@ type identifierDutyHolder struct {
 // identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
 // stack holds each (holdIdleDuties), but those of the passes its case drives itself. duty.Exclusive
 // takes a lease with pg_try_advisory_lock, so a pass whose lease the stack holds is skipped.
-var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
+var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats", "document-compaction"}
 
 // identifierIdleDutiesBut is identifierIdleDuties less driven, the leases of the passes a stack's
 // case drives. A driven name that is no idle duty is refused: the stack would then hold the lease of
@@ -2270,6 +2275,9 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	// The block-index object pass periodically gives older fixture rows their graph nodes and
 	// tuples. Its real lease waits out an active pass and keeps that unrelated writer outside
 	// every request window, as block_index_lease_test.go does for measured process windows.
+	// The reference forms drain, every 30 s, indexes each document a seed wrote by SQL, which the
+	// version's triggers leave owed (the rebuild builder's), so it would index one side's seed before
+	// its window and the other's inside it; held, each seed stays owed until its own request.
 	for _, name := range held {
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
 			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
@@ -4002,13 +4010,19 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // (identifierCheckStatesOwedBusy). Once those have settled it waits for the keyword spec vector
 // pass to mark each issue version that a version the keyword fill wrote replaced
 // (identifierAwaitSpecVectors). It also waits for a listener_ready report
-// (identifierListenerReadyOwed), a document compaction (identifierCompactionOwed) and the lapse of
-// a hook stack's relay viewer's sign-in confirmation (agentRelayConfirmationOwed) due within
-// readyLead, which its caller takes from its place (identifierSettleReadyLead); a readyLead of 0,
-// a settle's inside an open window, waits for none of these three. It waits for no pass of the
-// suggestion outcome sweep, whose writes would land in the window a settle closes: a window's
-// hold keeps every pass out (openWindow). It adds to waits, where waits is not nil, how long it held
-// for each kind of work it found busy (identifierSettleWaits).
+// (identifierListenerReadyOwed), a document compaction the stack's serving process will make
+// (identifierCompactionOwed, over compactionReading) and the lapse of a hook stack's relay viewer's
+// sign-in confirmation (agentRelayConfirmationOwed) due within readyLead, which its caller takes
+// from its place (identifierSettleReadyLead); a readyLead of 0, a settle's inside an open window,
+// waits for none of these three. A compaction it waits for has bounds of its own
+// (identifierCompactionWait), which fail the settle naming the document, so the time it waits on
+// compactions alone counts against no other kind's deadline, and every other kind's counts in full
+// (identifierSettleBudget). It waits for no pass of the suggestion outcome sweep, whose writes would
+// land in the window a settle closes: a window's hold keeps every pass out (openWindow). It adds to
+// waits, where waits is not nil, how long it held for each kind of work it found busy
+// (identifierSettleWaits), and as compaction_alone how long a document compaction was the only work
+// it held for, the time compactions added to it. A ctx that ends first fails it naming what was
+// still busy.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -4054,13 +4068,22 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	}
 	start := time.Now()
 	deadline := start.Add(20 * time.Second)
+	var compactions *identifierCompactionWait
+	var serving time.Time
+	if readyLead > 0 {
+		compactions = newIdentifierCompactionWait(readyLead)
+		var err error
+		if serving, err = s.servingSince(); err != nil {
+			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
+		}
+	}
 	var busy []string
 	kinds := map[string]bool{}
 	mark := func(kind, reason string) {
 		busy = append(busy, reason)
 		kinds[kind] = true
 	}
-	polled := start
+	budget := identifierSettleBudget{polled: start}
 	for {
 		busy = busy[:0]
 		clear(kinds)
@@ -4205,20 +4228,17 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				mark("relay_confirmation", fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s, until its heartbeat refreshes it", lapse.Round(time.Millisecond)))
 			}
 		}
-		if readyLead > 0 {
-			due, err := s.compactionsDue(ctx)
+		if compactions != nil {
+			due, err := s.compactionReading(ctx, serving, readyLead)
 			if err != nil {
 				return fmt.Errorf("%s quiesce (%s) check document compactions: %w", s.Role, label, err)
 			}
-			for _, artifact := range slices.Sorted(maps.Keys(due)) {
-				dueIn := due[artifact]
-				if !identifierCompactionOwed(dueIn, readyLead) {
-					continue
-				}
-				if dueDeadline := time.Now().Add(dueIn + identifierCompactionGrace); dueDeadline.After(deadline) {
-					deadline = dueDeadline
-				}
-				mark("compaction", fmt.Sprintf("doc compaction of artifact %s due in %s", artifact, dueIn.Round(time.Millisecond)))
+			owed, err := compactions.observe(time.Now(), due)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
+			}
+			for _, reason := range owed {
+				mark("compaction", reason)
 			}
 		}
 		if hasCoverageDeltas {
@@ -4310,16 +4330,18 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		now := time.Now()
 		if waits != nil {
 			for kind := range kinds {
-				waits[kind] += now.Sub(polled)
+				waits[kind] += now.Sub(budget.polled)
+			}
+			if identifierCompactionAlone(kinds) {
+				waits["compaction_alone"] += now.Sub(budget.polled)
 			}
 		}
-		polled = now
-		if now.After(deadline) {
+		if budget.spent(now, deadline, kinds) {
 			return fmt.Errorf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, ctx.Err())
+			return fmt.Errorf("%s quiesce (%s) ended after %s: %w; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), ctx.Err(), strings.Join(busy, "; "))
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
@@ -5226,45 +5248,69 @@ func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 	})
 }
 
-// compactionsDue is how long until Dispatch's compaction queue is due to compact each document of
-// the stack that holds rows after its first (identifierCompactionDueIn), read against the
-// database's clock, which the queue reads row ages by (docs' checkCompaction), and over the rows at
-// or below each document's head, which a compaction folds under.
-func (s *identifierRoleStack) compactionsDue(ctx context.Context) (map[string]time.Duration, error) {
+// compactionsDue is what a settle reads of each document of the stack that holds rows after its
+// first (identifierCompactionDoc), against the database's clock, which the queue and the tail rule
+// read row ages by (docs' checkCompaction and foldPointSQL), and over the rows at or below each
+// document's head, which a compaction folds under: how long until it is due
+// (identifierCompactionDueIn); which of those rows were created at or after serving, when the stack's
+// serving process registered (servingSince), and so are that process's writes, its newest write of
+// the document the one that left its room resident; and how many rows were created a tail before
+// that newest write plus identifierRoomIdleTimeout, the earliest moment its room's eviction
+// compacts it (identifierNextCompaction).
+func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.Time) (map[string]identifierCompactionDoc, error) {
 	rows, err := s.Pool.Query(ctx, `
-		SELECT artifact_id::text, array_agg(age ORDER BY age_rank)
+		SELECT artifact_id::text, array_agg(age ORDER BY age_rank) FILTER (WHERE later AND age_rank <= $1),
+			extract(epoch FROM now() - min(created_at) FILTER (WHERE later AND created_at >= $2))::float8,
+			max(created_at) FILTER (WHERE created_at >= $2),
+			extract(epoch FROM now() - max(created_at) FILTER (WHERE created_at >= $2))::float8,
+			count(*) FILTER (WHERE created_at < written_last + make_interval(secs => $3))
 		FROM (
-			SELECT u.artifact_id, extract(epoch FROM now() - u.created_at)::float8 AS age,
-				row_number() OVER (PARTITION BY u.artifact_id ORDER BY u.created_at, u.version) AS age_rank
-			FROM doc_updates u
-			WHERE u.version > (SELECT min(f.version) FROM doc_updates f WHERE f.artifact_id = u.artifact_id)
-				AND u.version <= coalesce(
+			SELECT artifact_id, created_at, later, extract(epoch FROM now() - created_at)::float8 AS age,
+				row_number() OVER (PARTITION BY artifact_id, later ORDER BY created_at, version) AS age_rank,
+				max(created_at) FILTER (WHERE created_at >= $2) OVER (PARTITION BY artifact_id) AS written_last
+			FROM (
+				SELECT u.artifact_id, u.version, u.created_at,
+					u.version > (SELECT min(f.version) FROM doc_updates f WHERE f.artifact_id = u.artifact_id) AS later
+				FROM doc_updates u
+				WHERE u.version <= coalesce(
 					(SELECT c.ceiling FROM doc_checkpoints c WHERE c.artifact_id = u.artifact_id),
 					(SELECT max(m.version) FROM doc_updates m WHERE m.artifact_id = u.artifact_id),
 					0)
-		) later
-		WHERE age_rank <= $1
-		GROUP BY artifact_id`, identifierCompactMinRows)
+			) stored
+		) ranked
+		GROUP BY artifact_id
+		HAVING bool_or(later)`, identifierCompactMinRows, serving, (identifierRoomIdleTimeout - identifierCompactTail).Seconds())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	due := map[string]time.Duration{}
+	docs := map[string]identifierCompactionDoc{}
 	for rows.Next() {
 		var artifact string
 		var seconds []float64
-		if err := rows.Scan(&artifact, &seconds); err != nil {
+		var firstWritten, lastWrittenAgo *float64
+		var lastWritten *time.Time
+		var evictionRows int64
+		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten, &lastWrittenAgo, &evictionRows); err != nil {
 			return nil, err
 		}
 		ages := make([]time.Duration, len(seconds))
 		for i, age := range seconds {
 			ages[i] = time.Duration(age * float64(time.Second))
 		}
-		if dueIn, ok := identifierCompactionDueIn(ages); ok {
-			due[artifact] = dueIn
+		dueIn, ok := identifierCompactionDueIn(ages)
+		if !ok {
+			continue
 		}
+		doc := identifierCompactionDoc{DueIn: dueIn}
+		if firstWritten != nil && lastWritten != nil && lastWrittenAgo != nil {
+			doc.Written, doc.FirstWritten = true, time.Duration(*firstWritten*float64(time.Second))
+			doc.LastWritten, doc.LastWrittenAgo = *lastWritten, time.Duration(*lastWrittenAgo*float64(time.Second))
+			doc.EvictionFolds = evictionRows >= 2
+		}
+		docs[artifact] = doc
 	}
-	return due, rows.Err()
+	return docs, rows.Err()
 }
 
 func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
@@ -5336,6 +5382,17 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	if req.ExchangeHook.Read != nil && req.ExchangeHook.Key == "" {
 		t.Fatalf("%s %s %s: an exchange hook needs the key every build of its case shares", s.Role, req.Method, req.Path)
 	}
+	at := time.Now()
+	// The capture's own settle has 120 s and the lead of its window's bound, and a run of
+	// compactions falling due less than that lead apart keeps it busy past both. This settle has
+	// no such limit and one identifierReadyLeadMargin more lead, so it waits such a run out and the
+	// capture's settle that follows within that margin owes no compaction. A capture nested in an
+	// open window settles with no lead, under that window's readying.
+	if req.inventoryEffects != nil && !s.windowOpenOnDatabase() {
+		s.quiesceFor(t, s.Role+" before inventory capture", cmp.Or(req.WindowBound, identifierWindowSpanBound)+identifierReadyLeadMargin)
+		identifierInventoryPhase(t, "request")
+		at = phases.since("pre-settle", at)
+	}
 	// Every request meets the stack's fixture sessions freshly registered, as the same request
 	// does on each other build. The renewal is done before the window opens and writes nothing
 	// inside it: here only where no settle has renewed them since the stack's last request
@@ -5343,7 +5400,6 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	// snapshot has opened its window already; the capture's settle and before snapshot follow it.
 	// A session of the case's own that the request acts as (Renew) is registered again after them,
 	// so the window's check and its clearance below hold for that renewal too.
-	at := time.Now()
 	s.listenerSessionsMu.Lock()
 	due := identifierFixtureRenewalDue(s.fixtureRenewedAt, s.lastSentAt)
 	s.listenerSessionsMu.Unlock()
@@ -5369,6 +5425,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
 		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req), cmp.Or(req.WindowBound, identifierWindowSpanBound))
 		at = phases.since("capture-settle", at)
+		phases.note("capture-settle", capture.waits.String())
 		if capture.readied {
 			s.logSuggestionDrain(t, "inventory before request", capture.owed, capture.owedErr)
 		}
@@ -6941,6 +6998,7 @@ func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStac
 
 func TestIdentifierRefusalsLive(t *testing.T) {
 	identifierArmWatchdog(t)
+	identifierSetSoftMemoryLimit(t)
 	inputs := loadIdentifierRefusalsInputs(t)
 	if inputs.Mode != idRefModeWarningOnly {
 		idRefEffectCapture.Store(true)
@@ -7916,6 +7974,9 @@ type identifierInventoryEffectCapture struct {
 	// partitions is what the capture's settle did to give every project its meaning vector
 	// partition before the window (settlePartitions).
 	partitions identifierPartitionSettle
+	// waits is how long the capture's settle held for each kind of work (identifierSettleWaits),
+	// which its send-phases line notes beside capture-settle.
+	waits identifierSettleWaits
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
@@ -7941,7 +8002,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		t.Errorf("%s quiesce (inventory before request): %v", s.Role, err)
 		return identifierInventoryEffectCapture{t: t, partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
 	}
-	capture := identifierInventoryEffectCapture{t: t, partitions: partitions, bound: bound}
+	capture := identifierInventoryEffectCapture{t: t, partitions: partitions, bound: bound, waits: identifierSettleWaits{}}
 	stage := "before-hold"
 	nested := s.windowOpenOnDatabase()
 	readyLead := identifierSettleReadyLead(nested, bound)
@@ -7950,7 +8011,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		settle: func(label string) error {
 			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
 			defer cancel()
-			if err := s.quiesceResult(ctx, label, true, readyLead, nil); err != nil {
+			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits); err != nil {
 				stage = "before-quiesce"
 				return err
 			}
@@ -8006,9 +8067,11 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // binds. A listener_ready report, which the listener publishes on its own schedule
 // (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the capture a
 // failure where it falls inside the window: the effects are then reported unexamined, never
-// compared with it, and the guard's findings stand. It also answers when the after snapshot, which
-// closes the window, began, zero where none was read. It releases the hold the capture took right
-// after that snapshot, or as it gives up before it.
+// compared with it, and the guard's findings stand. A pass of the hourly compaction sweep that
+// started from the capture's readying to its close fails the case, named
+// (identifierSweepsStartedIn); the held lease keeps every pass out (identifierIdleDuties). It also
+// answers when the after snapshot, which closes the window, began, zero where none was read. It
+// releases the hold the capture took right after that snapshot, or as it gives up before it.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
@@ -8033,6 +8096,13 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	closedAt := after.At
 	guard := identifierTableGuard(c.before, after)
 	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
+	opened := c.before.At
+	if !c.readyAt.IsZero() {
+		opened = c.readyAt
+	}
+	for _, sweep := range identifierSweepsStartedIn(identifierSweepPassesOn(s.DatabaseURL), identifierTimeWindow{Start: opened, End: window.End}) {
+		c.t.Errorf("%s: %s", s.Role, sweep)
+	}
 	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
 	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(s.DatabaseURL)) }
 	var refreshes []string

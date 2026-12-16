@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -68,11 +69,18 @@ func beginTableGuard(t testing.TB, pool *pgxpool.Pool, compared ...string) *iden
 }
 
 // endTableGuard closes the window just after the request and fails t naming each table outside
-// the compared set that the request, or any background work, changed in between.
+// the compared set that the request, or any background work, changed in between, each document
+// compaction that wrote in between (identifierCompactionLandings), and each pass of the hourly
+// compaction sweep that started in between (identifierSweepsStartedIn).
 func (w *identifierGuardWindow) endTableGuard(t testing.TB, label string) {
 	t.Helper()
-	for _, finding := range identifierTableGuard(w.before, w.fingerprint(t)) {
+	after := w.fingerprint(t)
+	for _, finding := range identifierTableGuard(w.before, after) {
 		t.Errorf("%s: %s", label, finding)
+	}
+	window := identifierTimeWindow{Start: w.before.At, End: time.Now()}
+	for _, sweep := range identifierSweepsStartedIn(identifierSweepPassesOn(w.pool.Config().ConnString()), window) {
+		t.Errorf("%s: %s", label, sweep)
 	}
 }
 
@@ -84,11 +92,15 @@ func (w *identifierGuardWindow) fingerprint(t testing.TB) identifierEffectSnapsh
 	if err != nil {
 		t.Fatalf("table guard: %v", err)
 	}
+	docRows, err := readIdentifierDocRows(context.Background(), w.pool)
+	if err != nil {
+		t.Fatalf("table guard: %v", err)
+	}
 	partitions, err := readProjectPartitions(context.Background(), w.pool)
 	if err != nil {
 		t.Fatalf("table guard: %v", err)
 	}
-	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, Partitions: partitions, At: at}
+	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, DocRows: docRows, Partitions: partitions, At: at}
 }
 
 // identifierDeclaredTables is the set the core snapshots for a built request: the default tables
@@ -188,7 +200,7 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 		database = s.DatabaseURL
 		nested := s.windowOpenOnDatabase()
 		readiness := s.windowReadiness(t, func(t *testing.T, label string) {
-			r4AwaitDuePasses(t, s, label)
+			r4AwaitDuePasses(t, s, label, identifierSettleReadyLead(nested, bound))
 			if w.stack != nil {
 				r4AwaitListenerReady(t, w.stack, label, identifierSettleReadyLead(nested, bound))
 			}
@@ -245,8 +257,13 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // check states settler settling each mark due (identifierCheckStatesOwedBusy, its
 // hasCheckStatesOwed check) and the keyword spec vector pass marking each replaced issue version
 // (identifierSpecVectorsBusy, its hasSpecMarks wait). The suggestion outcome sweep is held apart
-// (openR4Window). A pass that does not come within r4WindowSettleBound fails the case, named.
-func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
+// (openR4Window). A pass that does not come within r4WindowSettleBound fails the case, named. It
+// then waits for each document compaction the stack's serving process will make within lead
+// (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather than
+// r4WindowSettleBound, since a run of compactions lasts as long as the run. A compaction writes only
+// doc_updates and doc_compaction_owed, which carry no trigger, so it starts none of those passes
+// again. A lead of 0, a window's inside another, waits for none.
+func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
 	partitions, err := s.settlePartitions(context.Background())
 	s.logPartitionSettle(t, label, partitions)
@@ -315,6 +332,22 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 		}
 		return strings.Join(busy, "; "), len(busy) == 0
 	})
+	if lead <= 0 {
+		return
+	}
+	serving, err := s.servingSince()
+	if err != nil {
+		t.Fatalf("%s R4 window: %v", label, err)
+	}
+	waited, err := identifierAwaitCompactions(lead, identifierRealDrainClock, func() (map[string]identifierCompactionDoc, error) {
+		return s.compactionReading(context.Background(), serving, lead)
+	})
+	if err != nil {
+		t.Fatalf("%s R4 window: %v", label, err)
+	}
+	if waited > 0 {
+		t.Logf("r4-compaction-wait: role=%s case=%s label=%q lead=%s waited=%s", s.Role, t.Name(), label, lead, waited.Round(time.Millisecond))
+	}
 }
 
 // r4OnePass drives exactly one pass of a leased loop whose lease its stack holds as it holds every
@@ -452,7 +485,10 @@ const r4WindowSettleBound = r4PreparedWait
 // open. Every row a window's comparison or single-build oracle (identifierOwnWriteProblems) reads
 // passes through here. Where the window reads a stack's fronts, the delta also carries what they
 // logged (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit). The window
-// releases the hold it took right after its closing snapshot, and logs its span (logWindowSpan).
+// releases the hold it took right after its closing snapshot, and logs its span (logWindowSpan). A
+// document compaction that wrote in the window (identifierCompactionLandings) fails the case, named,
+// and so does a pass of the hourly compaction sweep that started in it from its readying
+// (identifierSweepsStartedIn), which the held lease keeps out (identifierIdleDuties).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
@@ -481,6 +517,16 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			delta.SignInRefreshes, delta.Launched = refreshes, len(launched)
 			for _, violation := range violations {
 				t.Errorf("%s R4 window: %s", w.label, violation)
+			}
+			for _, landing := range identifierCompactionLandings(w.before.DocRows, after.DocRows) {
+				t.Errorf("%s R4 window: a document compaction landed in the window: %s", w.label, landing.Line)
+			}
+			opened := w.before.At
+			if !w.readyAt.IsZero() {
+				opened = w.readyAt
+			}
+			for _, sweep := range identifierSweepsStartedIn(identifierSweepPassesOn(database), identifierTimeWindow{Start: opened, End: closed}) {
+				t.Errorf("%s R4 window: %s", w.label, sweep)
 			}
 			for _, table := range drop {
 				delete(delta.Tables, table)
@@ -1208,7 +1254,8 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 // catalog's list of the tables with their primary keys, and one statement that reads every row of
 // them, each artifact_versions row with its render stamp witness beside it, as captureEffectTables
 // reads it (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are its partitions',
-// each a table of its own.
+// each a table of its own. A third statement then reads the rows a document compaction writes
+// with their xmin (readIdentifierDocRows), by which a window names one (identifierCompactionLandings).
 func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffectSnapshot, error) {
 	snap := identifierEffectSnapshot{
 		Tables: map[string]string{},
@@ -1305,6 +1352,9 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		if err := json.Unmarshal(row["token"], &snap.FillToken); err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("decode the keyword fill's cursor token: %w", err)
 		}
+	}
+	if snap.DocRows, err = readIdentifierDocRows(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
 	}
 	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
 		return identifierEffectSnapshot{}, err
@@ -3632,9 +3682,10 @@ func TestIdentifierR4WindowVerifiesCallsByItsStacksKeys(t *testing.T) {
 // of its windows from background work: its settings (r4StackEnv) stop each loop a setting stops,
 // no timer coming due within a day and none at start (identifierQuietBackground), but the schedule
 // its case sets for a pass it drives; it holds the lease of each idle duty but those of the passes
-// its case drives (identifierIdleDutiesBut), and a misspelt duty is refused rather than left held;
-// and a window that reaches the App's next rate reading of a process serving its stack, which no
-// lease or setting stops, fails (r4WindowReachesRateReading).
+// its case drives (identifierIdleDutiesBut), the block index's, the reference forms drain's and the
+// hourly document compaction sweep's among them, and a misspelt duty is refused rather than left
+// held; and a window that reaches the App's next rate reading of a process serving its stack, which
+// no lease or setting stops, fails (r4WindowReachesRateReading).
 func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
 	quiet := identifierQuietBackground()
 	for _, setting := range []string{
@@ -3673,9 +3724,17 @@ func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
-	if held, err := identifierIdleDutiesBut(nil); err != nil || !slices.Equal(held, want) {
+	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats", "document-compaction"}
+	held, err := identifierIdleDutiesBut(nil)
+	if err != nil || !slices.Equal(held, want) {
 		t.Errorf("a stack whose case drives no pass holds %v (%v), want %v", held, err, want)
+	}
+	// The product's own lease names, so a rename of any of these passes cannot leave it running in a
+	// window.
+	for _, lease := range []string{docs.BlockIndexLease, docs.RefsFormsLease, identifierCompactionSweepLease} {
+		if !slices.Contains(held, lease) {
+			t.Errorf("a stack whose case drives no pass leaves %s free, so its pass can run inside a window", lease)
+		}
 	}
 	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcile"}); err != nil || slices.Contains(held, "delivery-reconcile") || len(held) != len(want)-1 {
 		t.Errorf("a stack whose case drives the delivery reconcile holds %v (%v), want every other idle duty", held, err)

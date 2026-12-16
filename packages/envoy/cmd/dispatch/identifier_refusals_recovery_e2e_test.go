@@ -956,7 +956,8 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			t.Run(commit[:10], func(t *testing.T) {
 				// startup is base as a startup that does all its allowances permit leaves it: its
 				// migrations recorded, the killed process's registry rows pruned and its own added, the
-				// keyword fill's hold taken, a pass of a lease the exercise does not hold, its display
+				// keyword fill's hold taken, a pass of a lease the exercise does not hold (the reference
+				// forms drain's, an idle duty it leaves free, among them), its display
 				// tree build, its dashboard build, its announcement, the Legion facts cursors stamped,
 				// the keyword fill's cursor row held and its reach moved, the tables its migrations
 				// create and a partition the index build loop creates.
@@ -984,6 +985,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						in["duty_passes"].rows[0],
 						row(t, map[string]any{"lease": "maintenance-sweep", "boundary": at(0), "period_ns": 60000000000}),
 						with(t, in["duty_passes"].rows[1], "boundary", at(-time.Minute)),
+						row(t, map[string]any{"lease": "refs-forms-result", "boundary": at(0), "period_ns": 30000000000}),
 					}
 					in["text_tree_builds"].rows = []string{
 						row(t, map[string]any{"build_commit": "00000000000000000000000000000000000c0a00", "version": nil, "last_started": at(-time.Hour)}),
@@ -4075,7 +4077,10 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"duty_passes": {
 		rule: "a pass of a lease the exercise does not hold: its row added, or its boundary moved forward",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
-			if d.After == nil || slices.Contains(identifierIdleDuties, recoveryStartupString(d.After, "lease")) {
+			if d.After == nil {
+				return false
+			}
+			if lease := recoveryStartupString(d.After, "lease"); slices.Contains(identifierIdleDuties, lease) && !slices.Contains(recoveryDrivenDuties, lease) {
 				return false
 			}
 			if d.Before == nil {
@@ -4466,6 +4471,11 @@ var recoveryOwedWork = []struct{ work, count string }{
 // longer, as the hourly compaction sweep does, must owe nothing at all, and a timeout names it.
 const recoveryDrainBound = 30*time.Second + identifierSuggestionSettle + identifierSuggestionPassGrace
 
+// recoveryDrivenDuties are the idle duties (identifierIdleDuties) the exercise leaves free: the
+// reference forms drain, whose queues recoveryAwaitNothingOwed waits to find empty before each
+// window, so its passes must be able to run between the windows.
+var recoveryDrivenDuties = []string{"refs-forms-result"}
+
 // recoveryAwaitNothingOwed waits, before label, until no timed loop owes work (recoveryOwedWork),
 // and fails the run naming what is still owed once recoveryDrainBound has passed.
 func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, label string) {
@@ -4566,7 +4576,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	// W, H and the image each skip a duty pass whose lease another session holds, so holding the
 	// leases keeps their background passes out of every before/after effect snapshot.
 	dbStack := &identifierRoleStack{Role: in.targetLabel(), DatabaseURL: dbURL, Pool: pool, Rig: &identifierSharedRig{}, natsDisabled: true}
-	dbStack.holdIdleDuties(t)
+	dbStack.holdIdleDuties(t, recoveryDrivenDuties...)
 
 	recording := &recoveryRecordingTransport{base: identifierOneConnectionEach{}, role: "W", phase: "seed", banner: in.Banner}
 	client := &http.Client{

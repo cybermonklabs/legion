@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"math/big"
 	"mime"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"slices"
 	"strconv"
@@ -304,6 +306,10 @@ type identifierEffectSnapshot struct {
 	// row the snapshot reads names, where the snapshot reads no rows of the owner's table, read by the
 	// owner's key after the rows (identifierReadOwnerSeqs).
 	OwnerSeqs map[string]int64 `json:"-"`
+	// DocRows is the rows a document compaction writes, read after Unlisted
+	// (readIdentifierDocRows), by which the table guard names a compaction that wrote between two
+	// snapshots (identifierCompactionLandings); nil where none were read.
+	DocRows *identifierDocRows `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -555,6 +561,10 @@ type identifierComparisonConfig struct {
 	// members (compareR4StoredMember), the member's name and B's and H's strings there, which the
 	// permission verified.
 	storedMember [3]string
+	// ownAttempts is each write_recipients attempt member the two answers give differently that
+	// each side's own delivery row explains (identifierOwnDeliveryConfig), which a stored copy of
+	// the answer takes as the answer does (identifierEffectContext.ownAttempt, ownAttemptToken).
+	ownAttempts []identifierOwnAttemptValue
 	// EffectPasses is the reconcile pass each side witnessed inside this answer's window, left
 	// first (identifierDerivedConfig), through which every pass time the window's calls and its
 	// rows' images after it print binds as the observed rows bind theirs
@@ -774,6 +784,7 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 		}
 	}
 	cfg = identifierWitnessedClockConfig(left, right, cfg, &res)
+	cfg = identifierOwnDeliveryConfig(left, right, cfg)
 	compareStatus(left, right, cfg, &res)
 	var framing identifierDerivedFraming
 	pairedGETEqual := false
@@ -2381,17 +2392,35 @@ func identifierEmbeddedBoundIDs(left, right string, binder *identifierIDBinder) 
 	return slices.Compact(sources), true
 }
 
-// identifierEmbeddedTokens splits s into whole UUIDs, runs of letters, digits and underscores, and
-// single other bytes, so an id is found whole inside a key such as dispatch-657 or A12-1.
+// identifierEmbeddedTokens splits s into whole UUIDs, runs of letters, digits and underscores,
+// percent escapes of a byte that is none of those, and single other bytes, so an id is found whole
+// inside a key such as dispatch-657 or A12-1, and inside a path segment that escapes a ref's
+// slashes (dispatch:%2F%2Flens%2F<id>): such an escape bounds a word as the byte it stands for
+// does, while an escape of a word byte (%41) leaves the id after it inside a word.
 func identifierEmbeddedTokens(s string) []string {
 	var tokens []string
 	isWord := func(c byte) bool {
 		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
 	}
+	escapesNonWord := func(i int) bool {
+		if s[i] != '%' || i+3 > len(s) {
+			return false
+		}
+		b, err := hex.DecodeString(s[i+1 : i+3])
+		return err == nil && !isWord(b[0])
+	}
+	bounded := true
 	for i := 0; i < len(s); {
-		if m := identifierUUIDPattern.FindString(s[i:]); m != "" && (i == 0 || !isWord(s[i-1])) && (i+len(m) == len(s) || !isWord(s[i+len(m)])) {
+		if m := identifierUUIDPattern.FindString(s[i:]); m != "" && bounded && (i+len(m) == len(s) || !isWord(s[i+len(m)])) {
 			tokens = append(tokens, m)
 			i += len(m)
+			bounded = false
+			continue
+		}
+		if escapesNonWord(i) {
+			tokens = append(tokens, s[i:i+3])
+			i += 3
+			bounded = true
 			continue
 		}
 		end := i + 1
@@ -2401,6 +2430,7 @@ func identifierEmbeddedTokens(s string) []string {
 			}
 		}
 		tokens = append(tokens, s[i:end])
+		bounded = !isWord(s[end-1])
 		i = end
 	}
 	return tokens
@@ -6513,6 +6543,19 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			compareIdentifierAnswers(w, h, identifierComparisonConfig{Mode: compareWToH})
 			compareR4WToB(r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"read": wRead}},
 				r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"read": bRead}}, r4ComparisonConfig{})
+			// A second B-to-H comparison's answers carry request effects whose rows hold a lone CR;
+			// the store keeps each side's rows, H's among them, as they came.
+			withRows := func(a identifierObservedAnswer, side string) identifierObservedAnswer {
+				a.RequestEffects = &identifierRequestEffectDelta{
+					Tables: map[string][]r4TableRow{"comments": {{Key: "id=c-" + side, Columns: map[string]any{
+						"operation": "added", "after": map[string]any{"id": "c-" + side, "body": "a\rb " + side},
+					}}}},
+					Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: window,
+				}
+				return a
+			}
+			bRows, hRows := withRows(*b.PairedGET, "b"), withRows(*h.PairedGET, "h")
+			compareIdentifierAnswers(bRows, hRows, identifierComparisonConfig{Mode: compareBToH})
 			fake.end()
 			if _, err := inv.writeSummary(nil); err != nil {
 				t.Fatal(err)
@@ -6595,6 +6638,31 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					return rec["comparison"] == float64(tc.comparison) && rec["comparator"] != tc.comparator
 				}) {
 					t.Fatalf("W-to-B comparison %d: its kept answers must join its differences.jsonl records by case and comparison", tc.comparison)
+				}
+			}
+			rowsRaw, err := os.ReadFile(filepath.Join(answersDir, fmt.Sprintf("private-answers-%s-%s-2.json", sha256HexString(fake.name)[:16], compareBToH)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keptRows identifierPrivateAnswersFile
+			if err := json.Unmarshal(rowsRaw, &keptRows); err != nil {
+				t.Fatal(err)
+			}
+			for _, side := range []struct {
+				role string
+				kept identifierRetainedSide
+				want identifierObservedAnswer
+			}{{"B", keptRows.Left, bRows}, {"H", keptRows.Right, hRows}} {
+				got, err := json.Marshal(side.kept.Answers["answer"].Tables)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := json.Marshal(side.want.RequestEffects.Tables)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if side.kept.Role != side.role || !bytes.Equal(got, want) {
+					t.Fatalf("B-to-H comparison 2: %s's request-effect rows must be kept beside its answer, every value as it came: got %s, want %s", side.role, got, want)
 				}
 			}
 
@@ -9619,8 +9687,10 @@ var identifierMemLive = identifierMemSources{
 }
 
 // identifierMemLine is one mem line: mem: at=<case-end|tick> case=<case> phase=<phase>
-// go_heap=<B> go_goal=<B> go_total=<B> goroutines=<n> rss=<B> children=<n> children_rss=<B>
-// sandbox=<B> pgdata=<B>, each value as src reads it, and unread where its read fails.
+// go_heap=<B> go_goal=<B> go_total=<B> go_limit=<B> goroutines=<n> rss=<B> children=<n>
+// children_rss=<B> sandbox=<B> pgdata=<B>, each value as src reads it, and unread where its read
+// fails. go_limit is the soft memory limit in effect, unset where the runtime has none, which it
+// reports as math.MaxInt64.
 func identifierMemLine(at, caseID, phase string, src identifierMemSources) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "mem: at=%s case=%s phase=%s", at, caseID, phase)
@@ -9638,6 +9708,14 @@ func identifierMemLine(at, caseID, phase string, src identifierMemSources) strin
 	} {
 		v, err := src.goMetric(m[1])
 		value(m[0], v, err)
+	}
+	switch limit, err := src.goMetric("/gc/gomemlimit:bytes"); {
+	case err != nil:
+		b.WriteString(" go_limit=unread")
+	case limit == math.MaxInt64:
+		b.WriteString(" go_limit=unset")
+	default:
+		fmt.Fprintf(&b, " go_limit=%d", limit)
 	}
 	fmt.Fprintf(&b, " goroutines=%d", src.goroutines())
 	rss, err := src.rss()
@@ -9756,6 +9834,69 @@ func identifierFileUint(path string) (uint64, error) {
 		return 0, err
 	}
 	return strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+}
+
+// The files that name the memory limit of the test process's cgroup: cgroup v2's, and cgroup v1's,
+// which is read only where v2's is absent.
+const (
+	identifierCgroupV2MemoryMax   = "/sys/fs/cgroup/memory.max"
+	identifierCgroupV1MemoryLimit = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
+)
+
+// identifierNoCgroupMemoryLimit is the least limit a cgroup file can name that is read as none:
+// cgroup v1 writes no limit as the largest page-aligned int64, and no container's limit comes near
+// it. Below it, four fifths of a limit fits an int64, as debug.SetMemoryLimit takes it.
+const identifierNoCgroupMemoryLimit = 1 << 62
+
+// identifierSoftMemoryLimit is the soft memory limit the live run sets on itself, four fifths of
+// the limit its cgroup names, rounded down to a whole byte, with that limit and the file read it
+// from: memory.max, or cgroup v1's memory.limit_in_bytes where memory.max is absent. The other
+// fifth is left to the processes the run starts, which share the cgroup. Both limits are 0 where
+// the file names none: max, or a value of identifierNoCgroupMemoryLimit or more. read is
+// os.ReadFile in a live run.
+func identifierSoftMemoryLimit(read func(path string) ([]byte, error)) (soft, container uint64, path string, err error) {
+	path = identifierCgroupV2MemoryMax
+	raw, err := read(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		path = identifierCgroupV1MemoryLimit
+		if raw, err = read(path); err != nil {
+			return 0, 0, path, fmt.Errorf("%s is absent, and %w", identifierCgroupV2MemoryMax, err)
+		}
+	}
+	if err != nil {
+		return 0, 0, path, err
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "max" {
+		return 0, 0, path, nil
+	}
+	container, err = strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return 0, 0, path, fmt.Errorf("%s: %w", path, err)
+	}
+	if container >= identifierNoCgroupMemoryLimit {
+		return 0, 0, path, nil
+	}
+	return container * 4 / 5, container, path, nil
+}
+
+// identifierSetSoftMemoryLimit sets the soft memory limit identifierSoftMemoryLimit gives on this
+// process until t ends, so the collector runs before the heap passes it rather than only once the
+// heap is twice what it holds, and logs it with the cgroup's limit, or logs why it set none.
+// debug.SetMemoryLimit sets no environment variable, so no process the run starts takes the limit.
+func identifierSetSoftMemoryLimit(t *testing.T) {
+	t.Helper()
+	soft, container, path, err := identifierSoftMemoryLimit(os.ReadFile)
+	switch {
+	case err != nil:
+		t.Logf("soft memory limit: none set: %v", err)
+	case container == 0:
+		t.Logf("soft memory limit: none set: %s names no limit", path)
+	default:
+		previous := debug.SetMemoryLimit(int64(soft))
+		t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+		t.Logf("soft memory limit: %d bytes, four fifths of the %d bytes %s names", soft, container, path)
+	}
 }
 
 // identifierTreeBytes is the apparent size of every file and directory under root, root included,
@@ -9905,7 +10046,9 @@ type identifierRetainedSide struct {
 // identifierRetainedAnswer is an answer as its side observed it: every header with each name's
 // values in order, and the body as bytes, which JSON writes in base64 so a lone CR, a line feed and
 // a byte that is not UTF-8 are kept as they came. Calls is the answer's request effects' call logs
-// as captured, whose byte members JSON writes in base64 alike.
+// as captured, whose byte members JSON writes in base64 alike, and Tables the rows those effects
+// hold, each as its request found it and left it. The difference inventory keeps W's and B's rows
+// of a W-to-B comparison alone (private-request-effects), so Tables is the only record of H's.
 type identifierRetainedAnswer struct {
 	Method           string                      `json:"method"`
 	Status           int                         `json:"status"`
@@ -9917,6 +10060,7 @@ type identifierRetainedAnswer struct {
 	Sent             *identifierSentRequest      `json:"sent,omitempty"`
 	PairedGET        *identifierRetainedAnswer   `json:"paired_get,omitempty"`
 	Calls            map[string][]map[string]any `json:"calls,omitempty"`
+	Tables           map[string][]r4TableRow     `json:"tables,omitempty"`
 	// EffectsError is the error text of the answer's failed effects capture, which every report
 	// names only by its digest (identifierFailedEffects).
 	EffectsError string `json:"effects_error,omitempty"`
@@ -9932,7 +10076,7 @@ func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer
 		out.PairedGET = &get
 	}
 	if a.RequestEffects != nil {
-		out.Calls = a.RequestEffects.Calls
+		out.Calls, out.Tables = a.RequestEffects.Calls, a.RequestEffects.Tables
 		out.EffectsError = a.RequestEffects.FailureError
 	}
 	return out
@@ -11634,11 +11778,15 @@ func (c *identifierEffectContext) before(left bool, table, key string, image map
 
 // bind declares how the differing value at path binds: in ids where a pair the binder holds or a
 // string carrying only such pairs explains it, and in times where a time, epoch milliseconds, a
-// signed credential or a nested JSON text does. member is the JSON member the value sits under,
-// label the table column it is stored in, and lPrev and rPrev the column as the request found it
-// on each side, for a value read after the request. A value nothing binds is left for the
-// comparison to compare exactly.
+// signed credential, a nested JSON text or the answer's own judgement of a stored attempt member
+// (ownAttempt) does. member is the JSON member the value sits under, label the table column it is
+// stored in, and lPrev and rPrev the column as the request found it on each side, for a value read
+// after the request. A value nothing binds is left for the comparison to compare exactly.
 func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, rPrev any, place identifierEffectPlace, ids map[string]string, times map[string]identifierTimestampBinding) {
+	if binding, ok := c.ownAttempt(path, l, r); ok {
+		times[path] = binding
+		return
+	}
 	ls, lScalar := jsonScalarString(l)
 	rs, rScalar := jsonScalarString(r)
 	if lScalar && rScalar {
@@ -11722,6 +11870,27 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 			c.bind(fmt.Sprintf("%s[%d]", path, i), member, label, lv[i], rv[i], lpi, rpi, place, ids, times)
 		}
 	}
+}
+
+// ownAttempt binds a member of a stored write answer, the response a request_keys row keeps, where
+// the answer comparison bound the same values at the same place by each side's own delivery row
+// (identifierOwnDeliveryConfig): a keyed write stores the answer it wrote, so its copy holds the
+// state the answer read.
+func (c *identifierEffectContext) ownAttempt(path string, l, r any) (identifierTimestampBinding, bool) {
+	for _, own := range c.cfg.ownAttempts {
+		if strings.HasSuffix(path, ".response.json."+own.At) && fmt.Sprint(l) == own.Left && fmt.Sprint(r) == own.Right {
+			return identifierTimestampBinding{Derived: identifierOwnAttemptBinding(nil)}, true
+		}
+	}
+	return identifierTimestampBinding{}, false
+}
+
+// ownAttemptToken reports whether two differing tokens of a stored answer's bytes, under member,
+// are values the answer comparison bound by each side's own delivery row (ownAttempt).
+func (c *identifierEffectContext) ownAttemptToken(member string, l, r any) bool {
+	return slices.ContainsFunc(c.cfg.ownAttempts, func(own identifierOwnAttemptValue) bool {
+		return own.Member == member && fmt.Sprint(l) == own.Left && fmt.Sprint(r) == own.Right
+	})
 }
 
 // timeBinding binds two RFC 3339 times: to the answer's own binding of that time where the answer
@@ -14926,15 +15095,46 @@ func identifierUnresolvedRowPair(table, lKey, rKey string, binder *identifierIDB
 
 // identifierSortAlike orders a group of one side's rows that are alike once their generated values
 // are set aside, and reports false where nothing orders it strictly: by their serial keys, the
-// side's own insertion order, or, for graph_nodes, which has none, by the least graph_tuples.seq
-// among the side's tuples that names each node (identifierSortByNamingTuples). Each paired node's
-// identity then binds every tuple that names it, so a pairing the two orders disagree on fails at
-// the tuples.
+// side's own insertion order; for graph_nodes, which has none, by the least graph_tuples.seq
+// among the side's tuples that names each node (identifierSortByNamingTuples), each paired node's
+// identity then binding every tuple that names it, so a pairing the two orders disagree on fails at
+// the tuples; and for rows of a table with no primary key, by the seq each holds
+// (identifierSortKeylessBySeq), each pair's columns then comparing exactly under the pairs the
+// binder holds, so a pairing the two orders disagree on fails at the ids those rows name, as a
+// comment_list_marks row's comment_id.
 func identifierSortAlike(table string, rows []r4TableRow, tables map[string][]r4TableRow) bool {
-	if identifierSortBySerialKey(rows) {
+	if identifierSortBySerialKey(rows) || identifierSortKeylessBySeq(rows) {
 		return true
 	}
 	return table == "graph_nodes" && identifierSortByNamingTuples(rows, tables["graph_tuples"])
+}
+
+// identifierSortKeylessBySeq orders rows of a table with no primary key by the integer seq each
+// row's own image holds, and reports false where a row is keyed, holds no such seq, or shares its
+// seq with another. A comment_list_marks row's seq is the watermark value its write raised its
+// list to (store/migrations/20261213074229_comment_list_marks.up.sql:57-83, the same at B b8d58194
+// and H), so a reply's marks of itself and of the comment it answers, which one transaction's
+// deferred triggers write (:87-116), stand in the order those triggers ran on each side.
+func identifierSortKeylessBySeq(rows []r4TableRow) bool {
+	keys := make([]int64, len(rows))
+	taken := map[int64]bool{}
+	for i, row := range rows {
+		if !identifierKeylessKey(row.Key) {
+			return false
+		}
+		n, ok := identifierRowImage(row)["seq"].(json.Number)
+		if !ok {
+			return false
+		}
+		v, err := n.Int64()
+		if err != nil || taken[v] {
+			return false
+		}
+		taken[v] = true
+		keys[i] = v
+	}
+	identifierSortRowsBy(rows, keys)
+	return true
 }
 
 // identifierSortByNamingTuples orders graph_nodes rows by the least seq of the tuples that name each
@@ -16017,6 +16217,14 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 		rv, re := decodeStrictJSON(rraw)
 		lcanonical, _ := json.Marshal(lv)
 		rcanonical, _ := json.Marshal(rv)
+		// Ahead of the type check, which no bool passes: an attempt's kept is one.
+		if cfg.effect != nil && le == nil && re == nil && bytes.Equal(lraw, lcanonical) && bytes.Equal(rraw, rcanonical) && cfg.effect.ownAttemptToken(member, lv, rv) {
+			bindings = append(bindings, identifierBindingRecord{
+				Path: fmt.Sprintf("%s.token[%d]", path, n), Kind: "own-delivery-row",
+				Source: member + ": the attempt member the answer comparison bound by each side's own delivery row",
+			})
+			continue
+		}
 		sameType := false
 		switch lv.(type) {
 		case string:
@@ -16718,6 +16926,125 @@ func identifierBindWriteRecipients(lBody, rBody []byte, lWin, rWin identifierTim
 	}
 }
 
+// identifierOwnAttemptValue is one member of a write_recipients attempt that the two answers give
+// differently and each side's own delivery row explains (identifierOwnDeliveryConfig): At is its
+// path below the answer's root, and Left and Right each side's value as fmt prints it.
+type identifierOwnAttemptValue struct {
+	At, Member, Left, Right string
+}
+
+// identifierOwnDeliveryConfig is cfg with a binding at each state and kept of a write_recipients
+// attempt that the two answers give differently, judged on each side against that side's own
+// message_deliveries row as its request effects left it. A broadcast answers once its messages
+// commit and delivers behind its answer (api/broadcasts.go:247-268 at B b8d58194, :251-272 at H),
+// and the answer reads each attempt's state as it then stands, its kept being state == "queued"
+// (api/write_recipients.go:367-392 at B and H). The attempt's row is written pending
+// (api/broadcasts.go:565 at B, :569 at H) and leaves pending once, for its settled state
+// (api/message_delivery.go:836-837 and :605-606 at B, :837-838 and :606-607 at H, each updating
+// only a pending row). So each side's state must be pending or its own row's settled state, its
+// kept must follow that state, and the two rows must have settled alike; the rows themselves
+// still compare exactly, and any other difference stays one.
+func identifierOwnDeliveryConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonConfig {
+	lItems, _ := identifierJSONAt(identifierDecodedBody(left), "$.write_recipients.items")
+	rItems, _ := identifierJSONAt(identifierDecodedBody(right), "$.write_recipients.items")
+	la, _ := lItems.([]any)
+	ra, _ := rItems.([]any)
+	paths := map[string]identifierTimestampBinding{}
+	var own []identifierOwnAttemptValue
+	for i := 0; i < len(la) && i < len(ra); i++ {
+		lAttempts, _ := identifierJSONAt(la[i], "$.attempts")
+		rAttempts, _ := identifierJSONAt(ra[i], "$.attempts")
+		lAtt, _ := lAttempts.([]any)
+		rAtt, _ := rAttempts.([]any)
+		for j := 0; j < len(lAtt) && j < len(rAtt); j++ {
+			l, _ := lAtt[j].(map[string]any)
+			r, _ := rAtt[j].(map[string]any)
+			if l == nil || r == nil || jsonEqualExact(l["state"], r["state"]) && jsonEqualExact(l["kept"], r["kept"]) {
+				continue
+			}
+			lSettled, lErr := identifierOwnAttemptSettled(l, left.RequestEffects)
+			rSettled, rErr := identifierOwnAttemptSettled(r, right.RequestEffects)
+			var why error
+			switch {
+			case lErr != nil:
+				why = fmt.Errorf("left: %w", lErr)
+			case rErr != nil:
+				why = fmt.Errorf("right: %w", rErr)
+			case lSettled != rSettled:
+				why = fmt.Errorf("the two delivery rows settled as %q and %q", lSettled, rSettled)
+			}
+			at := fmt.Sprintf("write_recipients.items[%d].attempts[%d]", i, j)
+			for _, member := range []string{"state", "kept"} {
+				if jsonEqualExact(l[member], r[member]) {
+					continue
+				}
+				paths["$."+at+"."+member] = identifierTimestampBinding{Derived: identifierOwnAttemptBinding(why)}
+				if why == nil {
+					own = append(own, identifierOwnAttemptValue{At: at + "." + member, Member: member, Left: fmt.Sprint(l[member]), Right: fmt.Sprint(r[member])})
+				}
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return cfg
+	}
+	merged := make(map[string]identifierTimestampBinding, len(cfg.TimestampPaths)+len(paths))
+	maps.Copy(merged, cfg.TimestampPaths)
+	maps.Copy(merged, paths)
+	cfg.TimestampPaths, cfg.ownAttempts = merged, own
+	return cfg
+}
+
+// identifierOwnAttemptSettled is the state that attempt's message_deliveries row, attempt being one
+// attempt of a side's write_recipients, settled to in that side's request effects, or why the
+// attempt's state and kept are not ones that row held: pending or the row's settled state, with
+// kept true for queued alone.
+func identifierOwnAttemptSettled(attempt map[string]any, effects *identifierRequestEffectDelta) (string, error) {
+	state, _ := attempt["state"].(string)
+	kept, isBool := attempt["kept"].(bool)
+	item, _ := attempt["item_id"].(string)
+	number, isNumber := attempt["attempt"].(json.Number)
+	switch {
+	case !isBool || item == "" || !isNumber:
+		return "", fmt.Errorf("the attempt names no item, attempt number or kept")
+	case kept != (state == "queued"):
+		return "", fmt.Errorf("the attempt's kept %t does not follow its state %q", kept, state)
+	case effects == nil:
+		return "", fmt.Errorf("the side observed no request effects")
+	}
+	var settled []string
+	for _, row := range effects.Tables["message_deliveries"] {
+		image := identifierRowImage(row)
+		if image["message_id"] == item && image["attempt"] == number {
+			rowState, _ := image["state"].(string)
+			settled = append(settled, rowState)
+		}
+	}
+	switch {
+	case len(settled) != 1:
+		return "", fmt.Errorf("its request effects hold %d message_deliveries rows of the attempt", len(settled))
+	case settled[0] == "pending":
+		return "", fmt.Errorf("its delivery row has not left pending")
+	case state != "pending" && state != settled[0]:
+		return "", fmt.Errorf("the attempt's state %q is neither pending nor its own delivery row's settled state %q", state, settled[0])
+	}
+	return settled[0], nil
+}
+
+// identifierOwnAttemptBinding binds a member identifierOwnDeliveryConfig judged: why is nil where
+// each side's own delivery row explains the member's value, and otherwise says why it does not.
+func identifierOwnAttemptBinding(why error) func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult) {
+	return func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		if why != nil {
+			res.differ(fmt.Sprintf("%s is not a value its own delivery row explains: %v", path, why), identifierGeneratedFact("own-delivery-row", path, "not a value its own delivery row explains", left, right))
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{
+			Path: path, Kind: "own-delivery-row", Source: "pending or its own message_deliveries row's settled state on each side, both rows settled alike",
+		})
+	}
+}
+
 // identifierSoftT is the testing.TB a W-to-B binder runs under: the difference inventory records
 // the W-to-B comparison and never asserts it, so a binder check that fails there fails no test.
 // It logs and counts each failure, and a fatal one stops the binder alone (identifierRunSoftly).
@@ -16904,6 +17231,53 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 			if check(events, attempts) {
 				t.Errorf("%s: the value must stay unbound", name)
 			}
+		}
+	})
+
+	t.Run("an-attempt-state-binds-as-one-its-own-delivery-row-held", func(t *testing.T) {
+		// Each side's broadcast answer, kept in its own request_keys row, with the message_deliveries
+		// row its request effects left for the attempt.
+		side := func(item string, win identifierTimeWindow, state string, kept bool, settled string) identifierObservedAnswer {
+			text := fmt.Sprintf(`{"id":"b","write_recipients":{"known":true,"items":[{"kind":"session","id":"s","state":"attempted","attempts":[{"item_id":%q,"target":"session:s","state":%q,"delivery":"btw","session_id":"s","kept":%t,"attempt":1}]}],"event_ids":[]}}`+"\n", item, state, kept)
+			a := answer(text, win, http.Header{"Content-Length": {strconv.Itoa(len(text))}})
+			a.RequestEffects = &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{
+					"message_deliveries": {{Key: "message_id=" + item + ",attempt=1", Columns: map[string]any{"operation": "added", "after": map[string]any{
+						"message_id": item, "attempt": json.Number("1"), "delivery": "btw", "session_id": "s", "state": settled,
+					}}}},
+					"request_keys": {{Key: "login=ada,idempotency_key=k", Columns: map[string]any{"operation": "added", "after": map[string]any{
+						"login": "ada", "idempotency_key": "k", "response": identifierEffectPayload([]byte(text)),
+					}}}},
+				},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+			}
+			return a
+		}
+		compare := func(l, r identifierObservedAnswer) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair("m-l", "m-r", "messages.id"); err != nil {
+				t.Fatal(err)
+			}
+			return compareIdentifierAnswersUnrecorded(l, r, identifierComparisonConfig{
+				Mode: compareBToH, IDBinder: binder, IDPaths: map[string]string{"$.write_recipients.items[0].attempts[0].item_id": "messages.id"},
+			})
+		}
+		pending := side("m-l", lWin, "pending", false, "queued")
+		if res := compare(pending, side("m-r", rWin, "queued", true, "queued")); !res.Equal {
+			t.Fatalf("an answer that read its attempt pending and one that read it queued must bind, stored copies and lengths included, where both rows settled queued: %v", res.Differences)
+		}
+		for name, right := range map[string]identifierObservedAnswer{
+			"a-state-its-own-row-never-held":      side("m-r", rWin, "failed", false, "queued"),
+			"kept-that-does-not-follow-its-state": side("m-r", rWin, "queued", false, "queued"),
+			"rows-that-settled-apart":             side("m-r", rWin, "failed", false, "failed"),
+			"a-row-that-has-not-left-pending":     side("m-r", rWin, "queued", true, "pending"),
+		} {
+			if res := compare(pending, right); res.Equal {
+				t.Errorf("%s: the answers must differ", name)
+			}
+		}
+		if res := compare(side("m-l", lWin, "queued", true, "failed"), side("m-r", rWin, "queued", true, "queued")); res.Equal {
+			t.Fatal("equal answers over delivery rows that settled apart must fail at the rows")
 		}
 	})
 
@@ -19010,6 +19384,34 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if marks("9", [2]string{"5", "7"}) {
 			t.Fatal("a mark's seq the binder pairs with another value must fail")
 		}
+		// A reply marks itself and the comment it answers in one list, so each side's window holds
+		// two marks alike but for their comment ids and seqs.
+		const lParent, rParent = "0195d1a0-3242-7000-8000-0000000000fa", "0195d1a0-3242-7000-8000-0000000000fb"
+		replied := func(rMarks ...map[string]any) bool {
+			binder := newIdentifierIDBinder()
+			for _, p := range [][2]string{{lComment, rComment}, {lParent, rParent}} {
+				if err := binder.BindPair(p[0], p[1], "comments.id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return equal(
+				delta(lWin, 0, nil, map[string][]map[string]any{}, keyless(t, "comment_list_marks", mark(lComment, "12"), mark(lParent, "14"))),
+				delta(rWin, 0, nil, map[string][]map[string]any{}, keyless(t, "comment_list_marks", rMarks...)),
+				identifierComparisonConfig{IDBinder: binder},
+			)
+		}
+		if !replied(mark(rComment, "12"), mark(rParent, "14")) {
+			t.Fatal("a reply's two marks must pair in the order of their own seqs and bind")
+		}
+		if !replied(mark(rParent, "19"), mark(rComment, "17")) {
+			t.Fatal("two marks must pair in the order of their seqs, whatever order the rows are listed in")
+		}
+		if replied(mark(rComment, "14"), mark(rParent, "12")) {
+			t.Fatal("marks whose seq order pairs each comment with the other side's other comment must fail at the comment ids")
+		}
+		if replied(mark(rComment, "12"), mark(rParent, "12")) {
+			t.Fatal("two marks of one side that share a seq tie and must fail")
+		}
 		changes := func(lSeq, rSeq string, held ...[2]string) bool {
 			row := func(win identifierTimeWindow, seq string) map[string][]r4TableRow {
 				return map[string][]r4TableRow{"delivery_changes": {{Key: "seq=" + seq, Columns: map[string]any{"operation": "added", "after": map[string]any{
@@ -19194,6 +19596,29 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if res := compare(keyed(lWin, &lPart, lPart.Path, digest(lPart)), keyed(rWin, &rPart, rPart.Path, digest(rPart)), identifierComparisonConfig{}); !res.Equal {
 			t.Fatalf("uploads of one file under other boundaries must bind: %v", res.Differences)
+		}
+		settle := func(lens string) identifierSentRequest {
+			return identifierSentRequest{
+				Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/settle", Path: "/api/v1/issues/K-1/nodes/dispatch:%2F%2Flens%2F" + lens + "/settle",
+				ContentType: "application/json", Body: []byte("{}"),
+			}
+		}
+		settled := func(rLens string) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(lID, rID, "graph_nodes.id"); err != nil {
+				t.Fatal(err)
+			}
+			l, r := settle(lID), settle(rLens)
+			stored := func(lens string) string { return "/api/v1/issues/K-1/nodes/dispatch://lens/" + lens + "/settle" }
+			return compare(keyed(lWin, &l, stored(lID), digest(l)), keyed(rWin, &r, stored(rLens), digest(r)), identifierComparisonConfig{IDBinder: binder})
+		}
+		if res := settled(rID); !res.Equal {
+			t.Fatalf("digests of requests whose paths escape a ref's slashes around a bound id pair must bind: %v", res.Differences)
+		}
+		if res := settled(otherID); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
+			return strings.Contains(d, "request_digest: the paths or queries differ outside the pairs the binder holds")
+		}) {
+			t.Fatalf("an escaped path naming an id no pair binds must fail its digest as a path outside the bound pairs: %v", res.Differences)
 		}
 	})
 
@@ -19855,6 +20280,23 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if withArtifacts(lPath, proofs(rWin, proof("jti-right", artifact(rOther), expiry(rWin)))).Equal {
 			t.Fatal("a path carrying the id of another bound pair must not pair")
+		}
+		escaped := func(id string) string {
+			return "https://dispatch.example/api/v1/issues/K-1/nodes/dispatch:%2F%2Flens%2F" + id + "/settle"
+		}
+		lEscaped := proofs(lWin, proof("jti-left", escaped(lArtifact), expiry(lWin)))
+		if res := withArtifacts(lEscaped, proofs(rWin, proof("jti-right", escaped(rArtifact), expiry(rWin)))); !res.Equal || !bound(res, "row-identity", "") || !bound(res, "own-proof", "") {
+			t.Fatalf("proofs whose paths escape a ref's slashes around a bound id pair must pair and bind their expiry: %v", res.Differences)
+		}
+		if withArtifacts(proofs(lWin, proof("jti-left", escaped(lFree), expiry(lWin))), proofs(rWin, proof("jti-right", escaped(rFree), expiry(rWin)))).Equal {
+			t.Fatal("proofs whose escaped paths differ by an id no pair binds must not pair")
+		}
+		if withArtifacts(lEscaped, proofs(rWin, proof("jti-right", escaped(rOther), expiry(rWin)))).Equal {
+			t.Fatal("an escaped path carrying the id of another bound pair must not pair")
+		}
+		inWord := func(id string) string { return "https://dispatch.example/api/v1/issues/K-1/nodes/%41" + id + "/settle" }
+		if res := withArtifacts(proofs(lWin, proof("jti-left", inWord(lArtifact), expiry(lWin))), proofs(rWin, proof("jti-right", inWord(rArtifact), expiry(rWin)))); res.Equal || bound(res, "row-identity", "") {
+			t.Fatal("an id right after an escaped word byte is inside a word and must not pair")
 		}
 	})
 
@@ -20540,10 +20982,10 @@ func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
 }
 
 // TestIdentifierMemLineNamesEachReadingAndEachItCannotRead holds a mem line (identifierMemLine) to
-// its form, each value as its source reads it and each value whose read fails as unread, and each
-// reader a live run uses to what its files name: VmRSS, the processes that descend from a pid by
-// the parents their stat files name, the cgroup v2 working set or the cgroup v1 usage, and a tree's
-// apparent size.
+// its form, each value as its source reads it, each value whose read fails as unread and a soft
+// memory limit the runtime reports as math.MaxInt64 as unset, and each reader a live run uses to
+// what its files name: VmRSS, the processes that descend from a pid by the parents their stat files
+// name, the cgroup v2 working set or the cgroup v1 usage, and a tree's apparent size.
 func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 	t.Parallel()
 	unreadable := errors.New("unreadable")
@@ -20556,6 +20998,8 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 				return 200, nil
 			case "/memory/classes/total:bytes":
 				return 300, nil
+			case "/gc/gomemlimit:bytes":
+				return 250, nil
 			}
 			return 0, unreadable
 		},
@@ -20566,16 +21010,26 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 		pgdata:     func() (uint64, error) { return 2048, nil },
 	}
 	if got, want := identifierMemLine("tick", "TestIdentifierRefusalsLive/r4/a", "compare", src),
-		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=compare go_heap=100 go_goal=200 go_total=300 goroutines=7 rss=4096 children=3 children_rss=12288 sandbox=unread pgdata=2048"; got != want {
+		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=compare go_heap=100 go_goal=200 go_total=300 go_limit=250 goroutines=7 rss=4096 children=3 children_rss=12288 sandbox=unread pgdata=2048"; got != want {
 		t.Fatalf("mem line:\n got %s\nwant %s", got, want)
 	}
 	src.goMetric = func(string) (uint64, error) { return 0, unreadable }
 	src.children = func() (int, uint64, error) { return 0, 0, unreadable }
 	if got, want := identifierMemLine("case-end", "TestIdentifierRefusalsLive/r4/a", "", src),
-		"mem: at=case-end case=TestIdentifierRefusalsLive/r4/a phase= go_heap=unread go_goal=unread go_total=unread goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
+		"mem: at=case-end case=TestIdentifierRefusalsLive/r4/a phase= go_heap=unread go_goal=unread go_total=unread go_limit=unread goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
 		t.Fatalf("mem line with unreadable values:\n got %s\nwant %s", got, want)
 	}
-	for _, name := range []string{"/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes", "/memory/classes/total:bytes"} {
+	src.goMetric = func(name string) (uint64, error) {
+		if name == "/gc/gomemlimit:bytes" {
+			return math.MaxInt64, nil
+		}
+		return 0, unreadable
+	}
+	if got, want := identifierMemLine("tick", "TestIdentifierRefusalsLive/r4/a", "snapshot", src),
+		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=snapshot go_heap=unread go_goal=unread go_total=unread go_limit=unset goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
+		t.Fatalf("mem line with no soft memory limit:\n got %s\nwant %s", got, want)
+	}
+	for _, name := range []string{"/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes", "/memory/classes/total:bytes", "/gc/gomemlimit:bytes"} {
 		if _, err := identifierGoMetric(name); err != nil {
 			t.Errorf("this runtime must keep %s: %v", name, err)
 		}
@@ -20649,5 +21103,65 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 	}
 	if _, err := identifierTreeBytes(filepath.Join(dir, "absent")); err == nil {
 		t.Error("a tree that does not stand must read as unread")
+	}
+}
+
+// TestIdentifierSoftMemoryLimitIsFourFifthsOfTheCgroupLimit holds the live run's soft memory limit
+// (identifierSoftMemoryLimit) to four fifths of the limit memory.max names, rounded down to a whole
+// byte, whatever whitespace and newline surround it, and to none where memory.max names max; to
+// cgroup v1's memory.limit_in_bytes only where memory.max is absent, and to none where v1 names its
+// no-limit value; and to an error naming each file it failed on, with no limit, where the file
+// read names no number or cannot be read.
+func TestIdentifierSoftMemoryLimitIsFourFifthsOfTheCgroupLimit(t *testing.T) {
+	t.Parallel()
+	v2, v1 := identifierCgroupV2MemoryMax, identifierCgroupV1MemoryLimit
+	for _, c := range []struct {
+		name            string
+		files           map[string]string
+		v2Denied        bool
+		soft, container uint64
+		path            string
+		reads           []string
+		errNames        []string
+	}{
+		{name: "v2-13Gi", files: map[string]string{v2: "13958643712\n"}, soft: 11166914969, container: 13958643712, path: v2, reads: []string{v2}},
+		{name: "v2-rounds-down", files: map[string]string{v2: "1000000001"}, soft: 800000000, container: 1000000001, path: v2, reads: []string{v2}},
+		{name: "v2-whitespace", files: map[string]string{v2: " \t4096 \n"}, soft: 3276, container: 4096, path: v2, reads: []string{v2}},
+		{name: "v2-max", files: map[string]string{v2: "max\n", v1: "1000"}, path: v2, reads: []string{v2}},
+		{name: "v2-empty", files: map[string]string{v2: ""}, path: v2, reads: []string{v2}, errNames: []string{v2}},
+		{name: "v2-garbage", files: map[string]string{v2: "13G\n", v1: "1000"}, path: v2, reads: []string{v2}, errNames: []string{v2}},
+		{name: "v2-unreadable", files: map[string]string{v1: "1000"}, v2Denied: true, path: v2, reads: []string{v2}, errNames: []string{v2}},
+		{name: "v1-16Gi", files: map[string]string{v1: "17179869184\n"}, soft: 13743895347, container: 17179869184, path: v1, reads: []string{v2, v1}},
+		{name: "v1-no-limit", files: map[string]string{v1: "9223372036854771712\n"}, path: v1, reads: []string{v2, v1}},
+		{name: "v1-garbage", files: map[string]string{v1: "-1\n"}, path: v1, reads: []string{v2, v1}, errNames: []string{v1}},
+		{name: "neither-file", path: v1, reads: []string{v2, v1}, errNames: []string{v2, v1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var reads []string
+			read := func(path string) ([]byte, error) {
+				reads = append(reads, path)
+				if path == v2 && c.v2Denied {
+					return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+				}
+				text, ok := c.files[path]
+				if !ok {
+					return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+				}
+				return []byte(text), nil
+			}
+			soft, container, path, err := identifierSoftMemoryLimit(read)
+			if soft != c.soft || container != c.container || path != c.path || !slices.Equal(reads, c.reads) {
+				t.Errorf("soft=%d container=%d path=%s reads=%v, want soft=%d container=%d path=%s reads=%v",
+					soft, container, path, reads, c.soft, c.container, c.path, c.reads)
+			}
+			if (err != nil) != (c.errNames != nil) {
+				t.Fatalf("err=%v, want an error: %t", err, c.errNames != nil)
+			}
+			for _, name := range c.errNames {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("error %q does not name %s", err, name)
+				}
+			}
+		})
 	}
 }

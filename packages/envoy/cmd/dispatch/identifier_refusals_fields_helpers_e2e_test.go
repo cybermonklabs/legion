@@ -580,6 +580,17 @@ func fieldRowSeedFollowerSQL(t *testing.T, stack *identifierRoleStack, kind, tar
 		}
 		return
 	}
+	if kind == "session-group" {
+		// The warning release's group write stores a member as this one row; the members table's
+		// trigger writes its delivery_changes row as it does for that write's insert.
+		_, err := stack.Pool.Exec(ctx,
+			`INSERT INTO delivery_session_group_members (session_id, group_id) VALUES ($2, $1::uuid)`,
+			targetID, sessionID)
+		if err != nil {
+			t.Fatalf("%s seed session group member: %v", stack.Role, err)
+		}
+		return
+	}
 	_, err := stack.Pool.Exec(ctx,
 		`INSERT INTO comment_thread_follows (comment_id, session_id, follows, since) VALUES ($1::uuid, $2, true, clock_timestamp()) ON CONFLICT (comment_id, session_id) DO UPDATE SET follows = true`,
 		targetID, sessionID)
