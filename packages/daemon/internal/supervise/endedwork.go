@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -390,17 +391,25 @@ func endDied(observation runtime.Observation) string {
 // reads never says a turn stalled and then that it was in none (relaunchSentence).
 func endStalled(bound time.Duration, inTurn bool) string {
 	if inTurn {
-		return fmt.Sprintf("its turn showed no progress for %s", bound)
+		return stalledTurnCause + bound.String()
 	}
-	return fmt.Sprintf("its claim showed no progress for %s", bound)
+	return stalledClaimCause + bound.String()
 }
 
 // endedPastBound is the cause of the controller keeper's end of a controller turn open longer
 // than its bound (Machine.endTurnPastBound, dispatch://INFRA-2045 R2), with that bound, as
 // endStalled is the stall backstop's.
 func endedPastBound(bound time.Duration) string {
-	return fmt.Sprintf("its turn stayed open longer than %s, so the daemon ended it", bound)
+	return pastBoundCause + bound.String() + ", so the daemon ended it"
 }
+
+// The openings of the causes endStalled and endedPastBound build around a bound, by which
+// stopsFirst reads them.
+const (
+	stalledTurnCause  = "its turn showed no progress for "
+	stalledClaimCause = "its claim showed no progress for "
+	pastBoundCause    = "its turn stayed open longer than "
+)
 
 // endSuspended is a suspension's cause, naming who suspended the claim.
 func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
@@ -419,6 +428,25 @@ var (
 // claim's next let-out or ready agent ends it (Machine.letGo).
 func keepsWakePlace(cause string) bool {
 	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+}
+
+// stopsFirst is whether a launch that lets the claim's process go under cause stops that process
+// before its start (launchTry.stopFirst, launchTries): every replacement of a process that still
+// runs and that nothing else asked to stop — a stale plugin (relaunchStale, staleRegistration), a
+// stale address (repoint), a reviewer's moved head (relaunchAtReviewHead), the stall backstop
+// (backstopStalledTurn) and a controller turn past its bound (endTurnPastBound). The start waits
+// that process out (runtime.Runtime's Resume), and the tmux runtime waits its whole stop grace for
+// a pane nobody told to exit and then refuses the start, which the launch would charge as a launch
+// failure. A process found gone (died, displaced, endedFromOutside) has nothing to stop, and a
+// prompt retirement and a registration deadline stop their process before they relaunch
+// (suspendProcess), so neither kind is here.
+func stopsFirst(cause string) bool {
+	switch cause {
+	case endStalePlugin, endRepointed, endReviewHead, endReviewTurn:
+		return true
+	}
+	return strings.HasPrefix(cause, stalledTurnCause) || strings.HasPrefix(cause, stalledClaimCause) ||
+		strings.HasPrefix(cause, pastBoundCause)
 }
 
 // endFailed is a failure's cause, with the sentence the failure is recorded under (fail), quoted:

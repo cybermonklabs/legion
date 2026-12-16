@@ -38,6 +38,9 @@
 -- change of the merge holds document made before it, and each reads the document again only at its
 -- next sign-off or merge. The outbox holds the rows of every project that shares the database, so
 -- every daemon of one database moves back, and forward, together.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- the destination release.
 --
 -- begin;
 -- alter table outbox drop constraint if exists outbox_kind_check;

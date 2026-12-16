@@ -29,7 +29,7 @@ type Description struct {
 	Timestamp string
 	Cwd       string
 	// ParentSession is the header's parentSession. The pinned Oh My Pi sets it when it creates a
-	// subagent transcript (task/executor.ts:4860-4869 and SessionManager.open). It also sets it
+	// subagent transcript (task/executor.ts:4857-4866 and SessionManager.open). It also sets it
 	// when forking (SessionManager.fork and forkFrom), branching (createBranchedSession), or
 	// moving to a sibling (session-manager.ts:3891-3904). This field alone does not identify a subagent.
 	ParentSession string

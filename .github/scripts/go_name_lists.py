@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """The rules that hold the Go test name lists of the Bazel targets current.
 
-The Go jobs split a package's tests between targets by name: a part (bazel/go/defs.bzl's
+The Go test targets split a package's tests between them by name: a part (bazel/go/defs.bzl's
 go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
 groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
 the source guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
-renamed, moved or added later would leave a list naming nothing, or would run in no unit, and stay
-green. This program holds the targets' lists, read from Bazel, to these rules:
+renamed, moved or added later would leave a list naming nothing, or would run in no target, and
+stay green. This program holds the targets' lists, read from Bazel, to these rules:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
@@ -19,26 +19,30 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
    is the plugin-pack job's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
-   file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
-   a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
-   package whose names match it. The populations are read from .github/ci/configurations.json
-   through bazel_patterns.pattern_sets; a wildcard leaves a manual target out, while a positive
-   explicit label in any pattern set of its configuration opts it in, and a subtraction in the
-   evaluated set still removes it. A race configuration has --config=race in its flags.
+   file, and every test whose own body reads raceEnabled) of a package a race target runs (a
+   go_test with race = "on") is run by a plain target: one of the package with race not on that
+   runs the package's tests with no -test.run (its `<dir>_test`, or a part that runs it whole),
+   or a part of the package whose names match it. A tagged wrapper runs only its tag's tests, so
+   it covers none of these.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another Go test target of the package by its `-test.run` and not excluded by its
    `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
    or dropped in one would run nowhere.
 
-The public service and tools wrappers of a Go test are read as that test, with the arguments
-the wrapper actually runs. Their manual inner Go targets are not separate test targets here.
-Shell service tests are not Go tests.
+The targets are read from the graph, in one query of every go_test, sh_test, service_test and
+timed_service_test of //packages/... and //tools/... (go_tests). A go_test tagged ci-inner is the
+inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
+scenarios), which only the wrapper's public test runs, so it is no target here: the public test
+(a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
+by its own label, read as its inner (the inner's package and race) with the arguments it passes
+the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go test,
+so it is no target here either.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
 module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
-would then run twice, in the race unit and in their part, not nowhere).
+would then run twice, in the race target and in their part, not nowhere).
 
 Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
@@ -48,11 +52,12 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, expression, flag_value  # noqa: E402
+from bazel_patterns import flag_value  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
@@ -60,7 +65,8 @@ from go_build_tags import compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
-BAZEL_TEST_ACTION = "./.github/actions/bazel-test"
+# A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
+LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
 
 # A test of a Go file: `go help test`'s Test, Fuzz and Example functions, a name that goes on with
 # no lower-case letter, in column 0 of gofmt'd code.
@@ -203,53 +209,150 @@ def bazel_query(text: str, output: str = "label") -> list:
         raise SystemExit(f"go_name_lists.py: {error}") from None
 
 
-def go_tests() -> tuple:
-    """Each public Go test label -> (package, name, arguments passed to its executable), and the
-    manual labels among them."""
-    targets = {}
-    query = ('kind("(go_test|service_test|sh_test) rule", '
-             '//packages/... + //tools/...)')
-    for line in bazel_query(query, "streamed_jsonproto"):
+class GoTest(NamedTuple):
+    """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
+    it is a race build, and the tag of a tagged wrapper, which runs only that tag's tests."""
+
+    package: str
+    args: list
+    race: bool
+    tag: str | None
+
+
+def absolute(label: str, package: str) -> str:
+    """A label written in a BUILD file of `package` (`:name`, `name`, `//p`, `//p:name`), as
+    //p:name; another repository's label as written."""
+    if label.startswith("@"):
+        return label
+    if label.startswith("//"):
+        path, colon, name = label[2:].partition(":")
+        return f"//{path}:{name if colon else path.rsplit('/', 1)[-1]}"
+    return f"//{package}:{label.removeprefix(':')}"
+
+
+def attributes_of(rule: dict) -> dict:
+    return {a.get("name"): a for a in rule.get("attribute", [])}
+
+
+def strings(attributes: dict, name: str) -> list:
+    return attributes.get(name, {}).get("stringListValue", [])
+
+
+def env_of(attributes: dict) -> dict:
+    """A rule's env, a string dict, as streamed_jsonproto prints it."""
+    return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
+
+
+def go_tests() -> dict:
+    """Each Go test target CI runs, by its public label: label -> GoTest.
+
+    A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
+    its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
+    its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
+    has the deadline and service executable before those arguments. Internal service and runner
+    tests are not independent targets.
+    """
+    tests, inners, wrappers, services = {}, {}, [], []
+    internal, rules = set(), {}
+    # The rig's test executables (a rig_binaries collector's binaries) are no test CI runs: the
+    # skill-scenario rig runs them with its own -test.run selection (ci-targets/targets.py).
+    for line in bazel_query('kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) '
+                            'except labels(binaries, kind("^rig_binaries rule$", //packages/...))', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
-        label = rule.get("name", "").removeprefix("@@")
-        attrs = {a["name"]: a for a in rule.get("attribute", [])}
-        targets[label] = (rule.get("ruleClass"), attrs)
-
-    def values(attrs, name):
-        return [value.removeprefix("@@") for value in attrs.get(name, {}).get("stringListValue", [])]
-
-    go = {label for label, (kind, _) in targets.items() if kind == "go_test"}
-    wrapped = {}
-    for label, (kind, attrs) in targets.items():
-        inner = label + "_inner"
-        if inner not in go:
-            continue
-        if kind == "service_test":
-            runner_label = attrs.get("test", {}).get("stringValue", "").removeprefix("@@")
-            runner_kind, runner = targets.get(runner_label, (None, {}))
-            if (runner_label != label + "_run" or runner_kind != "sh_test"
-                    or values(runner, "srcs") != ["//bazel/go:service-test-run.sh"]
-                    or inner not in values(runner, "data")):
-                continue
-        elif kind == "sh_test":
-            if (values(attrs, "srcs") != ["//bazel/tools:with-tools.sh"]
-                    or inner not in values(attrs, "data")):
-                continue
+        label = rule.get("name", "")
+        package = label[2:].partition(":")[0]
+        attributes = attributes_of(rule)
+        rules[label] = rule
+        if rule.get("ruleClass") == "go_test":
+            test = GoTest(package, strings(attributes, "args"),
+                          attributes.get("race", {}).get("stringValue") == "on", None)
+            (inners if "ci-inner" in strings(attributes, "tags") else tests)[label] = test
+        elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
+            kind = rule["ruleClass"]
+            for attr in ("test", "service"):
+                value = attributes.get(attr, {}).get("stringValue")
+                if value:
+                    internal.add(absolute(value, package))
+            services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         else:
+            wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
+                             env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
+    for label, package, args, data, wrapped in wrappers:
+        if label in internal:
             continue
-        wrapped[inner] = label
-
-    rules, manual = {}, set()
-    for inner in go:
-        label = wrapped.get(inner, inner)
-        attrs = targets[label][1]
-        args = attrs.get("args", {}).get("stringListValue", [])
-        tags = attrs.get("tags", {}).get("stringListValue", [])
-        package, _, name = label[2:].partition(":")
-        rules[label] = (package, name, args)
-        if "manual" in tags:
-            manual.add(label)
-    return rules, manual
+        held = [item for item in data if item in inners]
+        if not held:
+            continue
+        named = [at for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
+        in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
+        if len(named) + bool(in_env) != 1:
+            how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
+                   else "in more than one $(rootpath ...)" if len(named) > 1
+                   else "in a $(rootpath ...) and its env in LEGION_WRAPPED_TEST too")
+            problems.append(f"{label}: its data holds the inner test {', '.join(held)}, and its args name it {how}, "
+                            "so what it passes the inner cannot be read: name the inner once, ahead of the "
+                            "inner's arguments")
+            continue
+        if in_env:
+            # With a deadline, deadline.sh runs with-tools.sh: the seconds and its $(rootpath) come first.
+            if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
+                args = args[2:]
+            inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
+            tests[label] = GoTest(inner.package, args, inner.race, None)
+            continue
+        at = named[0]
+        inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
+        before, passed = args[:at], args[at + 1:]
+        tag = None
+        if "--tagged" in before and before.index("--tagged") + 2 < len(before):
+            tag = before[before.index("--tagged") + 2]
+        if "--test" in before and before.index("--test") + 1 < len(before):
+            passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
+        tests[label] = GoTest(inner.package, passed, inner.race, tag)
+    for label, package, kind, args, data in services:
+        if label in internal:
+            continue
+        held = [item for item in data if item in inners]
+        if not held:
+            continue
+        if len(held) != 1:
+            problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
+            continue
+        service = rules.get(label, {})
+        if kind == "timed_service_test":
+            service_label = attributes_of(service).get("service", {}).get("stringValue", "")
+            service = rules.get(absolute(service_label, package), {}) if service_label else {}
+        runner_label = attributes_of(service).get("test", {}).get("stringValue", "")
+        runner = rules.get(absolute(runner_label, package), {}) if runner_label else {}
+        if (service.get("ruleClass") != "service_test" or runner.get("ruleClass") != "sh_test"
+                or held[0] not in strings(attributes_of(runner), "data")):
+            problems.append(f"{label}: its service does not name a runner holding the inner Go test")
+            continue
+        inner = inners[held[0]]
+        if kind == "timed_service_test":
+            if len(args) < 2 or not args[0].isdigit() or not LABEL_VARIABLE.fullmatch(args[1]):
+                problems.append(f"{label}: timed service arguments lack the deadline and service executable")
+                continue
+            args = args[2:]
+        named = [at for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) == held[0]]
+        if len(named) > 1:
+            problems.append(f"{label}: its args name the inner Go test more than once")
+            continue
+        if not named and ("--tagged" in args or "--check" in args):
+            problems.append(f"{label}: its service wrapper arguments do not name the inner Go test")
+            continue
+        tag = None
+        if named:
+            at = named[0]
+            before, args = args[:at], args[at + 1:]
+            if "--tagged" in before and before.index("--tagged") + 2 < len(before):
+                tag = before[before.index("--tagged") + 2]
+            if "--test" in before and before.index("--test") + 1 < len(before):
+                args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
+        tests[label] = GoTest(inner.package, args, inner.race, tag)
+    return tests
 
 
 def alternatives(pattern: str) -> list:
@@ -272,53 +375,20 @@ def named(pattern: str, have: set) -> list:
     return [(alternative, matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
-def units():
-    """Every configured pattern set that Bazel tests, its flags and all its configuration's patterns.
-    A native configuration runs no Bazel test and a build configuration runs no test. A tagged
-    configuration runs only the tests of its tag: the planner computes its --test_filter at plan
-    time (configurations.TaggedFilter), so the marker stands for that filter."""
-    try:
-        return [(patterns, configuration["flags"] + (["--test_filter"] if configuration.get("tag") else []),
-                 [p for item in configuration["pattern_sets"] for p in item["patterns"]])
-                for _, _, patterns, _, configuration
-                in bazel_patterns.pattern_sets(REPO_ROOT)
-                if configuration["execution"] == "bazel" and configuration["command"] == "test"]
-    except bazel_patterns.ConfigurationsFailed as error:
-        problems.append(str(error))
-        return None
-
-
-def reached(patterns: list, graph: Graph, named_patterns: list) -> set:
-    """The public Go test labels the patterns reach, read left to right, with manual opt-ins from
-    the whole configuration.
-
-    Graph handles ordinary patterns without a query. For other patterns Bazel expands test suites;
-    intersecting with the public Go labels excludes shell tests and manual wrapper internals, and a
-    manual label stays only where a positive pattern of the configuration names it.
-    """
-    if not any(not p.startswith("-") for p in patterns):
-        return set()
-    found = graph.evaluate(patterns, named_patterns=named_patterns)
-    if found is not None:
-        return found
-    found = {label.removeprefix("@@") for label in bazel_query(f'tests({expression(patterns)})')} & graph.labels
-    return graph.filter_manual(found, named_patterns)
-
-
 def main():
     if len(sys.argv) != 1:
         raise SystemExit("usage: go_name_lists.py")
-    rules, manual = go_tests()
+    rules = go_tests()
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     needed = {
-        package
-        for package, _, args in rules.values()
-        if flag_value(args, "-test.run") is not None or flag_value(args, "-test.skip") is not None
+        test.package
+        for test in rules.values()
+        if flag_value(test.args, "-test.run") is not None or flag_value(test.args, "-test.skip") is not None
     } | {groups.parent.as_posix() for groups in group_files}
     declared = declared_by_package(needed)
     names_of = {}
     # Rule 1.
-    for label, (package, name, args) in sorted(rules.items()):
+    for label, (package, args, _, _) in sorted(rules.items()):
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
@@ -347,12 +417,12 @@ def main():
     else:
         problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
     # Rule 4.
-    for label, (package, name, args) in sorted(rules.items()):
+    for label, (package, args, _, _) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
         if pattern is None:
             continue
         elsewhere = set().union(*(names for other, names in names_of.items()
-                                  if other != label and rules[other][0] == package))
+                                  if other != label and rules[other].package == package))
         for alternative, hit in named(pattern, declared[package]):
             if not hit:
                 problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
@@ -363,18 +433,12 @@ def main():
                                 "runs by its -test.run without skipping it, so no target runs it: name it in the "
                                 "part that runs it, or take it out of the skip")
     # Rule 3.
-    every = units()
-    if every is None:
-        return
-    race = [u for u in every if "--config=race" in u[1]]
+    race = {label for label, test in rules.items() if test.race}
     if not race:
-        problems.append("no configuration in .github/ci/configurations.json runs with --config=race, so the "
-                        "rule of the tests only a plain run covers reads no race unit")
-    plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
-    graph = Graph(rules, manual=manual)
-    race_reached = set().union(*(reached(u[0], graph, u[2]) for u in race)) if race else set()
-    plain_reached = set().union(*(reached(u[0], graph, u[2]) for u in plain)) if plain else set()
-    for package in sorted({rules[label][0] for label in race_reached if label in rules}):
+        problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
+                        "only a plain run covers reads no race target")
+    plain = {label for label, test in rules.items() if not test.race and test.tag is None}
+    for package in sorted({rules[label].package for label in race}):
         try:
             only_plain = set()
             for path in sorted(Path(package).glob("*_test.go")):
@@ -384,22 +448,22 @@ def main():
             continue
         if not only_plain:
             continue
-        # A plain unit's target of the package with no -test.run (its <dir>_test, or a part that
-        # runs it whole) runs each of these its -test.skip does not take; a part runs its names.
+        # A plain target of the package with no -test.run (its <dir>_test, or a part that runs it
+        # whole) runs each of these its -test.skip does not take; a part runs its names.
         covered = set()
-        for label in plain_reached:
-            if rules.get(label, ("",))[0] != package:
+        for label in plain:
+            if rules[label].package != package:
                 continue
-            if flag_value(rules[label][2], "-test.run") is None:
-                skip = flag_value(rules[label][2], "-test.skip")
+            if flag_value(rules[label].args, "-test.run") is None:
+                skip = flag_value(rules[label].args, "-test.skip")
                 covered |= only_plain - (matched(skip, only_plain) if skip else set())
             else:
                 covered |= names_of.get(label, set())
-        main_label = f"//{package}:{Path(package).name}_test"
+        race_labels = ", ".join(sorted(label for label in race if rules[label].package == package))
         for name in sorted(only_plain - covered):
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
-                            f"raceEnabled), a race unit runs {main_label}, and no plain unit runs it: name it in "
-                            "a plain part of the package (its _norace_test) that a plain unit runs")
+                            f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
+                            "runs it: name it in a plain part of the package (its _norace_test)")
 
 
 if __name__ == "__main__":
