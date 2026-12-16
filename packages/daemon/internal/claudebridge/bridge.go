@@ -128,6 +128,10 @@ type delivery struct {
 	// again (C1), or from the held record of a line saved behind undecided input (saveBehind,
 	// restoreHeld); nil for every other delivery an inbox line brought.
 	line []byte
+	// rerun is, for a frame a restart hands over again (replay), why a UserPromptSubmit hook
+	// Legion does not own runs on it a second time: the settings source that names one. Its
+	// handover record keeps it as Reason.
+	rerun string
 	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
 	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
 	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
