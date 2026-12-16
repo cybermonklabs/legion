@@ -2064,6 +2064,35 @@ test("a card of a person's Send the bridge answers transcript_unread whose attem
   }
 })
 
+// A guarded Legion bridge holds a card's line back legacy_unknown where an earlier release's line
+// of its message may be the same Send, and writes nothing: whether Claude Code has the Send cannot
+// be told, as for a card answered transcript_unread, so the card gets the same cannot-tell reply,
+// coded transcript_unread, under the same guard, and the person's card reads not yet known.
+test("a card of a person's Send the bridge holds back legacy_unknown gets the cannot-tell reply once, which Dispatch records as the attempt's reason", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("done")
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+    expect(await session.attemptAtDispatch()).toMatchObject({
+      state: "sent",
+      error: null,
+      accepted_at: null,
+      reply_reason: "transcript_unread",
+    })
+    expect(inbox.cards()).toHaveLength(1)
+    expect(inbox.notices()).toEqual([])
+
+    expect(await session.deliver(2)).toBe("done")
+    expect(inbox.cards()).toHaveLength(1)
+    expect(session.posts).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
+
 /** A front to the Dispatch stand-in on `port` that cuts its first connection once a request
  *  arrives on it, so nothing of that request reaches the stand-in, and joins each later connection
  *  to the stand-in. `cut` answers how many it cut. */
@@ -2202,10 +2231,13 @@ for (const transcript of ["holds the Send's row", "holds no row of the Send"] as
 // The same give-up where the Send comes as its card: this session's record holds the attempt
 // handled with no reservation, as a turn file an earlier release wrote does, so the frame is a card
 // of the attempt, which the bridge holds back legacy_unknown, as it does a card whose row no read
-// finds. The card's notice is the Send's frame's, and names the Send without its words.
+// finds. Dispatch's thread shows the attempt accepted, as that release's accept left it, so no
+// cannot-tell reply answers the card and the relay gives the frame up. The card's notice is the
+// Send's frame's, and names the Send without its words.
 test("the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory, "before receipts")
+  acceptedAtDispatch.add(directory)
   const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
   const session = await pane(directory, new Set<string>())
   try {

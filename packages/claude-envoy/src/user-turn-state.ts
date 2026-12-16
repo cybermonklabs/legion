@@ -636,8 +636,9 @@ export function lateRowsUnread(restored: UserTurnStateFile): boolean {
 }
 
 /** An error reply a card of a person's Send is owed (`UserTurnState.oweCardReply`): its
- *  give-up's, by the lasting drop it names (`InboxDrop`), or the cannot-tell reply of a card the
- *  Legion bridge answered `transcript_unread`. */
+ *  give-up's, by the lasting drop it names (`InboxDrop`), or, named by the reason it carries, the
+ *  cannot-tell reply of a card the Legion bridge answered `transcript_unread` or held back
+ *  `legacy_unknown`. */
 export type CardReply = InboxDrop | "transcript_unread"
 
 const LASTING_DROPS: readonly InboxDrop[] = ["hook", "prompt_check"]
