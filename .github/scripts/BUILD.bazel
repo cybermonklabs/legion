@@ -40,7 +40,6 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = [
         # The claude-envoy tests copy the release's scripts into roots of their own and run them.
-        "check-private-names.sh",
         "release-claude-envoy-check-packed.sh",
         "release-claude-envoy-manifest-repository.sh",
         "release-claude-envoy-version.sh",
@@ -71,7 +70,6 @@ filegroup(
 exports_files(
     [
         "check-operating-limits-linked.sh",
-        "check-private-names.sh",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",

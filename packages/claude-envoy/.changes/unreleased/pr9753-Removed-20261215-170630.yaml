@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Neither the release nor the pack check scans the packed Claude Code and Codex plugins for
+  private names, and the README no longer describes such a scan.
+time: 2026-12-15T17:06:30Z
+custom:
+    Issue: pr9753

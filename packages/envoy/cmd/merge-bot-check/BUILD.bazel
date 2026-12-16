@@ -10,7 +10,6 @@ go_library(
         "goal_runs.go",
         "main.go",
         "native_cache.go",
-        "private_names.go",
         "record.go",
         "required_set.go",
         "staging.go",
@@ -20,7 +19,6 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cievidence",
-        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
     ],
@@ -44,7 +42,6 @@ go_test(
         "live_test.go",
         "main_test.go",
         "native_invocation_test.go",
-        "private_names_test.go",
         "required_set_test.go",
         "staging_test.go",
         "writer_test.go",

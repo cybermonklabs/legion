@@ -115,12 +115,11 @@ func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 	}
 }
 
-func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
+func TestMergeBotStagingMissingGateCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "skipped"}},
+		{{Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "skipped"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 	} {
 		if got := judgeRun(jobs); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
@@ -169,7 +168,7 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	}
 }
 
-func TestJudgeRunReadsTheStagingGates(t *testing.T) {
+func TestJudgeRunReadsTheStagingGate(t *testing.T) {
 	job := func(name, conclusion string) RunJob {
 		return RunJob{Name: name, Status: "completed", Conclusion: conclusion}
 	}
@@ -178,11 +177,9 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		jobs []RunJob
 		want RunState
 	}{
-		{"staging gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
-		{"plain gates", []RunJob{job("ci-ok", "success"), job("private-names", "success")}, RunIncomplete},
-		{"plain ci gate", []RunJob{job("ci-ok", "success"), job("private-names (staging)", "success")}, RunIncomplete},
-		{"missing private names", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "failure")}, RunRed},
+		{"staging gate", []RunJob{job("ci-ok (staging)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"plain gate", []RunJob{job("ci-ok", "success"), job("test-arm64 (1)", "success")}, RunIncomplete},
+		{"failed staging gate", []RunJob{job("ci-ok (staging)", "failure"), job("test-arm64 (1)", "success")}, RunRed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := judgeRun(tc.jobs); got != tc.want {

@@ -14,7 +14,6 @@
   "jobs": [
     { "id": 1, "name": "targets", "status": "queued", "conclusion": "" },
     { "id": 2, "name": "pr-title (staging)", "status": "queued", "conclusion": "" },
-    { "id": 3, "name": "private-names (staging)", "status": "queued", "conclusion": "" },
     { "id": 4, "name": "ci-ok (staging)", "status": "queued", "conclusion": "" },
     { "id": 5, "name": "envoy-go-legs / envoy-go (leg 1)", "status": "queued", "conclusion": "" },
     { "id": 6, "name": "envoy-go-legs / envoy-go (leg 2)", "status": "queued", "conclusion": "" },

@@ -66,11 +66,11 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names> [flags]"
+const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
-	newSubcommand("required-set", "Checks ruleset 12331919 for pr-title and merge-bot, allowing later legion-verdict and private-names checks only.\nEvidence: the GitHub ruleset, live or recorded JSON.",
+	newSubcommand("required-set", "Checks ruleset 12331919 for pr-title and merge-bot, allowing a later legion-verdict check only.\nEvidence: the GitHub ruleset, live or recorded JSON.",
 		collectRequiredSet, checkRequiredSet),
 	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
 		collectStaging, checkStaging),
@@ -80,8 +80,6 @@ var subcommands = []subcommand{
 		collectWriter, checkWriter),
 	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
 		collectGoal, checkGoal),
-	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
-		collectPrivateNames, checkPrivateNames),
 }
 
 func main() {
@@ -128,7 +126,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "github-groups":
 		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
 		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
-	case "writer", "private-names":
+	case "writer":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
@@ -163,7 +161,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		dateFlag, date := "", ""
 		switch command.name {
-		case "writer", "private-names":
+		case "writer":
 			dateFlag, date = "day", o.day
 		case "goal":
 			dateFlag, date = "from", o.from
@@ -232,9 +230,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
-	}
-	if command.name == "private-names" && len(r.failures) > 0 {
-		return 1
 	}
 	if len(r.unknown) > 0 {
 		return 3

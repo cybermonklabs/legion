@@ -192,14 +192,11 @@ func checkStaging(r *stagingRecord, o options) result {
 		}
 		present[j.Name] = j
 		switch j.Name {
-		case "ci-ok", "pr-title", "private-names":
+		case "ci-ok", "pr-title":
 			out.fail("job %s is not a staging job", j.Name)
 		}
 	}
-	required := map[string]bool{
-		"targets": true, "pr-title (staging)": true,
-		"private-names (staging)": true, "ci-ok (staging)": true,
-	}
+	required := map[string]bool{"targets": true, "pr-title (staging)": true, "ci-ok (staging)": true}
 	for i := 1; i <= 5; i++ {
 		required[fmt.Sprintf("envoy-go-legs / envoy-go (leg %d)", i)] = true
 	}

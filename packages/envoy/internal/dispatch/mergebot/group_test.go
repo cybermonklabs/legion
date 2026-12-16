@@ -39,7 +39,7 @@ func readyPull(number, priority int) mergewindow.PullRequest {
 		ChecksHead:       head,
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour), Proof: mergewindow.Readiness{Ready: true}}},
 		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("INFRA-%d", number),
 			Project: "INFRA", Priority: &priority, BoardRank: fmt.Sprintf("r%03d", number)},
@@ -181,7 +181,6 @@ func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pull := readyPull(7, 1)
-			pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
 			in := botInput([]mergewindow.PullRequest{pull}, 1)
 			tc.change(&in)
 			got := mergebot.Build(in)

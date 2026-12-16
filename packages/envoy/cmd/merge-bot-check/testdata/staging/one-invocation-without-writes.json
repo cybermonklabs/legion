@@ -14,7 +14,6 @@
   "jobs": [
     { "id": 1, "name": "targets", "status": "completed", "conclusion": "success" },
     { "id": 2, "name": "pr-title (staging)", "status": "completed", "conclusion": "success" },
-    { "id": 3, "name": "private-names (staging)", "status": "completed", "conclusion": "success" },
     { "id": 4, "name": "ci-ok (staging)", "status": "completed", "conclusion": "success" },
     {
       "id": 5,

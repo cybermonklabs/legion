@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for `find-pr-payload.sh`: the payload files `.github/workflows/ci.yaml#pr-title` job hands
-# to check-pr-text.sh, which is the event's own payload at every event that carries a pull request
+# to check-pr-title.sh, which is the event's own payload at every event that carries a pull request
 # and, on a merge group, one payload for each pull request the group lands: every squash commit
 # from main's commit under the group to the group's head, the entries ahead of the group's own pull
 # request among them. And for `merge-group-entries.sh`, the reader of that range which
@@ -9,14 +9,11 @@
 #
 # Each case writes the payload Actions would write and runs the script in a checkout of a fixture
 # origin, made as actions/checkout makes one, one commit deep at the group's head, with a stand-in
-# `gh` first on PATH: it answers the script's GraphQL read of each pull request
-# (`gh api graphql --input <file>`) with a fixture in GraphQL's own shape and records each read, its
-# operation and variables, so a case can show which pull requests were read and that a refused
-# head_ref reads nothing. The scripts under test are the files CI runs, the reader and the base
-# script among them, and the fixture carries the real shapes: a main of one line of commits, merge
-# groups of squash commits whose subjects end with ` (#<number>)`, each entry's on the one ahead of
-# it, on `gh-readonly-queue/<base>/pr-<n>-<40 hex>` branches, and pull requests whose heads are
-# their own, not the group's commit.
+# `gh` first on PATH that records any call and fails it, so a case shows the script reads nothing
+# from GitHub. The scripts under test are the files CI runs, the reader and the base script among
+# them, and the fixture carries the real shapes: a main of one line of commits, and merge groups of
+# squash commits whose subjects end with ` (#<number>)`, each entry's on the one ahead of it, on
+# `gh-readonly-queue/<base>/pr-<n>-<40 hex>` branches.
 #
 # Run from anywhere: .github/scripts/find-pr-payload.test.sh
 # CI runs it in ci.yaml's test job.
@@ -77,22 +74,10 @@ git_fixture -C "$fixture" push -q "$origin" "$main:refs/heads/main" \
   "$unnamed:refs/heads/gh-readonly-queue/main/pr-2849-$main" \
   "$other:refs/heads/gh-readonly-queue/main/pr-2850-$main"
 
-# Each pull request's own head and base, which the script reads from GitHub: never the group's
-# commit.
-pull_base=7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c
-for pull in 2846 2847 2848; do
-  jq -n --argjson number "$pull" --arg head "365e2766d4bd1f3a2e9c0b7a84f15d6c3e9a$pull" --arg base "$pull_base" \
-    '{data: {repository: {pullRequest: {number: $number, baseRefOid: $base, headRefOid: $head}}}}' \
-    > "$work/pull-$pull.answer"
-done
-
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
-set -euo pipefail
-[ "\$1 \$2 \$3" = "api graphql --input" ] && [ \$# -eq 4 ] || { echo "unexpected gh \$*" >&2; exit 2; }
-request=\$(cat "\$4")
-echo "graphql \$(jq -r '.operationName' <<< "\$request") \$(jq -c '.variables' <<< "\$request")" >> "$work/gh-calls"
-cat "$work/pull-\$(jq -r '.variables.number' <<< "\$request").answer"
+echo "gh \$*" >> "$work/gh-calls"
+exit 2
 GH
 chmod +x "$work/bin/gh"
 
@@ -121,7 +106,7 @@ find_payload() {
   rm -f "$work/gh-calls" "$work/temp"/*
   [ $# -lt 2 ] || dir=$(checkout "$2")
   set +e
-  out=$(cd "$dir" && PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r RUNNER_TEMP="$work/temp" \
+  out=$(cd "$dir" && PATH="$work/bin:$PATH" RUNNER_TEMP="$work/temp" \
     GITHUB_EVENT_NAME="$1" GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="${2:-}" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     timeout 60 "$script_dir/find-pr-payload.sh" 2> "$work/err")
@@ -131,7 +116,6 @@ find_payload() {
 }
 
 gh_calls() { cat "$work/gh-calls" 2> /dev/null || true; }
-read_of() { echo "graphql QueuedPull {\"owner\":\"o\",\"repo\":\"r\",\"number\":$1}"; }
 
 echo "case: a pull_request event carries the pull request, so its own payload comes back"
 jq -n '{action: "opened", number: 2847, pull_request: {number: 2847}}' > "$work/event.json"
@@ -141,53 +125,36 @@ check "the path is the event payload Actions wrote" "$(is "$out" "$work/event.js
 check "it reads no route" "$(is "$(gh_calls)" "")"
 check "it says nothing else" "$(is "$err" "")"
 
-echo "case: a group of one pull request on main's tip gives that pull request, in check-pr-text.sh's shape"
+echo "case: a group of one pull request on main's tip gives that pull request, in check-pr-title.sh's shape"
 merge_group_event "refs/heads/gh-readonly-queue/main/pr-2847-$main" "$alone"
 find_payload merge_group "$alone"
 check "it answers" "$(is "$status" 0)"
 check "the path is the payload it wrote under RUNNER_TEMP" \
   "$(is "$out" "$work/temp/pull-request-event-2847.json")"
-check "it read the pull request the branch names" "$(is "$(gh_calls)" "$(read_of 2847)")"
-check "the file holds the pull request" \
-  "$(is "$(jq -r '.pull_request.head.sha' "$work/temp/pull-request-event-2847.json")" 365e2766d4bd1f3a2e9c0b7a84f15d6c3e9a2847)"
-check "and its base" "$(is "$(jq -r '.pull_request.base.sha' "$work/temp/pull-request-event-2847.json")" "$pull_base")"
-check "and its number, as a number" \
-  "$(is "$(jq -r '.number | tostring + " " + type' "$work/temp/pull-request-event-2847.json")" "2847 number")"
-check "the head is the pull request's, not the group's commit" \
-  "$(is "$(contains "$(cat "$work/temp/pull-request-event-2847.json")" "$alone")" false)"
+check "it reads no route" "$(is "$(gh_calls)" "")"
+check "the file holds the pull request's number, as a number, and nothing else" \
+  "$(is "$(jq -c . "$work/temp/pull-request-event-2847.json")" '{"pull_request":{"number":2847}}')"
 check "it found main's tip as the range's base" \
   "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $alone with main $main: ")"
 # GitHub has sent merge_group.head_ref both with and without the refs/heads/ prefix.
 merge_group_event "gh-readonly-queue/main/pr-2847-$main" "$alone"
 find_payload merge_group "$alone"
 check "a branch name without the refs/heads/ prefix is the same ref" "$(is "$status" 0)"
-check "it reads the same pull request" "$(is "$(gh_calls)" "$(read_of 2847)")"
+check "it gives the same pull request" "$(is "$out" "$work/temp/pull-request-event-2847.json")"
 
 # The queue builds #2847's group on #2846's head, which lands with it when it passes. #2846's
-# title is no conventional commit subject; check-pr-text.sh refuses it once it is handed #2846.
-echo "case: a group behind another gives the entry ahead of it too, so pr-title checks that pull request's text"
+# title is no conventional commit subject; check-pr-title.sh refuses it once it is handed #2846.
+echo "case: a group behind another gives the entry ahead of it too, so pr-title checks that pull request's title"
 merge_group_event "refs/heads/gh-readonly-queue/main/pr-2847-$ahead" "$behind"
 find_payload merge_group "$behind"
 check "it answers" "$(is "$status" 0)"
 check "the paths are #2846's, the entry ahead, then #2847's" \
   "$(is "$out" "$work/temp/pull-request-event-2846.json"$'\n'"$work/temp/pull-request-event-2847.json")"
-check "it read each pull request once" "$(is "$(gh_calls)" "$(read_of 2846)"$'\n'"$(read_of 2847)")"
+check "it reads no route" "$(is "$(gh_calls)" "")"
 check "the entry ahead's payload holds #2846" \
   "$(is "$(jq -r '.pull_request.number' "$work/temp/pull-request-event-2846.json")" 2846)"
 check "it read the range from main's tip, not from #2846's squash" \
   "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $behind with main $main: ")"
-
-echo "case: an answer that names no base and head sha is refused and named"
-jq '.data.repository.pullRequest.headRefOid = null' "$work/pull-2847.answer" > "$work/pull-2847.held"
-mv "$work/pull-2847.answer" "$work/pull-2847.good"
-mv "$work/pull-2847.held" "$work/pull-2847.answer"
-merge_group_event "refs/heads/gh-readonly-queue/main/pr-2847-$main" "$alone"
-find_payload merge_group "$alone"
-mv "$work/pull-2847.good" "$work/pull-2847.answer"
-check "it refuses" "$(is "$status" 1)"
-check "it names the pull request" \
-  "$(contains "$err" "^::error::GitHub's GraphQL API answered no base and head sha for #2847, a pull request the merge group of #2847 lands\$")"
-check "it writes no payload" "$(is "$(test -s "$work/temp/pull-request-event-2847.json" && echo yes || echo no)" no)"
 
 echo "case: a commit of the range that names no pull request is refused, naming the commit and not its subject"
 merge_group_event "refs/heads/gh-readonly-queue/main/pr-2849-$main" "$unnamed"
@@ -351,4 +318,4 @@ check "no number: it refuses as a usage error" "$(is "$status" 2)"
 entries_of merge_group "$alone" "$alone" pr-2847
 check "a number that is no number: it refuses as a usage error" "$(is "$status" 2)"
 
-summary "the pull request payloads the pr-title job checks the text of, and the merge group's pull requests they come from"
+summary "the pull request payloads the pr-title job checks the title of, and the merge group's pull requests they come from"

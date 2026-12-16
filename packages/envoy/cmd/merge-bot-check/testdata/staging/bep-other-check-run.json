@@ -41,12 +41,6 @@
     },
     {
       "conclusion": "success",
-      "id": 3,
-      "name": "private-names (staging)",
-      "status": "completed"
-    },
-    {
-      "conclusion": "success",
       "id": 4,
       "name": "ci-ok (staging)",
       "status": "completed"

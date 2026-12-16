@@ -89,10 +89,10 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the pull request payload both pr-title checks read (a stand-in gh), and
-    # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on
-    # its own; that script runs edited-migrations-base.sh, which fetches through
-    # fetch-depth-if-shallow.sh.
+    # Job test-arm64: the pull request payloads the pr-title check reads (a stand-in gh that no case
+    # may reach), and merge-group-entries.sh, the reader of a merge group's range that
+    # find-pr-payload.sh runs, on its own; that script runs edited-migrations-base.sh, which fetches
+    # through fetch-depth-if-shallow.sh.
     harness_test(
         name = "find_pr_payload_test",
         src = "find-pr-payload.test.sh",
@@ -100,7 +100,6 @@ def github_targets():
             "edited-migrations-base.sh",
             "fetch-depth-if-shallow.sh",
             "find-pr-payload.sh",
-            "gh-read.sh",
             "merge-group-entries.sh",
             "test-lib.sh",
         ],
@@ -153,16 +152,6 @@ def github_targets():
             "//:.github/merge-group-cancels.cases.json",
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/merge-group-removed.yaml",
-        ],
-    )
-
-    # Job test-arm64: the check and the masks of the CI results secret (placeholder values).
-    harness_test(
-        name = "ci_results_private_forms_test",
-        src = "ci-results-private-forms.test.sh",
-        data = [
-            "ci-results-private-forms.sh",
-            "test-lib.sh",
         ],
     )
 

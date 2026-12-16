@@ -506,153 +506,127 @@ check "and the job that names no permissions, nor its workflow" \
 check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everything'")" false)"
 check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
 
-echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
-# The private-name guard's check must not be supplied by a job with different conditions.
-# The file holds no job named `changes`, which would make it the CI router.
-merge_group_file() {
-  cat > "$1/.github/workflows/ci.yaml" <<YAML
-name: CI
-on: [pull_request, merge_group]
-jobs:
-  lint:
-    if: \${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo changes
-  private-names:
-    name: \${{ $2 && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: $3
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo names
-  notes:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo notes
-YAML
+# Rule 9: a skipped job's check run reads as a pass, so a job named for a check main's ruleset
+# requires (ci-ok, pr-title) carries no `if:` that can skip it under that name.
+echo "case: a job named for a required check as a plain word carries no if:"
+plain_check_file() {
+  printf 'name: Title\non: pull_request\njobs:\n%s    runs-on: ubuntu-latest\n    steps:\n      - run: echo title\n' "$3" \
+    > "$1/.github/workflows/$2"
 }
-merge_group_if="github.event_name == 'merge_group' && github.run_attempt == '1'"
-merge_group_job_if="($merge_group_if) || github.event_name == 'schedule'"
-root=$(fixture merge-group-check)
-merge_group_file "$root" "$merge_group_if" "$merge_group_job_if"
+root=$(fixture plain-check-no-if)
+plain_check_file "$root" pr-title.yaml $'  pr-title:\n'
 run_check "$root"
-check "exits 0: the jobs beside it write conditions of their own" "$(is "$status" 0)"
-root=$(fixture merge-group-check-control)
-merge_group_file "$root" "github.event_name == 'pull_request'" "(github.event_name == 'pull_request') || github.event_name == 'schedule'"
+check "the job id pr-title with no if:: exits 0" "$(is "$status" 0)"
+root=$(fixture plain-check-job-id)
+plain_check_file "$root" pr-title.yaml $'  pr-title:\n    if: github.event.pull_request.draft == false\n'
 run_check "$root"
-check "the same job named for a pull request's condition: exits 1" "$(is "$status" 1)"
-check "names the job beside it that writes another condition" \
-  "$(contains "$out" "job 'lint' waits for no job and writes .* where job 'private-names', which a required check is named for")"
-root=$(fixture merge-group-check-drift)
-merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
+check "the job id pr-title with an if:: exits 1" "$(is "$status" 1)"
+check "names the job, its name's source and the pass a skip posts" \
+  "$(contains "$out" "job 'pr-title' is named pr-title by its job id, which GitHub names a job by when it has no \`name:\`, a check main's ruleset requires, as a plain word, and carries an \`if:\`, so where that \`if:\` skips the job its check run pr-title reads as a pass")"
+root=$(fixture plain-check-name)
+plain_check_file "$root" verdict.yaml $'  verdict:\n    name: ci-ok\n    if: always()\n'
 run_check "$root"
-check "a merge-group name whose condition is not the job's if: exits 1" "$(is "$status" 1)"
-check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a check main's ruleset requires, where")"
-# Widening the if: admits a pull request; narrowing it drops the scheduled check.
-for drift in widened merge-group-only; do
-  case $drift in
-    widened) drift_if="$merge_group_job_if || github.event_name == 'pull_request'" label="an if: that admits a pull request too" ;;
-    merge-group-only) drift_if=$merge_group_if label="an if: of the merge group alone" ;;
-  esac
-  root=$(fixture "merge-group-check-$drift")
-  merge_group_file "$root" "$merge_group_if" "$drift_if"
-  run_check "$root"
-  check "$label, beside the three-arm name: exits 1" "$(is "$status" 1)"
-  check "names both conditions, the if: and the one it must be" \
-    "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$merge_group_job_if\`")"
-  check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
-done
+check "a name: ci-ok with an if:: exits 1" "$(is "$status" 1)"
+check "names the job by its name:" \
+  "$(contains "$out" "job 'verdict' is named ci-ok by its \`name:\`, a check main's ruleset requires, as a plain word, and carries an \`if:\`")"
 
-echo "case: a required check's name of four arms, beside the if: of its three conditions"
-# ci.yaml's private-names job runs on a merge group's first attempt, on the scheduled run and on
-# the merge bot's dispatch, named for each: rule 9 reads any number of conditioned arms, and the
-# three-arm form above still passes.
-dispatch_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1')"
-four_arm_if="($merge_group_if) || github.event_name == 'schedule' || $dispatch_if"
-four_arm_file() {
+echo "case: a job named for a required check under a condition runs under that condition, and so do the jobs beside it"
+# The file holds no job named `targets`, which would make it the CI router.
+conditioned_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
 on: [pull_request, merge_group, workflow_dispatch]
 jobs:
   lint:
-    if: \${{ !github.event.pull_request.draft }}
+    if: $4
     runs-on: ubuntu-latest
     steps:
-      - run: echo changes
-  private-names:
-    name: \${{ $merge_group_if && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || $2 && 'private-names (dispatch)' || 'private-names (not run)' }}
+      - run: echo lint
+  pr-title:
+    name: \${{ $2 }}
     if: $3
     runs-on: ubuntu-latest
     steps:
-      - run: echo names
+      - run: echo title
 YAML
 }
-root=$(fixture merge-group-check-four-arms)
-four_arm_file "$root" "$dispatch_if" "$four_arm_if"
+pull_if="github.event_name != 'workflow_dispatch'"
+root=$(fixture conditioned-check)
+conditioned_file "$root" "$pull_if && 'pr-title' || 'pr-title (dispatch)'" "$pull_if" "$pull_if"
 run_check "$root"
-check "four arms beside the if: of their three conditions: exits 0" "$(is "$status" 0)"
-for drift in three-arm-if other-order; do
-  case $drift in
-    three-arm-if) drift_if=$merge_group_job_if label="an if: without the fourth arm's condition" ;;
-    other-order) drift_if="($merge_group_if) || $dispatch_if || github.event_name == 'schedule'" label="an if: of the conditions in another order" ;;
-  esac
-  root=$(fixture "merge-group-check-four-arms-$drift")
-  four_arm_file "$root" "$dispatch_if" "$drift_if"
-  run_check "$root"
-  check "$label: exits 1" "$(is "$status" 1)"
-  check "$label: names every arm, the if: and the one it must be" \
-    "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and private-names (dispatch) where \`$dispatch_if\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$four_arm_if\`")"
-  check "$label: refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
-done
-# A required check's name in an arm between the first and the last is still a form the rule
-# cannot read.
-root=$(fixture merge-group-check-middle-arm)
-four_arm_file "$root" "$dispatch_if" "$four_arm_if"
-replace_text() { local file=$1 text; text=$(<"$file"); printf '%s\n' "${text/"$2"/"$3"}" > "$file"; }
-replace_text "$root/.github/workflows/ci.yaml" "'private-names (dispatch)'" "'private-names'"
+check "the name's condition is the job's if: and the job's beside it: exits 0" "$(is "$status" 0)"
+root=$(fixture conditioned-check-drift)
+conditioned_file "$root" "$pull_if && 'pr-title' || 'pr-title (dispatch)'" "github.event_name == 'pull_request'" \
+  "github.event_name == 'pull_request'"
+run_check "$root"
+check "a name whose condition is not the job's if:: exits 1" "$(is "$status" 1)"
+check "names both conditions, the if: and the one it must be" \
+  "$(has_text "$out" ".github/workflows/ci.yaml: job 'pr-title' is named pr-title, a check main's ruleset requires, where \`$pull_if\` holds, and runs where \`github.event_name == 'pull_request'\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$pull_if\`")"
+root=$(fixture conditioned-check-beside)
+conditioned_file "$root" "$pull_if && 'pr-title' || 'pr-title (dispatch)'" "$pull_if" "github.event_name == 'pull_request'"
+run_check "$root"
+check "a job beside it that waits for nothing under another condition: exits 1" "$(is "$status" 1)"
+check "names the job beside it" \
+  "$(contains "$out" "job 'lint' waits for no job and writes .* where job 'pr-title', which a required check is named for")"
+root=$(fixture conditioned-check-last-arm)
+conditioned_file "$root" "github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title'" "$pull_if" \
+  "github.event_name == 'pull_request'"
+run_check "$root"
+check "a name that yields the check only where its conditions fail is held to nothing: exits 0" "$(is "$status" 0)"
+
+echo "case: a required check's name of three conditioned arms, beside the if: of their conditions"
+three_if="($pull_if) || github.event_name == 'schedule' || github.run_attempt == '1'"
+three_name="$pull_if && 'pr-title' || github.event_name == 'schedule' && 'pr-title (schedule)' || github.run_attempt == '1' && 'pr-title (first)' || 'pr-title (not run)'"
+root=$(fixture conditioned-check-arms)
+conditioned_file "$root" "$three_name" "$three_if" "$three_if"
+run_check "$root"
+check "three arms beside the if: of their conditions: exits 0" "$(is "$status" 0)"
+root=$(fixture conditioned-check-arms-order)
+conditioned_file "$root" "$three_name" "($pull_if) || github.run_attempt == '1' || github.event_name == 'schedule'" "$three_if"
+run_check "$root"
+check "an if: of the conditions in another order: exits 1" "$(is "$status" 1)"
+check "names every arm and the if: it must be" \
+  "$(has_text "$out" "job 'pr-title' is named pr-title, a check main's ruleset requires, where \`$pull_if\` holds, and pr-title (schedule) where \`github.event_name == 'schedule'\` holds, and pr-title (first) where \`github.run_attempt == '1'\` holds")"
+root=$(fixture conditioned-check-middle-arm)
+middle_name="$pull_if && 'pr-title' || github.event_name == 'schedule' && 'pr-title' || github.run_attempt == '1' && 'pr-title (first)' || 'pr-title (not run)'"
+conditioned_file "$root" "$middle_name" "$three_if" "$three_if"
 run_check "$root"
 check "the check's name in a middle arm: exits 1" "$(is "$status" 1)"
 check "names the form it cannot read" "$(contains "$out" "in a form this rule does not read")"
 
-echo "case: a job of another workflow that can carry the private-names name"
-posting_file() {
-  printf 'name: Names\non: pull_request\njobs:\n%s    runs-on: ubuntu-latest\n    steps:\n      - run: echo names\n' "$3" \
-    > "$1/.github/workflows/$2"
-}
-root=$(fixture names-plain)
-posting_file "$root" zz-names.yaml $'  names:\n    name: private-names\n'
-run_check "$root"
-check "a plain name, with no if:: exits 1" "$(is "$status" 1)"
-check "names the job and the workflows that may post it" \
-  "$(contains "$out" "job 'names' can carry the name private-names, which only .github/workflows/private-names.yaml's job private-names and .github/workflows/ci.yaml's job private-names may post")"
-root=$(fixture names-job-id)
-posting_file "$root" zz-names.yaml $'  private-names:\n'
-run_check "$root"
-check "a job id of that name and no name: exits 1" "$(is "$status" 1)"
-root=$(fixture names-expression)
-posting_file "$root" zz-names.yaml $'  names:\n    name: ${{ always() && \'private-names\' || \'other\' }}\n    if: ${{ always() }}\n'
-run_check "$root"
-check "a literal of its name expression: exits 1" "$(is "$status:$(contains "$out" "job 'names' can carry the name private-names")" 1:true)"
-root=$(fixture names-allowed)
-cat > "$root/.github/workflows/private-names.yaml" <<'YAML'
-name: Private names
-on: pull_request_target
+echo "case: a workflow that calls ci.yaml names a job for ci-ok"
+root=$(fixture calls-ci)
+reusable "$root/.github/workflows/ci.yaml"
+cat > "$root/.github/workflows/train.yaml" <<'YAML'
+name: Train
+on: workflow_dispatch
+permissions: {}
 jobs:
-  private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo names
+  tests:
+    uses: ./.github/workflows/ci.yaml
 YAML
 run_check "$root"
-check "private-names.yaml's own job: exits 0" "$(is "$status" 0)"
-root=$(fixture names-called)
-printf 'name: Called\non: workflow_call\njobs:\n  private-names:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo names\n' \
-  > "$root/.github/workflows/called.yaml"
+check "with no job named for ci-ok: exits 1" "$(is "$status" 1)"
+check "says nothing holds the queue while the call runs" \
+  "$(contains "$out" "a job of this workflow calls .github/workflows/ci.yaml, whose own verdict is posted as \`<job> / ci-ok\`, which main's ruleset does not read, and no job of this workflow is named for ci-ok")"
+cat > "$root/.github/workflows/train.yaml" <<'YAML'
+name: Train
+on: workflow_dispatch
+permissions: {}
+jobs:
+  tests:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci.yaml
+  verdict:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ci-ok' || 'ci-ok (other)' }}
+    if: github.event_name == 'workflow_dispatch'
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo verdict
+YAML
 run_check "$root"
-check "a job of a workflow that runs only when called, whose check carries the caller's prefix: exits 0" "$(is "$status" 0)"
+check "with a job named for ci-ok under its own if:: exits 0" "$(is "$status" 0)"
 
 # Rule 11's refused expression and its valid, literal replacement.
 old_text='  The calling step runs after the job'"'"'s go test step with `if: ${{ !cancelled() }}`: under a
@@ -773,4 +747,4 @@ for fault in repeated-key aliased-merge-key; do
     "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
 done
 
-summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"
+summary "check-workflow-files.sh: GitHub/YAML boundaries and the required checks' names"

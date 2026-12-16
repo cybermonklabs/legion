@@ -497,7 +497,7 @@ def select(args):
         universe = None
     tests = population(universe)
     if args.route == "pull_request" and not tests and changed:
-        # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
+        # Every tracked file is data of a //:tree check (//.github/scripts:check_plugin_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
         # the change, and a green verdict over it would test nothing.
         names = sorted(changed)

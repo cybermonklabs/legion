@@ -1,7 +1,7 @@
 # Fixtures captured from a running Dispatch
 
-Each file here was captured from a deployment's Dispatch on 2026-11-26, then rewritten for this public repository.
-Every text is replaced by neutral words, every issue key by `ACME-<n>`, and every id, session, agent, host and path by a neutral one.
+Each file here was captured from Theorem's Dispatch on 2026-11-26.
+Its texts are short stand-in words, its issue keys `ACME-<n>`, and its ids, sessions, agents, hosts and paths stand-ins too.
 Each shape is kept as captured: the keys and their order, the nesting, lists of strings, empty lists, lists of objects, and keys that hold spaces.
 
 ## `handoff-bodies.json`

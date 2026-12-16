@@ -9,7 +9,7 @@ tags:
   - handoff
   - skip-checks
 date: 2026-10-21
-status: active
+status: superseded — check-pr-text.sh and check-private-names.sh are deleted; check-pr-title.sh reads the pull request's title alone, and nothing scans its body
 module: .github/scripts
 related_issues:
   - "LEGION-781"

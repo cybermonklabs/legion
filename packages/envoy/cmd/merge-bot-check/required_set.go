@@ -42,7 +42,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		}
 	}
 	for _, got := range contexts {
-		if !slices.Contains([]string{"pr-title", "merge-bot", "legion-verdict", "private-names"}, got) {
+		if !slices.Contains([]string{"pr-title", "merge-bot", "legion-verdict"}, got) {
 			out.fail("ruleset has extra required check %s", got)
 		}
 	}
