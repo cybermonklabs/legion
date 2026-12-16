@@ -68,15 +68,20 @@ export interface ClaudePlacementOptions {
  * follower has not read yet waits for that place while the follower looks for the transcript or
  * reads it: Claude Code writes a row a plugin appends during a request only with that request's
  * response, seconds after the mod reports it, and a row that went out sooner would move once its
- * line was read. Claude Code writes rows in the order it appends them, the order the mod reports
- * them in, so a held row the follower has not read by the time it reads a row reported after it is
- * one Claude Code never wrote - a note in a response a Stop cut short, which the row the Stop writes
- * then follows - and it goes out at the publisher's own place. A turn's end proves nothing by
- * itself: Claude Code writes a stopped turn's rows at the Stop, which can reach the file after the
- * turn's end. Where no follower will place a row, it goes out there too (`releaseHeld`): once the
- * follower stops, its search for the transcript fails or the session's events end, and for the
- * oldest held row once more than `AGENT_STREAM_SEEN_ROWS_MAX` wait. A session that never writes a
- * transcript holds its reported rows until then.
+ * line was read. The mod is expected to report rows in the order Claude Code writes them, so a held
+ * row the follower has not read by the time it reads a row reported after it is taken for one
+ * Claude Code never wrote - a note in a response a Stop cut short, which the row the Stop writes
+ * then follows - and goes out at the publisher's own place. The order can fail: the mod reports a
+ * composer prompt once it is stored, a plugin's own row once its append answers and any other row
+ * as it enters the hook, so two rows in flight can be reported in one order and written in the
+ * other. A row that went out early still moves to the place the follower gives its line if the
+ * follower reads it, so live it ends where a read of the transcript draws it. A turn's end proves
+ * nothing by itself: Claude Code writes a stopped turn's rows at the Stop, which can reach the file
+ * after the turn's end. The oldest held row goes out early the same way once more than
+ * `AGENT_STREAM_SEEN_ROWS_MAX` wait. Where no follower will place a row, it goes out at the
+ * publisher's own place for good (`releaseHeld`): once the follower stops, its search for the
+ * transcript fails or the session's events end. A session that never writes a transcript holds its
+ * reported rows until then.
  */
 export class ClaudePlacement {
   readonly #options: ClaudePlacementOptions
@@ -244,7 +249,7 @@ export class ClaudePlacement {
     const [oldest] = this.#held
     if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX && oldest !== undefined) {
       this.#held.delete(oldest[0])
-      for (const pushed of oldest[1]) this.#send(pushed)
+      this.#releaseUnplaced(oldest[0], oldest[1])
     }
     return undefined
   }
@@ -361,12 +366,22 @@ export class ClaudePlacement {
   }
 
   /** Publishes at the publisher's own place every held row reported before the one reported
-   *  `reportedAt`, whose line the follower has read: Claude Code never wrote them. */
+   *  `reportedAt`, whose line the follower has read: Claude Code is expected never to write them. */
   #releaseReportedBefore(reportedAt: number): void {
     for (const [uuid, rows] of this.#held) {
       if ((this.#reportOrder.get(uuid) ?? -1) >= reportedAt) continue
       this.#held.delete(uuid)
-      for (const row of rows) this.#send(row)
+      this.#releaseUnplaced(uuid, rows)
+    }
+  }
+
+  /** Publishes the rows held for `uuid` at the publisher's own place while the follower still
+   *  runs. Should it read the row's line after all, the place it gives the row moves them there. */
+  #releaseUnplaced(uuid: string, rows: readonly ProjectedRow[]): void {
+    for (const row of rows) {
+      if (!this.#send(row)) continue
+      const key = agentStreamKey(row[1])
+      if (key !== null) this.#matchPosition(uuid, key)
     }
   }
 }

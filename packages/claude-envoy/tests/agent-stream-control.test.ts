@@ -4127,6 +4127,81 @@ test("a reported row the transcript never holds goes out at the publisher's plac
   }
 })
 
+// Two rows in flight at once can be reported in one order and written in the other: the mod
+// reports a plugin's note once its append answers, and a composer prompt only once it is stored.
+// The note, reported first, goes out at the publisher's place when the follower reads the prompt
+// written before it; when the follower then reads the note's own line, the note moves to the place
+// that line takes, so live it ends where a restart's replay and a later process's page draw it.
+test("a row reported before a row written ahead of it ends at its transcript place live, in a restart's replay and in a page", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const words = "A plugin's note."
+  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const expected = [
+    { at: 1_000, id: "e:ready" },
+    { at: 1_100, id: "u:prompt" },
+    { at: 1_101, id: "e:note" },
+  ]
+  const live = running(undefined, SESSION, options)
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(pluginNote("note", words, 1_050), reportedPrompt("prompt", 1_100))
+    await settle()
+    await appendFile(
+      path,
+      journalLine(SESSION, "prompt", 1_100, {
+        message: { content: [{ text: "The prompt prompt.", type: "text" }], role: "user" },
+        parentUuid: "ready",
+        type: "user",
+      }) + pluginNoteLine("note", "prompt", 1_101, words),
+    )
+    await waitFor(
+      async () => placesById(live.frames(SESSION)).get("e:note")?.at(-1) === 1_101,
+      "the note at the place its line takes",
+    )
+    expect(placesById(live.frames(SESSION)).get("e:note")).toEqual([1_050, 1_101])
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(expected)
+    await waitFor(
+      async () => (await identityPlaces(identities, ["note"])).some(([, place]) => place === 1_101),
+      "the note's place to reach disk",
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  const restarted = running(undefined, SESSION, options)
+  try {
+    await restarted.control(SESSION, watchRequest)
+    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
+  }
+
+  const { historyMessages } = AGENT_STREAM_LIMITS
+  await appendFile(
+    path,
+    Array.from({ length: historyMessages }, (_, index) =>
+      contextLine(`later-${index}`, index === 0 ? "note" : `later-${index - 1}`, 2_000 + index),
+    ).join(""),
+  )
+  const paged = running(undefined, SESSION, options)
+  try {
+    await paged.control(SESSION, watchRequest)
+    const tail = await replayOf(paged, "_INBOX.paged")
+    expect(idsAndPlaces(tail.frames)[0]).toEqual({ at: 2_000, id: "e:later-0" })
+    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
+    expect(idsAndPlaces(page.frames)).toEqual(expected)
+  } finally {
+    paged.runner.stop()
+    paged.mod.close()
+  }
+})
+
 // Past the last slot of a millisecond, a row that takes no place of its own takes the next whole
 // place, and the transcript reader gives it that place too, so a row read there before its report
 // still keeps one place live and after a restart, between the rows around it.
