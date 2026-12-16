@@ -274,3 +274,41 @@ func TestRemoveAllKeepsAndNamesAContainerItCouldNotRemove(t *testing.T) {
 		t.Fatalf("removeAll after a removed container answered %v with %d terminations, want nil and 1", err, done.calls)
 	}
 }
+
+// A start that ends after removeAll began puts its container where removeAll's drain removes it,
+// so a removal that fails there is removeAll's error, and the helper exits non-zero, instead of a
+// failure only the gone test binary would have read while the helper exits 0.
+func TestALateStartWhoseRemovalFailsFailsTheEnd(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	term := &flakyTermination{fails: 1}
+	log := filepath.Join(t.TempDir(), "nats.log")
+	h := &Helper{ctx: context.Background(), running: map[string]*running{}, start: func(context.Context, StartArgs, *os.File) (StartReply, func() error, error) {
+		close(entered)
+		<-release
+		return StartReply{Container: "late"}, term.terminate, nil
+	}}
+	started := make(chan error, 1)
+	go func() { started <- h.Start(StartArgs{Release: "2.15.3", Log: log}, &StartReply{}) }()
+	<-entered
+	ended := make(chan error, 1)
+	go func() { ended <- h.removeAll() }()
+	for closed := false; !closed; time.Sleep(time.Millisecond) {
+		h.mu.Lock()
+		closed = h.closed
+		h.mu.Unlock()
+	}
+	close(release)
+	if err := <-started; err == nil || !strings.Contains(err.Error(), "late") {
+		t.Fatalf("the late Start answered %v; want an error naming its container", err)
+	}
+	err := <-ended
+	if err == nil || !strings.Contains(err.Error(), "late") {
+		t.Fatalf("removeAll answered %v after the late start's removal failed; want an error naming its container", err)
+	}
+	if term.calls != 1 {
+		t.Fatalf("the late start's container was terminated %d times, want once, by removeAll", term.calls)
+	}
+	if _, ok := h.running["late"]; !ok {
+		t.Fatal("removeAll forgot the late start's container though its removal failed")
+	}
+}

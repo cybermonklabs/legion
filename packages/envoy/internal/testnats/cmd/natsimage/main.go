@@ -139,8 +139,8 @@ var _ io.ReadWriteCloser = stdio{}
 // Helper is the service: this process's containers, which removeAll ends. A container stays in
 // running until its removal succeeds, so one whose removal failed at Stop is removed again by
 // removeAll when the process ends: with no reaper, nothing else would remove it. Once removeAll
-// has begun (closed), a Start refuses, and one already running removes its own container when it
-// ends; removeAll waits for those (starting) before this process exits.
+// has begun (closed), a Start refuses, and one already running puts its container in running when
+// it ends; removeAll waits for those (starting) before it removes what running holds.
 type Helper struct {
 	ctx   context.Context
 	start starter
@@ -163,7 +163,9 @@ type running struct {
 }
 
 // Start runs a container of args' release and answers its id and URLs once the server has logged
-// that it is ready.
+// that it is ready. Every container a start made goes into running, a start that ends after the
+// removal began among them, so removeAll's drain, which waits for such starts, removes it and
+// answers its failure: there is one path that removes a container this process started.
 func (h *Helper) Start(args StartArgs, reply *StartReply) error {
 	h.mu.Lock()
 	if h.closed {
@@ -181,14 +183,12 @@ func (h *Helper) Start(args StartArgs, reply *StartReply) error {
 	if err != nil {
 		return errors.Join(err, log.Close())
 	}
-	r := &running{terminate: terminate, log: log}
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.running[started.Container] = &running{terminate: terminate, log: log}
 	if h.closed {
-		h.mu.Unlock()
-		return errors.Join(fmt.Errorf("the helper ended while container %s started, so it is removed", started.Container), r.remove())
+		return fmt.Errorf("the helper ended while container %s started, so it removes the container as it ends", started.Container)
 	}
-	h.running[started.Container] = r
-	h.mu.Unlock()
 	*reply = started
 	return nil
 }
@@ -250,8 +250,8 @@ func (h *Helper) Stop(id string, removed *bool) error {
 
 // removeAll removes every container this process started and still runs, those whose removal
 // failed before among them, and forgets each it removed. It first closes the helper and waits for
-// the starts still running: each removes its own container once it sees the helper closed, so no
-// start that ends after this one began leaves a container nobody removes.
+// the starts still running, each of which puts its container in running, so a start that ends
+// after this one began leaves no container that this removal does not remove or name.
 func (h *Helper) removeAll() error {
 	h.mu.Lock()
 	h.closed = true
