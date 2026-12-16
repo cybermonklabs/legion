@@ -59,6 +59,12 @@
 # wrapper then sets IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<dir>/private-answers, where the comparator
 # keeps every comparison's answers byte for byte, in every mode; it refuses a caller's own value.
 #
+# RT_STORE, which legion-remote-test.sh gives a run with --artifacts or --store-key, makes the run
+# store what manifest.json, go-test.log and the difference inventory's differences.jsonl and
+# cases.jsonl gained, at most every 60 s while the test runs, under progress/ of the run's store
+# key, so a run killed before its evidence is packed keeps its finished cases. Without it nothing
+# is stored.
+#
 # Missing required inputs fail before any test runs; no variable silently substitutes one mode
 # or build role for another. Uses lib/loopback-dsn.sh, lib/go-tests-passed.sh and
 # lib/run-verdict.sh; refuses any FAIL or SKIP line.
@@ -76,6 +82,12 @@ apihost_harness_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refus
 # (packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go, which holds this line to it).
 identifier_shards=(r01-post r01-other r02-head r02-get r02-post r02-put r02-delete-patch r03-on r4-native main-control)
 shard_record_name="identifier-refusals-shard-record.json"
+# Seconds from the end of one store of the run's progress to the start of the next (start_progress):
+# the run stores no more often, and a killed run loses at most this, a poll and the store under way.
+progress_interval=60
+# Seconds the progress store sleeps between two looks for the test's end: the most the wrapper waits
+# for it once the test has ended, but for a store under way.
+progress_poll=1
 
 begin() {
   check=$1
@@ -130,6 +142,7 @@ recovery_image=${RECOVERY_IMAGE:-}
 recovery_index_digest=${RECOVERY_INDEX_DIGEST:-}
 expected_tested_main=${EXPECTED_TESTED_MAIN:-}
 rt_second_root=${RT_SECOND_ROOT:-}
+rt_store=${RT_STORE:-}
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -141,6 +154,7 @@ for name in "${inherited[@]}"; do
 done
 
 work=''
+progress_pid=''
 apihost_tmp_dirs=()
 failed=''
 skipped=''
@@ -175,10 +189,86 @@ PY
   echo "   shard record $record: wrapper_verdict=$verdict"
 }
 
+# progress_store STORE PREFIX INTERVAL POLL DIR NAME=FILE... runs until DIR/stop exists, which it
+# looks for every POLL seconds. INTERVAL seconds after it starts, and after each store ends, it puts
+# through the rt-store command STORE the bytes each FILE gained since its last put, as
+# PREFIX/NAME/<first byte>-<byte after the last>, both 12 digits, so the pieces of one FILE sort in
+# its order and join end to start. A failed put is put again at the next store with the same bytes
+# and name, so no two pieces overlap. INTERVAL and POLL are seconds and may have a fraction.
+progress_store() {
+  local store=$1 prefix=$2 interval=$3 poll=$4 dir=$5
+  local fraction=000000 interval_us due arg i first end name
+  shift 5
+  [[ $interval != *.* ]] || fraction=${interval#*.}000000
+  interval_us=$((10#${interval%%.*} * 1000000 + 10#${fraction:0:6}))
+  local -a names=() files=() stored=() pending=()
+  for arg in "$@"; do
+    names+=("${arg%%=*}")
+    files+=("${arg#*=}")
+    stored+=(0)
+    pending+=("")
+  done
+  # The time in microseconds: bash writes EPOCHREALTIME with the locale's decimal point.
+  due=$((${EPOCHREALTIME//[!0-9]/} + interval_us))
+  while [ ! -e "$dir/stop" ]; do
+    if [ "${EPOCHREALTIME//[!0-9]/}" -lt "$due" ]; then
+      sleep "$poll"
+      continue
+    fi
+    for i in "${!files[@]}"; do
+      first=${stored[i]} end=${pending[i]}
+      if [ -z "$end" ]; then
+        [ -f "${files[i]}" ] || continue
+        end=$(stat -c %s "${files[i]}")
+        [ "$end" -gt "$first" ] || continue
+      fi
+      printf -v name '%s/%s/%012d-%012d' "$prefix" "${names[i]}" "$first" "$end"
+      if dd if="${files[i]}" of="$dir/piece" bs=64K iflag=skip_bytes,count_bytes skip="$first" count="$((end - first))" status=none &&
+        "$store" put "$dir/piece" "$name"; then
+        stored[i]=$end pending[i]=""
+      else
+        pending[i]=$end
+        note "progress: the put of $name failed; the next store puts the same bytes again"
+      fi
+    done
+    due=$((${EPOCHREALTIME//[!0-9]/} + interval_us))
+  done
+}
+
+# start_progress stores the run's progress in the background where RT_STORE names the run's store:
+# the evidence directory is packed only after the command ends, so a pod killed before then keeps
+# none of it. Each run stores under a directory of its own, since one store key can serve more than
+# one run. The private stores stay out: only files the evidence keeps unprotected are stored.
+start_progress() {
+  [ -n "$rt_store" ] || return 0
+  local prefix
+  prefix="progress/$(date -u +%Y%m%dT%H%M%SZ)${shard:+-$shard}"
+  local -a watched=("manifest.json=$manifest" "go-test.log=$log")
+  if [ -n "$difference_inventory" ]; then
+    watched+=("difference-inventory/differences.jsonl=$difference_inventory/differences.jsonl"
+      "difference-inventory/cases.jsonl=$difference_inventory/cases.jsonl")
+  fi
+  mkdir -p "$work/progress"
+  progress_store "$rt_store" "$prefix" "$progress_interval" "$progress_poll" "$work/progress" "${watched[@]}" &
+  progress_pid=$!
+  note "progress: every ${progress_interval}s while the test runs, what ${watched[*]%%=*} gained is stored through RT_STORE under $prefix/"
+}
+
+# stop_progress ends the background store once the test has ended, after a store under way, so no
+# put runs past the wrapper.
+stop_progress() {
+  [ -n "$progress_pid" ] || return 0
+  : >"$work/progress/stop"
+  wait "$progress_pid" || note "progress: the store ended with status $?"
+  progress_pid=""
+  rm -rf "${work:?}/progress"
+}
+
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  stop_progress
   for tmp_dir in "${apihost_tmp_dirs[@]}"; do
     [ -n "$tmp_dir" ] && rm -rf "$tmp_dir"
   done
@@ -1132,6 +1222,7 @@ else
 fi
 # A record left from an earlier run would take this run's verdict.
 [ -z "$evidence_dir" ] || rm -f "$evidence_dir/$shard_record_name"
+start_progress
 
 (
   export_test_database_url() {
@@ -1188,6 +1279,7 @@ fi
     TMPDIR="$work/tmp" \
     go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" -run "$run" ./cmd/dispatch
 ) 2>&1 | tee "$log" || status=$?
+stop_progress
 
 test_seconds=$((SECONDS - test_start))
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
