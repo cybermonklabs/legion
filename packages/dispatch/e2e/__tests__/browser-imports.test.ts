@@ -134,13 +134,32 @@ test("comments and strings do not become imports", () => {
   );
 });
 
-test("the checked-in browser import manifest matches the source graph", () => {
-  const e2e = fileURLToPath(new URL("..", import.meta.url));
-  const checkedIn = readFileSync(`${e2e}/browser-imports.bzl`, "utf8");
-  expect(
-    checkedIn === renderManifest(e2e),
-    "packages/dispatch/e2e/browser-imports.bzl is not the import graph of this tree: a spec was " +
-      "added, removed or renamed, or a harness or web module's imports changed. Write it again " +
-      "from the repository root with `bun packages/dispatch/e2e/browser-imports.ts` and commit it."
-  ).toBe(true);
-});
+/** The manifest row's own limit, in milliseconds. Its work runs in this process and starts no
+ *  child: `renderManifest` parses every module of the browser suite's import graph, about 1 050
+ *  files and 20 MB, with the TypeScript compiler, about 5 s of CPU on an idle dev box. The rule of
+ *  `bounded-subprocess.ts` holds it: at least three times the largest reading of its kind, here the
+ *  row's own time in the whole lane. The readings: 15.9 s and 16.2 s at main 88530c67, and 12.7 s
+ *  and 32.4 s with the render that reads each file once, each from the JUnit report of `bun test
+ *  --parallel=8 --timeout 60000 e2e/__tests__` in a cgroup of 4 CPUs beside ten busy loops, on a
+ *  dev box on 2026-12-16; and 60.95 s at main on CI's test-arm64 leg (run 49836644360, job
+ *  153562758984), the largest, where bun failed the row against the lane's 60 s limit. That is
+ *  the time the row ended, not when the limit fired: the row runs to its end in one turn of the
+ *  event loop, so bun's timer is read only after it, and bun reports the row's own time. Three
+ *  times 60.95 s is 182.85 s, rounded up to 183 s. A later run may read more: the limit holds
+ *  while it stays at least three times the largest reading. */
+const manifestRowLimit = 183_000;
+
+test(
+  "the checked-in browser import manifest matches the source graph",
+  () => {
+    const e2e = fileURLToPath(new URL("..", import.meta.url));
+    const checkedIn = readFileSync(`${e2e}/browser-imports.bzl`, "utf8");
+    expect(
+      checkedIn === renderManifest(e2e),
+      "packages/dispatch/e2e/browser-imports.bzl is not the import graph of this tree: a spec was " +
+        "added, removed or renamed, or a harness or web module's imports changed. Write it again " +
+        "from the repository root with `bun packages/dispatch/e2e/browser-imports.ts` and commit it."
+    ).toBe(true);
+  },
+  manifestRowLimit
+);

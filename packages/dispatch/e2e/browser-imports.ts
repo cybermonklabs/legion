@@ -286,8 +286,18 @@ function specsIn(dir: string): string[] {
 
 export function renderManifest(e2e: string): string {
   const packageDir = dirname(e2e);
-  const read: Read = (path) =>
-    existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+  // resolveModule asks for every candidate path of every import edge, and one module is named by
+  // many others, so each path is read once here rather than once per edge that names it: without
+  // this one render read 145 MB to parse a 20 MB graph.
+  const files = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    if (!files.has(path))
+      files.set(
+        path,
+        existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined
+      );
+    return files.get(path);
+  };
   const cache = new Map<string, string[]>();
   const label = (path: string): string => {
     const name = relative(packageDir, path);
