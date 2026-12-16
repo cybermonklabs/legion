@@ -3,6 +3,8 @@ package bus
 import (
 	"context"
 	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
 )
 
 // firstConnectGate holds the channel the first-connect callback of a client that connects in the
@@ -47,12 +49,20 @@ type streamReadStep uint8
 
 const (
 	beforeStreamJS streamReadStep = iota
+	beforeStreamAnswerWait
+	beforeStreamAnswerSent
+	streamAnswered
+	afterStreamReport
 	beforeConnectionChanged
 	beforeConnected
 )
 
-// streamReadStepHook runs before the stream read and connection wait take a lock. Only tests set
-// it so they can end a live context at that step while holding the lock themselves.
+// streamReadStepHook runs at the steps of the stream read and the connection wait (streamReadStep):
+// before the stream read and the connection wait take a lock, so a test can end a live context at
+// that step while holding the lock itself; and at the stream read's wait (streamReadWatch), before
+// it reads its request's answer and its listener's report, before and once its request puts its
+// answer where that wait reads it, and once the wait has taken a report, so a test can choose
+// which of the two the wait takes first. Only tests set it.
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
 
 // closeAnswerWaitBegins, when set, runs in a generic watched call's wait (boundedBeside) when the
@@ -108,5 +118,22 @@ func (c *Client) answerWaitBeginsForTest(requestCtx context.Context) {
 func closeAnswerWaitBeginsForTest(ctx context.Context) {
 	if begins := closeAnswerWaitBegins.Load(); begins != nil {
 		(*begins)(ctx)
+	}
+}
+
+// heldStateReadBegins, when set, runs on the caller's goroutine right before a read of nats.go's
+// state that a call whose caller holds a lock across it (lockHeld) gives ConnLockWait
+// (readHeldWithin), where the read follows a wait that has just read the connection up:
+// UpdateExistingConsumer's read of the server's version, after connForRequest, and
+// RequestConfirmedMsgOnConn's watch of its connection, after awaitConnectedFor. conn is the
+// connection the read is of. Only tests set it, to take nats.go's connection lock at that moment:
+// taken any earlier, the wait before the read would read the connection down and answer first. It
+// is nil otherwise, and the read waits for nothing more (beforeHeldStateRead).
+var heldStateReadBegins atomic.Pointer[func(conn *nats.Conn)]
+
+// beforeHeldStateRead runs heldStateReadBegins on conn when a test has set it.
+func beforeHeldStateRead(conn *nats.Conn) {
+	if begins := heldStateReadBegins.Load(); begins != nil {
+		(*begins)(conn)
 	}
 }

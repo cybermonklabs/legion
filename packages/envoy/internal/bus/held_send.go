@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -57,6 +58,12 @@ var errSendShut = errors.New("bus: the request's caller stopped waiting before i
 // the send's answer, and from the moment the publish passes the gate, since a reply can be queued
 // in it from then on; the sender, off any caller, for a send its caller left before the publish,
 // which published nothing and can draw no reply.
+//
+// A panic of the subscribe, the reads or the publish is the send's answer: an error that names it
+// with its stack (heldSendPanicked), with the send not known, since the publish may have gone out.
+// A request with no lock held makes its send on its caller's goroutine, where a panic meets
+// whatever recovers that caller (an HTTP server's handler, a lane's loop); a goroutine of the bus's
+// own has no such caller, so a panic left to run there would end the whole process.
 type heldSend struct {
 	gate  atomic.Int32
 	owner atomic.Int32
@@ -77,7 +84,9 @@ type heldResult struct {
 
 // startHeldSend starts the held send of a request on conn: subscribe subscribes its reply inbox, and
 // send makes the rest of the send, publishing with the func it is handed, which passes the gate
-// before it calls conn.PublishMsg and publishes nothing once the caller has shut the gate.
+// before it calls conn.PublishMsg and publishes nothing once the caller has shut the gate. A panic
+// of either is the send's error (heldSendPanicked), which a caller that has stopped waiting never
+// reads, as it reads no other answer of the send.
 func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscription, error), send func(publish func(*nats.Msg) error) error) *heldSend {
 	s := &heldSend{publishing: make(chan struct{}), result: make(chan heldResult, 1)}
 	publish := func(msg *nats.Msg) error {
@@ -93,11 +102,14 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 		return conn.PublishMsg(msg)
 	}
 	go func() {
-		inbox, err := subscribe()
-		if err == nil {
-			s.inbox.Store(inbox)
-			err = send(publish)
-		}
+		var inbox *nats.Subscription
+		err := recoveredSend(func() (err error) {
+			if inbox, err = subscribe(); err == nil {
+				s.inbox.Store(inbox)
+				err = send(publish)
+			}
+			return err
+		})
 		if s.owner.CompareAndSwap(inboxUnclaimed, inboxCaller) {
 			s.result <- heldResult{inbox: inbox, err: err}
 			return
@@ -109,6 +121,28 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 		}
 	}()
 	return s
+}
+
+// recoveredSend runs send, the subscribe and send of a held send (startHeldSend), and answers a panic
+// of it as heldSendPanicked's error rather than letting it end the process.
+func recoveredSend(send func() error) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = heldSendPanicked(value)
+		}
+	}()
+	return send()
+}
+
+// heldSendPanicked is the answer of a held send whose subscribe or send panicked with value: an
+// error naming the value, which it wraps when the value is an error, followed by the stack of the
+// goroutine that panicked, which is the one place the panic's origin is still known once the
+// caller reads the answer.
+func heldSendPanicked(value any) error {
+	if err, ok := value.(error); ok {
+		return fmt.Errorf("bus: the request's send panicked: %w\n%s", err, debug.Stack())
+	}
+	return fmt.Errorf("bus: the request's send panicked: %v\n%s", value, debug.Stack())
 }
 
 // wait waits for s's answer within requestCtx, the context the request's watch ends at its
@@ -183,11 +217,12 @@ func (c *Client) heldSendEnded(ctx context.Context, subject string, unsent bool)
 // sendConfirmedOn is the send of a confirmed request of msg on the connection watch follows: the
 // subscribe of its reply inbox (subscribe), beforePublish when it is not nil, and its publish and
 // flush under requestCtx, the context the watch ends at the connection's loss (publishConfirmedOn). It
-// returns the inbox, nil when the subscribe failed or had not answered, whether the caller owns
-// ending it, and the send's error. A request whose caller holds a lock across it (lockHeld) makes
-// the send on a goroutine of its own and waits for it as heldSend describes; any other makes it on
-// the caller's goroutine.
-func (c *Client) sendConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg, subscribe func() (*nats.Subscription, error), beforePublish func() error) (*nats.Subscription, bool, error) {
+// returns the inbox and the send's error. The caller owns the inbox whenever it is not nil, and ends
+// it once (endReplies); it is nil when the subscribe failed or had not answered, and for a held send
+// its caller left before the publish, whose sender ends it (heldSend.leave). A request whose caller
+// holds a lock across it (lockHeld) makes the send on a goroutine of its own and waits for it as
+// heldSend describes; any other makes it on the caller's goroutine.
+func (c *Client) sendConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg, subscribe func() (*nats.Subscription, error), beforePublish func() error) (*nats.Subscription, error) {
 	send := func(publish func(*nats.Msg) error) error {
 		if beforePublish != nil {
 			if err := beforePublish(); err != nil {
@@ -199,15 +234,15 @@ func (c *Client) sendConfirmedOn(ctx, requestCtx context.Context, watch connWatc
 	if !c.lockHeld(ctx) {
 		inbox, err := subscribe()
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		return inbox, true, send(watch.conn.PublishMsg)
+		return inbox, send(watch.conn.PublishMsg)
 	}
 	result, answered, unsent := c.startHeldSend(watch.conn, subscribe, send).wait(requestCtx)
 	if answered {
-		return result.inbox, result.inbox != nil, result.err
+		return result.inbox, result.err
 	}
-	// The caller owns the inbox of a send it left once the publish had begun (heldSend.leave), and
-	// reads a reply queued there before it ends it.
-	return result.inbox, !unsent && result.inbox != nil, c.heldSendEnded(ctx, msg.Subject, unsent)
+	// The caller is handed the inbox of a send it left once the publish had begun, and reads a
+	// reply queued there before it ends it, and none of a send it left before (heldSend.leave).
+	return result.inbox, c.heldSendEnded(ctx, msg.Subject, unsent)
 }

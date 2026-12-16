@@ -11,6 +11,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -156,6 +158,77 @@ func TestAHeldSendLeftBeforeItsPublishIsEndedByItsSender(t *testing.T) {
 		func() bool { return !goroutinetest.Live(sender.Load()) })
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the sender to end the inbox of the send the caller left",
 		func() bool { return conn.NumSubscriptions() == before })
+}
+
+// A stored forward whose caller holds a lock across it (WithLockHeld), whose caller's wait for its
+// held send the connection's loss ended once the publish had passed the gate, and whose
+// acknowledgement the stream had already put in its inbox, answers that acknowledgement: the caller
+// is handed the inbox (heldSend.leave), the loss goes to the forward's Wait because the
+// acknowledgement is queued there (startStoredForward), and Wait answers it over the loss, as it
+// does for a forward made with no lock held
+// (TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt).
+//
+// The row holds the forward's flush on the held send's goroutine, before nats.go sends its PING
+// (pausedFlushClock), so the publish has gone out and the sender has not answered. It waits until
+// the stream's acknowledgement has reached a subscription on every inbox of the client's
+// connection and flushes that connection once more, so the forward's own inbox holds it too, then
+// cuts the link. The caller's wait ends at that loss with the flush still held, and
+// StartRequestStoredWithin must answer a forward whose Wait answers the stored sequence.
+//
+// The control is the hand-off to Wait refused to a forward whose caller holds a lock:
+// StartRequestStoredWithin then answers the loss, and the row fails there.
+func TestALockHeldForwardLeftAfterItsGateWithItsAcknowledgementQueuedAnswersIt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	hold := testnats.StartReplyHold(t, uri)
+	flush := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
+	client, err := Connect([]string{hold.URL()}, WithWindowClock(flush), WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the hold: %v", err)
+	}
+	t.Cleanup(client.Close)
+	t.Cleanup(flush.unblock)
+	conn := client.Connection()
+	answered := make(chan *nats.Msg, 16)
+	if _, err := conn.ChanSubscribe("_INBOX.>", answered); err != nil {
+		t.Fatalf("subscribe to every inbox of the client's connection: %v", err)
+	}
+	flushConn(t, "the client's subscription to its inboxes", conn)
+	subject := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_forward_queued_%d", time.Now().UnixNano()))
+
+	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	defer cancel()
+	type start struct {
+		forward *PendingForward
+		err     error
+	}
+	starts := make(chan start, 1)
+	flush.armed.Store(true)
+	go func() {
+		forward, err := client.StartRequestStoredWithin(WithLockHeld(ctx), subject, contracts.Envelope{EventID: "evt-held-forward-queued", Topic: subject}, "held-forward-queued", Keep{})
+		starts <- start{forward: forward, err: err}
+	}()
+	testwait.Receive(t, "the held forward's flush", flush.entered)
+	testwait.Receive(t, "the stream's acknowledgement on the client's connection", answered)
+	// nats.go's one read loop hands on every message the server sent before this flush's PONG,
+	// the copy for the forward's own inbox among them.
+	flushConn(t, "the client's connection once the acknowledgement came", conn)
+	hold.Cut()
+	t.Cleanup(hold.Restore)
+	got := testwait.Receive(t, "the held forward's start to answer at the loss, its flush still held", starts)
+	if got.err != nil || got.forward == nil {
+		t.Fatalf("a held forward whose acknowledgement was in its inbox at the loss answered %v (the loss: %t, unsent: %t), want a forward whose Wait answers that acknowledgement", got.err, errors.Is(got.err, ErrRequestLostWithConnection), RequestUnsent(got.err))
+	}
+	ack, err := got.forward.Wait()
+	if err != nil || ack.Sequence == 0 {
+		t.Fatalf("the Wait of a held forward whose acknowledgement was in its inbox at the loss answered %+v, %v, want the stream's stored sequence", ack, err)
+	}
+	flush.unblock()
 }
 
 // A call under its caller's lock (WithLockHeld) on a bucket handle of a connection no client owns

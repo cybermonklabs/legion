@@ -16,11 +16,8 @@ The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print a
 it can change reads. On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the
 pull request's own workflow files, and a push or a dispatched run of any branch runs that
 branch's, so no job a pull request can change holds a secret, and every other job reads one only
-from a GitHub Environment that admits main alone. The jobs a pull request's own
-workflow files run that check private names (ci-job-lint.yaml's private-names job,
-docs-site.yaml's build job, ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs)
-run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every
-event, with no list.
+from a GitHub Environment that admits main alone.
+The graph-selected private-name test, docs-site.yaml's build job and both pr-title jobs run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
 runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.
@@ -68,18 +65,17 @@ as main has it: a pull request runs its own copy of the rule, and a name built a
 `format()` call, a matrix value) is not read, so the review of a pull request's workflow files
 holds back a hostile one.
 ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as
-`private-names (schedule)`, and on a merge-bot staging dispatch as `private-names (dispatch)`.
-The staging dispatch's `ci-ok (dispatch)` requires that public scan to pass.
-On every other run GitHub skips it and its check run carries its name expression's text.
-So once main's ruleset requires
+`private-names (schedule)`, and on the first attempt of the merge bot's dispatch as
+`private-names (dispatch)`; the staging dispatch's `ci-ok (dispatch)`, which the bot reads, requires
+that public scan to pass. On every other run GitHub skips it and its check run carries its name
+expression's text. Rule 9 reads that four-arm name beside the job's `if:` of its three conditions,
+and workflow_paths.py holds both (rule 13). So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
 workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs
 also report, a run that never started would leave only their passing rows
 (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
-Until the ruleset requires the name, a failed run here is a red check that blocks nothing. On a
-merge group ci.yaml reports `private-names`, public-only, over a tree whose pull request this
-job has checked.
+Until the ruleset requires the name, a failed run here is a red check that blocks nothing.
 
 The same rule holds back every open pull request whose head saw none of this workflow's events
 since it merged: such a head has no `private-names` row, and a required check with no row never

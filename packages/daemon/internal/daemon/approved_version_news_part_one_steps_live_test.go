@@ -520,7 +520,7 @@ func (r *versionNewsLive) r6() {
 	if !versionNewsNamesCheck(task.message, tree.check) || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed check %s and versions 2 and 1: %q", holder.name(), versionNewsFirstLine(task.message), tree.check, task.message)
 	}
-	r.held("the root's checks-only approval reached %s, at entry %d of its phases row and given that entry, naming the changed check %s and versions 1 and 2",
+	r.held("the root's checks-only approval reached %s, at entry %d of its role and given that entry, naming the changed check %s and versions 1 and 2",
 		holder.name(), r.standingEntry(holder), tree.check)
 	summary := architect.awaitPrompt("the root architect's summary of the root's checks", mark)
 	r.note("%s was prompted:\n%s", architect.name(), summary.message)

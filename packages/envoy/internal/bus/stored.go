@@ -506,6 +506,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if err := awaitConnectedFor(ctx, conn); err != nil {
 			return nil, err
 		}
+		beforeHeldStateRead(conn)
 		watch, read := readHeldWithin(ctx, held, func() connWatch { return watchUnowned(conn) })
 		if !read {
 			return nil, unowned.unreadBeforeSend(ctx)
@@ -521,7 +522,8 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 // watchUnowned is the watch of a request on conn, a connection no client owns
 // (RequestConfirmedOnConn): conn's life (lifeOf), taken before its reconnect count is read, as
 // watchConnection takes them, with no client and no client's connection events. Both reads wait
-// for nats.go's connection lock, so its caller makes them within ctx (readWithin).
+// for nats.go's connection lock, so its caller makes them within ctx, and within ConnLockWait for a
+// request whose caller holds a lock across it (readHeldWithin).
 func watchUnowned(conn *nats.Conn) connWatch {
 	watch := connWatch{conn: conn}
 	watch.epoch, _ = captureOf(conn)
@@ -571,14 +573,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	replies, owned, err := c.sendConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, subscribe, beforePublish)
+	replies, err := c.sendConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, subscribe, beforePublish)
 	if replies == nil {
 		return nil, err
 	}
 	held, replied := c.lockHeld(ctx), false
-	if owned {
-		defer func() { endReplies(replies, replied && !held && lifeCurrent(life)) }()
-	}
+	defer func() { endReplies(replies, replied && !held && lifeCurrent(life)) }()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush.
 		// replied stays false: the connection was lost, so the inbox ends off the caller's
@@ -702,14 +702,12 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	subscription, owned, err := c.sendConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, subscribe, nil)
+	subscription, err := c.sendConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, subscribe, nil)
 	if subscription == nil {
 		return nil, err
 	}
 	held, replied := c.lockHeld(ctx), false
-	if owned {
-		defer func() { endReplies(subscription, replied && !held && lifeCurrent(life)) }()
-	}
+	defer func() { endReplies(subscription, replied && !held && lifeCurrent(life)) }()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush, as
 		// requestConfirmedOn's does.

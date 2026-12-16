@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Contract entry `20261204144550` adds `409 HANDOFF_PULL_REQUEST_BASE` when an implementer reports completion with a pull request against the wrong base and the task must target a need's branch or its join branch.
+  The refusal names the expected base and records no completion; tasks on the default base can still use a stacked pull request.
+time: 2026-12-04T17:49:01Z
+custom:
+  Issue: pr6145
