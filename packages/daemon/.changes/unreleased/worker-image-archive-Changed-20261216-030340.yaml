@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  CI builds the worker image as one cacheable Bazel action from declared inputs, on a builder with no network, with a fixed revision and the contract entries in id order, so a merge group whose change reaches no input of the image is served the image's build from the remote cache.
+time: 2026-12-16T03:03:40Z
+custom:
+  Issue: worker-image-archive

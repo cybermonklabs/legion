@@ -1,7 +1,7 @@
 # Notes for the worker image's build
 
 The derivations and the history of `.github/workflows/worker-image.yaml`, of the image target
-`//packages/daemon:worker_image` that CI builds, and of the `.github/workflows/e2e.yaml#head-worker-image`
+`//packages/daemon:worker_image` that CI runs and the archive it tests, and of the `.github/workflows/e2e.yaml#head-worker-image`
 job, which dispatches that workflow, each of which points into this file. Each `# why:` line of
 those names the section below that holds the derivation or the record its job or step rests on.
 A value's own arithmetic stays beside the value.
@@ -9,19 +9,17 @@ A value's own arithmetic stays beside the value.
 ## Where CI builds the worker image
 
 CI builds packages/daemon/docker/worker.Dockerfile through its Bazel target,
-`//packages/daemon:worker_image`, which builds that file with `docker buildx build` for linux/amd64 with the
-five build arguments and no push, tagged `x86_64` and `merge-group-placement`.
-It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`, so Bazel never serves its result from the cache.
-A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request.
+`//packages/daemon:worker_image_archive`, one cacheable action: `docker buildx build --network=none` for linux/amd64, on a builder it makes from the pinned BuildKit image with no network ([its section](#why-the-build-makes-its-own-network-less-builder)), into an OCI archive and its metadata, with fixed build arguments ([their section](#why-the-image-targets-build-values-are-fixed)) and no push.
+Every byte the build reads is an input of that action: the context tar of `//packages/daemon:worker_image_context`, the Dockerfile, the base images and named contexts of `packages/daemon/docker/contexts.bzl`, each prepared by a repository rule of `bazel/oci/inputs.bzl` that checks its sha256, and the build arguments.
+The image target `//packages/daemon:worker_image` is the test of that archive: it reads the archive's metadata alone (`oci_archive_test`, `bazel/oci/defs.bzl`), tagged `x86_64`, `image-inputs`, `oci-archive` and `merge-group-placement`.
+So a run whose image inputs are unchanged is served the archive's action and the test from the remote cache and downloads no archive, and a change to the recipe, to a lock or to a file's mode builds the image again.
+The tag `merge-group-placement` keeps the target off pull requests, where the selection would pick it only when an input of the image changed, which is always a miss of ten minutes or more: a `test-x86_64` leg runs it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`.
 This is a placement, not a measured `slow` test: the worker build and the real-cluster sandbox rigs that need a head-built image keep their merge-group and daily placement.
 The [selection rules](ci-job-targets.md#slow-tests-and-placements) tell placements from slow tests.
 The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
 ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
 `release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
 neither ci.yaml route pushes or attests an image.
-Its image target, `//packages/daemon:worker_image`, is tagged `merge-group-placement`, so the graph
-runs it on every route but a pull request: a merge group, a merge-bot staging dispatch and the daily
-full run.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
 A change that breaks any of them fails the leg that built it, and with it ci-ok, before it merges.
@@ -35,13 +33,13 @@ Main's published image comes from `release.yaml`'s call of worker-image.yaml, wh
 
 ## Why the image target leaves out daemon test files and testdata
 
-The image target `//packages/daemon:worker_image` holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts and the tools packages `legion-carry` builds from by their `context_files` filegroups.
+The image's context, `//packages/daemon:worker_image_context`, holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts and the tools packages `legion-carry` builds from by their `context_files` filegroups.
 `bazel/tree-aggregates.sh` writes the aggregates, and the Go macros of `bazel/go/defs.bzl` declare each Go package's `context_files`.
 A package's `context_files` is every file of it but its Go test files and its testdata (`CONTEXT_EXCLUDED`: `**/*_test.go`, `**/testdata/**`).
-So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no data of the image target, and no leg builds the image for it.
+So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no source of the image's context, and the archive's key stays as it was.
 The root `.dockerignore` drops the same kinds of file from the build's context.
 Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
-The image target's data then leave out what the context lacks of those two kinds.
+The context's sources then leave out what the context lacks of those two kinds.
 The contracts context also excludes the two generated OpenAPI documents and two generated TypeScript modules.
 The worker image generates them from the committed schema entries in its plugin stage before packing.
 
@@ -64,10 +62,10 @@ It refuses too data that hold a file no build reads, outside a directory a COPY 
 
 `packages/claude-envoy/skills/<name>` is a tracked symlink to `../../../skills/<name>`, and the plugin stage's `scripts/build.ts --out` copies what each link reaches.
 Bazel keys a source symlink by the file it reaches and never by its target text, and no repository rule records that text either: in Bazel 8.9.0 `rctx.watch` records a directory as `DIR`, and `watch_tree` and `readdir(watch=...)` record names, types and resolved digests.
-So a link changed to `../../../skills/./envoy`, to an absolute checkout path, or to a path the stage does not copy would leave `//packages/daemon:worker_image`'s key unchanged while a fresh build gave another image or failed.
+So a link changed to `../../../skills/./envoy`, to an absolute checkout path, or to a path the stage does not copy would leave `//packages/daemon:worker_image_archive`'s key unchanged while a fresh build gave another image or failed.
 
 The root `.dockerignore` therefore leaves the links out of the context, and the build takes the skill names in its `CLAUDE_ENVOY_SKILLS` argument, joined by commas.
-`worker_image` reads them with `//packages/claude-envoy:skill_names`, a glob of that package's `skills/` whose directory listing Bazel tracks, through the Make variable `$(CLAUDE_ENVOY_SKILLS)` in its command.
+`worker_image_archive` reads them with `//packages/claude-envoy:skill_names`, a glob of that package's `skills/` whose directory listing Bazel tracks, through the Make variable `$(CLAUDE_ENVOY_SKILLS)` in its `build_args`, which its `make_variables` expands.
 The build step of `worker-image.yaml` lists the same directory of its checkout.
 The plugin stage sorts the names, refuses an empty list, a repeated name, a name outside `[a-z0-9-]` and a name with no directory under the copied `skills/`, and writes each link as `scripts/pack-skills.sh --restore` writes it, before `build.ts` runs.
 The image then depends only on the set of names and on the repository's skill files, which `//skills:tree` binds.
@@ -177,9 +175,9 @@ certificate names the branch, never `refs/heads/main`.
 
 ## Why the CI build pushes and attests nothing
 
-The image target builds the run's commit into the runner's builder and stops there: the
-Dockerfile's last step has run `legion probe-image` on the image by then, and the target passes
-buildx no push. A merge group's commit is the one main gets when the group merges: the queue lands
+The archive target builds the run's tree into an OCI archive in Bazel's output and stops there:
+the Dockerfile's last step has run `legion probe-image` on the image by then, and nothing pushes
+the archive. A merge group's commit is the one main gets when the group merges: the queue lands
 a group by pushing its tested head onto main (.github/workflows/main-bypass-check.yaml says so),
 and main takes a group's commits as the group built them (scripts/daemon-contract-order.sh). A push
 from the group would publish a `sha-<12>` tag of main's next commit that no run of main attested; a
@@ -389,13 +387,91 @@ The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `
 
 ## The image target beside the build
 
-The image target `//packages/daemon:worker_image` runs the same build as the build step (the
-context, the Dockerfile, the platform, the five build arguments) with no output, and its data hold
-every file the build copies, so the change that reached it is the one a release build builds. The
-target reads the fifth, the skill names, from its own glob
-([its section](#why-the-build-writes-claude-envoys-skill-links)).
-worker-image.yaml runs no Bazel: its build step stays the image's published build, whose
-provenance, metadata and cache settings guard what a release pins.
+The image target `//packages/daemon:worker_image` tests the archive of
+`//packages/daemon:worker_image_archive`, which builds the Dockerfile the build step builds, for
+the same platform, from one context tar (`//packages/daemon:worker_image_context`), so the change
+that reached it is the one a release build builds. It differs from the build step in its build
+values ([their section](#why-the-image-targets-build-values-are-fixed)) and in its builder
+([its section](#why-the-build-makes-its-own-network-less-builder)). worker-image.yaml's build step
+stays the image's published build, whose provenance, metadata and cache settings guard what a
+release pins.
+
+## Why the image target's build values are fixed
+
+The Dockerfile's go stage links `LEGION_REVISION` and `LEGION_CONTRACT_ORDER` into `legion`, its
+last stage writes the revision into two `build-commit` files, and its probe checks `legion version`
+against both values. A commit among the build's values would put the commit in the archive's
+action key, and every commit would build the image again. So
+`//packages/daemon:worker_image_archive` builds with fixed values:
+
+- `LEGION_REVISION` is 40 zeros: 40 hex digits, so the `build-commit` branch and every version
+  check run as they do for a real commit.
+- `LEGION_CONTRACT_ORDER` is `v1:` and the ids of the tree's contract entries in id order,
+  comma-separated. `//packages/daemon:worker_image_contract_order` (`packages/daemon/contract_order.bzl`)
+  writes it from the names of `packages/daemon/internal/api/contract_*.go`, test files left out,
+  and fails on a file of that glob whose name is no entry's (`contract_<14 digits>_<slug>.go`, the
+  form `scripts/daemon-contract-order.sh` reads). The daemon takes any order of exactly the entries
+  it was built with and refuses any other set (`entryOrder`,
+  `packages/daemon/internal/api/contracts.go`), so the build checks the entry set a release
+  checks, and it reads no git history.
+- `PI_LEGION_VERSION` and `PI_ENVOY_VERSION` are empty, as worker-image.yaml's build gets them
+  outside a release, so the build keeps each plugin manifest's own version.
+- `CLAUDE_ENVOY_SKILLS` is the skill names ([their section](#why-the-build-writes-claude-envoys-skill-links)).
+- `SOURCE_DATE_EPOCH` is 0, and the OCI exporter's `rewrite-timestamp=true` clamps every layer
+  file's mtime to it.
+
+So the action key changes only when a byte the build reads changes. Each real value is still
+checked where it decides what ships: the merge order by daemon-go's stamped merge-order unit,
+`//packages/daemon/internal/api:api_merge_order_test`, which links the order
+`scripts/daemon-contract-order.sh` reads from HEAD's history (`bazel/go/contract-order-status.sh`);
+and both values by the release build, whose build step keeps the built commit and its merge order
+([the contract-order step's section](#why-the-contract-order-step-keeps-its-pre-cutover-branch))
+and runs the Dockerfile's `legion version` checks on them.
+
+Before, the target's wrapper, `packages/daemon/worker-image.sh`, gave the build HEAD and its merge
+order, so each leg that ran it fetched HEAD's whole history, and Bazel never served its result:
+the target was tagged `requires-network`, and every commit made another build.
+
+## Why the build makes its own network-less builder
+
+`build-oci-archive` (`tools/oci/cmd/build-oci-archive`), which the `OciArchive` action of
+`bazel/oci/defs.bzl` runs, uses neither the runner's default builder nor the one a leg sets up.
+For each build it checks that the pinned BuildKit image (`BUILDKIT_IMAGE` in `bazel/oci/defs.bzl`,
+the mirror of the `moby/buildkit:buildx-stable-1` row of `.github/ci-images.yaml`, which
+`.github/scripts/check-ci-images.sh` holds it to) is in the runner's Docker, and fails naming
+`docker pull <ref>` when it is not, pulling nothing. It creates a `docker-container` builder from
+that image with `--driver-opt network=none`, checks that the builder's container has the network
+mode `none` and that image, builds with `--network=none`, and removes the builder when the build
+ends, whatever its result. So a cached archive is valid for each input that is not in its key:
+
+- Network: the builder has no network, so BuildKit can neither pull an image or a frontend nor
+  fetch an `ADD` source, and no `RUN` reaches a network, whatever its `--network` flag says. Every
+  byte that comes into the build is a declared input or comes from the BuildKit image, which its
+  digest pins. The action refuses a Dockerfile whose leading directives name a `syntax`.
+- BuildKit: the Dockerfile frontend and the OCI exporter are in the pinned image, whose digest is
+  in the key.
+- Docker server: the `docker-container` driver uses the daemon only to run the BuildKit
+  container; the daemon runs no build step and writes no layer.
+- buildx client: it sends the contexts and reads back the exporter's tar. The unpacked context
+  has no `.dockerignore` at its root, so the client filters nothing, and the build turns off
+  provenance and SBOM attestations by its own flags.
+- Modes: the context tar's headers carry each file's mode, so a change to a file's mode alone
+  changes the tar and the archive's key. The `OciContext` action that writes the tar is tagged
+  `no-cache`: Bazel 8.9.0 keys no source mode (a remote action key marks every input
+  executable, MerkleTree.java:398-405), so a cached `OciContext` would serve the old tar after a
+  mode-only change. `no-cache` does not reach Bazel's local action cache, so a warm local output
+  base keeps the old tar until a content edit or a `bazel clean`; a CI job starts from a fresh
+  output base and always reads the modes. `//bazel/oci:context_modes_test` builds a context of a
+  0644 and a 0755 file and reads both modes from the archive's layer.
+- Kernel and CPU: a `RUN` runs on the host kernel, as every Bazel action does, and no Bazel action
+  keys its kernel. Another kernel gives an archive equally valid for these inputs, though not
+  always byte for byte the same.
+- Time and commit: fixed ([the build values](#why-the-image-targets-build-values-are-fixed)).
+- Host paths: used only to reach docker and to hold temporary files; the action's environment is
+  empty.
+
+A failed build uploads no result, so a broken recipe is never served as a pass, and bazel-remote
+serves an action result only when it holds every output blob the result names.
 
 ## Why the image has a GitHub attestation
 

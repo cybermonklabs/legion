@@ -1114,10 +1114,6 @@
       "uncached_seconds": 842.2,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon:worker_image_test": {
-      "uncached_seconds": 0.3,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/dispatch:build": {
       "uncached_seconds": 63.8,
       "uncached_runs": ["49384048764"]

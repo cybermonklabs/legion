@@ -6,9 +6,9 @@
 #   only a list of every package's all_files holds every file under a directory.
 # - `context_tree`, for each directory CONTEXT_TREES names: a filegroup of the context_files of every
 #   Bazel package under that directory (bazel/go/defs.bzl): every file but the Go test files and
-#   the testdata the root .dockerignore drops. An image target whose build copies the directory
-#   whole holds its context_tree in its data, so a change to those files alone reaches no image
-#   target.
+#   the testdata the root .dockerignore drops. An image build that copies the directory whole holds
+#   its context_tree in its inputs (an image target's data, or the srcs of an oci_context), so a
+#   change to those files alone reaches no image build.
 # - `go_tree`, for each directory GO_TREES names: a filegroup of the go_files of every Bazel
 #   package under that directory outside a Go module of its own below it (a directory with a
 #   go.mod, which go's ./... from the directory does not reach), its own among them, and of the
@@ -83,8 +83,8 @@ GO_TREES=(
 )
 
 # The directories an image build copies whole whose packages hold files the root .dockerignore
-# drops from its context (Go test files, testdata), each a Bazel package: the worker image's target
-# (//packages/daemon:worker_image) holds each one's context_tree.
+# drops from its context (Go test files, testdata), each a Bazel package: the worker image's
+# context (//packages/daemon:worker_image_context) holds each one's context_tree.
 CONTEXT_TREES=(
   packages/daemon
   packages/envoy
