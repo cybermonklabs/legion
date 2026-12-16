@@ -636,7 +636,10 @@ test("a burst of writes tells another store once, and leaves its count right", a
     told += 1;
   });
   try {
-    const updates = edits(181, Array.from({ length: 8 }, (_, index) => `${index}`));
+    const updates = edits(
+      181,
+      Array.from({ length: 8 }, (_, index) => `${index}`)
+    );
     await Promise.all(updates.map((update) => store.record(update).written));
     expect(told).toBe(1);
     expect(await other.tally()).toEqual(await (await open(artifact, 183)).tally());
