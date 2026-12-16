@@ -67,7 +67,8 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand,
+      x.s.awaitingPerson, x.s.ownState⟩,
       effects, x.«at»⟩ :=
   h
 

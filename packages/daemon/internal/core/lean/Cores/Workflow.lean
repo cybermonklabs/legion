@@ -13,6 +13,10 @@ import Cores.Workflow.SignOffRules
 import Cores.Workflow.SignOffCases
 import Cores.Workflow.Faults.SignOffIgnored
 import Cores.Workflow.Faults.SignOffMutants
+import Cores.Workflow.SignOffEvent
+import Cores.Workflow.SignOffEventCases
+import Cores.Workflow.Faults.SignOffHoldFirst
+import Cores.Workflow.Faults.SignOffMovesHeld
 import Cores.Workflow.C5
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Witnesses.Restated

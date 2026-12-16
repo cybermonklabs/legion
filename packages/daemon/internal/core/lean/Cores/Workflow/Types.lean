@@ -395,6 +395,12 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  /-- The issue's root waits on a person before its first step (`record.Issue.Awaiting` set), an own state of the
+  issue no task row holds, which the issue's standing reads (the engine's `derivedStanding`, `scope.go:1179-1196`). -/
+  awaitingPerson : Bool := false
+  /-- The issue's own state (`record.Issue.OwnState`: "", "verifying" or "done"), which the issue's standing reads over
+  its tasks' (`derivedStanding`). -/
+  ownState : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -409,6 +415,8 @@ def EventAgentWaitsWithdrawn : EventKind := "agent_waits_withdrawn"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
+/-- The owner's sign-off of the task the call names, "" for none (INFRA-6532 S4, the engine's `signOff`). -/
+def EventSignOff : EventKind := "sign_off"
 
 /-- `workflow.StartPlace`: the task and place a start runs again. -/
 structure StartPlace where
@@ -487,6 +495,7 @@ structure Event where
   agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
   starting : StartPlace := default
+  signOffTask : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -538,6 +547,11 @@ def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
 def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place } }
+
+/-- `workflow.NewSignOff`: the owner's sign-off of `task`, "" where the call names none. -/
+def NewSignOff (at_ : Core.Time) (task : String) : Event :=
+  { kind := EventSignOff, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, signOffTask := task }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String

@@ -1149,3 +1149,168 @@ func TestLean_Faults_AttestSignOffTold_refutes(t *testing.T) {
 func TestLean_Faults_AttestSignOffTold_copy_meets(t *testing.T) {
 	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.copy_meets")
 }
+
+// INFRA-6532 S4: the owner's sign-off as an event of the core (sign_off), its refusal and its move.
+
+var s4SignOffEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffEvent",
+	"Workflow.SignOffEvent.judged_of_refused", "Workflow.SignOffEvent.judged_of_accepted",
+	"Workflow.SignOffEvent.refused_of_judged", "Workflow.SignOffEvent.accepted_of_judged",
+	"Workflow.SignOffEvent.refused_unique", "Workflow.SignOffEvent.refused_not_accepted",
+	"Workflow.SignOffEvent.refused_or_accepted", "Workflow.SignOffEvent.signOff_refusal",
+	"Workflow.SignOffEvent.signOff_applied")
+
+func TestLean_SignOffEvent_judged_of_refused(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.judged_of_refused")
+}
+
+func TestLean_SignOffEvent_judged_of_accepted(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.judged_of_accepted")
+}
+
+func TestLean_SignOffEvent_refused_of_judged(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.refused_of_judged")
+}
+
+func TestLean_SignOffEvent_accepted_of_judged(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.accepted_of_judged")
+}
+
+func TestLean_SignOffEvent_refused_unique(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.refused_unique")
+}
+
+func TestLean_SignOffEvent_refused_not_accepted(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.refused_not_accepted")
+}
+
+func TestLean_SignOffEvent_refused_or_accepted(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.refused_or_accepted")
+}
+
+func TestLean_SignOffEvent_signOff_refusal(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.signOff_refusal")
+}
+
+func TestLean_SignOffEvent_signOff_applied(t *testing.T) {
+	s4SignOffEvent.Check(t, "Workflow.SignOffEvent.signOff_applied")
+}
+
+var s4SignOffEventCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffEventCases",
+	"Workflow.SignOffEventCases.moves_to_retro", "Workflow.SignOffEventCases.named_moves_to_retro",
+	"Workflow.SignOffEventCases.repeat_refused", "Workflow.SignOffEventCases.outside_refused",
+	"Workflow.SignOffEventCases.back_reviewing",
+	"Workflow.SignOffEventCases.beneath_refused", "Workflow.SignOffEventCases.resting_refused",
+	"Workflow.SignOffEventCases.open_child_refused", "Workflow.SignOffEventCases.open_child_back_none",
+	"Workflow.SignOffEventCases.waiting_refused", "Workflow.SignOffEventCases.two_at_acceptance",
+	"Workflow.SignOffEventCases.one_of_two", "Workflow.SignOffEventCases.before_reviewer",
+	"Workflow.SignOffEventCases.no_plan_refused", "Workflow.SignOffEventCases.first_step_writes_nothing",
+	"Workflow.SignOffEventCases.lingering_writes_row", "Workflow.SignOffEventCases.attesting_writes_row",
+	"Workflow.SignOffEventCases.attesting_settle_silent")
+
+func TestLean_SignOffEventCases_moves_to_retro(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.moves_to_retro")
+}
+
+func TestLean_SignOffEventCases_named_moves_to_retro(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.named_moves_to_retro")
+}
+
+func TestLean_SignOffEventCases_repeat_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.repeat_refused")
+}
+
+func TestLean_SignOffEventCases_outside_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.outside_refused")
+}
+
+func TestLean_SignOffEventCases_back_reviewing(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.back_reviewing")
+}
+
+func TestLean_SignOffEventCases_beneath_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.beneath_refused")
+}
+
+func TestLean_SignOffEventCases_resting_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.resting_refused")
+}
+
+func TestLean_SignOffEventCases_open_child_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.open_child_refused")
+}
+
+func TestLean_SignOffEventCases_open_child_back_none(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.open_child_back_none")
+}
+
+func TestLean_SignOffEventCases_waiting_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.waiting_refused")
+}
+
+func TestLean_SignOffEventCases_two_at_acceptance(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.two_at_acceptance")
+}
+
+func TestLean_SignOffEventCases_one_of_two(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.one_of_two")
+}
+
+func TestLean_SignOffEventCases_before_reviewer(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.before_reviewer")
+}
+
+func TestLean_SignOffEventCases_no_plan_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.no_plan_refused")
+}
+
+func TestLean_SignOffEventCases_first_step_writes_nothing(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.first_step_writes_nothing")
+}
+
+func TestLean_SignOffEventCases_lingering_writes_row(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.lingering_writes_row")
+}
+
+func TestLean_SignOffEventCases_attesting_writes_row(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.attesting_writes_row")
+}
+
+func TestLean_SignOffEventCases_attesting_settle_silent(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.attesting_settle_silent")
+}
+
+var s4C5SignOffEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5", "Workflow.good_signOff")
+
+func TestLean_good_signOff(t *testing.T) { s4C5SignOffEvent.Check(t, "Workflow.good_signOff") }
+
+var s4FaultsSignOffHoldFirst = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffHoldFirst",
+	"Workflow.Faults.SignOffHoldFirst.differs", "Workflow.Faults.SignOffHoldFirst.refutes",
+	"Workflow.Faults.SignOffHoldFirst.copy_meets")
+
+func TestLean_Faults_SignOffHoldFirst_differs(t *testing.T) {
+	s4FaultsSignOffHoldFirst.Check(t, "Workflow.Faults.SignOffHoldFirst.differs")
+}
+
+func TestLean_Faults_SignOffHoldFirst_refutes(t *testing.T) {
+	s4FaultsSignOffHoldFirst.Check(t, "Workflow.Faults.SignOffHoldFirst.refutes")
+}
+
+func TestLean_Faults_SignOffHoldFirst_copy_meets(t *testing.T) {
+	s4FaultsSignOffHoldFirst.Check(t, "Workflow.Faults.SignOffHoldFirst.copy_meets")
+}
+
+var s4FaultsSignOffMovesHeld = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffMovesHeld",
+	"Workflow.Faults.SignOffMovesHeld.differs", "Workflow.Faults.SignOffMovesHeld.refutes",
+	"Workflow.Faults.SignOffMovesHeld.copy_meets")
+
+func TestLean_Faults_SignOffMovesHeld_differs(t *testing.T) {
+	s4FaultsSignOffMovesHeld.Check(t, "Workflow.Faults.SignOffMovesHeld.differs")
+}
+
+func TestLean_Faults_SignOffMovesHeld_refutes(t *testing.T) {
+	s4FaultsSignOffMovesHeld.Check(t, "Workflow.Faults.SignOffMovesHeld.refutes")
+}
+
+func TestLean_Faults_SignOffMovesHeld_copy_meets(t *testing.T) {
+	s4FaultsSignOffMovesHeld.Check(t, "Workflow.Faults.SignOffMovesHeld.copy_meets")
+}
