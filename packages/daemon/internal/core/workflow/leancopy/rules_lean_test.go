@@ -984,3 +984,168 @@ var r3gWorkflowGateRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Ga
 func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
 	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.mergeAttested_reads")
 }
+
+// INFRA-6532 S4: the owner's sign-off on a plan that does not attest, decided by the core's settle.
+
+var s4SignOffRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRules",
+	"Workflow.SignOffRules.signOffs_settled", "Workflow.SignOffRules.signOffsFor_copy",
+	"Workflow.SignOffRules.signOffs_unique", "Workflow.SignOffRules.signOffs_is_the_copy",
+	"Workflow.SignOffRules.refutes_of_differs", "Workflow.SignOffRules.signOffs_frame",
+	"Workflow.SignOffRules.signOffs_none", "Workflow.SignOffRules.signed_place_left")
+
+func TestLean_SignOffRules_signOffs_settled(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffs_settled")
+}
+
+func TestLean_SignOffRules_signOffsFor_copy(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffsFor_copy")
+}
+
+func TestLean_SignOffRules_signOffs_unique(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffs_unique")
+}
+
+func TestLean_SignOffRules_signOffs_is_the_copy(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffs_is_the_copy")
+}
+
+func TestLean_SignOffRules_refutes_of_differs(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.refutes_of_differs")
+}
+
+func TestLean_SignOffRules_signOffs_frame(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffs_frame")
+}
+
+func TestLean_SignOffRules_signOffs_none(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffs_none")
+}
+
+func TestLean_SignOffRules_signed_place_left(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signed_place_left")
+}
+
+var s4SignOffCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffCases",
+	"Workflow.SignOffCases.moves_on", "Workflow.SignOffCases.beneath_refuses", "Workflow.SignOffCases.resting_refuses",
+	"Workflow.SignOffCases.open_child_refuses", "Workflow.SignOffCases.repeat_changes_nothing",
+	"Workflow.SignOffCases.unsigned_stays", "Workflow.SignOffCases.lingering_stays",
+	"Workflow.SignOffCases.last_step_done", "Workflow.SignOffCases.held_stays",
+	"Workflow.SignOffCases.no_step_before_stays", "Workflow.SignOffCases.attesting_left",
+	"Workflow.SignOffCases.attesting_moves_silently")
+
+func TestLean_SignOffCases_moves_on(t *testing.T) { s4SignOffCases.Check(t, "Workflow.SignOffCases.moves_on") }
+
+func TestLean_SignOffCases_beneath_refuses(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.beneath_refuses")
+}
+
+func TestLean_SignOffCases_resting_refuses(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.resting_refuses")
+}
+
+func TestLean_SignOffCases_open_child_refuses(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.open_child_refuses")
+}
+
+func TestLean_SignOffCases_repeat_changes_nothing(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.repeat_changes_nothing")
+}
+
+func TestLean_SignOffCases_unsigned_stays(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.unsigned_stays")
+}
+
+func TestLean_SignOffCases_lingering_stays(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.lingering_stays")
+}
+
+func TestLean_SignOffCases_last_step_done(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.last_step_done")
+}
+
+func TestLean_SignOffCases_held_stays(t *testing.T) { s4SignOffCases.Check(t, "Workflow.SignOffCases.held_stays") }
+
+func TestLean_SignOffCases_no_step_before_stays(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.no_step_before_stays")
+}
+
+func TestLean_SignOffCases_attesting_left(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_left")
+}
+
+func TestLean_SignOffCases_attesting_moves_silently(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_moves_silently")
+}
+
+var s4C5SignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5", "Workflow.Ok.settleSignOffs")
+
+func TestLean_Ok_settleSignOffs(t *testing.T) { s4C5SignOffs.Check(t, "Workflow.Ok.settleSignOffs") }
+
+var s4C5SettleSignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle", "Workflow.AddsOwes.settleSignOffs")
+
+func TestLean_AddsOwes_settleSignOffs(t *testing.T) {
+	s4C5SettleSignOffs.Check(t, "Workflow.AddsOwes.settleSignOffs")
+}
+
+var s4FaultsSignOffIgnored = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffIgnored",
+	"Workflow.Faults.SignOffIgnored.differs", "Workflow.Faults.SignOffIgnored.refutes",
+	"Workflow.Faults.SignOffIgnored.copy_meets")
+
+func TestLean_Faults_SignOffIgnored_differs(t *testing.T) {
+	s4FaultsSignOffIgnored.Check(t, "Workflow.Faults.SignOffIgnored.differs")
+}
+
+func TestLean_Faults_SignOffIgnored_refutes(t *testing.T) {
+	s4FaultsSignOffIgnored.Check(t, "Workflow.Faults.SignOffIgnored.refutes")
+}
+
+func TestLean_Faults_SignOffIgnored_copy_meets(t *testing.T) {
+	s4FaultsSignOffIgnored.Check(t, "Workflow.Faults.SignOffIgnored.copy_meets")
+}
+
+var s4FaultsSignOffMutants = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffMutants",
+	"Workflow.Faults.SignOffMutants.pastHold_differs", "Workflow.Faults.SignOffMutants.acceptanceReport_differs",
+	"Workflow.Faults.SignOffMutants.tellsEnd_differs", "Workflow.Faults.SignOffMutants.refutes_pastHold",
+	"Workflow.Faults.SignOffMutants.refutes_acceptanceReport", "Workflow.Faults.SignOffMutants.refutes_tellsEnd")
+
+func TestLean_Faults_SignOffMutants_pastHold_differs(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.pastHold_differs")
+}
+
+func TestLean_Faults_SignOffMutants_acceptanceReport_differs(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.acceptanceReport_differs")
+}
+
+func TestLean_Faults_SignOffMutants_tellsEnd_differs(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.tellsEnd_differs")
+}
+
+func TestLean_Faults_SignOffMutants_refutes_pastHold(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.refutes_pastHold")
+}
+
+func TestLean_Faults_SignOffMutants_refutes_acceptanceReport(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.refutes_acceptanceReport")
+}
+
+func TestLean_Faults_SignOffMutants_refutes_tellsEnd(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.refutes_tellsEnd")
+}
+
+// INFRA-6532 S4, LEGION 2026-12-16: the attestation settle tells no phase-finished notice of a sign-off.
+
+var s4FaultsAttestSignOffTold = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestSignOffTold",
+	"Workflow.Faults.AttestSignOffTold.differs", "Workflow.Faults.AttestSignOffTold.refutes",
+	"Workflow.Faults.AttestSignOffTold.copy_meets")
+
+func TestLean_Faults_AttestSignOffTold_differs(t *testing.T) {
+	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.differs")
+}
+
+func TestLean_Faults_AttestSignOffTold_refutes(t *testing.T) {
+	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.refutes")
+}
+
+func TestLean_Faults_AttestSignOffTold_copy_meets(t *testing.T) {
+	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.copy_meets")
+}

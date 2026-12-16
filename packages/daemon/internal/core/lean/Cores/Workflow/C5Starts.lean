@@ -783,6 +783,10 @@ theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
   ok_unfold [Workflow.settleAttestations]
   repeat' keeps_step
 
+theorem KeepsStarts.settleSignOffs {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settleSignOffs x) := by
+  ok_unfold [Workflow.settleSignOffs]
+  repeat' keeps_step
+
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' keeps_step
@@ -1062,7 +1066,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h5, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact keptBy_of (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _))))) rfl
+      (KeepsStarts.endOverRuns (KeepsStarts.settleSignOffs (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h5, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

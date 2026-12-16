@@ -1432,13 +1432,14 @@ theorem settleAt_attests (st : Stepping) (j : Nat) : (settleAt st j).s.attests =
 /-- doc.go lines 551-561 for the task `T` at index `k` of `st`, its move read on the stepping `X` its settle reached it
 with: `T` is the task there, its pass is recorded (`passedFrom X k`: where the merge's gate is read, the gate read on
 `X`; then `T`'s wait left; as `AttestFrame` keeps the rest), and from there `T` moves on on `st`'s plan (`MovesFrom`),
-carrying its row's report, the phase-finished notice and its run as the step it left reads them; the settle's effects
+carrying its row's report, the phase-finished notice and its run as the step it left reads them (`moveEnding`: no notice
+told from the owner's acceptance, a sign-off); the settle's effects
 `outEffs` go on from the move's, and its task `outT` is the moved task, or that task made done from passed. -/
 def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
-  let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
+  let ending := moveEnding X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   let B := passedFrom X k
   ∃ s' effs, X.s.tasks.getD k default = T ∧ AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
     MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
@@ -1567,13 +1568,14 @@ theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : Ste
 /-- doc.go lines 551-569 for the task `T` at index `k` of the settle's input `st` that waits at a step whose work stands,
 from the stepping `X` to `Y`: where the merge's gate is not read, or opens on `X`, its pass is recorded (`passedFrom X
 k`: where the gate is read, the gate read on `X`; then `T`'s wait left) and it moves on from there on `st`'s plan
-carrying its row's report, the step it left ended, at `X`'s time (`MovesFrom`); where the gate is read and shut on `X`,
+carrying its row's report, the step it left ended (`moveEnding`: no notice told from the owner's acceptance, a sign-off),
+at `X`'s time (`MovesFrom`); where the gate is read and shut on `X`,
 the pass is held: the gate read on `X`, then `T` waits for attestation, and nothing else moves and nothing else is told
 (`HeldMove`). -/
 def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
-  let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
+  let ending := moveEnding X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   let B := passedFrom X k
   ((¬ GateRead T ∨ GateOpensAt X k) →
     AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧ Y.«at» = X.«at» ∧
@@ -2161,7 +2163,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
               · refine ⟨⟨mx ++ l, by rw [hl, hmx, List.append_assoc], f, List.mem_append_right _ hf, hk, ?_⟩, ?_⟩
                 · obtain ⟨e1, e2, e3, e4, e5⟩ := endingOf_fields x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                     (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1
-                  rw [hs, workedEnd_ending]
+                  rw [hs, moveEnding_snd, workedEnd_ending]
                   exact ⟨e1, e2, e3, e4, e5, rfl⟩
                 · unfold MovedOn
                   dsimp only [rowHandoff]
@@ -2169,9 +2171,9 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   have hpf := passAttested_passedFrom x n hxa hwx hh
                   obtain ⟨hAF, -, -⟩ := passAttested_through hxl hh
                   have hmv := moveOn_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
-                    (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
+                    (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                       (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).1
-                    (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
+                    (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                       (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
                     ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
                   dsimp only [rowHandoff] at hmv
@@ -2203,9 +2205,9 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                 have hpf := passAttested_passedFrom x n hxa hwx hh
                 obtain ⟨hAF, -, -⟩ := passAttested_through hxl hh
                 have hmv := moveOn_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
-                  (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
+                  (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                     (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).1
-                  (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
+                  (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                     (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
                   ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
                 rw [hpf] at hAF hmv
