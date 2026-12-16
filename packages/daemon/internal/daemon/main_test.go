@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testtransport"
 )
 
 // daemonTestParallelism is how many of this package's tests run at once when the command line
@@ -85,6 +86,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv(idleRigURLVariable) != "" {
 		os.Exit(testnats.Main(m))
 	}
+	// A test server's Close leaves alone the connections of every request this process sends on
+	// http.DefaultTransport (testtransport.Shared). The idle rig's role process, above, keeps the
+	// default as it is.
+	testtransport.Install()
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE")
 	processDSN = os.Getenv("LEGION_TEST_PG_DSN")
@@ -166,6 +171,16 @@ func TestStepModelsEvidenceRequiresANonemptyPassFile(t *testing.T) {
 func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	testparallel.Require(t, ".")
+}
+
+// A request on http.DefaultTransport keeps its connection when another server of this process
+// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch,
+// broker and GitHub calls on http.DefaultTransport (daemon_credentials.go, rate_reading.go), and a
+// reply lost to another server's Close makes the outbox run its row again. TestMain's
+// testtransport.Install is what keeps the connection open.
+func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	testtransport.RequireCloseLeavesConnectionOpen(t)
 }
 
 // This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers). It
