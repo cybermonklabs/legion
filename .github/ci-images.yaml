@@ -68,17 +68,6 @@
 # container package of an account private, and exposes no API that makes one public, so each
 # package is one irreversible act by a person: Sami made this one public by hand, so a job pulls
 # it with no login (sjawhar/legion#2512).
-#
-# A job's `services:` and `container:` images name the same package as ghcr.io:443/…, the one
-# spelling check-ci-images.sh admits there. On a GitHub-hosted runner, an image whose registry
-# host is exactly `ghcr.io` makes the runner run `docker login ghcr.io` with the job's
-# GITHUB_TOKEN before its pull, though the package is public (actions/runner's
-# ContainerOperationProvider.UpdateRegistryAuthForGitHubToken). That login is a request this
-# package does not need, and it fails the job before any step: test-x86_64 (2) of run
-# 49666402693 logged in for its postgres service, then failed three logins for its nats service
-# within 80 s and ran no test. The runner shows no error of the login's own, only its exit code.
-# ghcr.io:443 is the same registry at its own port, so Docker pulls the same bytes anonymously,
-# and tools/bazelci/runtimeinputs keys an image the same under either spelling.
 registry: ghcr.io/cybermonklabs/legion/ci
 
 images:

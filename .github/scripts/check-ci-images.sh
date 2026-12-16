@@ -72,8 +72,12 @@
 #      ghcr.io:443/cybermonklabs/legion/ci: a GitHub-hosted runner runs `docker login` with the
 #      job's token before it pulls an image of the registry host ghcr.io, a login this public
 #      package does not need and which fails the job before its first step, and logs in for no
-#      other host (.github/ci-images.yaml says more). A step pulls no image through the runner,
-#      so every other reference names ghcr.io itself,
+#      other host (actions/runner's ContainerOperationProvider.UpdateRegistryAuthForGitHubToken).
+#      test-x86_64 (2) of run 49666402693 logged in for its postgres service, then failed three
+#      logins for its nats service within 80 s and ran no test; the runner shows only the login's
+#      exit code. ghcr.io:443 is the same registry at its own port, so Docker pulls the same bytes
+#      anonymously, and tools/bazelci/runtimeinputs keys an image the same under either spelling.
+#      A step pulls no image through the runner, so every other reference names ghcr.io itself,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran,
 #   6. a reference in CI's reach whose digest no row of .github/ci-images.yaml holds,
@@ -1187,7 +1191,7 @@ def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
             f"registry host ghcr.io it logs in there with the job's token: a login this public "
             f"package does not need, which fails the job before its first step when it fails. "
             f"Write {RUNNER_REGISTRY}@<digest>, the same package, which the runner pulls with no "
-            f"login ({CI_IMAGES} says why)."
+            f"login (rule 4 of this check's header says why)."
         )
         return
     if named != registry:

@@ -107,9 +107,9 @@ func valueOr(object map[string]any, key string, fallback any) any {
 
 // canonicalReference is reference with an explicit :443 taken off its registry host. CI names
 // each service and job container image ghcr.io:443/…, so that the runner pulls it with no login
-// (.github/ci-images.yaml says why), and that port names the registry ghcr.io/… names, so an
-// image's identity is the same under either spelling. A first path element with a port is
-// always a host: a repository's path components hold no colon.
+// (rule 4 of .github/scripts/check-ci-images.sh), and that port names the registry ghcr.io/…
+// names, so an image's identity is the same under either spelling. A first path element with a
+// port is always a host: a repository's path components hold no colon.
 func canonicalReference(reference string) string {
 	host, rest, found := strings.Cut(reference, "/")
 	if bare, ok := strings.CutSuffix(host, ":443"); found && ok {
