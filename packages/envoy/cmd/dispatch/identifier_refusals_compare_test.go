@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"math/big"
 	"mime"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"slices"
 	"strconv"
@@ -9616,8 +9618,10 @@ var identifierMemLive = identifierMemSources{
 }
 
 // identifierMemLine is one mem line: mem: at=<case-end|tick> case=<case> phase=<phase>
-// go_heap=<B> go_goal=<B> go_total=<B> goroutines=<n> rss=<B> children=<n> children_rss=<B>
-// sandbox=<B> pgdata=<B>, each value as src reads it, and unread where its read fails.
+// go_heap=<B> go_goal=<B> go_total=<B> go_limit=<B> goroutines=<n> rss=<B> children=<n>
+// children_rss=<B> sandbox=<B> pgdata=<B>, each value as src reads it, and unread where its read
+// fails. go_limit is the soft memory limit in effect, unset where the runtime has none, which it
+// reports as math.MaxInt64.
 func identifierMemLine(at, caseID, phase string, src identifierMemSources) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "mem: at=%s case=%s phase=%s", at, caseID, phase)
@@ -9635,6 +9639,14 @@ func identifierMemLine(at, caseID, phase string, src identifierMemSources) strin
 	} {
 		v, err := src.goMetric(m[1])
 		value(m[0], v, err)
+	}
+	switch limit, err := src.goMetric("/gc/gomemlimit:bytes"); {
+	case err != nil:
+		b.WriteString(" go_limit=unread")
+	case limit == math.MaxInt64:
+		b.WriteString(" go_limit=unset")
+	default:
+		fmt.Fprintf(&b, " go_limit=%d", limit)
 	}
 	fmt.Fprintf(&b, " goroutines=%d", src.goroutines())
 	rss, err := src.rss()
@@ -9753,6 +9765,69 @@ func identifierFileUint(path string) (uint64, error) {
 		return 0, err
 	}
 	return strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+}
+
+// The files that name the memory limit of the test process's cgroup: cgroup v2's, and cgroup v1's,
+// which is read only where v2's is absent.
+const (
+	identifierCgroupV2MemoryMax   = "/sys/fs/cgroup/memory.max"
+	identifierCgroupV1MemoryLimit = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
+)
+
+// identifierNoCgroupMemoryLimit is the least limit a cgroup file can name that is read as none:
+// cgroup v1 writes no limit as the largest page-aligned int64, and no container's limit comes near
+// it. Below it, four fifths of a limit fits an int64, as debug.SetMemoryLimit takes it.
+const identifierNoCgroupMemoryLimit = 1 << 62
+
+// identifierSoftMemoryLimit is the soft memory limit the live run sets on itself, four fifths of
+// the limit its cgroup names, rounded down to a whole byte, with that limit and the file read it
+// from: memory.max, or cgroup v1's memory.limit_in_bytes where memory.max is absent. The other
+// fifth is left to the processes the run starts, which share the cgroup. Both limits are 0 where
+// the file names none: max, or a value of identifierNoCgroupMemoryLimit or more. read is
+// os.ReadFile in a live run.
+func identifierSoftMemoryLimit(read func(path string) ([]byte, error)) (soft, container uint64, path string, err error) {
+	path = identifierCgroupV2MemoryMax
+	raw, err := read(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		path = identifierCgroupV1MemoryLimit
+		if raw, err = read(path); err != nil {
+			return 0, 0, path, fmt.Errorf("%s is absent, and %w", identifierCgroupV2MemoryMax, err)
+		}
+	}
+	if err != nil {
+		return 0, 0, path, err
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "max" {
+		return 0, 0, path, nil
+	}
+	container, err = strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return 0, 0, path, fmt.Errorf("%s: %w", path, err)
+	}
+	if container >= identifierNoCgroupMemoryLimit {
+		return 0, 0, path, nil
+	}
+	return container * 4 / 5, container, path, nil
+}
+
+// identifierSetSoftMemoryLimit sets the soft memory limit identifierSoftMemoryLimit gives on this
+// process until t ends, so the collector runs before the heap passes it rather than only once the
+// heap is twice what it holds, and logs it with the cgroup's limit, or logs why it set none.
+// debug.SetMemoryLimit sets no environment variable, so no process the run starts takes the limit.
+func identifierSetSoftMemoryLimit(t *testing.T) {
+	t.Helper()
+	soft, container, path, err := identifierSoftMemoryLimit(os.ReadFile)
+	switch {
+	case err != nil:
+		t.Logf("soft memory limit: none set: %v", err)
+	case container == 0:
+		t.Logf("soft memory limit: none set: %s names no limit", path)
+	default:
+		previous := debug.SetMemoryLimit(int64(soft))
+		t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+		t.Logf("soft memory limit: %d bytes, four fifths of the %d bytes %s names", soft, container, path)
+	}
 }
 
 // identifierTreeBytes is the apparent size of every file and directory under root, root included,
@@ -20412,10 +20487,10 @@ func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
 }
 
 // TestIdentifierMemLineNamesEachReadingAndEachItCannotRead holds a mem line (identifierMemLine) to
-// its form, each value as its source reads it and each value whose read fails as unread, and each
-// reader a live run uses to what its files name: VmRSS, the processes that descend from a pid by
-// the parents their stat files name, the cgroup v2 working set or the cgroup v1 usage, and a tree's
-// apparent size.
+// its form, each value as its source reads it, each value whose read fails as unread and a soft
+// memory limit the runtime reports as math.MaxInt64 as unset, and each reader a live run uses to
+// what its files name: VmRSS, the processes that descend from a pid by the parents their stat files
+// name, the cgroup v2 working set or the cgroup v1 usage, and a tree's apparent size.
 func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 	t.Parallel()
 	unreadable := errors.New("unreadable")
@@ -20428,6 +20503,8 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 				return 200, nil
 			case "/memory/classes/total:bytes":
 				return 300, nil
+			case "/gc/gomemlimit:bytes":
+				return 250, nil
 			}
 			return 0, unreadable
 		},
@@ -20438,16 +20515,26 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 		pgdata:     func() (uint64, error) { return 2048, nil },
 	}
 	if got, want := identifierMemLine("tick", "TestIdentifierRefusalsLive/r4/a", "compare", src),
-		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=compare go_heap=100 go_goal=200 go_total=300 goroutines=7 rss=4096 children=3 children_rss=12288 sandbox=unread pgdata=2048"; got != want {
+		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=compare go_heap=100 go_goal=200 go_total=300 go_limit=250 goroutines=7 rss=4096 children=3 children_rss=12288 sandbox=unread pgdata=2048"; got != want {
 		t.Fatalf("mem line:\n got %s\nwant %s", got, want)
 	}
 	src.goMetric = func(string) (uint64, error) { return 0, unreadable }
 	src.children = func() (int, uint64, error) { return 0, 0, unreadable }
 	if got, want := identifierMemLine("case-end", "TestIdentifierRefusalsLive/r4/a", "", src),
-		"mem: at=case-end case=TestIdentifierRefusalsLive/r4/a phase= go_heap=unread go_goal=unread go_total=unread goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
+		"mem: at=case-end case=TestIdentifierRefusalsLive/r4/a phase= go_heap=unread go_goal=unread go_total=unread go_limit=unread goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
 		t.Fatalf("mem line with unreadable values:\n got %s\nwant %s", got, want)
 	}
-	for _, name := range []string{"/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes", "/memory/classes/total:bytes"} {
+	src.goMetric = func(name string) (uint64, error) {
+		if name == "/gc/gomemlimit:bytes" {
+			return math.MaxInt64, nil
+		}
+		return 0, unreadable
+	}
+	if got, want := identifierMemLine("tick", "TestIdentifierRefusalsLive/r4/a", "snapshot", src),
+		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=snapshot go_heap=unread go_goal=unread go_total=unread go_limit=unset goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
+		t.Fatalf("mem line with no soft memory limit:\n got %s\nwant %s", got, want)
+	}
+	for _, name := range []string{"/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes", "/memory/classes/total:bytes", "/gc/gomemlimit:bytes"} {
 		if _, err := identifierGoMetric(name); err != nil {
 			t.Errorf("this runtime must keep %s: %v", name, err)
 		}
@@ -20521,5 +20608,65 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 	}
 	if _, err := identifierTreeBytes(filepath.Join(dir, "absent")); err == nil {
 		t.Error("a tree that does not stand must read as unread")
+	}
+}
+
+// TestIdentifierSoftMemoryLimitIsFourFifthsOfTheCgroupLimit holds the live run's soft memory limit
+// (identifierSoftMemoryLimit) to four fifths of the limit memory.max names, rounded down to a whole
+// byte, whatever whitespace and newline surround it, and to none where memory.max names max; to
+// cgroup v1's memory.limit_in_bytes only where memory.max is absent, and to none where v1 names its
+// no-limit value; and to an error naming each file it failed on, with no limit, where the file
+// read names no number or cannot be read.
+func TestIdentifierSoftMemoryLimitIsFourFifthsOfTheCgroupLimit(t *testing.T) {
+	t.Parallel()
+	v2, v1 := identifierCgroupV2MemoryMax, identifierCgroupV1MemoryLimit
+	for _, c := range []struct {
+		name            string
+		files           map[string]string
+		v2Denied        bool
+		soft, container uint64
+		path            string
+		reads           []string
+		errNames        []string
+	}{
+		{name: "v2-13Gi", files: map[string]string{v2: "13958643712\n"}, soft: 11166914969, container: 13958643712, path: v2, reads: []string{v2}},
+		{name: "v2-rounds-down", files: map[string]string{v2: "1000000001"}, soft: 800000000, container: 1000000001, path: v2, reads: []string{v2}},
+		{name: "v2-whitespace", files: map[string]string{v2: " \t4096 \n"}, soft: 3276, container: 4096, path: v2, reads: []string{v2}},
+		{name: "v2-max", files: map[string]string{v2: "max\n", v1: "1000"}, path: v2, reads: []string{v2}},
+		{name: "v2-empty", files: map[string]string{v2: ""}, path: v2, reads: []string{v2}, errNames: []string{v2}},
+		{name: "v2-garbage", files: map[string]string{v2: "13G\n", v1: "1000"}, path: v2, reads: []string{v2}, errNames: []string{v2}},
+		{name: "v2-unreadable", files: map[string]string{v1: "1000"}, v2Denied: true, path: v2, reads: []string{v2}, errNames: []string{v2}},
+		{name: "v1-16Gi", files: map[string]string{v1: "17179869184\n"}, soft: 13743895347, container: 17179869184, path: v1, reads: []string{v2, v1}},
+		{name: "v1-no-limit", files: map[string]string{v1: "9223372036854771712\n"}, path: v1, reads: []string{v2, v1}},
+		{name: "v1-garbage", files: map[string]string{v1: "-1\n"}, path: v1, reads: []string{v2, v1}, errNames: []string{v1}},
+		{name: "neither-file", path: v1, reads: []string{v2, v1}, errNames: []string{v2, v1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var reads []string
+			read := func(path string) ([]byte, error) {
+				reads = append(reads, path)
+				if path == v2 && c.v2Denied {
+					return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+				}
+				text, ok := c.files[path]
+				if !ok {
+					return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+				}
+				return []byte(text), nil
+			}
+			soft, container, path, err := identifierSoftMemoryLimit(read)
+			if soft != c.soft || container != c.container || path != c.path || !slices.Equal(reads, c.reads) {
+				t.Errorf("soft=%d container=%d path=%s reads=%v, want soft=%d container=%d path=%s reads=%v",
+					soft, container, path, reads, c.soft, c.container, c.path, c.reads)
+			}
+			if (err != nil) != (c.errNames != nil) {
+				t.Fatalf("err=%v, want an error: %t", err, c.errNames != nil)
+			}
+			for _, name := range c.errNames {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("error %q does not name %s", err, name)
+				}
+			}
+		})
 	}
 }
