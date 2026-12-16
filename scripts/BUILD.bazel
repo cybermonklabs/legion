@@ -77,9 +77,11 @@ harness_test(
 
 # Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`). The tool builds
 # its two Go programs out of scripts/red-at-base with the host go and runs go test and bun test over
-# a scratch repository, with GOPROXY=off and GOWORK=off, under the job's build cache (GOCACHE),
-# which the sandbox mounts read-only, so no-sandbox; the Go and the Bun it runs are the ones the job
-# installs from the daemon's go.mod and .bun-version (both in its data).
+# a scratch repository, with GOPROXY=off and GOWORK=off, under a build cache and a module cache of
+# the test's own, so the test reads and writes none of the job's caches; the go it runs is the
+# job's, whose version is in the test's key through PATH, where setup-go's directory names it; the
+# bun is the job's, at the version .bun-version (in its data) and its .github/ci-tools.yaml row
+# pin, which LEGION_TEST_RUNTIME_ID hashes.
 harness_test(
     name = "red_at_base_test",
     timeout = "long",
@@ -87,10 +89,8 @@ harness_test(
     data = [
         "red-at-base.sh",
         "//:.bun-version",
-        "//packages/daemon:go.mod",
         "//scripts/red-at-base:srcs",
     ],
-    tags = ["no-sandbox"],
 )
 
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
