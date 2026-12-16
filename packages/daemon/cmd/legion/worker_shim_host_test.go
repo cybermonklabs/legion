@@ -858,9 +858,10 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			if rig.minted() == 0 {
 				t.Error("the helper minted no token: a provision reaches GitHub under the daemon's own App token")
 			}
-			// The tree GitHub holds is in the workspace, and the clone is beside it.
-			if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
-				t.Errorf("the workspace holds tracked.txt = %q, %v; want the file the stand-in's repository holds", body, err)
+			// The tree GitHub holds is the workspace's commit, which writes no file of it (the issue's
+			// workspace takes one sparse pattern, `.git`), and the clone is beside it.
+			if shown := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "-C", rig.located.Dir, "show", "HEAD:tracked.txt"); shown.Exit != 0 || shown.Stdout != "tracked\n" {
+				t.Errorf("the workspace's commit holds tracked.txt = %q (exit %d); want the file the stand-in's repository holds", shown.Stdout, shown.Exit)
 			}
 			if _, err := os.Stat(filepath.Join(rig.located.Clone, ".jj")); err != nil {
 				t.Errorf("the shared clone was not made: %v", err)
@@ -1029,8 +1030,8 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
 			t.Fatalf("provision from the configured origin with its CA: %v", err)
 		}
-		if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
-			t.Fatalf("the origin's workspace holds tracked.txt = %q, %v", body, err)
+		if shown := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "-C", rig.located.Dir, "show", "HEAD:tracked.txt"); shown.Exit != 0 || shown.Stdout != "tracked\n" {
+			t.Fatalf("the origin's workspace's commit holds tracked.txt = %q (exit %d)", shown.Stdout, shown.Exit)
 		}
 		read := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "config", "remote.origin.url")
 		if want := rig.origin.URL(rig.located.Repo); read.Exit != 0 || strings.TrimSpace(read.Stdout) != want {
