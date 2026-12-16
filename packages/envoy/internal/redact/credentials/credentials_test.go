@@ -203,6 +203,12 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"an AWS secret access key that starts with +",
 		"an Azure account key that starts with /",
 		"an OpenAI project key that ends in -",
+		"a cookie after a curl option cluster that ends in b",
+		"a cookie attached to a curl -b",
+		"a passphrase after curl --pass",
+		"a certificate and its password after curl -E",
+		"a TLS password after curl --tlspassword",
+		"a token after curl --oauth2-bearer",
 	}
 	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
 		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)

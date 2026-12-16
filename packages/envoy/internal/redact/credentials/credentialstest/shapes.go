@@ -193,7 +193,7 @@ func Shapes() []Shape {
 		{"an Anthropic API key", "key " + anthropicKey, []string{anthropicKey}, "key " + anthropicKey[:len(anthropicKey)-3] + "AA"},
 	}
 	shapes = append(append(shapes, earlierShapes()...), gateShapes()...)
-	return append(append(shapes, allowlistShapes()...), lowEntropyShapes()...)
+	return append(append(append(shapes, allowlistShapes()...), lowEntropyShapes()...), curlShapes()...)
 }
 
 // earlierShapes are the shapes the line and the broker hid before the detector, each a credential:
@@ -310,7 +310,7 @@ func allowlistShapes() []Shape {
 	for i, start := range []string{"x", "test", "token", "pass", "pwd", "changeit"} {
 		login := join("deploy:", start, noise(alnum, 16, 3+4*i))
 		shapes = append(shapes, Shape{"a curl -u password that starts with " + start,
-			join("curl -u ", login, " https://api.example/v1"), []string{login}, "curl -u deploy https://api.example/v1"})
+			join("curl -u ", login, " https://api.example/v1"), []string{login}, "curl -s https://api.example/v1"})
 	}
 	authToken := join("Admin", noise(alnum, 16, 27))
 	adminSecret := join("Admin", noise(alnum, 16, 33))
@@ -342,6 +342,31 @@ func lowEntropyShapes() []Shape {
 	}
 }
 
+// curlShapes are credentials a curl command's option takes, written on one line: a cookie after a
+// cluster of short options that ends in b, and one attached to its -b; a client key's passphrase
+// after --pass; a certificate and its password after -E; a TLS password after --tlspassword; and a
+// bearer token after --oauth2-bearer.
+func curlShapes() []Shape {
+	cluster := noise(alnum, 26, 29)
+	attached := noise(alnum, 26, 31)
+	phrase := noise(alnum, 14, 35)
+	certPassword := noise(alnum, 14, 43)
+	tlsPassword := noise(alnum, 14, 47)
+	bearer := noise(alnum, 24, 39)
+	return []Shape{
+		{"a cookie after a curl option cluster that ends in b", join("curl -sb sid=", cluster, " https://app.example/api"),
+			[]string{"sid=" + cluster}, "curl -s -o out.bin https://app.example/api"},
+		{"a cookie attached to a curl -b", join("curl -bsid=", attached, " https://app.example/api"), []string{"sid=" + attached}, ""},
+		{"a passphrase after curl --pass", join("curl --key client.key --pa", "ss ", phrase, " https://app.example/api"), []string{phrase},
+			"curl --key client.key https://app.example/api"},
+		{"a certificate and its password after curl -E", join("curl -E client.pem:", certPassword, " https://app.example/api"),
+			[]string{"client.pem:" + certPassword}, "curl -X GET https://app.example/api"},
+		{"a TLS password after curl --tlspassword", join("curl --tlsuser deploy --tlspass", "word ", tlsPassword, " https://app.example/api"),
+			[]string{tlsPassword}, ""},
+		{"a token after curl --oauth2-bearer", join("curl --oauth2-", "bearer ", bearer, " https://app.example/api"), []string{bearer}, ""},
+	}
+}
+
 // Readable are texts that hold no credential and must stay as written: commit SHAs, whole and
 // short, where a result line names them; the -b of a command that is not curl; curls whose options
 // take no credential; a URL whose query names no credential; links to an issue; and hosts after a
@@ -356,6 +381,8 @@ func Readable() []string {
 		"HEAD is now at " + sha[:12] + " fix the line",
 		"git checkout -b fix/session-cookie",
 		"curl -s -o out.bin https://app.example/api",
+		"curl --cookie-jar jar.txt https://app.example/api",
+		"curl -c jar.txt https://app.example/api",
 		"fetched https://api.example/v1?api_version=2&page=3 ok",
 		"see https://github.com/cybermonklabs/legion/issues/9740",
 		"see dispatch://INFRA-4192 and INFRA-4192",
