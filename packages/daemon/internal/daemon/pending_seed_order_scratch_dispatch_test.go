@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -255,8 +256,9 @@ func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) 
 // its open child, as awaitChildren writes it (phase, status, the children wait owned by the task
 // whose start it holds; the task stays where it stood), so a person's retro then moves no phase and
 // awaitChildren does not run: the state a parent reaches when it entered the wait before its
-// child's step registered on its request. The copy of the phase is written with the wait in one
-// statement (record.Store.PutStanding), as issues_children_wait_shape holds them.
+// child's step registered on its request. The wait is written with the copy of the phase its rows
+// put the issue at, in one statement (daemontest.WriteIssue), as issues_children_wait_shape holds
+// them.
 func (r *personHandoverRig) awaitChildrenByHand(key, child string) {
 	t := r.t
 	t.Helper()
@@ -286,11 +288,11 @@ func (r *personHandoverRig) awaitChildrenByHand(key, child string) {
 			return fmt.Errorf("read the task of %s whose start its wait holds: its plan at generation %d runs %d tasks, want one", key, issue.Generation, len(running))
 		}
 		now := time.Now().UTC()
-		issue.Phase, issue.Hold, issue.Status = phase.AwaitingChildren, nil, "in_progress"
+		issue.Status = "in_progress"
 		issue.ChildrenWait = &record.ChildrenWait{Owner: running[0], Start: phase.Accepting, Task: "The accepting work of " + key + ", held.",
 			Reason: key + " waits on its open child " + child + ".", Since: now, Children: []string{child}}
 		issue.ChildrenWaitedAt = &now
-		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
+		return daemontest.WriteIssue(ctx, tx, records, *issue)
 	}); err != nil {
 		t.Fatalf("record %s in awaiting_children: %v", key, err)
 	}

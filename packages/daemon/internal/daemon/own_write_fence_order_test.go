@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -356,9 +357,9 @@ func standAtAcceptance(t *testing.T, r *causalRig, sequence int64) {
 		if err := r.records.MoveTask(ctx, tx, task.ID, place, record.TaskRunning); err != nil {
 			return err
 		}
-		issue.Phase, issue.Hold, issue.Status, issue.DispatchStatus = phase.Accepting, nil, "needs_review", "needs_review"
+		issue.Status, issue.DispatchStatus = "needs_review", "needs_review"
 		issue.LastDispatchSeq = sequence
-		return r.records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Accepting})
+		return daemontest.WriteIssue(ctx, tx, r.records, *issue)
 	})
 	var standing phase.Phase
 	var open record.Run

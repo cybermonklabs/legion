@@ -793,9 +793,11 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 // issues.phase and the task's place are two records of where the issue stands, and every later
 // write of the issue (workflow.Engine.WriteIssue) refuses a record in which they disagree. The task
 // runs at the step that runs as the phase, at its retro or at its merge, and waits at no act at
-// admitted. A run with no plan rows has only its phase. It, seedTransact,
-// versionNewsPluginContract, seedLineRole and seedIssueAt are the five seams of the
-// approved-version-news driver that its control supplies on an older base
+// admitted. A task that waits or was stopped starts first, at its first step, through the store's
+// one write of a start (record.Store.StartTask), and its join, where it has one, ends before its
+// step runs (record.Store.EndJoin), as the workflow's start does. A run with no plan rows has only
+// its phase. It, seedTransact, versionNewsPluginContract, seedLineRole and seedIssueAt are the five
+// seams of the approved-version-news driver that its control supplies on an older base
 // (scripts/e2e/approved-version-news.sh, control_compat). The first four live here. seedIssueAt
 // lives in seed_at_test.go. The control copies neither file.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
@@ -823,6 +825,17 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 			return fmt.Errorf("the task %s of %s runs no step as %s", task.Task, issue.Key, issue.Phase)
 		}
 		place = record.TaskPlace{Kind: record.PlaceStep, Position: steps[at].Position}
+	}
+	if state == record.TaskRunning && (task.State == record.TaskWaiting || task.State == record.TaskStopped) {
+		attempt, err := records.StartTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if attempt > 0 {
+			if err := records.EndJoin(ctx, tx, issue.Key, issue.Generation, task.Task, nil, false); err != nil {
+				return err
+			}
+		}
 	}
 	return records.MoveTask(ctx, tx, task.ID, place, state)
 }

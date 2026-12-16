@@ -116,9 +116,6 @@ func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, versi
 		if !task.State.RunningOrHeld() {
 			continue
 		}
-		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
-			return err
-		}
 		step, _ := record.StepOfPlace(stored.Steps[task.Task], task.Place)
 		role := record.PlaceRoleAt(stored.Steps[task.Task], task.Place)
 		token := workers[task.Task]

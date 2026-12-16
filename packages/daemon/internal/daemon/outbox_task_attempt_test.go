@@ -36,6 +36,7 @@ func TestAnObsoleteJoinRowActsOnNothing(t *testing.T) {
 			rig.runner.handlers = []intake.Handler{handler}
 			rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 			rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			rig.begin(t, "d")
 			stale, err := rig.rowOf(taskBranchIssue.Generation, "d")
 			if err != nil {
 				t.Fatal(err)
@@ -62,6 +63,7 @@ func TestAnObsoleteJoinRowActsOnNothing(t *testing.T) {
 		rig.runner.handlers = []intake.Handler{handler}
 		rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 		rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+		rig.begin(t, "d")
 
 		rig.run(t, "d")
 
@@ -80,6 +82,7 @@ func TestTheEndOfAJoinCarriesItsAttempt(t *testing.T) {
 	rig.runner.handlers = []intake.Handler{handler}
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 
 	rig.run(t, "d")
 	rig.joinsAgain(t, "d")

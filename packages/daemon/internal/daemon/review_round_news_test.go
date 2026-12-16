@@ -173,20 +173,14 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 		}
 		version := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		task := record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting}
+		tasks := []record.PlanTask{{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
 		step := record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(reviewStepRole),
 			Type: planwords.TypeReview, Agent: "q"}
-		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+		if err := recordtest.PutPlan(r.ctx, tx, r.records, version, tasks, []record.PlanStep{step}); err != nil {
 			return err
 		}
-		taskID := storedTaskID(r.t, tx, r.records, reconcileRoot, 1, "a")
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-		if _, err := r.records.AssignTaskBranch(r.ctx, tx, taskID); err != nil {
-			return err
-		}
-		if err := r.records.MoveTask(r.ctx, tx, taskID, place, record.TaskRunning); err != nil {
-			return err
-		}
+		taskID, place := tasks[0].ID, tasks[0].Place
 		if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
 			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,

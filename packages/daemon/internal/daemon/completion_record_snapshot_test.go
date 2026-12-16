@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -72,8 +73,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 			return err
 		}
-		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing),
-			record.PhaseCopy{Phase: phase.Testing}); err != nil {
+		if err := daemontest.WriteIssue(ctx, tx, records, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing)); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: token,
@@ -110,14 +110,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	// transaction, without changing the claim's immutable primary role. The retained snapshot must
 	// still name the testing run; a retro read outside it also changes false to true.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		issue, err := records.Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		issue.Phase = phase.Merging
-		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
-			return err
-		}
 		c.ServingGeneration, c.ServedEntry = 1, 2
 		if err := r.claims.PutClaimTx(ctx, tx, c); err != nil {
 			return err
@@ -135,7 +127,24 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+		b := storedTaskID(t, tx, records, key, 1, "b")
+		attempt, err := records.StartTask(ctx, tx, b, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, observedAt.Add(time.Second))
+		if err != nil {
+			return err
+		}
+		if attempt > 0 {
+			if err := records.EndJoin(ctx, tx, key, 1, "b", nil, false); err != nil {
+				return err
+			}
+		}
+		if err := records.MoveTask(ctx, tx, b, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if err := daemontest.WriteIssue(ctx, tx, records, *issue); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: token,

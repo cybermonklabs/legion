@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
@@ -285,23 +286,16 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		if from == phase.Retro {
 			typ = ""
 		}
-		if err := f.records.PutPlan(ctx, tx, record.PlanVersion{Issue: f.key, Generation: 2, Version: 0, Source: record.PlanSourceDefault, GivenAt: at},
-			[]record.PlanTask{{Issue: f.key, Generation: 2, Task: stepplan.DefaultTask, BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}}, steps); err != nil {
+		tasks := []record.PlanTask{{Issue: f.key, Generation: 2, Task: stepplan.DefaultTask, BlockText: "The project's default steps.", StepsByDefault: true,
+			Place: place, State: record.TaskHeld}}
+		if err := recordtest.PutPlan(ctx, tx, f.records, record.PlanVersion{Issue: f.key, Generation: 2, Version: 0, Source: record.PlanSourceDefault, GivenAt: at},
+			tasks, steps); err != nil {
 			return err
 		}
-		task, err := recordtest.TaskOf(ctx, tx, f.records, f.key, 2, stepplan.DefaultTask)
-		if err != nil {
-			return err
-		}
-		if err := f.records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
-			return err
-		}
-		if err := f.records.HoldTask(ctx, tx, task, ""); err != nil {
-			return err
-		}
+		task := tasks[0].ID
 		// The issue stands held on its plan's task rows, so it is written there once they are; that
 		// write is the whole record, so the wait goes on after it.
-		if err := f.records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
+		if err := daemontest.WriteIssue(ctx, tx, f.records, issue); err != nil {
 			return err
 		}
 		wait := record.StoredWait{Entered: entered, NextChange: &record.WaitChange{Generation: 2, Since: at, Reasons: []record.WaitReason{{ID: f.aID, Kind: record.DefectKindCheck, Check: reasonA, Text: "Check A failed at M.", Since: at}}}}

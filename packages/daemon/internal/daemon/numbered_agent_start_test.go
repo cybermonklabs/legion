@@ -395,7 +395,7 @@ func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, re
 	if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 		return err
 	}
-	if err := records.StopTask(ctx, tx, id, "the owner stopped it"); err != nil {
+	if err := records.StopTask(ctx, tx, id, task.StoppedReason); err != nil {
 		return err
 	}
 	return recordtest.PutPlan(ctx, tx, records, version, []record.PlanTask{task}, steps)

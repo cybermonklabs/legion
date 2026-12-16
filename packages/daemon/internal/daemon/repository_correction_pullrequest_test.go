@@ -17,6 +17,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,9 +26,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -134,22 +137,35 @@ func TestARepositoryCorrectionMovesEachTasksPullRequest(t *testing.T) {
 	r := newLeftPullRequestRig(t, phase.Admitted)
 	ctx := t.Context()
 	const key = leftPullRequestKey
+	// Each task holds the branch its pull request is on, so each starts: a first, on the issue's own
+	// branch, then b, which needs a, once a is done.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1,
 			ArtifactID: "tasks", Source: record.PlanSourceOwner, GivenBy: r.token, GivenAt: leftPullRequestMoment}
+		first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Build.", State: record.TaskWaiting},
-			{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Test.", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting},
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Build.", State: record.TaskDone, Place: first,
+				Branch: "legion/" + key},
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Test.", Needs: []string{"a"}, Merges: true,
+				State: record.TaskRunning, Place: first, Branch: "legion/" + key + ".b"},
 		}
-		if err := r.records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		}
+		if err := recordtest.PutPlan(ctx, tx, r.records, version, tasks, steps); err != nil {
 			return err
 		}
-		for _, task := range tasks {
-			if _, err := r.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, r.records, key, 1, task.Task)); err != nil {
-				return err
-			}
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
 		}
-		return nil
+		if issue == nil {
+			return fmt.Errorf("the record holds no %s", key)
+		}
+		// The issue's admission wrote its own state admitted, which the start of its task clears.
+		issue.OwnState = record.IssueStateNone
+		return daemontest.WriteIssue(ctx, tx, r.records, *issue)
 	}); err != nil {
 		t.Fatal(err)
 	}

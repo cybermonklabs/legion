@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -41,36 +42,31 @@ type copyRig struct {
 }
 
 // newCopyRig stores issue and its plan at the issue's generation, one task for each of tasks in
-// that order, each given its branch as its start gives it (record.Store.AssignTaskBranch): the
-// first takes the issue's own branch, each other legion/<KEY>.<id>.
+// that order, each started at its one step by the store's one write of a start
+// (record.Store.StartTask, through recordtest.PutPlan), which gives it its branch: the first takes
+// the issue's own branch, each other legion/<KEY>.<id>. The issue is then written where those tasks
+// put it; with no tasks it stands on the default plan its phase takes.
 func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &copyRig{pool: isolatedOutboxPool(t), records: record.NewStore()}
-	putOutboxIssue(t, rig.pool, rig.records, issue)
 	if len(tasks) > 0 {
 		v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 		var rows []record.PlanTask
 		var steps []record.PlanStep
 		for _, task := range tasks {
-			rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task, PlanVersion: 1, BlockText: "Task " + task + ".", State: record.TaskWaiting})
+			rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task, PlanVersion: 1, BlockText: "Task " + task + ".",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task, Position: 1, Role: "implementer",
 				Type: stepplan.TypeImplementation})
 		}
 		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := rig.records.PutPlan(ctx, tx, v, rows, steps); err != nil {
-				return err
-			}
-			for _, task := range tasks {
-				if _, err := rig.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task)); err != nil {
-					return err
-				}
-			}
-			return nil
+			return recordtest.PutPlan(ctx, tx, rig.records, v, rows, steps)
 		}); err != nil {
 			t.Fatalf("store the plan of %s: %v", issue.Key, err)
 		}
 	}
+	putOutboxIssue(t, rig.pool, rig.records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	rig.runtime = rt
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, supervisor: sup,

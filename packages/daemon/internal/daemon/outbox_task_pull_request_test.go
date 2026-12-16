@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // legionPullRequest says what is wrong with pull, the one pull request the fake holds, as the one
@@ -72,6 +70,7 @@ func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
 			for _, need := range rig.task(t, tc.task).Needs {
 				rig.github.Commit(t, rig.branch(t, need), map[string]string{need + ".txt": need + "\n"}, need)
 			}
+			rig.begin(t, tc.task)
 			main := rig.github.Head(t, "main")
 
 			rig.run(t, tc.task)
@@ -120,6 +119,7 @@ func TestASinkWithNoImplementationStepGetsItsPullRequestFromLegion(t *testing.T)
 		rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
 		rig.github.Commit(t, rig.branch(t, "d"), map[string]string{"d.txt": "d\n"}, "d")
 		rig.github.Commit(t, "main", map[string]string{"main.txt": "main moved\n"}, "main moved")
+		rig.begin(t, "e")
 
 		rig.run(t, "e")
 
@@ -142,6 +142,7 @@ func TestASinkWithNoImplementationStepGetsItsPullRequestFromLegion(t *testing.T)
 		rig := newTaskBranchRig(t, tasks...)
 		rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
 		fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+rig.branch(t, "d"), rig.github.Head(t, "main"))
+		rig.begin(t, "e")
 
 		rig.run(t, "e")
 
@@ -166,6 +167,7 @@ func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 	handler := &outboxFactHandler{}
 	rig.runner.handlers = []intake.Handler{handler}
 	rig.github.Commit(t, rig.branch(t, "d"), map[string]string{"d.txt": "d\n"}, "d")
+	rig.begin(t, "e")
 	first := rig.task(t, "e").JoinAttempt
 	stale, err := rig.rowOf(taskBranchIssue.Generation, "e")
 	if err != nil {
@@ -186,11 +188,7 @@ func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 	}
 
 	asAFact(t, rig, "start e again", func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-			return err
-		}
-		_, err := rig.records.WaitForJoin(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "e", time.Now())
-		return err
+		return rig.startAgain(ctx, tx, "e", "the issue was set to todo while its task was stopped")
 	})
 	if attempt := rig.task(t, "e").JoinAttempt; attempt != first+1 {
 		t.Fatalf("premise: e's start again waits for join attempt %d, want one after the stale row's", attempt)
