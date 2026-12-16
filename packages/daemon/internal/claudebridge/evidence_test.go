@@ -1450,11 +1450,15 @@ func linesUnder(b *bridge, uuid string) int {
 	return n
 }
 
-// A stop that ends a step without the echo of a person's Send it does not withdraw answers that
-// Send not taken (unstopped), and its redelivery comes back marked rehand_uuid. Nothing shows the
-// line the bridge wrote left Claude Code's queue unrun, so the redelivery goes to Claude Code under
-// no uuid: it is held undecided and answered so, no row id of the bridge's own is announced, and a
-// Send N behind it is not written. A head that writes it again writes a line Claude Code skips;
+// A stop that ends a step without the echo of a person's Send it does not withdraw, where nothing
+// shows the line the bridge wrote left Claude Code's queue unrun, leaves that Send undecided and
+// owned, answered undecided, and the queue behind it waits (spec v22, "An input offered again to
+// the same process": "A frame with no such sign, on any plugin, may still run in that process, so
+// nothing new is written for it: it stays undecided and owned, with its truthful hold, and the
+// queue behind it waits until a sign or the next start decides it"). A redelivery of the Send that
+// comes all the same is held undecided and answered so too: no row id of the bridge's own is
+// announced, and a Send N behind it is not written. A head that answers the Send not taken has
+// Envoy deliver it again; one that writes the redelivery again writes a line Claude Code skips;
 // one that hands it over under a new row id announces one, and may have the Send run twice.
 func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
 	b, _ := identityWriter(t)
@@ -1471,7 +1475,14 @@ func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
 	b.taking = nil
 	b.settleStop(p)
 	settle()
-	identityAnswer(t, first, false)
+	select {
+	case got := <-first:
+		if got.OK || got.Code != codeUndecided {
+			t.Fatalf("the Send got %+v, want undecided: nothing shows Claude Code dropped its line", got)
+		}
+	default:
+		t.Fatal("the Send has no answer once the journal holds its undecided mark, want undecided")
+	}
 	again := make(chan InboxAnswer, 1)
 	send.answer = again
 	n := make(chan InboxAnswer, 1)

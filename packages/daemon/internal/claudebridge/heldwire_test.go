@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // heldCall is one call a fakeHeld took: Attempt, Message, Session, Withdrawal, WithdrawalReply or
@@ -513,46 +515,80 @@ func TestASendBehindAnUndecidedFrameIsReReportedAwaitingTakeAtThatFramesTake(t *
 	}
 }
 
-// Stop retires local holds without clearing attempts before Dispatch stores the withdrawal. The
-// line carries no take_receipts mark, so its withdrawal waits for its durable record.
+// A stop that does not take a person's Send retires the Send's local hold without clearing its
+// attempt where it withdraws the Send from the queue, or where the step it ended left the Send
+// unechoed and Claude Code dropped its line unrun (gone): Dispatch clears the attempt once it
+// stores the outcome. Where that line left no such sign, Claude Code may still run it, so the Send
+// stays undecided and owned, held as the undecided input, its attempt not cleared, and its answer
+// owed to later evidence (spec v22, "An input offered again to the same process": "A frame with no
+// such sign, on any plugin, may still run in that process, so nothing new is written for it: it
+// stays undecided and owned, with its truthful hold"). The line carries no take_receipts mark, so
+// its withdrawal waits for its durable record, and its undecided mark answers nothing.
 func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
+	a := HeldAttempt{MessageID: "dispatch-send", Attempt: 6}
+	retired := []heldCall{
+		{method: "Attempt", attempt: a, reason: HeldBehindUndecided},
+		{method: "Session", count: 1, reason: HeldBehindUndecided},
+		{method: "Session", count: 0, reason: HeldNone},
+	}
 	for _, row := range []struct {
-		name    string
-		queued  bool
-		aborted bool
-		want    InboxAnswer
+		name     string
+		queued   bool
+		aborted  bool
+		dropped  bool
+		answered bool
+		want     InboxAnswer
+		held     []heldCall
 	}{
-		{name: "withdrawn from the queue", queued: true, aborted: true, want: InboxAnswer{ID: "send", Error: "withdrawn by a stop of turn turn", Code: "withdrawn"}},
-		{name: "not taken by the stopped step", want: notTaken("send")},
+		{name: "withdrawn from the queue", queued: true, aborted: true, answered: true,
+			want: InboxAnswer{ID: "send", Error: "withdrawn by a stop of turn turn", Code: "withdrawn"}, held: retired},
+		{name: "dropped unrun by Claude Code in the stopped step", dropped: true, answered: true, want: notTaken("send"), held: retired},
+		{name: "left by the stopped step with no sign of a drop", held: []heldCall{
+			{method: "Attempt", attempt: a, reason: HeldBehindUndecided},
+			{method: "Session", count: 1, reason: HeldBehindUndecided},
+			{method: "Attempt", attempt: a, reason: HeldUndecidedInput},
+			{method: "Session", count: 1, reason: HeldUndecidedInput},
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			held := &fakeHeld{}
 			b := &bridge{cfg: Config{Held: held}, log: log.New(io.Discard, "", 0)}
 			withTestJournal(t, b)
-			line, attempt := guardedSend(t, "send", "dispatch-send", 6, sendScript)
+			line, attempt := guardedSend(t, "send", a.MessageID, uint32(a.Attempt), sendScript)
+			if attempt != a {
+				t.Fatalf("the Send names attempt %+v, want %+v", attempt, a)
+			}
 			answer := make(chan InboxAnswer, 1)
-			d := delivery{id: "send", uuid: line["uuid"].(string), legacy: line["legacy_uuid"].(string), message: "dispatch-send", answer: answer}
+			d := delivery{id: "send", uuid: line["uuid"].(string), legacy: line["legacy_uuid"].(string), message: a.MessageID, answer: answer}
 			b.hold(d, HeldBehindUndecided)
 			p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn", answer: make(chan InboxAnswer, 1)}}, before: 1, aborted: row.aborted}
 			if row.queued {
 				b.queue = []delivery{d}
 			} else {
+				// The bridge wrote the Send's line in the step the stop ended (handOver).
+				b.handed = map[string]*handedFrame{d.uuid: {}}
 				p.taking = []delivery{d}
 			}
+			if row.dropped {
+				b.left = map[string]dropSigns{d.uuid: dropCancelledState}
+			}
 			b.settleStop(p)
-			if row.queued {
+			for b.journalFlight != nil {
 				settleJournal(t, b)
 			}
-			if got := <-answer; got != row.want {
-				t.Fatalf("the Send was answered %+v, want %+v", got, row.want)
+			if row.answered {
+				if got := testwait.Receive(t, "the Send's answer", answer); got != row.want {
+					t.Fatalf("the Send was answered %+v, want %+v", got, row.want)
+				}
+			} else {
+				select {
+				case got := <-answer:
+					t.Fatalf("the Send was answered %+v, want no answer yet: later evidence owes it one", got)
+				default:
+				}
 			}
-			want := []heldCall{
-				{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided},
-				{method: "Session", count: 1, reason: HeldBehindUndecided},
-				{method: "Session", count: 0, reason: HeldNone},
-			}
-			if calls := held.taken(); !slices.Equal(calls, want) {
-				t.Fatalf("the reporter took:\n%s\nwant:\n%s", heldCallsString(calls), heldCallsString(want))
+			if calls := held.taken(); !slices.Equal(calls, row.held) {
+				t.Fatalf("the reporter took:\n%s\nwant:\n%s", heldCallsString(calls), heldCallsString(row.held))
 			}
 		})
 	}
