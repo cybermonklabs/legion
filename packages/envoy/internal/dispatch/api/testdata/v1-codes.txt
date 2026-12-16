@@ -384,7 +384,7 @@ STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row of
 TEST_MODEL_REFUSED 400 # a request names a test model only on a server with its test hooks
-TRANSACTION_TIMEOUT 503 # a document's delete or restore whose transaction runs past the bound of one server transaction writes nothing
+TRANSACTION_TIMEOUT 503 # a document's delete or restore whose transaction runs past the bound of one server transaction is stopped there and may not have been applied
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does not admit it
 VISIBILITY_WIDER_THAN_PARENT 400 # #4193, a wider-visibility node under or on an author-only parent

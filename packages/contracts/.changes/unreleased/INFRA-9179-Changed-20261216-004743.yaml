@@ -5,7 +5,8 @@ body: |-
   `DELETE /api/v2/artifacts/{id}`) and restore (`POST /api/v1/artifacts/{id}/restores`,
   `POST /api/v2/artifacts/{id}/restores`): one that waits behind another writer past the 5 s bound
   of one server transaction is stopped, and it may not have been applied. The `/api/v2` operations
-  list the code among their refusals.
+  list the code among their refusals. The `dispatch_artifact_delete` and `dispatch_artifact_restore`
+  tool descriptions name the same `503 TRANSACTION_TIMEOUT`.
 time: 2026-12-16T00:47:43.779883383Z
 custom:
     Issue: INFRA-9179

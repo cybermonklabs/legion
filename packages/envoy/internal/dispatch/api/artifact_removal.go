@@ -29,14 +29,16 @@ import (
 // the transaction rolls back with nothing removed. The document stands as it was, and the removal
 // sent again once the holder lets go removes it.
 //
-// It is set after the owner lock, whose wait only the transaction's bound ends: every writer of
-// the issue waits its turn for that lock, and its holder writes and commits. It is five seconds,
-// the bound the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms
-// of a search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can
-// do without. The removal waits on purpose for a room's own writer - a batch of browser updates, a
-// compaction, a snapshot - to let the room's lock go, so that it reads what that writer stored and
-// refuses (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer that ran
-// longer.
+// It is set after the owner lock, whose wait on the server only that cancel request at the bound
+// ends, no lock_timeout being set yet; where the request does not arrive, the waiting backend
+// takes the lock once its holder lets go, meets the closed connection and rolls back having
+// written nothing. Every writer of the issue waits its turn for that lock, and its holder writes
+// and commits. It is five seconds, the bound the migration runner gives every migration
+// (pgmigrate.LockTimeout), and not the 200 ms of a search's progress read
+// (embeddingProjectKeysFilledLockWait), whose answer that search can do without. The removal waits
+// on purpose for a room's own writer - a batch of browser updates, a compaction, a snapshot - to
+// let the room's lock go, so that it reads what that writer stored and refuses
+// (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer that ran longer.
 const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
 // restoreArtifact answers POST /api/v1/artifacts/{id}/restores and POST

@@ -3350,6 +3350,7 @@ export const dispatchToolSpecs = [
       "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
       "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
       "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
+      "A delete that waits past the 5 s bound of one server transaction behind another writer is refused 503 TRANSACTION_TIMEOUT and may not have been applied; read the document to see. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3368,7 +3369,8 @@ export const dispatchToolSpecs = [
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
       "Restore a deleted document of an issue or of a project. This Dispatch does not restore documents yet: " +
-      "every restore is refused 409 RESTORE_NOT_AVAILABLE, and nothing changes. " +
+      "a restore is refused 409 RESTORE_NOT_AVAILABLE, and nothing changes. " +
+      "A restore that waits past the 5 s bound of one server transaction behind another writer is refused 503 TRANSACTION_TIMEOUT instead. " +
       "A document already marked deleted stays deleted, and its reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when; " +
       "its events, comments, asks, reviews, check results and links still read as for a live document. " +
       OWNER_REFERENCE,
