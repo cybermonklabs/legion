@@ -1105,13 +1105,15 @@ test("a document's first connect opens at once, and each reconnect after a serve
 
 // The server holds a page's socket to the document's count of deletes (`delete_count`), so the
 // page sends the count its admission's read answered, with every socket it opens; a read that
-// answered none sends none, rather than the word "undefined", which the server would refuse.
+// answered none sends none, rather than the word "undefined", which the server would refuse. The
+// capability goes with each of them: a socket without it is an earlier page's, which the server
+// refuses at a count above 0.
 test.each([
   [0, "0"],
   [3, "3"],
   [undefined, null],
 ] as const)(
-  "the socket's URL carries the count of deletes %p as delete_count %p",
+  "the socket's URL carries the count of deletes %p as delete_count %p, and the page's capability",
   async (count, sent) => {
     await withProvider(
       artifactId(),
@@ -1119,6 +1121,7 @@ test.each([
         await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
         const query = new URL((OpenSocket.opened[0] as OpenSocket).url).searchParams;
         expect(query.get("delete_count")).toBe(sent);
+        expect(query.get("web_capabilities")).toBe("document-delete");
         expect(query.get("schema_version")).toBe("1");
       },
       0,
