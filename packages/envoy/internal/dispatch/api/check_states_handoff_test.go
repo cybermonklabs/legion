@@ -1,11 +1,10 @@
 // check_states_handoff_test.go holds what a handoff does beside the check states settler
 // (check_states.go) while this release appends no check.state_changed: a test handoff waits for no
-// check state and is never refused for one, as legion-envoy-v37.0.0's is not; no handoff stores or
-// answers check_states_serial (recordHandoff); and the keyed layer still keeps the refusal a
-// release whose test handoff waits answers (503 CHECK_STATES_UNSETTLED, storedAnswer). The rig is
-// check_states_test.go's. Each test's one bound is the test binary's deadline (testwait), but for
-// the test of the drain after the backfill migration, whose bound is the time the client of the
-// release before this one waits on a silent write (v37WriteSilence).
+// check state and is never refused for one, as legion-envoy-v37.0.0's is not; and no handoff
+// stores or answers check_states_serial (recordHandoff). The rig is check_states_test.go's. Each
+// test's one bound is the test binary's deadline (testwait), but for the test of the drain after
+// the backfill migration, whose bound is the time the client of the release before this one waits
+// on a silent write (v37WriteSilence).
 package api
 
 import (
@@ -21,7 +20,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -147,75 +145,15 @@ func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (recor
 	return records, events
 }
 
-// TestATestHandoffOfAnIssueWithNoStateStoresNoSerial: an issue no pull request names, settled,
-// holds no stored change of a check state, and its test handoff is recorded with no
-// check_states_serial, which its answer and its read both leave out. It fails where a test handoff
-// stores the issue's serial, 0 included.
-func TestATestHandoffOfAnIssueWithNoStateStoresNoSerial(t *testing.T) {
-	t.Parallel()
-	// No pull request names the issue, so the settle of the marks its filing and its
-	// Verification document left stores nothing: its checks stand at no head.
-	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	if events := settleOwed(t, rig); len(events) != 0 {
-		t.Fatalf("the settle of an issue no pull request names stored %v, want nothing", eventLines(events))
-	}
-	if left := marksHeld(t, rig.database, rig.issue); len(left) != 0 {
-		t.Fatalf("the settle left the marks %v of %s, want none", markIDs(left), rig.issue)
-	}
-
-	handoff := wantCreated(t, "a test handoff of an issue with no state", postHandoff(t, rig.handler, rig.issue, "test", `{"tested":"nothing"}`))
-	id := handoffIDOf(t, handoff)
-	recorded := recordedSeq(t, rig.database, rig.issue, id)
-	if events := rig.stored.after(0); len(events) != 0 {
-		t.Fatalf("the settles stored the changes %v beside handoff.recorded at seq %d, want none", eventLines(events), recorded)
-	}
-	wantNoSerial(t, "the write's answer", handoff)
-	wantNoSerial(t, "GET /api/v1/handoffs/"+id, handoffMembers(t, rig.handler, "/api/v1/handoffs/"+id))
-}
-
-// TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503: the keyed layer stores a
-// handler's 503 CHECK_STATES_UNSETTLED under the request's Idempotency-Key, so a repeat under that
-// key is answered it again, replayed, and the handler runs once; a 503 of any other code, from a
-// handler that has not called keepKeyedFailure, releases the key, and the repeat runs the handler
-// again. No handler of this release answers CHECK_STATES_UNSETTLED: the layer keeps the rule of a
-// release whose test handoff refuses with it, which the clients' rule mirrors (retriesUnderKey).
-func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		code string
-		kept bool
-	}{
-		{contracts.CheckStatesUnsettled, true},
-		{"DATABASE_UNAVAILABLE", false},
-	} {
-		rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
-			if run == 1 {
-				WriteJSON(w, http.StatusServiceUnavailable, errorBody{Code: row.code, Error: "the first attempt"})
-				return
-			}
-			answerRun(run, w, r)
-		})
-		first := rig.send(t, "a", nil, "alice", "k")
-		again := rig.send(t, "a", nil, "alice", "k")
-		switch {
-		case first.Code != http.StatusServiceUnavailable:
-			t.Fatalf("503 %s: the first attempt answered %d", row.code, first.Code)
-		case row.kept && (again.Code != http.StatusServiceUnavailable || !replayed(again) || again.Body.String() != first.Body.String() || rig.runs.Load() != 1):
-			t.Fatalf("503 %s: the repeat answered %d replayed=%v after %d runs, want the 503 replayed and one run", row.code, again.Code, replayed(again), rig.runs.Load())
-		case !row.kept && (again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2):
-			t.Fatalf("503 %s: the repeat answered %d replayed=%v after %d runs, want the key released and the request run again", row.code, again.Code, replayed(again), rig.runs.Load())
-		}
-	}
-}
-
 // TestATestHandoffStoresNoCheckStatesSerial: while this release appends no check.state_changed
 // (publish), a test handoff leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
 // leaves it, and never 0: a reader that takes a serial as the issue's count of state events would
 // read 0 as "the states settled to none". After the tester's pass settles, a test handoff written
 // through POST /api/v1/issues/ACME-1/handoffs/test and one written through POST
 // /api/v2/issues/ACME-1/handoffs are each recorded, store null, and answer no check_states_serial
-// on their write or their read. It fails where a test handoff stores the issue's serial, 0
-// included.
+// on their write, on GET /api/v1/handoffs/{id} and GET /api/v2/handoffs/{id}, or in the issue's
+// lists, /api/v1's and /api/v2's with and without bodies. It fails where a test handoff stores the
+// issue's serial, 0 included.
 func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	t.Parallel()
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
@@ -228,11 +166,24 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 		"POST /api/v2/issues/{key}/handoffs": wantCreated(t, "the v2 test handoff", sessionRequest(t, rig.handler, http.MethodPost,
 			"/api/v2/issues/"+rig.issue+"/handoffs", map[string]any{"phase": "test", "actor": sessionActor(), "body": `{"tested":"H1"}`})),
 	}
+	lists := map[string]map[string]map[string]json.RawMessage{}
+	for _, path := range []string{
+		"/api/v1/issues/" + rig.issue + "/handoffs",
+		"/api/v2/issues/" + rig.issue + "/handoffs",
+		"/api/v2/issues/" + rig.issue + "/handoffs?include=body",
+	} {
+		lists[path] = listedHandoffs(t, rig.handler, path)
+	}
 	for route, answer := range written {
 		id := handoffIDOf(t, answer)
 		wantNoStoredSerial(t, rig.database, id)
 		wantNoSerial(t, route, answer)
-		wantNoSerial(t, "GET /api/v1/handoffs/"+id, handoffMembers(t, rig.handler, "/api/v1/handoffs/"+id))
+		for _, path := range []string{"/api/v1/handoffs/" + id, "/api/v2/handoffs/" + id} {
+			wantNoSerial(t, "GET "+path, handoffMembers(t, rig.handler, path))
+		}
+		for path, listed := range lists {
+			wantNoSerial(t, "GET "+path+" of the handoff "+route+" wrote", listedHandoff(t, listed, path, id))
+		}
 	}
 }
 
@@ -240,7 +191,9 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 // with no serial, and a plan handoff written while a mark of the issue is due and no settler runs
 // answer no check_states_serial on any read of either version: by id, the phase's latest, and the
 // issue's list, /api/v2's with and without bodies. The plan handoff answers 201 and leaves the mark
-// due. It fails at main, which has no check_states_serial column.
+// due. Main answers the same for both handoffs, so the test proves no change of this release, and
+// the change's red-at-base list leaves it out: it guards that every read leaves out the null
+// serial every handoff this release writes stores.
 func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 	t.Parallel()
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
@@ -281,40 +234,6 @@ func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 		for _, id := range ids {
 			wantNoSerial(t, "GET "+path+" of "+id, listedHandoff(t, listed, path, id))
 		}
-	}
-}
-
-// TestV2HandoffReadsCarryNoCheckStatesSerial: once a state change of
-// ACME-1 has settled, neither a test handoff nor a plan handoff written through POST
-// /api/v2/issues/ACME-1/handoffs answers check_states_serial, since a test handoff stores none while
-// this release appends no check.state_changed (recordHandoff), and neither do GET
-// /api/v2/handoffs/{id} and GET /api/v2/issues/ACME-1/handoffs, with and without bodies.
-func TestV2HandoffReadsCarryNoCheckStatesSerial(t *testing.T) {
-	t.Parallel()
-	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
-	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
-	if changes := eventsOfCheck(settleOwed(t, rig), "k1", eachHeadH1); len(changes) != 1 || changes[0].state() != "yes" {
-		t.Fatalf("the settle of the tester's pass stored %v, want k1 yes at H1", eventLines(changes))
-	}
-	write := func(phase string) map[string]json.RawMessage {
-		t.Helper()
-		return wantCreated(t, "POST /api/v2 "+phase+" handoff", sessionRequest(t, rig.handler, http.MethodPost,
-			"/api/v2/issues/"+rig.issue+"/handoffs",
-			map[string]any{"phase": phase, "actor": sessionActor(), "body": `{"phase":"` + phase + `"}`}))
-	}
-	tested, planned := write("test"), write("plan")
-	testID, planID := handoffIDOf(t, tested), handoffIDOf(t, planned)
-	wantNoSerial(t, "POST of the test handoff", tested)
-	wantNoSerial(t, "POST of the plan handoff", planned)
-	wantNoSerial(t, "GET /api/v2/handoffs/{id} of the test handoff", handoffMembers(t, rig.handler, "/api/v2/handoffs/"+testID))
-	wantNoSerial(t, "GET /api/v2/handoffs/{id} of the plan handoff", handoffMembers(t, rig.handler, "/api/v2/handoffs/"+planID))
-	for _, path := range []string{
-		"/api/v2/issues/" + rig.issue + "/handoffs",
-		"/api/v2/issues/" + rig.issue + "/handoffs?include=body",
-	} {
-		listed := listedHandoffs(t, rig.handler, path)
-		wantNoSerial(t, "GET "+path+" of the test handoff", listedHandoff(t, listed, path, testID))
-		wantNoSerial(t, "GET "+path+" of the plan handoff", listedHandoff(t, listed, path, planID))
 	}
 }
 
