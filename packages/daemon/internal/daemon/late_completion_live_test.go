@@ -85,6 +85,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -783,8 +784,9 @@ func (r *lateCompletionLive) recorded(session, word string, line loggedRecord) h
 	t := r.t
 	t.Helper()
 	written := r.dispatch.latest(r.key, word)
-	if written.Author.Kind != "session" || written.Author.ID != session || written.Body != r.report(word) {
-		t.Fatalf("the newest %s record of %s = %+v, want the %s report the completion carried, written for session %s", word, r.key, written, word, session)
+	if !writtenForStep(written.Author.Kind, written.Author.ID, written.StepSession, r.key, session) || written.Body != r.report(word) {
+		t.Fatalf("the newest %s record of %s = %+v, want the %s report the completion carried, written by %s for session %s",
+			word, r.key, written, word, dispatch.DaemonSession(r.key), session)
 	}
 	if line.Attrs["handoffId"] != written.ID || line.Attrs["handoffVersion"] != float64(written.Version) {
 		t.Fatalf("the daemon's line names record %v version %v, want the %s record it wrote, %s version %d",
