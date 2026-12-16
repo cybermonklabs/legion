@@ -663,7 +663,7 @@ func (w connWatch) closedUnder(err error) bool {
 // ended the wait beside it.
 func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool) {
 	var lost *connectionLost
-	if err == nil || ctx.Err() != nil || errors.As(err, &lost) || lasting(err) {
+	if err == nil || ctx.Err() != nil || errors.As(err, &lost) {
 		return err, false
 	}
 	if lostWithConnection(bounded) {
