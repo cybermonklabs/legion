@@ -264,7 +264,10 @@ test("an answer the Legion bridge wrote back shows once by its display identity,
   const replay = (await restoredView(configDir)).replay(SESSION).frames
   const shown = answersOf(replay)
   expect(shown).toHaveLength(1)
-  expect(shown[0]).toMatchObject({ id: "a:legion:display-1", parts: [text("the answer written back")] })
+  expect(shown[0]).toMatchObject({
+    id: "a:legion:display-1",
+    parts: [text("the answer written back")],
+  })
   const people = replay.flatMap((frame) =>
     frame.kind === "message" && frame.message.role === "user" ? [frame.message.parts] : [],
   )
