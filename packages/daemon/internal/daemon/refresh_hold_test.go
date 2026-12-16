@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -176,6 +177,26 @@ func TestAHeldRefreshNamesWhatItKnowsOfTheTaskAndTheReport(t *testing.T) {
 			heldLastSentence,
 		})
 	})
+	t.Run("a failure longer than the stored bound", func(t *testing.T) {
+		t.Parallel()
+		r := newHeldRig(t)
+		worker := r.heldWorker()
+		long := errors.New("connection refused: " + strings.Repeat("x", storetext.FarSideErrorRunes))
+		held := supervise.RefreshHeld{Hold: supervise.HoldReadFailed, Generation: 1, ReadErr: long}
+		r.tell(worker, held)
+		r.clock.advance(tellerLimit + time.Second)
+		r.s = r.faultyDaemon(heldFaults{claimRead: true, readErr: long})
+		r.tell(worker, held)
+		reason := r.soleTelling("past the limit").notice.Reason
+		if strings.Contains(reason, long.Error()) {
+			t.Fatalf("the telling names the whole %d-byte failure, want it cut to %d runes", len(long.Error()), storetext.FarSideErrorRunes)
+		}
+		for _, said := range []string{"Reason: the daemon could not read the last report of the process: connection refused: ", "Last report: unread (read the activity of claim "} {
+			if at := strings.Index(reason, said); at < 0 || !strings.Contains(reason[at:], "…") {
+				t.Errorf("the telling says %q, want %q followed by the failure's cut words", reason[:min(len(reason), 400)], said)
+			}
+		}
+	})
 }
 
 // A launch told once is told no more: every later decision of its hold, of any class, adds no
@@ -277,9 +298,44 @@ func TestATaskThatWaitsPastTheLimitAfterTheTellingIsToldOnce(t *testing.T) {
 	}
 }
 
+// A task stamped before the launch's telling but missing from the claim that telling was decided
+// over (a machine stamps a delivery's QueuedAt before it writes the delivery and publishes the
+// claim's view) was named by no telling: at its own limit nothing more is told, and past it one
+// telling names it.
+func TestATaskTheTellingDidNotSeeIsToldPastItsOwnLimit(t *testing.T) {
+	t.Parallel()
+	r := newHeldRig(t)
+	worker := r.heldWorker()
+	worker.Pending = nil
+	held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
+	r.tell(worker, held)
+	r.clock.advance(tellerLimit + time.Second)
+	stamped := r.clock.Now().Add(-time.Millisecond)
+	r.tell(worker, held)
+	if notice := r.soleTelling("past the limit").notice; !strings.Contains(notice.Reason, "No task waits for the refresh.") {
+		t.Fatalf("the telling over the claim with no task says %q, want no task named", notice.Reason)
+	}
+	unseen := withWaitingTask(worker, "outbox:9", phase.Testing, stamped)
+	r.clock.advance(tellerLimit - 2*time.Millisecond)
+	r.tell(unseen, held)
+	r.soleTelling("at the unseen task's limit")
+	r.clock.advance(2 * time.Millisecond)
+	r.tell(unseen, held)
+	told := r.tellings()
+	if len(told) != 2 || !strings.Contains(told[1].notice.Reason, "Task outbox:9 (testing) waits for the refresh.") {
+		t.Fatalf("past the unseen task's limit the outbox holds the tellings %+v, want a second one naming outbox:9", told)
+	}
+	r.clock.advance(time.Hour)
+	r.tell(unseen, held)
+	if told := r.tellings(); len(told) != 2 {
+		t.Fatalf("a decision after the unseen task's telling left %d tellings, want two", len(told))
+	}
+}
+
 // The hold's start is the first decision that held the launch: a change of class, new kinds of
-// work, and a settled report that let the refresh through (whose decision tells nothing) followed
-// by another hold of the same launch keep it, and the telling past the limit names it.
+// work in the launch's report, and a settled report that let the refresh through (whose decision
+// tells nothing) followed by another hold of the same launch keep it, and the telling past the
+// limit names it.
 func TestAHeldRefreshKeepsItsStartThroughEveryChangeOfItsHold(t *testing.T) {
 	t.Parallel()
 	r := newHeldRig(t)
@@ -287,20 +343,23 @@ func TestAHeldRefreshKeepsItsStartThroughEveryChangeOfItsHold(t *testing.T) {
 	worker.Pending = nil
 	for _, step := range []struct {
 		after time.Duration
+		// kinds, where set, is the background work the launch's report names from this step on.
+		kinds []string
 		held  supervise.RefreshHeld
 	}{
-		{0, supervise.RefreshHeld{Hold: supervise.HoldTurn, Generation: 1}},
-		{30 * time.Minute, supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1,
-			Report: supervise.ActivityReport{At: tellerStart.Add(30 * time.Minute), Background: true, Kinds: []string{"async-job"}}}},
-		{30 * time.Minute, supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1,
-			Report: supervise.ActivityReport{At: tellerStart.Add(time.Hour), Background: true, Kinds: []string{"subagent"}}}},
-		{30 * time.Minute, supervise.RefreshHeld{Hold: supervise.HoldUnreported, Generation: 1}},
-		{30 * time.Minute, supervise.RefreshHeld{Hold: supervise.HoldReadFailed, Generation: 1, ReadErr: errHeldFault}},
+		{0, nil, supervise.RefreshHeld{Hold: supervise.HoldTurn, Generation: 1}},
+		{30 * time.Minute, []string{"async-job"}, supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}},
+		{30 * time.Minute, []string{"subagent"}, supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}},
+		{30 * time.Minute, nil, supervise.RefreshHeld{Hold: supervise.HoldUnreported, Generation: 1}},
+		{30 * time.Minute, nil, supervise.RefreshHeld{Hold: supervise.HoldReadFailed, Generation: 1, ReadErr: errHeldFault}},
 		// The settled report's decision lets the refresh through and tells nothing; an hour later a
 		// turn holds the same launch again.
-		{time.Hour, supervise.RefreshHeld{Hold: supervise.HoldTurn, Generation: 1}},
+		{time.Hour, nil, supervise.RefreshHeld{Hold: supervise.HoldTurn, Generation: 1}},
 	} {
 		r.clock.advance(step.after)
+		if step.kinds != nil {
+			r.reports(worker, claim.SessionActivity{At: r.clock.Now(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: step.kinds}})
+		}
 		r.tell(worker, step.held)
 		r.wantHold(worker.Token, 1, tellerStart, time.Time{})
 	}
@@ -333,8 +392,9 @@ func TestAHeldRefreshThatEndsBeforeTheLimitTellsNobody(t *testing.T) {
 // A daemon that restarts inside the limit keeps the hold's start, which the store holds, and the
 // daemon after it tells the owner past that start's limit. A daemon that restarts after the
 // telling tells nothing more of the launch, though the earlier telling's row was delivered and
-// gone, and still knows the moment of that telling: a task queued after it and before the restart
-// is told once past its own limit, by name.
+// gone, and still knows which tasks that telling named: a task queued after it and before the
+// restart is told once past its own limit, by name, and the task the telling named is told no
+// second time, past its own limit too.
 func TestAHeldRefreshKeepsItsStartAndItsTellingAcrossARestart(t *testing.T) {
 	t.Parallel()
 	r := newHeldRig(t)
@@ -374,6 +434,10 @@ func TestAHeldRefreshKeepsItsStartAndItsTellingAcrossARestart(t *testing.T) {
 	}
 	if !r.marked(refreshHoldTaskEventID(worker.Token, 1, r.heldSince(worker.Token, 1), "outbox:9")) {
 		t.Errorf("no once-only mark of the telling of outbox:9")
+	}
+	r.tell(worker, held)
+	if told := r.tellings(); len(told) != 1 {
+		t.Fatalf("after the restart, the task %s the launch's telling named was told again: the outbox holds %d tellings, want the later task's one", tellerTask, len(told))
 	}
 }
 

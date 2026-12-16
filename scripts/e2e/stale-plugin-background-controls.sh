@@ -232,7 +232,7 @@ valid_interruption_witness() {
 # credit can be M, which has no child. d-generation's fail line must carry H's row read at its
 # current generation with no running work, since the route answers 204 even for a report it drops.
 judge_arm() {
-  local arm=$1 want=$2 status=$3 checks=$4 at=0 line name verdict detail interruption
+  local arm=$1 want=$2 status=$3 checks=$4 at=0 line name verdict detail interruption current='' read_generation=''
   local cleared='(^| )row-after-old-report answered=[0-9]+ current=([0-9]+) generation=([0-9]+) state=[^ ]+ running=false( |$)'
   outcome=none why=''
   if [ "$status" -eq 0 ]; then
@@ -277,7 +277,10 @@ judge_arm() {
               fi
               ;;
             d-generation:host-old-generation)
-              if ! [[ "$detail" =~ $cleared ]] || [ "${BASH_REMATCH[2]}" != "${BASH_REMATCH[3]}" ]; then
+              if [[ "$detail" =~ $cleared ]]; then
+                current=${BASH_REMATCH[2]} read_generation=${BASH_REMATCH[3]}
+              fi
+              if [[ -z $current || $current != "$read_generation" ]]; then
                 why="$want failed without H's row read at its current generation with no running work: $detail"
                 return
               fi

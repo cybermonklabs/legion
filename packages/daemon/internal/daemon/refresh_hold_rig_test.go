@@ -338,9 +338,11 @@ var errHeldFault = errors.New("the store refused the statement")
 // read of the hold's start, the write of the start, the told mark (store's stale_refresh_holds
 // statements), the read of the launch's report (the claim's row), the once-only mark and the outbox
 // row (the record store's writes of a refresh-held telling), and the read of whether a backlog
-// move keeps the claim (the workflow's answer).
+// move keeps the claim (the workflow's answer). readErr is what a refused read answers,
+// errHeldFault where it is nil.
 type heldFaults struct {
 	holdRead, holdWrite, toldMark, claimRead, onceMark, outboxRow, keptRead bool
+	readErr                                                                 error
 }
 
 // faultyDaemon is daemon with faults refused: in the statements of the telling's transaction
@@ -390,15 +392,18 @@ func (f heldFaultTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 func (f heldFaultTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if f.faults.holdRead && strings.Contains(sql, "select held_since, told_at from stale_refresh_holds") ||
 		f.faults.claimRead && strings.Contains(sql, "select activity_at, activity_background, activity_kinds from claims") {
-		return heldFaultRow{}
+		if f.faults.readErr != nil {
+			return heldFaultRow{err: f.faults.readErr}
+		}
+		return heldFaultRow{err: errHeldFault}
 	}
 	return f.Tx.QueryRow(ctx, sql, args...)
 }
 
-// heldFaultRow is a row whose read the fault stand-in refused.
-type heldFaultRow struct{}
+// heldFaultRow is a row whose read the fault stand-in refused with err.
+type heldFaultRow struct{ err error }
 
-func (heldFaultRow) Scan(...any) error { return errHeldFault }
+func (r heldFaultRow) Scan(...any) error { return r.err }
 
 // heldFaultRecords is the record store with the once-only mark and the outbox row of a
 // refresh-held telling refused, as faults names.

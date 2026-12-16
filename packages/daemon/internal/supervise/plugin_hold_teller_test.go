@@ -73,7 +73,7 @@ func (r *holdRig) wantHeard(teller *holdTeller, n int, want RefreshHeld, state C
 	generation := r.generation()
 	for i, got := range heard {
 		held := got.held
-		if held.Hold != want.Hold || held.Generation != generation || !sameReport(held.Report, want.Report) || !sameReadErr(held.ReadErr, want.ReadErr) {
+		if held.Hold != want.Hold || held.Generation != generation || !sameReadErr(held.ReadErr, want.ReadErr) {
 			r.t.Errorf("decision %d was told as %+v, want %+v of launch %d", i+1, held, want, generation)
 		}
 		if c := got.claim; c.Token != r.token || c.Generation != generation || c.State != state {
@@ -84,10 +84,6 @@ func (r *holdRig) wantHeard(teller *holdTeller, n int, want RefreshHeld, state C
 			r.t.Errorf("decision %d was told with no deadline, want the bound of a store call", i+1)
 		}
 	}
-}
-
-func sameReport(got, want ActivityReport) bool {
-	return got.At.Equal(want.At) && got.Background == want.Background && slices.Equal(got.Kinds, want.Kinds)
 }
 
 func sameReadErr(got, want error) bool {
@@ -115,10 +111,10 @@ func (h *harness) wantPublished(m *Machine, hold RefreshHold) {
 // Every decision that holds a stale claim's replacement is told, one row for each class the rule
 // holds by: a turn, background work the process reported running, no report since the claim's
 // last turn began, and a report the store could not read. The teller hears the class, the launch
-// the hold is for, the report the decision read (none for a turn, whose hold reads the claim
-// alone) or the read's error, and the claim as the machine held it, under a bound. The next
-// sweep's post, which finds the same hold, is told again: whether a telling is due is the daemon's
-// to judge. The view names the hold and its launch after each.
+// the hold is for, the read's error where the decision could not read the report, and the claim
+// as the machine held it, under a bound. The next sweep's post, which finds the same hold, is
+// told again: whether a telling is due is the daemon's to judge. The view names the hold and its
+// launch after each.
 func TestEveryDecisionThatHoldsAStaleRefreshIsToldWithItsClassAndLaunch(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -130,8 +126,7 @@ func TestEveryDecisionThatHoldsAStaleRefreshIsToldWithItsClassAndLaunch(t *testi
 		{name: "turn", state: StateWorking, held: func(*holdRig) RefreshHeld { return RefreshHeld{Hold: HoldTurn} }},
 		{name: "background", state: StateIdle, held: func(r *holdRig) RefreshHeld {
 			r.reportActivity("async-job")
-			return RefreshHeld{Hold: HoldBackground,
-				Report: ActivityReport{At: r.clock.Now(), Background: true, Kinds: []string{"async-job"}}}
+			return RefreshHeld{Hold: HoldBackground}
 		}},
 		{name: "unreported", state: StateIdle, held: func(*holdRig) RefreshHeld { return RefreshHeld{Hold: HoldUnreported} }},
 		{name: "read-failed", state: StateIdle, held: func(r *holdRig) RefreshHeld {

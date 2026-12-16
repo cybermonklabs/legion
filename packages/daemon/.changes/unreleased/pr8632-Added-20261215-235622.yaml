@@ -5,8 +5,8 @@ body: |-
     `worker_background_hours` (4 hours by default). The daemon queues one `refresh-held` notice for the architect that owns
     the held role's issue, once for each launch and also across a restart, naming the role, when
     the hold began, why it waits, the process's last report, the task that waits and the acts that
-    end the hold for that kind of role, and once more for each task that starts to wait after that
-    notice and waits past the limit. The hold goes on: nothing is relaunched, paced, charged or sent
+    end the hold for that kind of role, and once more for each waiting task that no earlier notice
+    named, once it has waited past the limit. The hold goes on: nothing is relaunched, paced, charged or sent
     to the role. Where no architect will hear the notice, the project's controller gets a copy,
     which it sends to the issue's architect when one holds its role; while that copy cannot be
     published, the alert route gets one `refresh-held-alert`, keyed `outbox/<row id>`, whose detail

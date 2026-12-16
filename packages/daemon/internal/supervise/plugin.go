@@ -788,13 +788,12 @@ type loggedHold struct {
 
 // RefreshHeld is one decision of the replacement hold that held a claim's automatic stale-plugin
 // replacement (holdsReplacement), as the machine tells it (Deps.RefreshHeld): the hold, the launch
-// it holds (Generation), and what the decision read of that launch's activity report, the report
-// or the store's failure to read it (ReadErr). A turn's hold is decided over the claim alone
-// (claimHold) and reads no report, so both are zero for it.
+// it holds (Generation), and the store's failure where the decision could not read that launch's
+// activity report (ReadErr). A turn's hold is decided over the claim alone (claimHold) and reads
+// no report, so ReadErr is nil for it.
 type RefreshHeld struct {
 	Hold       RefreshHold
 	Generation uint64
-	Report     ActivityReport
 	ReadErr    error
 }
 
@@ -835,7 +834,7 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
 	if tell := m.deps.RefreshHeld; tell != nil {
 		telling, cancel := m.bounded(ctx)
-		tell(telling, m.current(), RefreshHeld{Hold: hold, Generation: m.claim.Generation, Report: report, ReadErr: readErr})
+		tell(telling, m.current(), RefreshHeld{Hold: hold, Generation: m.claim.Generation, ReadErr: readErr})
 		cancel()
 	}
 	if hold == HoldTurn {

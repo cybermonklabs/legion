@@ -47,22 +47,25 @@ func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID 
 }
 
 // onceNotice is a notice a caller decided, inside the transaction of enqueueOutboxOnceWith, to
-// queue once: the event id that queues it once (processed_events), the notice, and the caller's
-// own write, nil for none, which commits with the notice and only with it.
+// queue once: the event id that queues it once (processed_events), the further once-only ids the
+// notice covers (covers), each marked processed with it, so a later notice under one of them is
+// not queued, the notice, and the caller's own write, nil for none, which commits with the notice
+// and only with it.
 type onceNotice struct {
 	eventID string
+	covers  []string
 	notice  record.Notice
 	written func(ctx context.Context, tx pgx.Tx) error
 }
 
 // enqueueOutboxOnceWith runs decide in one transaction of its own, and queues on issue the notice
-// decide answers, once under its event id, then runs its write, all in that same transaction: a
-// caller whose notice depends on what it reads and writes there (the teller of a held refresh,
-// supervision.refreshHeld) decides and tells in one commit, so a restart or a second teller
-// between its read and its telling tells nobody twice. decide answering nil queues nothing and
-// commits what decide wrote. It answers whether it queued the notice: not for an issue of another
-// project, where decide does not run (enqueueOutbox), nor where the event was marked already,
-// where the write does not run either.
+// decide answers, once under its event id, then marks the ids it covers and runs its write, all in
+// that same transaction: a caller whose notice depends on what it reads and writes there (the
+// teller of a held refresh, supervision.refreshHeld) decides and tells in one commit, so a restart
+// or a second teller between its read and its telling tells nobody twice. decide answering nil
+// queues nothing and commits what decide wrote. It answers whether it queued the notice: not for an
+// issue of another project, where decide does not run (enqueueOutbox), nor where the event was
+// marked already, where neither the covered ids nor the write are.
 func (w *workflowRuntime) enqueueOutboxOnceWith(ctx context.Context, issue string, decide func(context.Context, pgx.Tx) (*onceNotice, error)) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
@@ -77,8 +80,16 @@ func (w *workflowRuntime) enqueueOutboxOnceWith(ctx context.Context, issue strin
 		if err != nil {
 			return err
 		}
-		if written, err = w.enqueueRowsIn(ctx, tx, issue, once.eventID, rows); err != nil || !written || once.written == nil {
+		if written, err = w.enqueueRowsIn(ctx, tx, issue, once.eventID, rows); err != nil || !written {
 			return err
+		}
+		for _, covered := range once.covers {
+			if _, err := w.records.MarkProcessed(ctx, tx, terminalSource, covered); err != nil {
+				return fmt.Errorf("mark %s covered by %s on %s: %w", covered, once.eventID, issue, err)
+			}
+		}
+		if once.written == nil {
+			return nil
 		}
 		return once.written(ctx, tx)
 	}); err != nil {

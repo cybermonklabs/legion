@@ -11,7 +11,7 @@ gh workflow run e2e.yaml --ref <branch> -f script=stale-plugin-no-install-kind  
 ```
 
 An automatic plugin-contract refresh waits for the background work a role reports before it replaces the role's process.
-A claim whose launch installs no plugin keeps the policy it had before that wait: a Claude Code role in an issue pod, whose plugin is the pod image's own claude-envoy, is served on the contract it registered with and is never relaunched for its plugin, since only a new image moves that plugin (`supervise.Machine.staleRegistration`, `supervise.StaleRefusesCalls`, `noPluginInstall`, `staleForTheLane` and `claimsToRefresh` in `internal/daemon/daemon.go`, and api's `staleClaim`).
+A claim whose launch installs no plugin keeps the policy it had before that wait: a Claude Code role in an issue pod, whose plugin is the pod image's own claude-envoy, is served on the contract it registered with and is never relaunched for its plugin, since only a new image moves that plugin (`supervise.Machine.staleRegistration`, `supervise.StaleRefusesCalls`, `noPluginInstall` in `internal/daemon/daemon_launch.go`, `staleForTheLane` and `claimsToRefresh` in `internal/daemon/daemon_reconciliation.go`, and api's `staleClaim`).
 `TestAClaudeCodeClaimOnAnotherContractKeepsItsPod` (`internal/daemon/podupdate_drift_kinds_test.go`) holds that over a fake runtime.
 This control holds it with a real Claude Code, the claude-envoy of an older worker image, that commit's own daemon for launch, and HEAD's whole daemon after the upgrade on a real cluster.
 
@@ -56,9 +56,9 @@ HEAD must answer at least one live ready and one activity call with 2xx.
 The driver then delivers a uniquely marked operator task and requires a new Messages request carrying that marker at the model stand-in.
 It checks every ready and activity answer again after two orphan sweeps and requires no stale-contract refusal in HEAD's log.
 
-Every HEAD orphan sweep writes the Sandbox runtime's image-drift warning for the kept pod (`sandbox runtime: <Sandbox> runs image <older>, the configured image is <head>; …`, `warnPodDrift`).
+HEAD's boot reconciliation and every HEAD orphan sweep write the Sandbox runtime's image-drift warning for the kept pod (`sandbox runtime: <Sandbox> runs image <older>, the configured image is <head>; …`, `warnPodDrift`).
 That warning is how the control counts sweeps.
-A sweep writes it before its stale-plugin pass, so the driver waits for the third warning, which shows that the second sweep's pass has run before the driver reads what the passes posted and stops its daemon.
+A sweep writes it before its stale-plugin pass, so the driver waits for the fourth warning, the third sweep's, which shows that the second sweep's pass has run before the driver reads what the passes posted and stops its daemon.
 The stale-plugin pass's own line, `daemon: the stale-plugin pass posted its claims`, is written only by a pass that posts a claim.
 The run requires no such post and no stale-plugin line naming its claim, as well as `claimsToRefresh = 0` in the state.
 The pod reaches the daemon's API through a recorder of the driver's, the `daemon_url` every pod is told, which passes each call on unchanged and keeps the status the daemon answered.
@@ -76,7 +76,7 @@ The pod reaches the daemon's API through a recorder of the driver's, the `daemon
 |`proof`|the driver ran; its output, both daemons' logs, both `legion.yaml` files, the worker's pod and its `roles` log are copied to the evidence directory|
 |`no-install-register`|the older daemon answered the run's one registration 200 naming the issue's implementer, and its own registration log and the claim record agree on the older contract and generation|
 |`no-install-served`|HEAD answered at least one genuine ready and activity call with 2xx, the store holds post-upgrade activity, no call was refused for its contract, and the operator's post-upgrade task reached a new model request carrying its marker|
-|`no-install-no-relaunch`|the driver's `check no-install-no-relaunch: pass` line: after the second boot, over three drift warnings for the worker's Sandbox, the claim keeps its generation and its process (`PodUID/generation`), records the older contract with a live process, the run holds one registration, and the pod's `roles` container still runs the older image|
+|`no-install-no-relaunch`|the driver's `check no-install-no-relaunch: pass` line: after the second boot, over four drift warnings for the worker's Sandbox (the boot's and three sweeps'), the claim keeps its generation and its process (`PodUID/generation`), records the older contract with a live process, the run holds one registration, and the pod's `roles` container still runs the older image|
 |`no-install-not-counted`|the stale-plugin pass posted nothing and wrote no line naming the claim, and the state's `claimsToRefresh` reads 0 while the project's one claim is stale on every other term the count reads|
 |`verdict`|the driver exited 0 and printed its test's own `--- PASS` line ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh))|
 
