@@ -30,8 +30,9 @@ go_test(
     ],
 )
 
-# The check-states job's unit (envoy-go/check-states): the case test a check names that job for,
-# under one name at every head. cicase_test runs it too.
+# The case test a check names, under one name at every head. cicase_test runs it too. Its data is
+# cicase_test's conclusions and the check.state_changed contract, whose schema file cicase_test
+# reads, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "cicase_check_states_test",
@@ -39,5 +40,9 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown"]),
+    ],
+    data = [
+        "//packages/contracts:check_state_contract",
+        "//packages/envoy/cievidence:testdata/github-conclusions.json",
     ],
 )

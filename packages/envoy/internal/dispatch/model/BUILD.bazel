@@ -40,8 +40,10 @@ go_test(
     deps = ["//packages/envoy/internal/contracts"],
 )
 
-# The check-states job's unit (envoy-go/check-states): the payload tests a check names that job
-# for, under one name at every head. model_test runs them too.
+# The payload tests a check names, under one name at every head. Its data is the check.state_changed
+# contract, the two files model_test names, so a change to the contract selects it. Its empty tags
+# replace model_test's native-envoy-go, so the graph selects it, while the native envoy-go legs still
+# run the package's every test, these too.
 # keep
 go_test_part(
     name = "model_check_states_test",
@@ -54,4 +56,6 @@ go_test_part(
             "TestTheCICaseTagIsContractsList",
         ]),
     ],
+    data = ["//packages/contracts:check_state_contract"],
+    tags = [],
 )

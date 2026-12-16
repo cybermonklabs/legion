@@ -56,6 +56,22 @@ go_library(
     ],
 )
 
+# intake_test's data, which intake_check_states_test holds too, beside the check.state_changed
+# contract.
+_INTAKE_TEST_DATA = glob(["testdata/**"]) + [
+    "//packages/contracts:files_fixtures_checks_settlement_any",
+    "//packages/contracts:files_fixtures_github_envelopes_any",
+    "//packages/contracts:files_fixtures_hash_gate_all",
+    "//packages/contracts:fixtures/approval-readers/events.json",
+    "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",
+    "//packages/daemon/internal/dispatch:files_testdata_resolved_any",
+    "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",
+    "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "//packages/envoy/cmd/listener:listener_test_plain",
+    "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+    "//scripts:e2e/consumer-lag-judge.sh",
+]
+
 go_test(
     name = "intake_test",
     timeout = "eternal",  # keep
@@ -141,19 +157,7 @@ go_test(
         "withdrawn_decode_test.go",
         "write_id_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
-        "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
-        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
-        "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
-        "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
-        "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
-        "//packages/envoy/cmd/dispatch:dispatch_test_plain",  # keep
-        "//packages/envoy/cmd/listener:listener_test_plain",  # keep
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",  # keep
-        "//scripts:e2e/consumer-lag-judge.sh",  # keep
-    ],
+    data = _INTAKE_TEST_DATA,  # keep
     deadline = 900,  # keep
     embed = [":intake"],
     # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
@@ -216,8 +220,9 @@ go_test(
     ],
 )
 
-# The check-states job's race unit (daemon-go/check-states-race): the decode test a check names
-# that job for, under one name at every head. intake_test runs it too.
+# The decode test a check names, under one name at every head, under race as the check asks (a part
+# does not take its base's race). intake_test runs it too. Its data is intake_test's and the
+# check.state_changed contract, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "intake_check_states_test",
@@ -226,6 +231,8 @@ go_test_part(
         "-test.run",
         anchored(["TestTheIntakeDecodesACheckStateChangedEvent"]),
     ],
+    data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
+    race = "on",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

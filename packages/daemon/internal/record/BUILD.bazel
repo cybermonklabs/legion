@@ -361,8 +361,9 @@ go_test(
     ],
 )
 
-# The check-states job's plain unit (daemon-go/check-states): the store test a check names that
-# job for, under one name at every head. record_test runs it too.
+# The store test a check names, under one name at every head. record_test runs it too. Its deadline
+# is the 300 s its check-states job gave it, not record_test's 900. Its data is record_test's and
+# the check.state_changed contract, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "record_check_states_test",
@@ -371,4 +372,10 @@ go_test_part(
         "-test.run",
         anchored(["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]),
     ],
+    data = [
+        "//packages/contracts:check_state_contract",
+        "//packages/contracts:files_fixtures_dispatch_results_any",
+        "//packages/daemon:tree",
+    ],
+    deadline = 300,
 )

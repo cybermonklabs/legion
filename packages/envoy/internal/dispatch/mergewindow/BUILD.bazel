@@ -103,8 +103,12 @@ go_test(
     ],
 )
 
-# The check-states job's unit (envoy-go/check-states): the forward-merge test a check names that
-# job for, under one name at every head. mergewindow_test runs it too.
+# The forward-merge test a check names, under one name at every head. Its tests link storetest, so
+# it requires the transaction-id gap judgment, as the native envoy-go legs and its check-states job
+# did (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its data is mergewindow_test's and the
+# check.state_changed contract, so a change to the contract selects it. These tags are
+# mergewindow_test's without native-envoy-go, so the graph selects it, while the native envoy-go legs
+# still run the package's every test, this one too.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
@@ -112,5 +116,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestForwardMergeOnly"]),
+    ],
+    data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    tags = [
+        "external",
+        "requires-network",
     ],
 )

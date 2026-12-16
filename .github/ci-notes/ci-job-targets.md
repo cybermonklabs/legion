@@ -114,6 +114,16 @@ The pull-request and references browser shards are selected by graph reach on re
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
+## The check-state targets
+
+A Verification check that CI proves can name a check-state target: it needs the target in the run's selection (artifact `ci-targets`) and passed in its leg (artifact `bazel-bep-<job>-<leg>`).
+Before the graph chose CI's work, these tests ran in check-state jobs whose rows in the catalog gave their flags, and the catalog ran each job's every target once a change reached one of them.
+On the graph legs, each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
+So a change to the contract reaches each of them through the graph, with no rule of the selector's own.
+The targets are `//packages/daemon/internal/record:record_check_states_test`, `//packages/daemon/internal/intake:intake_check_states_test`, `//packages/envoy/cicase:cicase_check_states_test`, `//packages/envoy/internal/dispatch/model:model_check_states_test` and `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`.
+The old rows are attributes of the targets: the daemon parts carry `x86_64`, the intake part runs under `race = "on"`, the record part under the 300 s deadline its job gave it, and the merge-window part with `DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1`, which its storetest reads; the envoy parts run in the arm64 class.
+The model and merge-window parts carry no `native-envoy-go`, so the graph selects them, while the native envoy-go legs still run their packages, these tests among them ([the overlap rule](ci-job-envoy-go.md)).
+
 ## The graph checks
 
 Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
