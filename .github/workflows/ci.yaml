@@ -884,12 +884,11 @@ jobs:
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/daemon/internal/testnats/nats.go Image
-            packages/daemon/internal/testnats/nats.go SkippingImage
             packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
             packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
       # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
       # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
       # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.

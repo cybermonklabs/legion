@@ -4,6 +4,7 @@ go_library(
     name = "githubrate",
     srcs = [
         "githubrate.go",
+        "limits.go",
         "native.go",
         "native_reader.go",
         "untagged.go",
@@ -17,6 +18,7 @@ go_test(
     srcs = [
         "counting_test.go",
         "githubrate_test.go",
+        "limits_test.go",
         "native_test.go",
         "process_start_test.go",
         "untagged_test.go",
