@@ -272,12 +272,14 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 // approved terms.md defines gale, and a SEEN issue under it defines gale again in its spec. The
 // spec form of that SEEN spec answers sightControl, who sees HIDDEN, the root's term of HIDDEN's
 // issue and the finding that names it; it answers sightOutsider and sightRestricted no term, key
-// or finding of HIDDEN. The judgment's finding carries the issue of the definition it names
-// (specform.Finding.Issue). The approval request's summary and the refusal of that spec, each held
-// to a viewer (summaryFor, heldTo), name the root, its term and its finding to a viewer that sees
-// HIDDEN and none of them to one that sees SEEN alone; and a finding is held by the issue its
-// producer names, not by its words: one whose words name no key but whose issue is HIDDEN's is no
-// finding of a viewer that sees SEEN alone, while its twin of SEEN's issue is.
+// or word of HIDDEN, and the same finding with words that say a document they may not read is the
+// cause (specform.Finding.Withheld), so the refusal they are told still has its finding. The
+// approval request of that spec answers its 409 the same way (writeHandlerError), and the
+// approval request of a SEEN spec that breaks no rule names the root and counts its term only for
+// sightControl (requestApproval's summaryFor). The judgment's finding carries the issue of the
+// definition it names (specform.Finding.Issue), and a finding is held by that issue, not by its
+// words: of two findings whose words name no key, the one of HIDDEN's issue is withheld from a
+// viewer that sees SEEN alone and its twin of SEEN's issue is not.
 func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
@@ -321,9 +323,56 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		t.Fatalf("the spec form of %s as %s, who sees HIDDEN, names %d terms and %d findings of %s, want one of each, so the reads below could not have shown a leak: %+v",
 			document, sightControl, terms, findings, root, control)
 	}
+	// The finding naming the root, as a reader who may not read HIDDEN is told it.
+	var withheld specform.Finding
+	for _, finding := range control.Findings {
+		if strings.Contains(finding.Where+finding.Detail, root) {
+			withheld = finding.Finding
+			withheld.Issue = root
+			withheld = withheld.Withheld()
+		}
+	}
 	for _, login := range []string{sightOutsider, sightRestricted} {
-		if _, body := read(login); strings.Contains(body, sightHidden) {
+		told, body := read(login)
+		if strings.Contains(body, sightHidden) {
 			t.Errorf("the spec form of %s as %s names HIDDEN: %s", document, login, body)
+		}
+		if !told.RefusesApproval || told.FindingsTotal != control.FindingsTotal ||
+			!slices.ContainsFunc(told.Findings, func(finding specFormFinding) bool { return finding.Finding == withheld }) {
+			t.Errorf("the spec form of %s as %s: refuses %t, %d findings %+v; want the refusal and %d findings, one of them %+v",
+				document, login, told.RefusesApproval, told.FindingsTotal, told.Findings, control.FindingsTotal, withheld)
+		}
+	}
+	// The same text's approval request: its 409 names the root to a member who sees HIDDEN, and
+	// to one who does not says that a document it may not read is the cause (writeHandlerError).
+	for _, asked := range []struct {
+		login string
+		sees  bool
+	}{{sightControl, true}, {sightOutsider, false}} {
+		refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{}, asked.login)
+		body := refused.Body.String()
+		if refused.Code != http.StatusConflict || strings.Contains(body, sightHidden) != asked.sees || asked.sees == strings.Contains(body, withheld.Detail) {
+			t.Errorf("the approval request of %s as %s: %d %s; want 409 SPEC_FORM naming %s %t, and the withheld detail otherwise",
+				document, asked.login, refused.Code, body, root, asked.sees)
+		}
+	}
+	// A SEEN spec under the root that breaks no rule is requested: the answer's spec_form names the
+	// root and counts its term for a member who sees HIDDEN, and names no root and counts no term
+	// for one who does not (requestApproval's summaryFor).
+	for _, asked := range []struct {
+		login string
+		sees  bool
+	}{{sightControl, true}, {sightOutsider, false}} {
+		plain := createdIssue(t, "file a SEEN issue whose spec breaks no rule", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightSeen, "title": "Breaks no rule", "parent": root, "force": true,
+				"spec": "# The Spec\n\nThe design of the written account.\n"}, "alice"))
+		awaitSettled(t, f.rig.database, plain.PrimaryArtifactID)
+		opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plain.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
+		read := requireFormRequestOpened(t, opened)
+		if read.SpecForm == nil || (read.SpecForm.Root == root) != asked.sees || (read.SpecForm.Terms == 1) != asked.sees ||
+			strings.Contains(opened.Body.String(), sightHidden) != asked.sees {
+			t.Errorf("the approval request of %s as %s answers spec_form %+v: %s; want the root %s and its one term %t",
+				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
 		}
 	}
 	form, err := f.rig.served.deps.SpecForm.specFormOf(context.Background(), f.rig.database.Pool,
@@ -374,17 +423,57 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 					held.what, summary.Root, summary.Terms, naming, root, told.Error(), index, says, held.sees)
 			}
 		}
+		if len(told.findings) != len(refusal.findings) || held.sees == strings.Contains(told.Error(), withheld.Detail) {
+			t.Errorf("for %s, the refusal holds %d of %d findings: %q; want each, the withheld words %t", held.what,
+				len(told.findings), len(refusal.findings), told.Error(), !held.sees)
+		}
 		_, kept, _, err := specFormAnswerFor(ctx, f.rig.database.Pool, document, nil, []specFormFinding{quiet(root), quiet(under)}, specFormList{})
 		if err != nil {
 			t.Fatalf("hold two findings of %s for %s: %v", document, held.what, err)
 		}
-		var issues []string
-		for _, finding := range kept {
-			issues = append(issues, finding.Issue)
+		want := []specFormFinding{quiet(root), quiet(under)}
+		if !held.sees {
+			want[0].Finding = want[0].Withheld()
 		}
-		if want := map[bool][]string{true: {root, under}, false: {under}}[held.sees]; !slices.Equal(issues, want) {
-			t.Errorf("for %s, the findings whose words name no key are held to the issues %v, want %v", held.what, issues, want)
+		if !slices.Equal(kept, want) {
+			t.Errorf("for %s, the findings whose words name no key are held as %+v, want %+v", held.what, kept, want)
 		}
+	}
+}
+
+// TestARestoredRequestsReasonNamesNoHiddenIssue: a SEEN spec under HIDDEN's root defines gale, and
+// its approval request opens while HIDDEN's terms.md, which defines gale too, waits for approval.
+// Once that terms.md is approved, the SEEN issue's close and reopen leave the request resolved, and
+// its stored reason, which every reader of the SEEN issue reads, names no HIDDEN issue: it says
+// that a document its reader may not read is the cause (heldToAskReaders).
+func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	root := sightHidden + "-1"
+	var terms model.Artifact
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
+		// Before HIDDEN turns private, while every agent may write it; approved only below.
+		terms = uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+	})
+	if f.hidden.issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
+	}
+	handler := f.rig.handler
+	under := createdIssue(t, "file SEEN's issue that defines gale", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Defines gale", "parent": root, "force": true,
+			"spec": specWithTerms(termLine("gale", "A light wind."))}, "alice"))
+	awaitSettled(t, f.rig.database, under.PrimaryArtifactID)
+	ask := requireFormRequestOpened(t, requestFormApproval(t, handler, under.PrimaryArtifactID, nil)).Ask.ID
+	approveFormDocument(t, handler, terms.ID)
+	closeIssue(t, handler, under.Key)
+	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+under.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
+		t.Fatalf("reopen %s: status=%d body=%s", under.Key, reopened.Code, reopened.Body.String())
+	}
+	got := readBlockAsk(t, handler, ask)
+	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
+		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
+	}
+	if reason := got.Resolution.Reason; strings.Contains(reason, sightHidden) || !strings.Contains(reason, "that you may not read already defines this term") {
+		t.Errorf("request %s's stored reason names HIDDEN or not that a document its reader may not read is the cause:\n%s", ask, reason)
 	}
 }
 

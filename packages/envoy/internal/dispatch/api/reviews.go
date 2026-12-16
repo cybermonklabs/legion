@@ -869,14 +869,17 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// What the answer says of the form is held to the requester (summaryFor): a root it may not
-	// read is named empty, and the list counts no term and records no unread version of an issue
-	// it may not read. It is read here, in the read phase on the request's transaction, so a
-	// failed read rolls the request back rather than answering an error for one that committed.
-	formSummary, err := form.summaryFor(r.Context(), tx, artifact.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// What the /api/v1 answer says of the form is held to the requester (summaryFor): a root it
+	// may not read is named empty, and the list counts no term and records no unread version of an
+	// issue it may not read. It is read here, in the read phase on the request's transaction, so a
+	// failed read rolls the request back rather than answering an error for one that committed. An
+	// /api/v2 answer (readBack) carries no spec_form, so it reads none.
+	var formSummary *specFormSummary
+	if readBack == nil {
+		if formSummary, err = form.summaryFor(r.Context(), tx, artifact.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// The person this request reaches, named on the answer as the /api/v1 question create names
 	// it (openAsk in api/asks.go): read here in the read phase, under the owner's lock, through

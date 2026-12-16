@@ -71,17 +71,16 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	}
 	// The judgment is every reader's; what this reader is told is held to it (specFormAnswerFor):
 	// a root it may not read is named to nobody, the list keeps no term or unread version of an
-	// issue it may not read, and a finding of a document it may not read, or whose words name such
-	// an issue, is no finding of its answer.
+	// issue it may not read, and a finding that names such an issue's document is told without
+	// those words (specform.Finding.Withheld). Every finding of the document read stays, so
+	// whether the gate refuses and the findings this reader is told agree.
 	root, held, list, err := specFormAnswerFor(r.Context(), pool, artifact.ID, document.root, document.findings, document.list)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	findings := held[:min(len(held), specFormFindingsHeld)]
-	// Whether the gate refuses an approval is the judgment's, which is every reader's, so it stands
-	// whole even where the hold keeps none of its findings from this reader.
-	refuses := document.inScope() && len(document.findings) > 0
+	refuses := document.inScope() && len(held) > 0
 	WriteJSON(w, http.StatusOK, specFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,

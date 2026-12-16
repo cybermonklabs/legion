@@ -415,9 +415,11 @@ type specFormRefusal struct {
 }
 
 // heldTo is the refusal as ctx's viewer may be told it (specFormAnswerFor): no finding of a
-// document it may not read or whose words name an issue it may not read, no note of an unread
-// version of such an issue, and no command that names such an issue. The refusal itself stands
-// whole: it is the judgment's, which is every reader's.
+// document it may not read, each finding that names another issue it may not read told without
+// those words (specform.Finding.Withheld), no note of an unread version of such an issue, and no
+// command that names such an issue. The refusal itself stands whole: it is the judgment's, which
+// is every reader's, and the withheld words tell its author that a document they may not read is
+// its cause.
 func (r *specFormRefusal) heldTo(ctx context.Context, q queryer) (*specFormRefusal, error) {
 	_, findings, list, err := specFormAnswerFor(ctx, q, "", nil, r.findings, specFormList{Unread: r.unread})
 	if err != nil {
