@@ -19,15 +19,16 @@ type QuietDue struct {
 	Pulls   int64
 }
 
-// pullQuietReplacement makes the quiet replacement row of issue due at once, inside the
-// transaction of a write of one of its claims or of a report of one of its sessions: the end of a
-// turn and a report that a session's own work stopped are the moments a pod grows quiet. An issue
-// key names its project (claim.KeyOfProject), so the key alone finds the row.
-func pullQuietReplacement(ctx context.Context, tx pgx.Tx, issue string) error {
+// pullQuietReplacement makes the quiet replacement row of issue, of project, due at once, inside
+// the transaction of a write of one of its claims or of a report of one of its sessions: the end
+// of a turn and a report that a session's own work stopped are the moments a pod grows quiet. It
+// matches the row's primary key.
+func pullQuietReplacement(ctx context.Context, tx pgx.Tx, project, issue string) error {
 	if issue == "" {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `update quiet_replacements set due = 'epoch', pulls = nextval('deadline_pulls') where issue = $1`, issue)
+	_, err := tx.Exec(ctx, `update quiet_replacements set due = 'epoch', pulls = nextval('deadline_pulls')
+		where project = $1 and issue = $2`, project, issue)
 	return err
 }
 

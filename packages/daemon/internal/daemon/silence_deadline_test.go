@@ -1,10 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -109,6 +113,68 @@ func TestAPullDuringAWakeKeepsTheDeadlineDue(t *testing.T) {
 	}
 	if moved, _ := rig.silenceDue(worker); !moved.Equal(due) {
 		t.Fatalf("a move with the pulls of an older read put the deadline at %s, want it left due at %s", moved, due)
+	}
+}
+
+// A wake that cannot read an issue's claims leaves that issue's deadlines standing a minute on,
+// and the wake there tells the worker. The read fails because the claims table is renamed for that
+// one wake: the deadlines are read from their own table, so only the claims read fails.
+func TestAFailedClaimsReadKeepsTheIssuesDeadlineAMinuteOn(t *testing.T) {
+	t.Parallel()
+	rig := aSilentPhaseWorker(t)
+	worker := claim.RoleImplementer
+	rig.goesQuiet(worker)
+	if _, err := rig.pool.Exec(rig.ctx, `alter table claims rename to claims_unread`); err != nil {
+		t.Fatalf("hide the claims table: %v", err)
+	}
+	rig.s.wakeDueSilences(rig.ctx)
+	if _, err := rig.pool.Exec(rig.ctx, `alter table claims_unread rename to claims`); err != nil {
+		t.Fatalf("put the claims table back: %v", err)
+	}
+	if got := rig.starts(); len(got) != 0 {
+		t.Fatalf("premise: the wake that could not read the claims wrote the start rows %+v, want none", got)
+	}
+	if rows := rig.silenceRows(worker); rows != 1 {
+		t.Fatalf("after a failed claims read the worker holds %d deadlines, want its one", rows)
+	}
+	if due, _ := rig.silenceDue(worker); !due.Equal(rig.clock.Now().Add(orphanSweepInterval)) {
+		t.Fatalf("after a failed claims read the deadline is %s, want a minute on, %s", due, rig.clock.Now().Add(orphanSweepInterval))
+	}
+	rig.clock.advance(orphanSweepInterval)
+	rig.s.wakeDueSilences(rig.ctx)
+	if got := rig.starts(); len(got) != 1 {
+		t.Fatalf("the wake a minute on wrote the start rows %+v, want the one the repair owes", got)
+	}
+}
+
+// Clearing an issue's wait mark through the daemon's records makes its deadlines due at once, so
+// the wake that follows repairs the worker: the record's clear says so, and no claim write does.
+// The wake is the timer's own (wakeDueSilences), not the sweep helper, which pulls the rows itself.
+func TestClearingAWaitMarkMakesTheWorkersDeadlineDue(t *testing.T) {
+	t.Parallel()
+	rig := aSilentPhaseWorker(t)
+	worker := claim.RoleImplementer
+	rig.waitsOn(silenceBlocker)
+	rig.goesQuiet(worker)
+	rig.sweepForSilence()
+	if got := rig.starts(); len(got) != 0 {
+		t.Fatalf("premise: the judgment of a waiting issue wrote the start rows %+v, want none", got)
+	}
+	if due, _ := rig.silenceDue(worker); !due.After(rig.clock.Now()) {
+		t.Fatalf("premise: after the judgment the deadline is %s, want a moment still to come", due)
+	}
+	records := projectRecords{Store: rig.records, project: "LEGION", deadlines: rig.st}
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := rig.records.PutSlot(ctx, tx, record.Slot{Issue: podUpdateIssue, Index: 0, AdmittedAt: rig.clock.Now()}); err != nil {
+			return err
+		}
+		return records.ClearReleasedForWait(ctx, tx, podUpdateIssue)
+	}); err != nil {
+		t.Fatalf("clear the wait mark of %s: %v", podUpdateIssue, err)
+	}
+	rig.s.wakeDueSilences(rig.ctx)
+	if got := rig.starts(); len(got) != 1 {
+		t.Fatalf("the wake after the clear wrote the start rows %+v, want the one the repair owes", got)
 	}
 }
 

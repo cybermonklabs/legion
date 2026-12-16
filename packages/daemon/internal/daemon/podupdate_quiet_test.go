@@ -14,6 +14,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,6 +78,109 @@ func (r *podUpdateRig) quietRows() (int, time.Time) {
 		return rows, time.Time{}
 	}
 	return rows, due.UTC()
+}
+
+// quietPod is the pod the rig's issue's quiet replacement row was judged on, "" where it has none.
+func (r *podUpdateRig) quietPod() string {
+	r.t.Helper()
+	var pod string
+	if err := r.pool.QueryRow(r.ctx, `select coalesce(max(pod), '') from quiet_replacements where issue = $1`, podUpdateIssue).Scan(&pod); err != nil {
+		r.t.Fatalf("read the pod of %s's quiet replacement row: %v", podUpdateIssue, err)
+	}
+	return pod
+}
+
+// A row already judged on a pod keeps it through a relaunch of the issue's only claim: while the
+// relaunch is held in its Resume, the claim records no pod and the Sandbox still has it, so the
+// row stands a minute on with its pod. Once the claim is back in the pod and quiet, the pod is
+// replaced.
+func TestAJudgedQuietRowStandsThroughARelaunchAndThenReplaces(t *testing.T) {
+	t.Parallel()
+	worker := claim.RoleImplementer
+	rig := quietRig(t, readyWorker(worker))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.startsWithANewImage()
+	if pod := rig.quietPod(); pod != podUpdatePod {
+		t.Fatalf("premise: the start's judgment left the row on pod %q, want %q", pod, podUpdatePod)
+	}
+
+	token := rig.tokens[worker]
+	died := *rig.claimOf(worker).Locator
+	conn := fake.NewConn()
+	rig.conns.Register(token, conn)
+	rig.workers[worker] = conn
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
+	rig.launcherStarts(podUpdatePod)
+	entered, release := make(chan struct{}), make(chan struct{})
+	releaseMachine := sync.OnceFunc(func() { close(release) })
+	rig.rt.HoldResume(func() {
+		rig.rt.HoldResume(nil)
+		close(entered)
+		<-release
+	})
+	defer releaseMachine()
+	handled := make(chan error, 1)
+	go func() {
+		m, _ := rig.sup.Machine(token)
+		handled <- m.Handle(rig.ctx, supervise.RuntimeObservation{
+			Observation: runtime.Observation{Locator: died, Kind: runtime.Gone, At: rig.clock.Now(), Detail: "the process ended"},
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the implementer's relaunch never reached the Resume this test holds it in")
+	}
+	rig.passes()
+	if rows, due := rig.quietRows(); rows != 1 || !due.Equal(rig.clock.Now().Add(orphanSweepInterval)) {
+		t.Fatalf("mid-relaunch the issue holds %d rows due %s, want its one a minute on", rows, due)
+	}
+	if pod := rig.quietPod(); pod != podUpdatePod {
+		t.Fatalf("mid-relaunch the row is on pod %q, want %q kept", pod, podUpdatePod)
+	}
+	releaseMachine()
+	if err := <-handled; err != nil {
+		t.Fatalf("the relaunch: %v", err)
+	}
+	rig.registerInto(worker, podUpdatePod)
+	rig.reportsNothingRunning(worker)
+	rig.passes()
+	rig.wantReadThenReplaced("the pass after the relaunched worker reported nothing running")
+}
+
+// A row judged on a pod whose claims now record another pod is over: the pod went, and nothing is
+// read or replaced.
+func TestAQuietRowWhoseClaimsRecordAnotherPodIsDeleted(t *testing.T) {
+	t.Parallel()
+	worker := claim.RoleImplementer
+	rig := quietRig(t, readyWorker(worker))
+	rig.startsWithANewImage()
+	if pod := rig.quietPod(); pod != podUpdatePod {
+		t.Fatalf("premise: the start's judgment left the row on pod %q, want %q", pod, podUpdatePod)
+	}
+	rig.displacedInto(worker, podUpdateReplacementPod)
+	rig.passes()
+	if rows, _ := rig.quietRows(); rows != 0 {
+		t.Fatalf("with the claim in another pod the issue holds %d rows, want none", rows)
+	}
+	rig.wantUntouched("a row whose pod went")
+}
+
+// An update round a claim records holds the quiet replacement: the round owns the pod, so a quiet
+// pod on an older image is neither read nor replaced, and the row is judged again a minute on.
+func TestAnUpdateRoundHoldsTheQuietReplacement(t *testing.T) {
+	t.Parallel()
+	inRound := readyWorker(claim.RoleImplementer)
+	inRound.round, inRound.reasons = podUpdateRound, "image"
+	rig := quietRig(t, inRound, readyWorker(claim.RoleTester))
+	rig.startsWithANewImage()
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.passes()
+	rig.wantUntouched("a quiet pod whose implementer records an update round")
+	if rows, due := rig.quietRows(); rows != 1 || !due.Equal(rig.clock.Now().Add(orphanSweepInterval)) {
+		t.Fatalf("with a claim in an update round the issue holds %d rows due %s, want its one a minute on", rows, due)
+	}
 }
 
 // methodsOf is the method of each runtime call the rig's fake recorded that is one of methods, in

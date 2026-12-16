@@ -191,19 +191,19 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 		at = received
 	}
 	var known bool
-	var issue string
+	var issue, project string
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `with reported as (
 			update claims set activity_at = $2, activity_background = $3, activity_kinds = $4,
 				activity_next_reminder_at = $5, updated_at = now()
 			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token)
 			select exists (select 1 from claims where token = $1 and generation = $6),
-				coalesce((select issue from claims where token = $1), '')`,
+				coalesce((select issue from claims where token = $1), ''), coalesce((select project from claims where token = $1), '')`,
 			// Only the three known kinds are kept (claim.BackgroundWork.KnownKinds): they reach the
 			// architect's worker-background-stalled notice and the daemon's log.
 			string(token), at, a.BackgroundWork.Running,
 			strings.Join(a.BackgroundWork.KnownKinds(), ","), reminder, int64(generation),
-		).Scan(&known, &issue); err != nil {
+		).Scan(&known, &issue, &project); err != nil {
 			return err
 		}
 		// A report can end the reason the claim's silence was judged later (a background job, a
@@ -212,7 +212,7 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 		if _, err := tx.Exec(ctx, `update silence_deadlines set due = 'epoch', pulls = nextval('deadline_pulls') where token = $1`, string(token)); err != nil {
 			return err
 		}
-		if err := pullQuietReplacement(ctx, tx, issue); err != nil {
+		if err := pullQuietReplacement(ctx, tx, project, issue); err != nil {
 			return err
 		}
 		s.claimEventOnCommit(ctx, issue)

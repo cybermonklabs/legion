@@ -26,7 +26,7 @@ type SilenceDue struct {
 // daemon's next wake judges it (internal/daemon's wakeDueSilences), and any other claim has no row.
 // The write makes the quiet replacement row of c's issue due at once too (pullQuietReplacement).
 func keepSilenceDeadline(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	if err := pullQuietReplacement(ctx, tx, c.Issue); err != nil {
+	if err := pullQuietReplacement(ctx, tx, c.Project, c.Issue); err != nil {
 		return err
 	}
 	if c.Issue == "" || c.Role == "" || (c.State != supervise.StateReady && c.State != supervise.StateIdle) {

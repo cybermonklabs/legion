@@ -3,8 +3,9 @@
 -- older image.
 --
 -- The daemon judged a worker's silence, and replaced a quiet pod on an older image, from passes
--- over every claim. Each is now a row with a due moment, and one timer wakes at the earliest due
--- moment of the two tables (internal/daemon's runDeadlines). An event sets a row due at once: a
+-- over every claim. Each is now a row with a due moment, and each table has a timer of its own,
+-- on a goroutine of its own, that wakes at its earliest due moment (internal/daemon's
+-- runDeadlines). An event sets a row due at once: a
 -- write of a claim, or a report of its session. A wake moves each row it judges to its next due
 -- moment, or to a retry where what refused it passes with time, and deletes it only once its
 -- obligation is over.
