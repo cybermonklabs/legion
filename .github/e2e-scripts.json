@@ -975,6 +975,10 @@
     {
       "script": "with-managed-settings.sh",
       "needs": "a host whose kernel grants an unprivileged user and mount namespace (unshare -rm), and a command to run in it; it is a harness another proof runs, not a proof of its own, and it judges nothing"
+    },
+    {
+      "script": "v-controller.sh",
+      "needs": "LEGION_BUILD_JOB_SETTINGS naming the build Job settings, and git, jq, python3, kubectl and gcloud with a manager kubeconfig and the build bucket: it runs packages/daemon's TestTheDaemonKeepsOneSessionOnEachOpenStep, or one of its controls, in a build Job of the cluster (daemon-go-job.sh), which a hosted runner reaches with no credential"
     }
   ]
 }
