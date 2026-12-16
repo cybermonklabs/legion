@@ -39,8 +39,6 @@ theorem cases :
       failedOf (failBase returnInputsCase 200 inputsFailReport) (Case.index returnInputsCase inputsFailReport) ≠ [] ∧
       (∀ id ∈ failedOf (failBase returnInputsCase 200 inputsFailReport) (Case.index returnInputsCase inputsFailReport),
         (failTask returnInputsCase 200 inputsFailReport).id ≠ id) ∧
-      ¬ DefectAt (failBase returnInputsCase 200 inputsFailReport) (Case.index returnInputsCase inputsFailReport)
-        (failRt returnInputsCase inputsFailReport) ∧
       (dropInputs returnInputsCase (NewReport 200 inputsFailReport)).2 = [] ∧
       (step returnInputsCase (NewReport 200 inputsFailReport)).2 ≠ []) := by
   decide +kernel
@@ -61,10 +59,10 @@ theorem refutes_normal : ¬ ValidReportAdvances dropNormal := by
 /-- Clause 23 fails: the attester must wait or be done unless the settle emits; this step does neither. -/
 theorem refutes_inputs : ¬ ValidReportAdvances dropInputs := by
   intro h
-  obtain ⟨_, ⟨hv, hnl, hf, himp, hin, hfailed, hd, hnd, he, _⟩⟩ := cases
+  obtain ⟨_, ⟨hv, hnl, hf, himp, hin, hfailed, hd, he, _⟩⟩ := cases
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
     h.at returnInputsCase 200 inputsFailReport
-  obtain ⟨pre, hS, _, _, _, hwait, _, _, _, _⟩ := h23 hv rfl hnl hf himp hin hfailed hnd
+  obtain ⟨pre, hS, _, _, _, hwait, _, _, _, _⟩ := h23 hv rfl hnl hf himp hin hfailed
   obtain ⟨m, hm, hk⟩ := settle_soFar (Case.index returnInputsCase inputsFailReport) pre (Or.inl hwait)
   have h2 := congrArg Prod.snd hS
   have ht := congrArg (fun out : State × List Effect => out.1.tasks) hS

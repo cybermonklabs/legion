@@ -676,8 +676,7 @@ func TestLean_Faults_RestartMoots_refutes_moot(t *testing.T) {
 
 var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsReturn",
 	"Workflow.returnAttested_input_trace", "Workflow.returnInputTrace_inputs", "Workflow.returnInputTrace_loop",
-	"Workflow.returnInputTrace_coverage", "Workflow.returnInputTrace_round_coverage",
-	"Workflow.oweFailedFrom_last_returned_owe", "Workflow.returnAttested_coverage",
+	"Workflow.returnInputTrace_coverage", "Workflow.oweFailedFrom_last_returned_owe", "Workflow.returnAttested_coverage",
 	"Workflow.returnInputStep_skipped", "Workflow.failedTellSegments_coverage",
 	"Workflow.oweFailedFrom_shape", "Workflow.oweFailedFrom_account",
 	"Workflow.oweFailedFrom_none", "Workflow.oweFailedFrom_last", "Workflow.returnInputStep_effects",
@@ -698,9 +697,6 @@ func TestLean_returnInputTrace_loop(t *testing.T) {
 }
 func TestLean_returnInputTrace_coverage(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnInputTrace_coverage")
-}
-func TestLean_returnInputTrace_round_coverage(t *testing.T) {
-	returnedInputs.Check(t, "Workflow.returnInputTrace_round_coverage")
 }
 func TestLean_oweFailedFrom_last_returned_owe(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.oweFailedFrom_last_returned_owe")

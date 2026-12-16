@@ -64,10 +64,17 @@ import Cores.Workflow.Faults.PullRequestIgnored
 import Cores.Workflow.Faults.LateReviewAnyTask
 import Cores.Workflow.GateRules
 import Cores.Workflow.ReportRuleSettle
-import Cores.Workflow.Rows.FailedFix
-import Cores.Workflow.Faults.FailedFixUncounted
-import Cores.Workflow.Faults.FailedFixCountsAll
+import Cores.Workflow.Rows.ReturnRule
+import Cores.Workflow.Rows.ReturnWhole
+import Cores.Workflow.Faults.ReviewReturnSol
+import Cores.Workflow.Faults.ReviewReturnRefused
+import Cores.Workflow.Rows.OpenSpec
 import Cores.Workflow.SettleDetermined
+import Cores.Workflow.Faults.GateReadAfterOthers
+import Cores.Workflow.Rows.EnterExact
+import Cores.Workflow.Faults.ReviewReturnWholeSol
+import Cores.Workflow.Faults.ReviewReturnRefused2
+import Cores.Workflow.Faults.ReviewReturnExactRefused
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -219,9 +219,6 @@ structure Task where
   pullState : String
   pullHead : String
   pullMergeForward : MergeForward
-  rounds : Int64
-  conflictRounds : Int64
-  capTold : Int64
   agentHeldByChildren : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -389,7 +386,6 @@ structure State where
   openChildren : List OpenChild
   beneath : List String
   resting : List RestingRoot
-  roundCap : Int64
   linked : List PullRequest
   closeHeld : Bool
   entries : List RoleEntry
@@ -561,9 +557,6 @@ def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
-/-- Go's `EffectRecordDefect` (`types.go`): the runner records `Defect` as a defect of the issue (R22),
-for the failure of a step of a task that implements nothing, where no return can take the work back. -/
-def EffectRecordDefect : EffectKind := "record_defect"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 
@@ -576,7 +569,6 @@ structure PullRequestKey where
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
-def NoticePullRequestBlocked : String := "pr-blocked"
 
 structure Notice where
   to : String
@@ -662,14 +654,6 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Defect` (`types.go`): the `task` and `place` of the failed step, and `why`, the defect's
-text. -/
-structure Defect where
-  task : String
-  place : Int64
-  why : String
-  deriving DecidableEq, Repr, Inhabited
-
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -688,7 +672,6 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
-  defect : Defect := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
