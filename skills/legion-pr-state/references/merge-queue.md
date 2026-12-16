@@ -8,7 +8,7 @@ Read its state, its position and the head of its merge group. Read its removals 
 
 ## When an entry comes out or enters again
 
-Take a queued entry out, or enter its head again, only as the rows below say. A change in Dispatch, such as a new spec or Verification version, a design gate or a review round, takes no entry out. Never take an entry out to change its place: an entry entered again goes to the back.
+Only a push of a new head or the pull request's close takes a queued entry out, for every role. A change in Dispatch, such as a new spec or Verification version, a design gate or a review round, takes no entry out. Never take an entry out and enter the same head again, to change its place or for any other cause, because each removal rebuilds every merge group behind it. The one exception is the row below for `UNMERGEABLE` with no merge group. After GitHub removes an entry, enter its head again only as the rows below say.
 
 | What you read | Do |
 | --- | --- |
