@@ -142,7 +142,7 @@ export function SplitButton({
   const close = () => onMenuOpenChange(false);
   const run = (item: SplitButtonItem) => {
     if (item.refused !== undefined) return;
-    chevronRef.current?.focus();
+    chevronRef.current?.focus({ preventScroll: true });
     close();
     item.run();
   };
@@ -275,7 +275,7 @@ export function SplitButton({
               }
               if (event.key === "Tab") {
                 event.preventDefault();
-                chevronRef.current?.focus();
+                chevronRef.current?.focus({ preventScroll: true });
                 close();
                 return;
               }

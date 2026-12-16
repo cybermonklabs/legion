@@ -10,6 +10,7 @@ import {
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
+import { moveTheBox } from "../features/doc/readers-place";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { BrowserDraws, type Draw } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
@@ -2642,13 +2643,13 @@ test("an entry of another selection's identifier never ends the open", async () 
 
 // Chromium makes no later entry for an element it painted out of view (`inbox-open-facts.e2e.ts`,
 // fact 2), so an open whose reader scrolled such an element into view has no time: its record
-// names that scroll. A scroll that follows no wheel, touch, scroll key or scrollbar press of the
-// reader's is the page's own.
+// names that scroll. Of a scroller other than the reading column, a scroll that follows no wheel,
+// touch, scroll key or scrollbar press of the reader's is not theirs.
 test.each([
   { scroll: "the reader's wheel", reader: true },
   { scroll: "the reader's scroll key", reader: true },
   { scroll: "a key the page takes", reader: false },
-  { scroll: "the page's own placement", reader: false },
+  { scroll: "an input-less", reader: false },
 ] as const)(
   "an entry painted out of view and brought into view by $scroll scroll is a missing observation",
   async ({ scroll, reader }) => {
@@ -2702,6 +2703,239 @@ test.each([
     });
   }
 );
+
+/** Makes `pane` the reading column, a scroller 768 px tall from the window's top, with `lead` the
+ *  first box it shows, 100 px down its view and 40 px tall: the box the browser anchors the
+ *  column's scroll to. Answers how to move `lead` up the view and how to make it taller. */
+function readingColumn(pane: HTMLElement): {
+  readonly lift: (by: number) => void;
+  readonly grow: (by: number) => void;
+} {
+  pane.setAttribute("data-inbox-pane-scroller", "");
+  pane.getBoundingClientRect = () => new DOMRect(0, 0, 800, 768);
+  Object.defineProperty(pane, "clientHeight", { configurable: true, value: 768 });
+  const lead = document.createElement("div");
+  let top = 100;
+  let height = 40;
+  lead.getBoundingClientRect = () => new DOMRect(0, top, 200, height);
+  pane.prepend(lead);
+  return {
+    grow: (by) => {
+      height += by;
+    },
+    lift: (by) => {
+      top -= by;
+    },
+  };
+}
+
+// Any scroll of the reading column the page did not write is the reader's, whatever moved it:
+// find-in-page, a link to a block, an assistive tool or another script moves the column with no
+// input the page hears. The page's own write is not, and neither is the browser's scroll
+// anchoring, which moves the column by as far as what it shows moved down its content.
+test.each([
+  { scroll: "a script's", reader: true },
+  { scroll: "the page's own placement", reader: false },
+  { scroll: "the browser's anchoring", reader: false },
+] as const)(
+  "an entry painted out of view and brought into view by $scroll scroll of the reading column names the reader's scroll only where the page did not make it",
+  async ({ scroll, reader }) => {
+    await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+      const lead = readingColumn(pane);
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      to(210);
+      screen.emit([paintedOutOfView(content, 205)]);
+      to(250);
+      moveTheBox(pane, 300);
+      pane.dispatchEvent(new Event("scroll"));
+      to(300);
+      top = 0;
+      if (scroll === "the page's own placement") moveTheBox(pane, 50);
+      else pane.scrollTop += 50;
+      if (scroll !== "the browser's anchoring") lead.lift(50);
+      pane.dispatchEvent(new Event("scroll"));
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: {
+          checks: { not_visible: 1 },
+          incomplete: "target_unpainted",
+          unpainted: ["root"],
+        },
+        render_source: "frame_bound",
+      });
+      if (reader) expect(mark).toHaveProperty("missed_paint.reader_scroll", { at_ms: 200 });
+      else expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+      expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+    });
+  }
+);
+
+// A scroll of the reading column the page did not write that the watch cannot tell from the
+// browser's anchoring is never the reader's: what the column showed moved down its content by
+// another distance than the column scrolled (anchoring and another scroll in one frame), the box
+// it showed grew with its top still (anchoring to text inside it), or the watch holds nothing the
+// column showed before (the column's first scroll, with no input of the reader's behind it).
+test.each([
+  { limit: "mixed_frame", placed: true, shifted: 30, grown: 0 },
+  { limit: "text_anchor", placed: true, shifted: 0, grown: 30 },
+  { limit: "first_scroll", placed: false, shifted: 0, grown: 0 },
+] as const)(
+  "a scroll of the reading column at the watch's limit $limit names an ambiguous scroll and no reader's scroll",
+  async ({ limit, placed, shifted, grown }) => {
+    await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+      const lead = readingColumn(pane);
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      to(210);
+      screen.emit([paintedOutOfView(content, 205)]);
+      to(250);
+      if (placed) {
+        moveTheBox(pane, 300);
+        pane.dispatchEvent(new Event("scroll"));
+      }
+      to(300);
+      top = 0;
+      pane.scrollTop += 50;
+      lead.lift(50 - shifted);
+      lead.grow(grown);
+      pane.dispatchEvent(new Event("scroll"));
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { ambiguous_scroll: { at_ms: 200, limit }, unpainted: ["root"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    });
+  }
+);
+
+// The page cannot resize the window: a resize before completion is the reader's, and where it
+// brought into view an element Chromium had painted out of view, the open's record names it.
+test.each([
+  { act: "the reader's resize of the window", resized: true },
+  { act: "the page's layout", resized: false },
+] as const)(
+  "an entry painted out of view and brought into view by $act names the reader's resize only where they made one",
+  async ({ resized }) => {
+    await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      to(210);
+      screen.emit([paintedOutOfView(content, 205)]);
+      to(300);
+      top = 0;
+      if (resized) window.dispatchEvent(new Event("resize"));
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: {
+          checks: { not_visible: 1 },
+          incomplete: "target_unpainted",
+          unpainted: ["root"],
+        },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+      if (resized) expect(mark).toHaveProperty("missed_paint.reader_resize", { at_ms: 200 });
+      else expect(mark).not.toHaveProperty("missed_paint.reader_resize");
+    });
+  }
+);
+
+/** A tagged picture in the result at `box`, loaded where `loaded` says. */
+function picture(result: HTMLElement, box: () => DOMRect, loaded: () => boolean): HTMLElement {
+  const image = document.createElement("img");
+  image.getBoundingClientRect = box;
+  Object.defineProperty(image, "complete", { get: loaded });
+  Object.defineProperty(image, "naturalWidth", { get: () => (loaded() ? 640 : 0) });
+  image.setAttribute("elementtiming", tag("picture"));
+  result.prepend(image);
+  return image;
+}
+
+// A bare external picture lays out 0 × 0 until its load gives it a size, and Chromium makes no
+// entry for it before then: where its box lies in view it holds the open, whatever its size, so
+// the open ends only at the picture's own paint.
+test("a picture still loading at no size where it lies in view holds the open until its own paint", async () => {
+  await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+    let loaded = false;
+    let box = new DOMRect(0, 50, 0, 0);
+    const image = picture(
+      result,
+      () => box,
+      () => loaded
+    );
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    expect(screen.mark).not.toHaveBeenCalled();
+    loaded = true;
+    box = new DOMRect(0, 50, 640, 480);
+    image.dispatchEvent(new Event("load"));
+    to(320);
+    screen.emit([elementPaint(image, 310)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 210,
+          element_timing: "supported",
+          press_to_mark_ms: 220,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
+// A picture whose box lies outside the view, the one that never loads below the fold among them,
+// holds nothing, and neither does one loaded.
+test.each([
+  { state: "still loading at no size below the fold", top: 900, loaded: false },
+  { state: "loaded at no size in view", top: 50, loaded: true },
+] as const)("a picture $state holds nothing", async ({ top, loaded }) => {
+  await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+    picture(
+      result,
+      () => new DOMRect(0, top, 0, 0),
+      () => loaded
+    );
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 140,
+          element_timing: "supported",
+          estimate_ms: 132,
+          press_to_mark_ms: 150,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
 
 /** Puts in the result what holds the open at `hold`, and answers what releases it. */
 function holding(

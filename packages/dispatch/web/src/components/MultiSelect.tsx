@@ -413,7 +413,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     setActiveValue(value);
     if (props.mode === "single") {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      triggerRef.current?.focus({ preventScroll: true });
       props.onPick(value);
       return;
     }
@@ -435,7 +435,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       awaiting.current = { query: "" };
     } else if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      triggerRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -467,7 +467,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // rather than on the trigger. A press outside moves the focus after this runs, so the focus ends
   // where that press put it.
   useEffect(() => {
-    if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
+    if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus({ preventScroll: true });
     wasOpen.current = open;
   }, [open]);
 

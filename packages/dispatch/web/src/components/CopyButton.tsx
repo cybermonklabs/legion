@@ -279,5 +279,6 @@ function returnFocus(trail: FocusTrail): void {
   if (box === null || box.isConnected || from === null || !from.isConnected) return;
   if (last !== box && last !== taken) return;
   const active = document.activeElement;
-  if (active !== from && (focusOnDocument() || active === taken)) from.focus();
+  if (active !== from && (focusOnDocument() || active === taken))
+    from.focus({ preventScroll: true });
 }

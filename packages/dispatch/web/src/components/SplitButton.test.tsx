@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { watchMoves } from "../__tests__/laid-out-rows";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { PAGE_CHROME_ATTRIBUTE } from "../features/issue-page/page-structure";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
@@ -250,6 +251,30 @@ test("Escape, Tab and an item that moves no focus each leave the focus on the ch
     view.unmount();
   }
 });
+
+// The reader pressed the chevron to open the menu, so it stands in their view: Tab out of the
+// menu, and an item that moves no focus, put them back on it with no scroll of the engine's own.
+test.each(["Tab", "an item"] as const)(
+  "%s puts the reader back on the chevron with no scroll of the engine's own",
+  async (way) => {
+    const user = userEvent.setup();
+    const view = render(<SplitButton groups={[[item("rewrite", "Rewrite", "r")]]} />);
+    const moves = watchMoves();
+    try {
+      const chevron = screen.getByRole("button", { name: "More actions" });
+      await user.click(chevron);
+      if (way === "Tab") await user.keyboard("{Tab}");
+      else await user.click(screen.getByRole("menuitem", { name: "Rewrite" }));
+      expect(document.activeElement).toBe(chevron);
+      expect(moves.focused.filter(({ target }) => target === chevron).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
 
 test("the menu is placed under the whole split button rather than beside its chevron", async () => {
   const user = userEvent.setup();

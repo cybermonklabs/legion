@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
+import { landWhole } from "../../components/focus-place";
 import type { MentionFieldHandle } from "./MentionField";
 
 export function useComposerFocus(
@@ -18,11 +19,13 @@ export function useComposerFocus(
     // module doc of `components/focus-place.ts` states the rule.
     if (takeAutoFocus !== undefined && !takeAutoFocus()) return;
     autoFocused.current = true;
-    field.current?.textarea()?.focus();
+    const box = field.current?.textarea();
+    if (box) landWhole(box);
   }, [autoFocus, field, takeAutoFocus]);
   useEffect(() => {
     if (focusAddedOptionRef.current) {
-      optionLabelFields.current[optionCount - 1]?.textarea()?.focus();
+      const label = optionLabelFields.current[optionCount - 1]?.textarea();
+      if (label) landWhole(label);
       focusAddedOptionRef.current = false;
     }
   }, [focusAddedOptionRef, optionCount, optionLabelFields]);

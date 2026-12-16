@@ -1,3 +1,4 @@
+import { type ColumnMove, columnMoves } from "../features/inbox/pane-placement";
 import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_MISSING,
@@ -9,11 +10,13 @@ import {
 } from "./inbox-open-end";
 import {
   type ElementTimingSupport,
+  INBOX_AMBIGUOUS_SCROLL,
   INBOX_ENTRY_CHECK,
   INBOX_OPEN_BODY_ATTRIBUTE,
   INBOX_OPEN_INCOMPLETE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
   INBOX_OPEN_RECORD_LIMIT,
+  type InboxAmbiguousScrollLimit,
   type InboxEntryCheck,
   type InboxOpenIncomplete,
   type InboxOpenMissedPaint,
@@ -38,12 +41,15 @@ export interface ElementPaint extends PerformanceEntry {
 }
 
 /** What an Inbox press records from the press, before its result watch can arm: every element
- *  entry, when each node was last put into the page, and the latest of the reader's own scrolls
- *  of each scroller. `stop` ends the recording. */
+ *  entry, when each node was last put into the page, the latest of the reader's own scrolls of
+ *  each scroller, each reading column's latest scroll the watch could not tell from the page's,
+ *  and the reader's latest resize of the window. `stop` ends the recording. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
   readonly insertions: WeakMap<Node, number>;
   readonly readerScrolls: Map<EventTarget, number>;
+  readonly ambiguousScrolls: Map<EventTarget, AmbiguousScroll>;
+  readonly readerResize: { at?: number };
   readonly stop: () => void;
 }
 
@@ -144,16 +150,132 @@ const SCROLL_KEYS: Readonly<Record<string, true>> = {
 };
 /** How long a smooth scroll the reader started runs on after the input that started it, at most. */
 const READER_SCROLL_MS = 1_000;
+/** The Inbox's reading column, each of whose scrolls the page writes through one record
+ *  (`columnMoves`). */
+const READING_COLUMN = "[data-inbox-pane-scroller]";
+
+/** How far down `column`'s content the top of `element` stands. */
+function offsetIn(column: HTMLElement, element: Element): number {
+  const port = column.getBoundingClientRect().top + column.clientTop;
+  return element.getBoundingClientRect().top - port + column.scrollTop;
+}
+
+/** An element of what a column shows, how far down the column's content it stood, and how tall
+ *  it stood. */
+interface ShownAt {
+  readonly element: Element;
+  readonly offset: number;
+  readonly height: number;
+}
+
+/** What `column` shows, each where it stands down the column's content: the element the browser
+ *  anchors the column's scroll to, as CSS Scroll Anchoring selects it (the first box in the view
+ *  in the page's order that the browser may anchor to, taken where the view shows it whole and
+ *  else looked into), and each box inside the column around it. Empty where no such box is in
+ *  view. */
+function shownIn(column: HTMLElement): ShownAt[] {
+  const top = column.getBoundingClientRect().top + column.clientTop;
+  const bottom = top + column.clientHeight;
+  const shown: ShownAt[] = [];
+  for (let box: Element | undefined = column; box !== undefined; ) {
+    const inside: Element = box;
+    box = undefined;
+    for (const child of inside.children) {
+      const rect = child.getBoundingClientRect();
+      if (rect.height <= 0 || rect.bottom <= top || rect.top >= bottom) continue;
+      const { overflowAnchor, position } = getComputedStyle(child);
+      if (
+        overflowAnchor === "none" ||
+        position === "absolute" ||
+        position === "fixed" ||
+        position === "sticky"
+      ) {
+        continue;
+      }
+      shown.push({
+        element: child,
+        height: rect.height,
+        offset: rect.top - top + column.scrollTop,
+      });
+      if (rect.top < top || rect.bottom > bottom) box = child;
+      break;
+    }
+  }
+  return shown;
+}
+
+/** A reading column as the reader's record reads it at each of its scrolls: what moved it other
+ *  than the page, and what it showed after its last scroll. */
+interface WatchedColumn {
+  readonly moved: () => ColumnMove | undefined;
+  shown: readonly ShownAt[];
+}
+
+/** A scroll of the reading column the watch could not tell from the page's own or the reader's,
+ *  and the limit it hit. */
+export interface AmbiguousScroll {
+  readonly at: number;
+  readonly limit: InboxAmbiguousScrollLimit;
+}
+
+/** What the reader's record holds: the latest of the reader's scrolls of each scroller (the
+ *  document, for the window), the latest scroll of each reading column the watch could not tell
+ *  from the page's, and the reader's latest resize of the window. */
+interface ReaderActs {
+  readonly scrolls: Map<EventTarget, number>;
+  readonly ambiguous: Map<EventTarget, AmbiguousScroll>;
+  readonly resize: { at?: number };
+}
+
+/** What moved `column` by `by` where the page did not write it, read against `was`, what it showed
+ *  after its scroll before: the browser's anchoring, where something it showed moved down its
+ *  content by as far as the column moved, so it stands where it stood in the view; somebody else,
+ *  where nothing it showed moved at all; else one of the limits of `INBOX_AMBIGUOUS_SCROLL`. */
+function columnScrollCause(
+  column: HTMLElement,
+  was: readonly ShownAt[],
+  by: number
+): "anchoring" | "other" | InboxAmbiguousScrollLimit {
+  const kept = was.filter(({ element }) => element.isConnected);
+  if (kept.length === 0) return INBOX_AMBIGUOUS_SCROLL.firstScroll;
+  let shifted = false;
+  for (const { element, offset } of kept) {
+    const moved = offsetIn(column, element) - offset;
+    if (Math.abs(moved - by) < 1) return "anchoring";
+    if (Math.abs(moved) >= 1) shifted = true;
+  }
+  if (shifted) return INBOX_AMBIGUOUS_SCROLL.mixedFrame;
+  const deepest = was.at(-1);
+  if (
+    deepest?.element.isConnected === true &&
+    Math.abs(deepest.element.getBoundingClientRect().height - deepest.height) >= 1
+  ) {
+    return INBOX_AMBIGUOUS_SCROLL.textAnchor;
+  }
+  return "other";
+}
 
 /**
- * Records in `scrolls` when the reader last scrolled each scroller (the document, for the window):
- * a scroll that follows the reader's wheel, touch, scroll key the page did not take, or press on a
- * scrollbar by less than a smooth scroll lasts. The page's own scroll writes follow none of those,
- * so its placement is never taken for the reader's. Answers what stops the recording.
+ * Records in `acts` when the reader last scrolled each scroller and resized the window, and each
+ * reading column's latest scroll the watch could not tell from the page's.
+ *
+ * A scroll of the reading column is the reader's where the page did not write it (`columnMoves`),
+ * whatever moved it: their wheel, touch, keys or scrollbar, or find-in-page, a link to a block, an
+ * assistive tool or another script. Two scrolls the browser makes for the page are the page's: its
+ * clamp of a column whose content got shorter, and its scroll anchoring (`columnScrollCause`). A
+ * scroll it cannot tell from anchoring is ambiguous, except a first one behind the reader's input.
+ * A scroll of any other scroller is the reader's where it follows their wheel, touch, scroll key
+ * the page did not take, or press on a scrollbar by less than a smooth scroll lasts. Answers what
+ * stops the recording.
  */
-function watchReaderScrolls(scrolls: Map<EventTarget, number>): () => void {
+function watchReaderActs(root: ParentNode, acts: ReaderActs): () => void {
   let inputAt = Number.NEGATIVE_INFINITY;
   let dragging = false;
+  // A column put into the page since the watch began stood at its top before its first scroll.
+  const columns = new WeakMap<Element, WatchedColumn>();
+  for (const column of root.querySelectorAll<HTMLElement>(READING_COLUMN)) {
+    columns.set(column, { moved: columnMoves(column), shown: shownIn(column) });
+  }
   const input = () => {
     inputAt = performance.now();
   };
@@ -179,11 +301,36 @@ function watchReaderScrolls(scrolls: Map<EventTarget, number>): () => void {
   const released = () => {
     dragging = false;
   };
+  const columnScrolled = (column: HTMLElement, at: number) => {
+    let watched = columns.get(column);
+    if (watched === undefined) {
+      watched = { moved: columnMoves(column, 0), shown: [] };
+      columns.set(column, watched);
+    }
+    const move = watched.moved();
+    const was = watched.shown;
+    watched.shown = shownIn(column);
+    if (move === undefined || move.clamped) return;
+    const cause = columnScrollCause(column, was, move.by);
+    if (cause === "anchoring") return;
+    const input = dragging || at - inputAt <= READER_SCROLL_MS;
+    if (cause === "other" || (cause === INBOX_AMBIGUOUS_SCROLL.firstScroll && input)) {
+      acts.scrolls.set(column, at);
+    } else {
+      acts.ambiguous.set(column, { at, limit: cause });
+    }
+  };
   const scrolled = (event: Event) => {
     const at = performance.now();
-    if (event.target !== null && (dragging || at - inputAt <= READER_SCROLL_MS)) {
-      scrolls.set(event.target, at);
+    const { target } = event;
+    if (target instanceof HTMLElement && target.matches(READING_COLUMN)) {
+      columnScrolled(target, at);
+    } else if (target !== null && (dragging || at - inputAt <= READER_SCROLL_MS)) {
+      acts.scrolls.set(target, at);
     }
+  };
+  const resized = () => {
+    acts.resize.at = performance.now();
   };
   const captured = [
     ["wheel", input],
@@ -192,6 +339,7 @@ function watchReaderScrolls(scrolls: Map<EventTarget, number>): () => void {
     ["pointerup", released],
     ["pointercancel", released],
     ["scroll", scrolled],
+    ["resize", resized],
   ] as const;
   for (const [type, listener] of captured) {
     window.addEventListener(type, listener as EventListener, { capture: true, passive: true });
@@ -336,20 +484,22 @@ export class BrowserDraws {
   #layoutChanges = 0;
 
   /** Starts recording an Inbox press's entries, the elements put into `root` and the reader's own
-   *  scrolls, until `releaseInboxPaints`. */
-  holdInboxPaints(root: Node): InboxPaintHold {
+   *  scrolls and resizes, until `releaseInboxPaints`. */
+  holdInboxPaints(root: ParentNode & Node): InboxPaintHold {
     const insertions = new WeakMap<Node, number>();
-    const readerScrolls = new Map<EventTarget, number>();
+    const acts: ReaderActs = { ambiguous: new Map(), resize: {}, scrolls: new Map() };
     const observer = new MutationObserver((records) => noteInsertions(records, insertions));
     observer.observe(root, { childList: true, subtree: true });
-    const stopReaderScrolls = watchReaderScrolls(readerScrolls);
+    const stopReaderActs = watchReaderActs(root, acts);
     const hold: InboxPaintHold = {
+      ambiguousScrolls: acts.ambiguous,
       entries: [],
       insertions,
-      readerScrolls,
+      readerResize: acts.resize,
+      readerScrolls: acts.scrolls,
       stop: () => {
         observer.disconnect();
-        stopReaderScrolls();
+        stopReaderActs();
       },
     };
     this.#inboxHolds.add(hold);
@@ -489,13 +639,20 @@ export class BrowserDraws {
       identifier.length > inboxOpen.identifierPrefix.length;
     // The end rule reads when each element was put into the page and the entries this watch was
     // offered, from the press where the press holds the page, else from this arming; a missed
-    // paint's record reads the reader's own scrolls.
+    // paint's record reads the reader's own scrolls and resizes, and the scrolls it could not
+    // tell from the page's.
     const insertions = inboxOpen?.held?.insertions ?? new WeakMap<Node, number>();
-    const readerScrolls = inboxOpen?.held?.readerScrolls ?? new Map<EventTarget, number>();
-    const stopReaderScrolls =
-      inboxOpen === undefined || inboxOpen.held !== undefined
-        ? undefined
-        : watchReaderScrolls(readerScrolls);
+    const held = inboxOpen?.held;
+    const acts: ReaderActs =
+      held === undefined
+        ? { ambiguous: new Map(), resize: {}, scrolls: new Map() }
+        : {
+            ambiguous: held.ambiguousScrolls,
+            resize: held.readerResize,
+            scrolls: held.readerScrolls,
+          };
+    const stopReaderActs =
+      inboxOpen === undefined || held !== undefined ? undefined : watchReaderActs(root, acts);
     const offered: ElementPaint[] = [];
     const offeredOwn = new WeakSet<ElementPaint>();
     const latestInsertion = (element: Element, moment: number) =>
@@ -605,7 +762,7 @@ export class BrowserDraws {
         root.removeEventListener("error", loaded, true);
         root.removeEventListener("transitionend", restyled, true);
         root.removeEventListener("animationend", restyled, true);
-        stopReaderScrolls?.();
+        stopReaderActs?.();
       }
       stopped();
       return true;
@@ -687,16 +844,23 @@ export class BrowserDraws {
         ) {
           continue;
         }
+        // Chromium makes no entry for an image until it has fully loaded, though its box can
+        // stand on the page from its first byte, at no size where nothing sizes it, so a picture
+        // still loading holds where its box lies in view; a failed load ends the wait as a loaded
+        // one does.
+        const loading = element instanceof HTMLImageElement && !element.complete;
         const body = element.closest(INBOX_OPEN_BODIES);
-        if ((body !== null && !bodyShown(body)) || !inboxOpenInView(element)) continue;
+        if (
+          loading
+            ? !inboxOpenInView(element, true)
+            : (body !== null && !bodyShown(body)) || !inboxOpenInView(element)
+        ) {
+          continue;
+        }
         if (element.closest("[data-markdown-pending]") !== null) {
           return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
         }
-        // Chromium makes no entry for an image until it has fully loaded, though its box can
-        // stand on the page from its first byte; a failed load ends the wait as a loaded one does.
-        if (element instanceof HTMLImageElement && !element.complete) {
-          return stopAt(INBOX_OPEN_INCOMPLETE.pictureLoading);
-        }
+        if (loading) return stopAt(INBOX_OPEN_INCOMPLETE.pictureLoading);
         if (own(identifier)) witnesses.push(element);
         if (inboxOpenDemanded(element)) inView.push(element);
       }
@@ -824,13 +988,24 @@ export class BrowserDraws {
         () => 0
       );
       // The reader's latest own scroll before the last pass of a scroller around an element in
-      // view whose only paint came out of view: the scroll that brought it into view.
+      // view whose only paint came out of view, the latest such scroll the watch could not tell
+      // from the page's, and the reader's latest resize of the window before it: what brought it
+      // into view.
       let scrolledAt: number | undefined;
+      let ambiguous: AmbiguousScroll | undefined;
+      let resizedAt: number | undefined;
       for (const { element, reason } of missing) {
         if (reason !== INBOX_OPEN_MISSING.paintedOutOfView) continue;
-        for (const [scroller, at] of readerScrolls) {
+        if (acts.resize.at !== undefined && acts.resize.at <= last.at) resizedAt = acts.resize.at;
+        for (const [scroller, at] of acts.scrolls) {
           if (at > last.at || (scroller instanceof Node && !scroller.contains(element))) continue;
           if (scrolledAt === undefined || at > scrolledAt) scrolledAt = at;
+        }
+        for (const [scroller, scroll] of acts.ambiguous) {
+          if (scroll.at > last.at || (scroller instanceof Node && !scroller.contains(element))) {
+            continue;
+          }
+          if (ambiguous === undefined || scroll.at > ambiguous.at) ambiguous = scroll;
         }
       }
       const bound =
@@ -858,6 +1033,10 @@ export class BrowserDraws {
         incomplete: last.check,
         layout_changes: this.#layoutChanges - journal.layoutFrom,
         lower_bound: { hold: bound.hold, kept_view: KEPT_VIEW[bound.hold], ms: ms(bound.at) },
+        ...(ambiguous === undefined
+          ? {}
+          : { ambiguous_scroll: { at_ms: ms(ambiguous.at), limit: ambiguous.limit } }),
+        ...(resizedAt === undefined ? {} : { reader_resize: { at_ms: ms(resizedAt) } }),
         ...(scrolledAt === undefined ? {} : { reader_scroll: { at_ms: ms(scrolledAt) } }),
         targets: demanded.length,
         unpainted: unpainted.kept,

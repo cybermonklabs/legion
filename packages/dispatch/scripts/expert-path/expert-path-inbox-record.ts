@@ -54,7 +54,8 @@ function inboxSpeed(report: InboxReport): "pass" | "miss" | "unknown" | "pending
 const TARGET = STEPS["inbox-open"].target;
 
 /** A missing observation's page record, in one line: the check that kept its open from a native
- *  paint, the entries by the check each stopped at, its lower bound and the reader's scroll. */
+ *  paint, the entries by the check each stopped at, its lower bound, the reader's scroll and
+ *  resize, and a scroll the page could not tell from its own. */
 function missedPaintLine(event: InboxEvent, md: (text: string) => string): string[] {
   const missed = event.missedPaint;
   if (missed === undefined) return [];
@@ -68,11 +69,19 @@ function missedPaintLine(event: InboxEvent, md: (text: string) => string): strin
     missed.reader_scroll === undefined
       ? ""
       : ` The reader scrolled before completion, ${missed.reader_scroll.at_ms} ms after the press.`;
+  const resize =
+    missed.reader_resize === undefined
+      ? ""
+      : ` The reader resized the window before completion, ${missed.reader_resize.at_ms} ms after the press.`;
+  const ambiguous =
+    missed.ambiguous_scroll === undefined
+      ? ""
+      : ` A scroll before completion, ${missed.ambiguous_scroll.at_ms} ms after the press, could not be told from the page's own (${missed.ambiguous_scroll.limit}).`;
   const counted = aboveByLowerBound(event, TARGET)
     ? `Its lower bound counts it above the ${TARGET} ms target in the p90 verdict only; its time is unknown.`
     : "Its time is unknown.";
   return [
-    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Lower bound: ${ms} ms, at the release of ${hold}, which ${kept_view ? "kept that part of the view from being shown" : "only delayed the mark"}.${scroll} Target changes: ${changes}. ${counted}`,
+    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Lower bound: ${ms} ms, at the release of ${hold}, which ${kept_view ? "kept that part of the view from being shown" : "only delayed the mark"}.${scroll}${resize}${ambiguous} Target changes: ${changes}. ${counted}`,
   ];
 }
 
@@ -86,7 +95,8 @@ function inboxVerdictLines(report: InboxReport): string[] {
 function lowerBoundLines(report: InboxReport): string[] {
   return COHORTS.map((cohort) => {
     const row = report.cohorts[cohort];
-    return `Inbox open ${cohort} lower bounds and reader scrolls: ${row.byLowerBound} missing observations over ${TARGET} ms by their lower bound, counted above the target in the p90 verdict only; ${row.readerScroll} of ${row.total - row.preRepair} eligible opens scrolled by the reader before completion, with unknown time.`;
+    const eligible = row.total - row.preRepair;
+    return `Inbox open ${cohort} lower bounds and view changes: ${row.byLowerBound} missing observations over ${TARGET} ms by their lower bound, counted above the target in the p90 verdict only; ${row.readerScroll} of ${eligible} eligible opens scrolled by the reader before completion, ${row.readerResize} of ${eligible} resized by the reader before completion and ${row.ambiguousScroll} of ${eligible} scrolled in a way the page could not tell from its own, each with unknown time.`;
   });
 }
 
@@ -285,7 +295,7 @@ export function readInboxRecord(
     const stated = lines.filter((each) => each.startsWith(prefix));
     // A format 6 record can lack the line: its verdict lines carry the decision.
     if (stated.length > 1 || (stated.length === 1 && stated[0] !== line))
-      fail("Inbox open lower bounds and reader scrolls disagree with their joint event evidence.");
+      fail("Inbox open lower bounds and view changes disagree with their joint event evidence.");
   }
   if (!lines.includes(`Inbox open speed condition: ${inboxSpeed(report)}.`))
     fail("Inbox open speed condition disagrees with its cohort evidence.");

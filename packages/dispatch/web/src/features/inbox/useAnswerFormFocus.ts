@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { focusLost } from "../../components/focus-place";
+import { focusLost, landWhole } from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
 import { useSendFormRef } from "./own-send-landing";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -155,7 +155,7 @@ export function useAnswerFormFocus({
               ? '[type="submit"]'
               : "[data-ask-answer]"
           );
-    if (control?.matches(":disabled") === false) control.focus();
+    if (control?.matches(":disabled") === false) landWhole(control);
   }, [formRef, formRefusal, pending, takeFormRefusalFocus]);
   return [formRef, trackForm];
 }

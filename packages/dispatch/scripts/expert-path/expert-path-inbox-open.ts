@@ -239,6 +239,9 @@ function judgeInboxCohort(
     bound: known.length - native,
     byLowerBound: eligible.filter((event) => aboveByLowerBound(event, target)).length,
     readerScroll: eligible.filter((event) => event.missedPaint?.reader_scroll !== undefined).length,
+    readerResize: eligible.filter((event) => event.missedPaint?.reader_resize !== undefined).length,
+    ambiguousScroll: eligible.filter((event) => event.missedPaint?.ambiguous_scroll !== undefined)
+      .length,
     preRepair: events.length - eligible.length,
     uncertain: eligible.filter((event) => event.provenance === "unknown").length,
     unknownTime: eligible.filter(

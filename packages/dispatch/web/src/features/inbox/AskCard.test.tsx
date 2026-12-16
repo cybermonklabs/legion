@@ -12,6 +12,7 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { textBoxes } from "../../__tests__/list-picks";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
@@ -419,6 +420,26 @@ test("a stale change says the answer changed", async () => {
   } finally {
     view.unmount();
     getAsk.mockRestore();
+  }
+});
+
+// The change form takes the press's focus on its first control through the page's own record of
+// its scrolls (`landWhole`): the engine's own focus scroll would move a reading column nobody wrote.
+test("Change answer lands the focus on the form's first control with no scroll of the engine's own", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+  const moves = watchMoves();
+  try {
+    await user.click(await view.findByRole("button", { name: "Change answer" }));
+    const ship = await view.findByRole("radio", { name: "Ship" });
+    expect(ship).toHaveFocus();
+    expect(moves.focused.filter(({ target }) => target === ship).at(-1)?.options).toEqual({
+      preventScroll: true,
+    });
+  } finally {
+    moves.restore();
+    view.unmount();
   }
 });
 
@@ -1444,6 +1465,51 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
     expect(page.queryByRole("dialog", { name: "Hand this question to" })).not.toBeInTheDocument();
     expect(more).toHaveFocus();
   } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    handAskTo.mockRestore();
+    listUsers.mockRestore();
+  }
+});
+
+// The reader pressed More actions to reach the hand-on list, so it stands in their view: a pick
+// puts them back on it with no scroll of the engine's own.
+test("a hand-on pick puts the reader back on More actions with no scroll of the engine's own", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({
+    answer: null,
+    asked_of: "alice",
+    state: "open",
+    waiting_on_person: "alice",
+  });
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice" },
+    { login: "carol" },
+  ]);
+  const handAskTo = answerAskHandOns().mockResolvedValue({
+    ...open,
+    asked_of: "carol",
+    waiting_on_person: "carol",
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  const page = within(document.body);
+  const moves = watchMoves();
+  try {
+    const more = await within(view.container).findByRole("button", { name: "More actions" });
+    await user.click(more);
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+    await user.click(await within(picker).findByRole("button", { name: /^carol/ }));
+    await waitFor(() =>
+      expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
+    );
+    expect(more).toHaveFocus();
+    expect(moves.focused.filter(({ target }) => target === more).at(-1)?.options).toEqual({
+      preventScroll: true,
+    });
+  } finally {
+    moves.restore();
     view.unmount();
     getAsk.mockRestore();
     handAskTo.mockRestore();

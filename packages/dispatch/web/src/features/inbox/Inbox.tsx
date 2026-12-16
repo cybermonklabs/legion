@@ -31,6 +31,7 @@ import {
   firstFocusableIn,
   focusLost,
   focusOwnStop,
+  landWhole,
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -2646,7 +2647,10 @@ function InboxBody({
       label: "Put the cursor in the answer box",
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
-      run: () => inAnswerHand("[data-ask-answer]")?.focus(),
+      run: () => {
+        const box = inAnswerHand("[data-ask-answer]");
+        if (box !== null && box !== undefined) landWhole(box);
+      },
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the
       // focus - the card's own `Ask back instead` or an option inside the column, a row's owner

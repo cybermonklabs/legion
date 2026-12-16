@@ -29,6 +29,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
@@ -162,6 +163,8 @@ const createdComment: Comment = {
 
 interface ComposerOptions {
   agents?: readonly Agent[];
+  /** The composer takes the focus as it mounts (`MentionComposer`'s `autoFocus`). */
+  autoFocus?: boolean;
   anchor?: { artifact: string; mark_id: string; quote: string };
   /** Which box of the writing list this mount stands for; `boxFor` picks the one a host with
    *  these props would be (`DISPATCH_WRITING_BOXES`). */
@@ -220,6 +223,7 @@ function renderComposer(options: ComposerOptions = {}) {
       <MentionComposer
         agents={props.agents}
         anchor={props.anchor}
+        autoFocus={props.autoFocus}
         box={props.box ?? boxFor(props)}
         closed={props.closed}
         edit={props.edit}
@@ -2117,6 +2121,52 @@ test("the Enter that confirms an input method's word in an option's label adds n
     view.unmount();
   }
 });
+
+// The composer's own focus moves go through the page's own record of its scrolls (`landWhole`):
+// a composer in the Inbox's reading column moves the column by no scroll of the engine's own.
+test.each([
+  "its mount's autofocus",
+  "a reply it is opened for",
+  "Keep in Discard draft?",
+  "an added option",
+] as const)(
+  "the composer's field takes the focus %s gives it with no scroll of the engine's own",
+  async (way) => {
+    const user = userEvent.setup();
+    const moves = watchMoves();
+    const { view } = renderComposer(
+      way === "its mount's autofocus"
+        ? { autoFocus: true }
+        : way === "a reply it is opened for"
+          ? { replyTo: { actor: plannerAuthor, excerpt: "", id: "comment-9" } }
+          : way === "an added option"
+            ? { kind: "ask" }
+            : {}
+    );
+    try {
+      let field: HTMLElement;
+      if (way === "Keep in Discard draft?") {
+        field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+        await user.click(field);
+        await user.paste("Keep me");
+        await user.keyboard("{Escape}");
+        await user.click(screen.getByRole("button", { name: "Keep" }));
+      } else if (way === "an added option") {
+        await user.type(screen.getByLabelText("Option 1 label"), "Wait for review{Enter}");
+        field = screen.getByLabelText("Option 2 label");
+      } else {
+        field = await screen.findByLabelText("Comment");
+      }
+      await waitFor(() => expect(field).toHaveFocus());
+      expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
 
 test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();

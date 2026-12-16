@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS, firstFocusableIn, landWhole } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -358,8 +358,9 @@ export function AskBody({
   useEffect(() => {
     if (reasonRequired === reasonFieldShownBefore.current) return;
     reasonFieldShownBefore.current = reasonRequired;
-    if (reasonRequired && focusReasonOnShow.current) {
-      answerFieldRef.current?.textarea()?.focus();
+    const reason = answerFieldRef.current?.textarea();
+    if (reasonRequired && focusReasonOnShow.current && reason) {
+      landWhole(reason);
     }
     focusReasonOnShow.current = false;
   }, [reasonRequired, reasonFieldShownBefore]);
@@ -378,7 +379,8 @@ export function AskBody({
   useLayoutEffect(() => {
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
-      firstFocusableIn(node, () => true)?.focus();
+      const first = firstFocusableIn(node, () => true);
+      if (first !== undefined) landWhole(first);
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
@@ -400,7 +402,7 @@ export function AskBody({
       if (button === null) return undefined;
       if (focusedChoice.current === button || takeChoiceFocus()) {
         focusedChoice.current = button;
-        button.focus();
+        landWhole(button);
       }
       return () => {
         const form = formRef.current;

@@ -59,6 +59,49 @@ export interface SectionHold {
 /** The holds on each column, each its release (`holdsOn`). */
 const columnHolds = new WeakMap<HTMLElement, Set<() => void>>();
 
+/** What moved a column at one of its scrolls other than the page's own write: how far down
+ *  (`by`), and whether that was the browser putting it up to an end now short of where it stood
+ *  (`clamped`). */
+export interface ColumnMove {
+  readonly by: number;
+  readonly clamped: boolean;
+}
+
+/**
+ * Reads `column`'s scrolls, one call for each scroll heard, in order: what moved it other than the
+ * page, or nothing where it stands where it stood at its last scroll or where the page's own last
+ * write left it (`moveTheBox`, `thePageLeftItThere`). It starts from where the column stands now,
+ * or from `at` for a column first heard of at a scroll. The hold's watch reads the column so
+ * (`holdsOn`), and so does the open's timing, which names a move of the column that nobody on the
+ * page wrote as the reader's (`lib/browser-timing-draws.ts`).
+ */
+export function columnMoves(
+  column: HTMLElement,
+  at = column.scrollTop
+): () => ColumnMove | undefined {
+  // Where the column stood at its last scroll, and where the page had left it then.
+  let stood = at;
+  let left = whereThePageLeftIt(column);
+  return () => {
+    const top = column.scrollTop;
+    const record = whereThePageLeftIt(column);
+    // The page's write is where the column stood before this scroll, where the page has written
+    // it since the last one: a browser reports one scroll for every move of a frame.
+    const before = record !== undefined && record !== left ? record : stood;
+    stood = top;
+    left = record;
+    if (top === before || thePageLeftItThere(column)) {
+      return undefined;
+    }
+    // Clamped: put up to an end that is now short of where the column stood. Whole pixels, as
+    // the browser reports both heights, of a column whose offset may be a fraction.
+    return {
+      by: top - before,
+      clamped: top < before && top >= column.scrollHeight - column.clientHeight - 1,
+    };
+  };
+}
+
 /**
  * The holds on `column`, which its one watch lets go once somebody takes the column: the
  * reader's press, wheel, touch or key in it, or a scroll of it that is none of the three the
@@ -77,9 +120,7 @@ function holdsOn(column: HTMLElement): Set<() => void> {
       release();
     }
   };
-  // Where the column stood at its last scroll, and where the page had left it then.
-  let at = column.scrollTop;
-  let left = whereThePageLeftIt(column);
+  const moved = columnMoves(column);
   // The reader's own scroll, from their act until `STILL_FRAMES` frames in a row pass with no
   // scroll of the column that is not the page's.
   let theirs: number | undefined;
@@ -99,23 +140,15 @@ function holdsOn(column: HTMLElement): Set<() => void> {
     if (event.target !== column) {
       return;
     }
-    const top = column.scrollTop;
-    const record = whereThePageLeftIt(column);
-    // The page's write is where the column stood before this scroll, where the page has written
-    // it since the last one: a browser reports one scroll for every move of a frame.
-    const before = record !== undefined && record !== left ? record : at;
-    at = top;
-    left = record;
-    if (top === before || thePageLeftItThere(column)) {
+    const move = moved();
+    if (move === undefined) {
       return;
     }
     if (theirs !== undefined) {
       still = 0;
       return;
     }
-    // Clamped: put up to an end that is now short of where the column stood. Whole pixels, as
-    // the browser reports both heights, of a column whose offset may be a fraction.
-    if (top < before && top >= column.scrollHeight - column.clientHeight - 1) {
+    if (move.clamped) {
       return;
     }
     letGo();

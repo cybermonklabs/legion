@@ -1,3 +1,4 @@
+import { landWhole } from "../../components/focus-place";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 
@@ -79,7 +80,10 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       id: "answer",
       keys: "Enter",
       label: "Put the cursor in the answer box",
-      run: () => card()?.querySelector<HTMLElement>("[data-ask-answer]")?.focus(),
+      run: () => {
+        const box = card()?.querySelector<HTMLElement>("[data-ask-answer]");
+        if (box !== null && box !== undefined) landWhole(box);
+      },
       when: () => {
         const held = card();
         return held !== null && document.activeElement === held;

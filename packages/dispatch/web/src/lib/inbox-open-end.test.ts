@@ -448,6 +448,29 @@ test("a picture, and a box with no words of its own, keep the box rule", () => {
   }
 });
 
+// A picture nothing sizes lays out 0 × 0 until its load gives it a size: it lies in view by where
+// its box stands, though it paints no area yet.
+test("a picture at no size is in view by its place only where that place lies in every cut", () => {
+  const column = drawn("<section style='overflow-y: auto'><img alt=''></section>");
+  place(column, new DOMRect(0, 0, 600, 696), { height: 696, width: 600 });
+  const picture = column.querySelector("img") as HTMLElement;
+  place(picture, new DOMRect(12, 40, 0, 0));
+  expect(inboxOpenInView(picture)).toBe(false);
+  expect(inboxOpenInView(picture, true)).toBe(true);
+  // Below the column's foot, still in the window; below the window; left of the window.
+  for (const rect of [
+    new DOMRect(12, 696, 0, 0),
+    new DOMRect(12, 900, 0, 0),
+    new DOMRect(-1, 40, 0, 0),
+  ]) {
+    place(picture, rect);
+    expect(inboxOpenInView(picture, true)).toBe(false);
+  }
+  picture.hidden = true;
+  place(picture, new DOMRect(12, 40, 0, 0));
+  expect(inboxOpenInView(picture, true)).toBe(false);
+});
+
 /** A code block in a 600 px column that scrolls its two lines sideways inside its 300 px box,
  *  their words laid out at `first` and `second`. */
 function scrolledCode(first: DOMRect, second: DOMRect) {
@@ -548,7 +571,8 @@ test("a text holder's words are cut by its table's sideways scroller", () => {
 
 test("the in-view rule runs from its source text, as a page script carries it", () => {
   const carried = new Function(`return (${inboxOpenInView.toString()})`)() as (
-    element: Element
+    element: Element,
+    placed?: boolean
   ) => boolean;
   const { item, restore } = itemAtTheColumnFoot(696.47);
   try {
@@ -556,6 +580,10 @@ test("the in-view rule runs from its source text, as a page script carries it", 
   } finally {
     restore();
   }
+  const picture = drawn("<img alt=''>");
+  place(picture, new DOMRect(12, 40, 0, 0));
+  expect(carried(picture)).toBe(false);
+  expect(carried(picture, true)).toBe(true);
 });
 
 test("the end rule's module imports nothing, so a frozen base and a page script can take it whole", async () => {

@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { watchMoves } from "../__tests__/laid-out-rows";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 import { ControlRow } from "./ControlRow";
@@ -100,6 +101,26 @@ test("the close the panel is handed shuts it and leaves the reader on the trigge
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
   } finally {
+    view.unmount();
+  }
+});
+
+// The reader pressed the trigger to open the panel, so it stands in their view: the close puts them
+// back on it with no scroll of the engine's own.
+test("the close the panel is handed puts the reader back on the trigger with no scroll of the engine's own", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host />);
+  const moves = watchMoves();
+  try {
+    const trigger = screen.getByRole("button", { name: "Columns" });
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(trigger).toHaveFocus();
+    expect(moves.focused.filter(({ target }) => target === trigger).at(-1)?.options).toEqual({
+      preventScroll: true,
+    });
+  } finally {
+    moves.restore();
     view.unmount();
   }
 });

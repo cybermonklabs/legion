@@ -76,7 +76,7 @@ every press made a mark that reached the receiver;
 each measured mark is the paint of an element of the result (`render_source` `element`), at which the result was visible and held each turn of its thread;
 each run past the bound is explained by its evidence as late content or a missing paint observation;
 a comment read that holds the selected thread holds nothing else, before the press too;
-each press landed on its row; no lab record's missing observation carries a reader's scroll, since the driver never scrolls during an open; and the 90th percentile is at most 200 ms, decided only over a gate run of the production seed and at least 20 presses.
+each press landed on its row; no lab record's missing observation carries a reader's scroll, a reader's resize of the window or a scroll the page could not tell from its own, since the driver never scrolls or resizes during an open; and the 90th percentile is at most 200 ms, decided only over a gate run of the production seed and at least 20 presses.
 A missing observation whose hold kept part of the result from being shown past 200 ms (`missed_paint.lower_bound`, `kept_view`) counts above the target in that percentile and is never a measured time; the report gives how many opens were counted by their lower bound.
 The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
 An answered ask, comment thread, issue-message conversation or Agent conversation with deferred turns is judged against the page's complete thread read and the reader's Inbox row before the press.

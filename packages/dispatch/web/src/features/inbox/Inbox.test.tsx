@@ -10284,6 +10284,52 @@ test("from 1280 px, Enter from the focus stop a Snooze in the column handed the 
   }
 });
 
+// Enter's landing in the column's answer box goes through the page's own record of its scrolls
+// (`landWhole`): the engine's own focus scroll of the column would read as one nobody on the page
+// wrote.
+test("from 1280 px, Enter puts the caret in the column's answer box with no scroll of the engine's own", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <main>
+            <Inbox />
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const moves = watchMoves();
+  try {
+    await screen.findByTestId("inbox-pane");
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    act(() => scroller.focus({ preventScroll: true }));
+    await afterFrameAndTasks();
+    await user.keyboard("{Enter}");
+    const box = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
+    expect(box).toHaveFocus();
+    expect(moves.focused.filter(({ target }) => target === box).at(-1)?.options).toEqual({
+      preventScroll: true,
+    });
+  } finally {
+    moves.restore();
+    view.unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 /** Where a question the column holds past its row stood in the list, and where each key goes
  *  from there: the step starts from the place that row held, so `k` never skips the row above
  *  it and `j` never doubles back up the list. A step off either end of the list moves nothing,

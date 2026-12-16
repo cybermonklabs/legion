@@ -158,7 +158,7 @@ export function PanelTrigger({
   );
   const close = () => {
     onOpenChange(false);
-    trigger.current?.focus();
+    trigger.current?.focus({ preventScroll: true });
   };
   // Held, the trigger refuses only an open: a press on it while its panel is open closes it, and
   // puts the focus back on it where the host asks it to (`pressClosesToTrigger`).

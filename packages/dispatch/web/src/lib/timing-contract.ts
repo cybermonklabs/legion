@@ -103,6 +103,19 @@ export type InboxOpenIncomplete =
   (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
 export const INBOX_TARGET_CHANGES = ["added", "removed", "tagged", "untagged"] as const;
 export type InboxTargetChange = (typeof INBOX_TARGET_CHANGES)[number];
+/** Why the watch could not tell a scroll of the reading column, which the page did not write,
+ *  from the browser's scroll anchoring: what the column showed moved down its content in the same
+ *  frame by another distance than the column scrolled (`mixed_frame`); the box it showed changed
+ *  height with its top still, so the browser may have anchored to text inside it
+ *  (`text_anchor`); or the watch held nothing the column showed before the scroll, with no
+ *  reader's input behind it (`first_scroll`). */
+export const INBOX_AMBIGUOUS_SCROLL = {
+  mixedFrame: "mixed_frame",
+  textAnchor: "text_anchor",
+  firstScroll: "first_scroll",
+} as const;
+export type InboxAmbiguousScrollLimit =
+  (typeof INBOX_AMBIGUOUS_SCROLL)[keyof typeof INBOX_AMBIGUOUS_SCROLL];
 /** The most items each list of a missed-paint record keeps. */
 export const INBOX_OPEN_RECORD_LIMIT = 20;
 
@@ -137,9 +150,21 @@ export type InboxOpenMissedPaint = {
    *  their identifier. */
   changes: readonly { at_ms: number; change: InboxTargetChange; id: string }[];
   changes_more?: number;
-  /** The reader's own scroll before completion, which brought into view elements Chromium had
-   *  painted out of view: Chromium makes no later entry for them, so the open has no time. */
+  /** The reader's latest scroll before completion of a scroller around an element in view that
+   *  Chromium had painted out of view: their wheel, touch, scroll key or scrollbar, or any scroll
+   *  of the reading column the page did not write (find-in-page, a link to a block, an assistive
+   *  tool, another script). Chromium makes no later entry for such an element, so the open has no
+   *  time. */
   reader_scroll?: { at_ms: number };
+  /** The reader's latest resize of the window before completion, where an element in view had
+   *  been painted out of view: the page cannot resize the window, and Chromium makes no later
+   *  entry for such an element. */
+  reader_resize?: { at_ms: number };
+  /** The latest scroll before completion of the reading column around an element in view that
+   *  Chromium had painted out of view, which the page did not write and the watch could not tell
+   *  from the browser's scroll anchoring, and the limit it hit (`INBOX_AMBIGUOUS_SCROLL`). It is
+   *  named in place of `reader_scroll` for that scroll. */
+  ambiguous_scroll?: { at_ms: number; limit: InboxAmbiguousScrollLimit };
   /** The press to the release of the last hold that kept the result from being complete, that
    *  hold, and whether it kept that part of the view from being shown (`kept_view`) rather than
    *  only delaying the mark. */

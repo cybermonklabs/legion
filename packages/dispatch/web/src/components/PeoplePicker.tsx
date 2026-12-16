@@ -92,7 +92,7 @@ export function PeoplePicker({
     document.activeElement instanceof HTMLElement ? document.activeElement : null
   );
   const pick = (login: string) => {
-    opener.current?.focus();
+    opener.current?.focus({ preventScroll: true });
     onClose();
     if (login !== waitingOn) onPick(login);
   };

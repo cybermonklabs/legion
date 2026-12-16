@@ -30,6 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { landWhole } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -1591,7 +1592,7 @@ export function MentionComposer({
       onDiscard={discard}
       onKeep={() => {
         setConfirmingDiscard(false);
-        lastFocusedField.current?.focus();
+        if (lastFocusedField.current !== null) landWhole(lastFocusedField.current);
       }}
     />
   );

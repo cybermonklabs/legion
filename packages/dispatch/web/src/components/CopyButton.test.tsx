@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock } from "../__tests__/fake-clock";
+import { watchMoves } from "../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../__tests__/user";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
@@ -244,6 +245,35 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipb
         expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
         expect(document.activeElement).toBe(button);
       } finally {
+        view.unmount();
+      }
+    });
+  });
+});
+
+// The reader pressed the copy button, so it stands in their view: the focus goes back to it with
+// no scroll of the engine's own.
+test("inside NoTooltips the focus a refused copy gives back to the copy button takes no scroll of the engine's own", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => refused.promise }, "writeText");
+  await withCopyFallback(async () => {
+    await withClipboard({ writeText }, async () => {
+      const view = render(copyBeside(false));
+      const moves = watchMoves();
+      try {
+        const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+        button.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+        await user.click(button);
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+        await act(async () => refused.reject(new Error("denied")));
+        expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+        expect(document.activeElement).toBe(button);
+        expect(moves.focused.filter(({ target }) => target === button).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        moves.restore();
         view.unmount();
       }
     });

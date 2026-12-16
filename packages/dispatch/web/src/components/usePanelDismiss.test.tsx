@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useCallback, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { watchMoves } from "../__tests__/laid-out-rows";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
@@ -48,6 +49,38 @@ test("an Escape that ends an IME composition, marked or sent with keyCode 229, l
   } finally {
     view.unmount();
     window.removeEventListener("keydown", hearBehind);
+    trigger.remove();
+    panel.remove();
+  }
+});
+
+// The reader pressed the trigger to open the popover, so it stands in their view: Escape puts them
+// back on it with no scroll of the engine's own.
+test("Escape closes the popover and puts the reader back on its trigger with no scroll of the engine's own", () => {
+  const trigger = document.createElement("button");
+  const panel = document.createElement("div");
+  const field = document.createElement("input");
+  panel.append(field);
+  document.body.append(trigger, panel);
+  const view = renderHook(() =>
+    usePanelDismiss({
+      onOpenChange: () => {},
+      open: true,
+      panelRef: { current: panel },
+      triggerRef: { current: trigger },
+    })
+  );
+  const moves = watchMoves();
+  try {
+    field.focus();
+    field.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    expect(document.activeElement).toBe(trigger);
+    expect(moves.focused.filter(({ target }) => target === trigger).at(-1)?.options).toEqual({
+      preventScroll: true,
+    });
+  } finally {
+    moves.restore();
+    view.unmount();
     trigger.remove();
     panel.remove();
   }

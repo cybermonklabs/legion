@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { watchMoves } from "../__tests__/laid-out-rows";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
@@ -285,6 +286,31 @@ test("a panel tells its host what dismissed it: Escape, Tab past its end, a pres
     view.unmount();
   }
 });
+
+// The reader pressed the anchor to open the panel, so it stands in their view: the focus goes back
+// to it with no scroll of the engine's own, which in the Inbox's reading column would read as a
+// scroll nobody on the page wrote.
+test.each(["Escape", "Tab"] as const)(
+  "%s out of a panel puts the reader back on its anchor with no scroll of the engine's own",
+  async (way) => {
+    const user = userEvent.setup();
+    const view = render(<DismissedPanel dismissals={[]} />);
+    const moves = watchMoves();
+    try {
+      const open = screen.getByRole("button", { name: "Open" });
+      await user.click(open);
+      if (way === "Tab") await user.tab();
+      else await user.keyboard("{Escape}");
+      expect(open).toHaveFocus();
+      expect(moves.focused.filter(({ target }) => target === open).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
 
 // The Escape that ends an input method's composition cancels what the reader was composing and is
 // the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the

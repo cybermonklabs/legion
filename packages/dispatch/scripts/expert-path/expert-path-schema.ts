@@ -511,6 +511,11 @@ export interface InboxCohort {
   byLowerBound: number;
   /** Eligible opens whose reader scrolled before completion, which keep unknown time. */
   readerScroll: number;
+  /** Eligible opens whose reader resized the window before completion, which keep unknown time. */
+  readerResize: number;
+  /** Eligible opens with a scroll before completion the page could not tell from its own or the
+   *  reader's, which keep unknown time. */
+  ambiguousScroll: number;
   preRepair: number;
   uncertain: number;
   unknownTime: number;

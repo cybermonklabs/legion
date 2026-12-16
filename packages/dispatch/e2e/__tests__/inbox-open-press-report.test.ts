@@ -1383,16 +1383,20 @@ test("a pressure stall file reads as its some and full lines, and a file with no
 
 /** A missing observation's mark: a frame estimate in a browser that reports Element Timing, with
  *  the page's record of why no paint ended it, the lower bound `bound` its last hold gives, and
- *  the reader's scroll before completion where one is given (ms from the press). */
+ *  the reader's scroll and resize of the window, and a scroll the page could not tell from its
+ *  own, before completion where they are given (ms from the press). */
 function missedPaint(
   ms: number,
   bound: { readonly ms: number; readonly kept_view: boolean },
-  readerScrollMs?: number
+  readerScrollMs?: number,
+  readerResizeMs?: number,
+  ambiguousScroll?: { readonly at_ms: number; readonly limit: string }
 ) {
   return {
     ...estimate(ms),
     element_timing: "supported",
     missed_paint: {
+      ...(ambiguousScroll === undefined ? {} : { ambiguous_scroll: ambiguousScroll }),
       changes: [],
       checked_ms: ms,
       checks: {},
@@ -1401,6 +1405,7 @@ function missedPaint(
       incomplete: "target_unpainted",
       layout_changes: 0,
       lower_bound: { hold: "pending_markdown", ...bound },
+      ...(readerResizeMs === undefined ? {} : { reader_resize: { at_ms: readerResizeMs } }),
       ...(readerScrollMs === undefined ? {} : { reader_scroll: { at_ms: readerScrollMs } }),
       targets: 1,
       unpainted: ["body"],
@@ -1513,6 +1518,61 @@ test("a lab record whose missing observation carries the reader's scroll fails t
   ]);
   expect(sequenceOf(judgement, "phone", "repeated")).toMatchObject({
     counts: { readerScroll: 1 },
+    n: REQUIRED_PRESSES,
+  });
+});
+
+test("a lab record whose missing observation carries the reader's resize of the window fails the resize gate, its open still counted with unknown time", () => {
+  const resized = open(
+    "phone",
+    "agent",
+    "repeated",
+    6,
+    missedPaint(260, { kept_view: false, ms: 240 }, undefined, 110)
+  );
+  const judgement = judge(replace(caseOf("phone", "agent"), resized));
+
+  expect(pressOf(judgement, "phone", "agent", "repeated", 6)).toMatchObject({
+    ms: null,
+    readerResize: 110,
+    readerScroll: null,
+  });
+  expect(failed(judgement)).toEqual([
+    { gate: "native", kind: "agent", layout: "phone", sequence: "repeated" },
+    { gate: "resize", kind: "agent", layout: "phone", sequence: "repeated" },
+  ]);
+  expect(sequenceOf(judgement, "phone", "repeated")).toMatchObject({
+    counts: { readerResize: 1, readerScroll: 0 },
+    gates: { resize: "fail", scroll: "pass" },
+    n: REQUIRED_PRESSES,
+  });
+});
+
+test("a lab record whose missing observation carries a scroll the page could not tell from its own fails the ambiguous gate, its open still counted with unknown time", () => {
+  const ambiguous = open(
+    "phone",
+    "agent",
+    "repeated",
+    6,
+    missedPaint(260, { kept_view: false, ms: 240 }, undefined, undefined, {
+      at_ms: 120,
+      limit: "mixed_frame",
+    })
+  );
+  const judgement = judge(replace(caseOf("phone", "agent"), ambiguous));
+
+  expect(pressOf(judgement, "phone", "agent", "repeated", 6)).toMatchObject({
+    ambiguousScroll: { at: 120, limit: "mixed_frame" },
+    ms: null,
+    readerScroll: null,
+  });
+  expect(failed(judgement)).toEqual([
+    { gate: "native", kind: "agent", layout: "phone", sequence: "repeated" },
+    { gate: "ambiguous", kind: "agent", layout: "phone", sequence: "repeated" },
+  ]);
+  expect(sequenceOf(judgement, "phone", "repeated")).toMatchObject({
+    counts: { ambiguousScroll: 1, readerScroll: 0 },
+    gates: { ambiguous: "fail", scroll: "pass" },
     n: REQUIRED_PRESSES,
   });
 });

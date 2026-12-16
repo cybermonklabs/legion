@@ -7,10 +7,12 @@ import {
 } from "../../web/src/app-route-paths";
 import {
   type DisplayMissingReason,
+  INBOX_AMBIGUOUS_SCROLL,
   INBOX_ENTRY_CHECK,
   INBOX_OPEN_INCOMPLETE,
   INBOX_OPEN_RECORD_LIMIT,
   INBOX_TARGET_CHANGES,
+  type InboxAmbiguousScrollLimit,
   type InboxEntryCheck,
   type InboxOpenMissedPaint,
   isDisplayMissingReason,
@@ -58,6 +60,7 @@ function projectInboxContext(
 const missedPaintId = /^[^\r\n]{0,200}$/;
 const entryChecks: readonly string[] = Object.values(INBOX_ENTRY_CHECK);
 const incompleteChecks: readonly string[] = Object.values(INBOX_OPEN_INCOMPLETE);
+const ambiguousLimits: readonly string[] = Object.values(INBOX_AMBIGUOUS_SCROLL);
 type MissedPaint = InboxOpenMissedPaint;
 // A record's event evidence can hold the shape a page wrote when an open renewed its bodies:
 // `before_renewal` for an entry painted before its element's last renewal, and each renewal's
@@ -101,7 +104,9 @@ function missedPaintFields(
   raw: Record<string, unknown>,
   allowed: readonly string[],
   lists: readonly string[]
-): Omit<MissedPaint, "lower_bound" | "reader_scroll"> | undefined {
+):
+  | Omit<MissedPaint, "ambiguous_scroll" | "lower_bound" | "reader_resize" | "reader_scroll">
+  | undefined {
   const entries = list(raw.entries, (row) => {
     const id = text(row.id, missedPaintId);
     const renderMs = row.render_ms === undefined ? undefined : time(row.render_ms);
@@ -180,19 +185,30 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
   const ms = time(bound?.ms);
   const hold = oneOf<MissedPaint["lower_bound"]["hold"]>(bound?.hold, incompleteChecks);
   const keptView = bound?.kept_view;
-  const scrolled = raw.reader_scroll !== undefined;
   const scrollAt = time(record(raw.reader_scroll)?.at_ms);
+  const resizeAt = time(record(raw.reader_resize)?.at_ms);
+  const ambiguousAt = time(record(raw.ambiguous_scroll)?.at_ms);
+  const limit = oneOf<InboxAmbiguousScrollLimit>(
+    record(raw.ambiguous_scroll)?.limit,
+    ambiguousLimits
+  );
   if (
     fields === undefined ||
     ms === undefined ||
     hold === undefined ||
     typeof keptView !== "boolean" ||
-    (scrolled && scrollAt === undefined)
+    (raw.reader_scroll !== undefined && scrollAt === undefined) ||
+    (raw.reader_resize !== undefined && resizeAt === undefined) ||
+    (raw.ambiguous_scroll !== undefined && (ambiguousAt === undefined || limit === undefined))
   )
     return;
   return {
     ...fields,
+    ...(ambiguousAt === undefined || limit === undefined
+      ? {}
+      : { ambiguous_scroll: { at_ms: ambiguousAt, limit } }),
     lower_bound: { hold, kept_view: keptView, ms },
+    ...(resizeAt === undefined ? {} : { reader_resize: { at_ms: resizeAt } }),
     ...(scrollAt === undefined ? {} : { reader_scroll: { at_ms: scrollAt } }),
   };
 }
@@ -201,7 +217,13 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
  *  its bodies: each renewal and recovery request, and no lower bound. */
 export function isRenewedMissedPaint(value: unknown): boolean {
   const raw = record(value);
-  if (raw === undefined || raw.lower_bound !== undefined || raw.reader_scroll !== undefined)
+  if (
+    raw === undefined ||
+    raw.lower_bound !== undefined ||
+    raw.reader_scroll !== undefined ||
+    raw.reader_resize !== undefined ||
+    raw.ambiguous_scroll !== undefined
+  )
     return false;
   const renewals = list(raw.renewals, (row) =>
     time(row.at_ms) === undefined ||

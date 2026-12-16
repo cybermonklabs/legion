@@ -130,7 +130,16 @@ import type { Placement } from "./timing-record-check";
 
 // --- the gates ---------------------------------------------------------------------------------
 
-type GateName = "marks" | "native" | "bound" | "membership" | "driver" | "scroll" | "p90";
+type GateName =
+  | "marks"
+  | "native"
+  | "bound"
+  | "membership"
+  | "driver"
+  | "scroll"
+  | "resize"
+  | "ambiguous"
+  | "p90";
 /** `not gating`: a profile run's percentile, which holds the profiler's and the trace's own work,
  *  or a probe run's, whose times are figures beside the candidate's; neither decides anything,
  *  and only a gate run's percentile without the probe is the qualifying one. */
@@ -181,6 +190,12 @@ interface PressJudgement {
   readonly byLowerBound: boolean;
   /** The reader's scroll before completion that the press's mark records, ms from the press. */
   readonly readerScroll: number | null;
+  /** The reader's resize of the window before completion that the press's mark records, ms from
+   *  the press. */
+  readonly readerResize: number | null;
+  /** The scroll before completion that the press's mark records as one the page could not tell
+   *  from its own or the reader's, with the limit it hit; null where the mark records none. */
+  readonly ambiguousScroll: { readonly at: number; readonly limit: string } | null;
   /** The completion check the page's watch last stopped at, for a missing observation whose mark
    *  records why: `nothing_in_view` where no demanded element was in view at all. */
   readonly missedCheck: InboxOpenIncomplete | null;
@@ -229,6 +244,8 @@ interface SequenceJudgement {
      *  `lateContent` counts the runs over the bound. */
     readonly byLowerBound: number;
     readonly readerScroll: number;
+    readonly readerResize: number;
+    readonly ambiguousScroll: number;
     /** Presses with no figure (`PressJudgement.noFigure`). */
     readonly noFigure: number;
     /** Presses of a probe run in which the probe tagged nothing (`ProbeJudgement.taggedNothing`). */
@@ -683,6 +700,14 @@ function judgePress(
           : "completed",
     missedCheck: mark?.missedPaint?.incomplete ?? null,
     probe,
+    readerResize: mark?.missedPaint?.reader_resize?.at_ms ?? null,
+    ambiguousScroll:
+      mark?.missedPaint?.ambiguous_scroll === undefined
+        ? null
+        : {
+            at: mark.missedPaint.ambiguous_scroll.at_ms,
+            limit: mark.missedPaint.ambiguous_scroll.limit,
+          },
     readerScroll: mark?.missedPaint?.reader_scroll?.at_ms ?? null,
     sequence: press.sequence,
     thread,
@@ -730,6 +755,26 @@ function judgeSequence(
             ],
           ]
         : []
+    ),
+    ambiguous: counted.flatMap((press) =>
+      press.ambiguousScroll === null
+        ? []
+        : [
+            [
+              press,
+              `a scroll ${press.ambiguousScroll.at} ms after the press could not be told from the page's own (${press.ambiguousScroll.limit}), and the lab's driver never scrolls`,
+            ],
+          ]
+    ),
+    resize: counted.flatMap((press) =>
+      press.readerResize === null
+        ? []
+        : [
+            [
+              press,
+              `the reader resized the window ${press.readerResize} ms after the press, which the lab's driver never does`,
+            ],
+          ]
     ),
     scroll: counted.flatMap((press) =>
       press.readerScroll === null
@@ -802,6 +847,8 @@ function judgeSequence(
     membership: offending.membership.length > 0 ? "fail" : "pass",
     native: offending.native.length > 0 ? "fail" : "pass",
     p90: p90.decision,
+    resize: offending.resize.length > 0 ? "fail" : "pass",
+    ambiguous: offending.ambiguous.length > 0 ? "fail" : "pass",
     scroll: offending.scroll.length > 0 ? "fail" : "pass",
   };
   const failures: GateFailure[] = Object.entries(offending).flatMap(([gate, entries]) =>
@@ -843,6 +890,8 @@ function judgeSequence(
         noElementPaint: count((press) => press.native === "no element paint"),
         noFigure,
         noMark: count((press) => press.mark === "none"),
+        readerResize: offending.resize.length,
+        ambiguousScroll: offending.ambiguous.length,
         readerScroll: offending.scroll.length,
         taggedNothing: counted.filter((press) => press.probe?.taggedNothing === true).length,
         undelivered: count((press) => press.mark === "undelivered"),
@@ -1637,15 +1686,15 @@ function headLines({ head, run, seed }: StoredRun): string[] {
 
 function gateLines(judgement: Judgement): string[] {
   const lines = [
-    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | scroll | no element paint | late content | missing paint | unknown bound | undelivered | no mark | driver errors | by lower bound | reader scroll | no figure |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | scroll | resize | ambiguous | no element paint | late content | missing paint | unknown bound | undelivered | no mark | driver errors | by lower bound | reader scroll | reader resize | ambiguous scroll | no figure |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const entry of judgement.sequences) {
     const { counts, gates } = entry;
     const range =
       entry.p90Range === null ? "—" : `${shown(entry.p90Range[0])} / ${shown(entry.p90Range[1])}`;
     lines.push(
-      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${gates.scroll} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.driverErrors} | ${counts.byLowerBound} | ${counts.readerScroll} | ${counts.noFigure} |`
+      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${gates.scroll} | ${gates.resize} | ${gates.ambiguous} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.driverErrors} | ${counts.byLowerBound} | ${counts.readerScroll} | ${counts.readerResize} | ${counts.ambiguousScroll} | ${counts.noFigure} |`
     );
   }
   return lines;
@@ -1708,6 +1757,14 @@ function attemptLines(
         ...(press.readerScroll === null
           ? []
           : [`the reader scrolled ${press.readerScroll} ms after the press`]),
+        ...(press.readerResize === null
+          ? []
+          : [`the reader resized the window ${press.readerResize} ms after the press`]),
+        ...(press.ambiguousScroll === null
+          ? []
+          : [
+              `a scroll ${press.ambiguousScroll.at} ms after the press could not be told from the page's own (${press.ambiguousScroll.limit})`,
+            ]),
       ].join("; ");
       lines.push(
         `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${content} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`

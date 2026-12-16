@@ -7,6 +7,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
@@ -295,6 +296,30 @@ test("a key typed straight after a pick in the middle of a draft lands right aft
     expect(field.selectionStart).toBe(typed.length);
     expect(field.selectionEnd).toBe(typed.length);
   } finally {
+    restore();
+  }
+});
+
+// The caret a pick owes the box takes the focus through the page's own record of its scrolls
+// (`landWhole`): a composer in the Inbox's reading column moves the column by no scroll of the
+// engine's own.
+test("the caret a pick owes the box takes the focus with no scroll of the engine's own", async () => {
+  const user = userEvent.setup({ delay: null });
+  const { restore } = renderField();
+  const moves = watchMoves();
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("Hello @");
+    await screen.findByRole("option", PLANNER_ROW);
+    await user.keyboard("{Enter}");
+    expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session)");
+    expect(field).toHaveFocus();
+    expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
+      preventScroll: true,
+    });
+  } finally {
+    moves.restore();
     restore();
   }
 });

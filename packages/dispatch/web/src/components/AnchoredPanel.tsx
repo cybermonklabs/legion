@@ -501,7 +501,7 @@ export function AnchoredPanel({
       // From the panel, by Tab past its last control or Shift+Tab past its first, the reader is
       // leaving it: it closes, and they are back on the focus target.
       if (inside.current) {
-        (returnFocusRef ?? anchorRef).current?.focus();
+        (returnFocusRef ?? anchorRef).current?.focus({ preventScroll: true });
         dismiss.current("tab");
         return;
       }
@@ -550,7 +550,7 @@ export function AnchoredPanel({
       if (dialogOpenWithin([panelRef.current])) return;
       event.preventDefault();
       event.stopPropagation();
-      (returnFocusRef ?? anchorRef).current?.focus();
+      (returnFocusRef ?? anchorRef).current?.focus({ preventScroll: true });
       dismiss.current("escape");
     };
     document.addEventListener("focusin", followFocus, true);

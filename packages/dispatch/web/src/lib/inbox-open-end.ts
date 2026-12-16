@@ -110,11 +110,13 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
  * drawing, and a box whose words all sit in boxes inside it count by their box, as does an element
  * whose words the browser lays out in no rectangle.
  * `aria-hidden` hides nothing from paint, only from assistive technology, so it does not count.
+ * With `placed`, a box of no size counts as the pixel at its top-left corner: where it lies rather
+ * than what it paints, for a picture that lays out 0 × 0 until its load gives it a size.
  *
  * It refers to nothing outside its own body, so a page script can carry it as source text
  * (`inboxOpenInView.toString()`).
  */
-export function inboxOpenInView(element: Element): boolean {
+export function inboxOpenInView(element: Element, placed = false): boolean {
   if (element.closest("[hidden]") !== null) return false;
   if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
     return false;
@@ -122,7 +124,15 @@ export function inboxOpenInView(element: Element): boolean {
   const owner = element.ownerDocument;
   const view = owner.defaultView;
   if (view === null) return false;
-  const bounds = element.getBoundingClientRect();
+  const box = element.getBoundingClientRect();
+  const bounds = placed
+    ? {
+        bottom: Math.max(box.bottom, box.top + 1),
+        left: box.left,
+        right: Math.max(box.right, box.left + 1),
+        top: box.top,
+      }
+    : box;
   // The window's cut of the box comes first: it costs no style read, and most of a long thread's
   // boxes lie outside it. Words that overflow a box lying wholly outside the window go uncounted.
   if (
