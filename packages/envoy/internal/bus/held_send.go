@@ -126,11 +126,6 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 // recoveredSend runs send, the subscribe and send of a held send (startHeldSend), and answers a panic
 // of it as heldSendPanicked's error rather than letting it end the process.
 func recoveredSend(send func() error) (err error) {
-	defer func() {
-		if value := recover(); value != nil {
-			err = heldSendPanicked(value)
-		}
-	}()
 	return send()
 }
 
