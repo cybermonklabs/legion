@@ -349,8 +349,8 @@ func (r *statesProof) completionKeys(issue *statesIssue) []string {
 // testing of issue naming its test record with verdict, while the issue stands where it stands at
 // this read: the issue, its tree's run and its own generation, the serving run (the issue's
 // generation, the one a completion the route takes serves), the role, the issue's phase, the task
-// the tester's step is of where the issue has plan rows (its row's StepTask), the task's pass
-// (record.Store.ReturnCounts), the handoff record and the verdict, pass or fail, which that route
+// of its plan where it has plan rows (each issue of this proof has a plan of one task), that task's
+// pass (record.Store.ReturnCounts), the handoff record and the verdict, pass or fail, which that route
 // required of a tester. This release's route leaves the verdict's segment empty where the test
 // record carries a serial (api's answerCompletion).
 func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) string {
@@ -361,15 +361,16 @@ func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) strin
 		if err != nil || held == nil {
 			return fmt.Errorf("read %s: %v", issue.key, err)
 		}
-		rows, err := r.records.Phases(ctx, tx, issue.key)
+		stored, err := r.records.Plan(ctx, tx, issue.key, held.Generation)
 		if err != nil {
 			return err
 		}
 		task := ""
-		for _, row := range rows {
-			if row.Role == claim.RoleTester && row.StepTask != "" {
-				task = row.StepTask
+		if stored != nil {
+			if len(stored.Tasks) != 1 {
+				return fmt.Errorf("the plan of %s holds %d tasks, want the one this proof gives each issue", issue.key, len(stored.Tasks))
 			}
+			task = stored.Tasks[0].Task
 		}
 		counts, err := r.records.ReturnCounts(ctx, tx, issue.key, held.Generation, task)
 		if err != nil {
