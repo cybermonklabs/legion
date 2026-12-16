@@ -581,7 +581,7 @@ func pairVectorSQL(axis, other, similarity string) string {
 // mask. These statements retain direct checks on the full-arm generator.
 func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) string {
 	arms := kinds.candidateKinds()
-	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms) +
+	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms, searchMeaningWalkOfTheCheck) +
 		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms)
 }
 
@@ -590,7 +590,7 @@ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) s
 	if excluding {
 		seen, excluded = 15, relatedExcludedOwners(14)
 	}
-	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
+	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0, searchMeaningWalkOfTheCheck) +
 		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
 }
 

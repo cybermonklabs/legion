@@ -117,7 +117,8 @@ func (p searchParameters) projectScope() searchProjectScope {
 // where any of them is one: a project the caller may not read answers no row of any arm (the arms'
 // own access tests), so its rows are not read at all - a walk the readable projects alone fill
 // does not come back short and sort them all again. A list naming no project the caller may read
-// is kept as it is, and the arms answer nothing.
+// runs no statement (namesNoProjectItsReaderMayRead), and a statement sent one anyway, as a test
+// sends it, keeps it as it is, and its arms answer nothing.
 func (p searchParameters) projectArgument() any {
 	if p.projectScope() == searchSeveralProjects {
 		if p.viewer.All {
@@ -132,6 +133,32 @@ func (p searchParameters) projectArgument() any {
 		return readable
 	}
 	return p.project
+}
+
+// namesNoProjectItsReaderMayRead reports whether the search names a project, or several, and its
+// reader may read none of them (viewer.Sees). An item of a project is one its reader may see only
+// where he may read the project, and no item of no project is in a project the search names, so
+// such a search answers no item, and its runners answer the empty page without a statement
+// (runKeywordSearch, runMeaningSearch). A project that does not exist is one he may not read, so
+// it takes the same path, with the same answer at the same speed: the answer does not tell a
+// project he may not read from one that does not exist.
+func (p searchParameters) namesNoProjectItsReaderMayRead() bool {
+	if p.viewer.All {
+		return false
+	}
+	if len(p.projects) > 0 {
+		return !slices.ContainsFunc(p.projects, func(project string) bool { return slices.Contains(p.viewer.Sees, project) })
+	}
+	return p.project != "" && !slices.Contains(p.viewer.Sees, p.project)
+}
+
+// namesOneProject reports whether the search names exactly one project, by either version's
+// parameter, whose search by keywords keeps its exact pass for longer (exactReadBound).
+func (p searchParameters) namesOneProject() bool {
+	if len(p.projects) > 0 {
+		return len(p.projects) == 1
+	}
+	return p.project != ""
 }
 
 // numberScope is the project a bare issue number names: the project filter when the request

@@ -124,15 +124,22 @@ type serverSearchState struct {
 	// race against 2 s of wall clock.
 	slotWait time.Duration
 	// searchBound overrides the bound each regular search statement runs under
-	// (statementBound); zero, which every server the deployment builds leaves it, means
-	// SearchStatementBound. Only a test sets it (endSearchStatementsAt), so a statement the test
-	// holds is ended at a bound of its own rather than at production's fifteen seconds, on that
-	// test's server alone and on no server of the tests beside it.
+	// (statementBound), and the whole bound a search at a cut splits (searchBoundsAtACut); zero,
+	// which every server the deployment builds leaves it, means SearchStatementBound, and
+	// searchCutBound at a cut. Only a test sets it (endSearchStatementsAt), so a statement the test
+	// holds is ended at a bound of its own rather than at production's 4.5 s, on that test's server
+	// alone and on no server of the tests beside it.
 	searchBound time.Duration
 	// searchKeywordHalf overrides the bound on the keyword half of a search (keywordBound); zero,
 	// which every server the deployment builds leaves it, means searchKeywordBound. Only a test
 	// sets it (endSearchKeywordHalfAt), on that test's server alone.
 	searchKeywordHalf time.Duration
+	// searchExactRead overrides the bound on the exact pass of a search by keywords
+	// (exactReadBound); zero, which every server the deployment builds leaves it, means
+	// searchBM25ExactBound, or searchBM25ScopedExactBound for a search naming one project. Only a
+	// test sets it, so a read it holds runs past a bound of its own, on that test's server alone,
+	// and the search reads the capped form after it.
+	searchExactRead time.Duration
 	// searchCutKeywordBudget overrides the part of the bound a search at a cut keeps for the
 	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
 	// server the deployment builds leaves it, means searchKeywordBudgetAtACut. Only a test sets
@@ -140,7 +147,8 @@ type serverSearchState struct {
 	// finish need not race the wall clock.
 	searchCutKeywordBudget time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
-	// statement and keyword fallback (searchBoundsAtACut); zero keeps statementBound().
+	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchBound, or
+	// searchCutBound where that is zero too.
 	// Only a test sets it, independently of the regular searchBound.
 	cutStatementBound time.Duration
 	// termStats is the per-project term-statistics refreshes a related-item check started
