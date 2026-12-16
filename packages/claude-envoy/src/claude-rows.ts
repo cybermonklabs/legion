@@ -139,7 +139,10 @@ export function isPictureAttachmentRow(content: readonly ModContentBlock[]): boo
 
 /** The tags and the two fixed sentences the wrapper around a mid-turn message is made of
  *  (`claudeMidTurnMessage`): the opening tag, the announcement, the person's words, Claude
- *  Code's note to the model, the closing tag. */
+ *  Code's note to the model, the closing tag. The daemon's Claude Code bridge reads the wrapper
+ *  with a copy written by hand in Go (`midTurnMessage`,
+ *  `packages/daemon/internal/claudebridge/native_writes.go`), held to this reading by
+ *  `packages/contracts/fixtures/claude-mid-turn-message.json`, which a test on each side reads. */
 const MID_TURN_OPEN = "<system-reminder>"
 const MID_TURN_CLOSE = "</system-reminder>"
 const MID_TURN_ANNOUNCEMENT = "The user sent a new message while you were working:"
