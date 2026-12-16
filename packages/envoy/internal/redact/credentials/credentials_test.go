@@ -225,7 +225,7 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a password after curl --proxy-us, an abbreviation",
 		"a short SECRET",
 		"a short API_KEY",
-		"a short token",
+		"a short GITHUB_TOKEN",
 		"a DB_PASS",
 		"an SMTP_PASS",
 		"a GPG_PASSPHRASE",

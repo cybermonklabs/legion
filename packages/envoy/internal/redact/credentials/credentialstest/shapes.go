@@ -379,7 +379,7 @@ func curlShapes() []Shape {
 }
 
 // assignedShapes are secrets assigned to a name that says it holds one, which no length or entropy
-// gate may let through: a short value of SECRET, API_KEY and token; a value of DB_PASS,
+// gate may let through: a short value of SECRET, API_KEY and GITHUB_TOKEN; a value of DB_PASS,
 // SMTP_PASS and GPG_PASSPHRASE, names no other rule reads; and values shaped like a host name
 // after api_key, client_secret, SECRET_KEY and token.
 func assignedShapes() []Shape {
@@ -396,7 +396,7 @@ func assignedShapes() []Shape {
 	return []Shape{
 		{"a short SECRET", join("SEC", "RET=", "hunter", "2", " ok"), []string{"hunter2"}, "tests pass: 12 of 12"},
 		{"a short API_KEY", join("API", "_KEY=", shortKey, " ok"), []string{shortKey}, ""},
-		{"a short token", join("tok", "en=", shortToken, " ok"), []string{shortToken}, ""},
+		{"a short GITHUB_TOKEN", join("GITHUB_TO", "KEN=", shortToken, " ok"), []string{shortToken}, ""},
 		{"a DB_PASS", join("DB_PA", "SS=", dbPass, " ok"), []string{dbPass}, ""},
 		{"an SMTP_PASS", join("SMTP_PA", "SS=", smtpPass, " ok"), []string{smtpPass}, ""},
 		{"a GPG_PASSPHRASE", join("GPG_PASS", "PHRASE=", gpgPhrase, " ok"), []string{gpgPhrase}, ""},
@@ -453,6 +453,7 @@ func Readable() []string {
 		"gh pr view 4173 -R theorem-labs/agent-infra",
 		"dispatch read --issue INFRA-4192 --host dispatch.theorem.dev",
 		"tests pass: 12 of 12",
+		"token: theorem-labs/agent-infra",
 		"commit " + sha[:12] + " on legion/INFRA-4192",
 	}
 }

@@ -11,7 +11,8 @@ body: |-
   secret, a Tailscale key, a Slack client token (`xoxc-`) or `d` cookie (`xoxd-`, plain or
   URL-encoded), a URL's user and password, a Go database DSN's user and password, a value of any
   length assigned to a name that holds a secret (`api_key`, `client_secret`, `private_key_id`, a
-  name ending in `SECRET`, `PASSWORD`, `PASSPHRASE`, `TOKEN` or `_PASS`), a URL query parameter
+  name ending in `SECRET`, `PASSWORD`, `PASSPHRASE` or `_PASS`, or in `TOKEN` after a prefix such
+  as `GITHUB_TOKEN`), a URL query parameter
   that holds a key, a token, a password or a signature whatever its entropy, an `Authorization`
   or `Cookie` header, the value of a curl option that takes a cookie, a password, a proxy, a
   client certificate, a passphrase or a bearer token, an AWS secret access key or Azure account
