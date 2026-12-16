@@ -234,6 +234,14 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a GPG_PASSPHRASE",
 		"an api_key shaped like a host name",
 		"a dotted passphrase after SECRET_KEY",
+		"a short token assigned with =",
+		"a token of 12 of low entropy assigned with =",
+		"an HMAC_KEY of 10",
+		"an ACCESS_KEY of 12 of low entropy",
+		"an ENCRYPTION_KEY of 16 of low entropy",
+		"a signing-key of 10",
+		"an app.key of 10",
+		"a host-shaped value after a name that holds secret",
 	}
 	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
 		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)

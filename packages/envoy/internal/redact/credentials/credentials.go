@@ -114,10 +114,11 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // stays readable; the assigned-secret rule of credentials.toml reads a short or low-entropy value
 // of a name that holds a secret.
 //
-// generic-api-key gets one allowlist back, hostAfterHostKey: its whole match is a key that names a
-// host (auth host:, api_base=) and a lowercase DNS name, which a result line names and no
-// credential is. A host after a key that names no host (auth: <host>, token=<host>) is still
-// hidden, which costs a line a host name and nothing more.
+// Two rules get one allowlist back each. generic-api-key gets hostAfterHostKey: its whole match is a
+// key that names a host (auth host:, api_base=) and a lowercase DNS name, which a result line names
+// and no credential is. A host after a key that names no host (auth: <host>, token=<host>) is still
+// hidden, which costs a line a host name and nothing more. assigned-secret gets dispatchKeyValue: a
+// value shaped like a Dispatch key (issue_key=INFRA-4192) is no secret.
 func newDetector(extra string) (*detect.Detector, error) {
 	vp := viper.New()
 	vp.SetConfigType("toml")
@@ -139,21 +140,29 @@ func newDetector(extra string) (*detect.Detector, error) {
 		rule.Allowlists = nil
 		cfg.Rules[id] = rule
 	}
-	host := &config.Allowlist{
-		Description: "a lowercase DNS name after a key that names a host",
-		RegexTarget: "match",
-		Regexes:     []*regexp.Regexp{regexp.MustCompile(hostAfterHostKey)},
+	allow := []struct{ rule, description, target, regex string }{
+		{"generic-api-key", "a lowercase DNS name after a key that names a host", "match", hostAfterHostKey},
+		{"assigned-secret", "a value shaped like a Dispatch key", "", dispatchKeyValue},
 	}
-	if err := host.Validate(); err != nil {
-		return nil, err
+	for _, a := range allow {
+		rule, ok := cfg.Rules[a.rule]
+		if !ok {
+			continue
+		}
+		allowlist := &config.Allowlist{Description: a.description, RegexTarget: a.target, Regexes: []*regexp.Regexp{regexp.MustCompile(a.regex)}}
+		if err := allowlist.Validate(); err != nil {
+			return nil, err
+		}
+		rule.Allowlists = []*config.Allowlist{allowlist}
+		cfg.Rules[a.rule] = rule
 	}
-	generic := cfg.Rules["generic-api-key"]
-	generic.Allowlists = []*config.Allowlist{host}
-	cfg.Rules["generic-api-key"] = generic
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
 	return d, nil
 }
+
+// dispatchKeyValue is a value shaped like a Dispatch key: a project's key, a hyphen and a number.
+const dispatchKeyValue = `^[A-Z][A-Z0-9]*-[0-9]+$`
 
 // misanchoredLiteral is the regex of gitleaks' global allowlist that anchors only its first and
 // last words, and anchoredLiteral the regex that takes its place.

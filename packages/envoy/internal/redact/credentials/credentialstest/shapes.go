@@ -382,8 +382,11 @@ func curlShapes() []Shape {
 
 // assignedShapes are secrets assigned to a name that says it holds one, which no length or entropy
 // gate may let through: a short value of SECRET, API_KEY and GITHUB_TOKEN; a value of DB_PASS,
-// SMTP_PASS and GPG_PASSPHRASE, names no other rule reads; and values shaped like a host name
-// after api_key, client_secret, SECRET_KEY and token.
+// SMTP_PASS and GPG_PASSPHRASE, names no other rule reads; values shaped like a host name after
+// api_key, client_secret, SECRET_KEY and token; a short or low-entropy value of a bare token
+// assigned with =, and of a name that ends in _key, -key or .key (HMAC_KEY, ACCESS_KEY,
+// ENCRYPTION_KEY); and a host-shaped value after a name that holds secret, which a host key at the
+// name's end (secret_server) does not make a host.
 func assignedShapes() []Shape {
 	shortKey := noise(alnum, 8, 49)
 	shortToken := noise(alnum, 9, 51)
@@ -395,6 +398,14 @@ func assignedShapes() []Shape {
 	phrase := join("correct", ".horse", ".battery", ".staple")
 	lowerLetters := join("mzxwqk", ".plorbt")
 	base32Host := join("mzxw6ytb", ".orsxg5a", ".nbswy")
+	bareToken := noise(alnum, 9, 59)
+	bareTokenLow := join("Rq4w", "Tz8n", "Rq4w")
+	hmacKey := noise(alnum, 10, 61)
+	accessKey := join("Mk3v", "Lp9s", "Mk3v")
+	encryptionKey := join("Dn6b", "Wq2z", "Dn6b", "Wq2z")
+	signingKey := noise(alnum, 10, 33)
+	appKey := noise(alnum, 10, 41)
+	secretHost := join("abc", ".def", ".gh")
 	return []Shape{
 		{"a short SECRET", join("SEC", "RET=", "hunter", "2", " ok"), []string{"hunter2"}, "tests pass: 12 of 12"},
 		{"a short API_KEY", join("API", "_KEY=", shortKey, " ok"), []string{shortKey}, ""},
@@ -407,6 +418,15 @@ func assignedShapes() []Shape {
 		{"a dotted passphrase after SECRET_KEY", join("SECRET", "_KEY=", phrase, " ok"), []string{phrase}, ""},
 		{"a client secret shaped like a host name", join("client_sec", "ret: ", lowerLetters, " ok"), []string{lowerLetters}, ""},
 		{"a base32 token shaped like a host name", join("tok", "en=", base32Host, " ok"), []string{base32Host}, ""},
+		{"a short token assigned with =", join("tok", "en=", bareToken, " ok"), []string{bareToken}, "token: theorem-labs/agent-infra"},
+		{"a token of 12 of low entropy assigned with =", join("tok", "en = ", bareTokenLow, " ok"), []string{bareTokenLow}, ""},
+		{"an HMAC_KEY of 10", join("HMAC", "_KEY=", hmacKey, " ok"), []string{hmacKey}, "issue key: INFRA-4192 shows done"},
+		{"an ACCESS_KEY of 12 of low entropy", join("ACCESS", "_KEY=", accessKey, " ok"), []string{accessKey}, ""},
+		{"an ENCRYPTION_KEY of 16 of low entropy", join("ENCRYPTION", "_KEY=", encryptionKey, " ok"), []string{encryptionKey}, ""},
+		{"a signing-key of 10", join("signing", "-key=", signingKey, " ok"), []string{signingKey}, ""},
+		{"an app.key of 10", join("app", ".key: ", appKey, " ok"), []string{appKey}, ""},
+		{"a host-shaped value after a name that holds secret", join("secret", "_server=", secretHost, " ok"), []string{secretHost},
+			"api_base=dispatch.theorem.dev"},
 	}
 }
 
@@ -456,6 +476,9 @@ func Readable() []string {
 		"dispatch read --issue INFRA-4192 --host dispatch.theorem.dev",
 		"tests pass: 12 of 12",
 		"token: theorem-labs/agent-infra",
+		"issue_key=INFRA-4192",
+		`{"issue_key": "INFRA-4192", "max_tokens": 4096}`,
+		"dispatch read --key=INFRA-4192 --format json",
 		"commit " + sha[:12] + " on legion/INFRA-4192",
 	}
 }
