@@ -67,7 +67,7 @@ def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = false →
     Y.«at» = X.«at» ∧ Y.s.movedAt = X.«at» ∧
       Entry { X with s.movedAt := X.«at» } k { X.s.tasks.getD k default with state := TaskRunning } false
-        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning }) "" default [] Y.s Y.effects)
+        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning }) "" default false [] Y.s Y.effects)
 
 /-- doc.go's third pass from the stepping `B`: where OutOfWorkflow, Lingers or TreeWaits holds, nothing; else each
 task, in task order, released by `ReleaseOne` from the stepping the task before it left. -/
@@ -287,8 +287,8 @@ theorem by_bool {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = false 
 
 /-- An entry only adds effects to its stepping's. -/
 theorem Entry.prefix {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) : ∃ l, effs.map unId = B.effects.map unId ++ l := by
+    {ended : Notice} {fresh : Bool} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended fresh suffix s' effs) : ∃ l, effs.map unId = B.effects.map unId ++ l := by
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h

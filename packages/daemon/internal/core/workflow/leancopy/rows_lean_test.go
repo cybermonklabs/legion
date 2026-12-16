@@ -7157,3 +7157,69 @@ func TestLean_Rows_RerunFrame_waitAttestation_others(t *testing.T) {
 func TestLean_Rows_RerunFrame_waitAttestation_othersE(t *testing.T) {
 	mrRowsRerunFrame.Check(t, "Workflow.Rows.RerunFrame.waitAttestation_othersE")
 }
+
+var mrC5Starts = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Starts",
+	"Workflow.held_starts_need_ids_below",
+	"Workflow.held_starts_need_no_wrap")
+
+func TestLean_C5Starts_held_starts_need_ids_below(t *testing.T) {
+	mrC5Starts.Check(t, "Workflow.held_starts_need_ids_below")
+}
+
+func TestLean_C5Starts_held_starts_need_no_wrap(t *testing.T) {
+	mrC5Starts.Check(t, "Workflow.held_starts_need_no_wrap")
+}
+
+var mrProofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
+	"Workflow.defected_old_leaves_open_defects",
+	"Workflow.movesOn_old_keeps_reruns",
+	"Workflow.returnsFrom_old_keeps_reruns",
+	"Workflow.returns_need_ids_below",
+	"Workflow.returns_need_no_wrap",
+	"Workflow.returns_old_keeps_reruns",
+	"Workflow.startFrom_old_unmarked")
+
+func TestLean_Proofs_defected_old_leaves_open_defects(t *testing.T) {
+	mrProofs.Check(t, "Workflow.defected_old_leaves_open_defects")
+}
+
+func TestLean_Proofs_movesOn_old_keeps_reruns(t *testing.T) {
+	mrProofs.Check(t, "Workflow.movesOn_old_keeps_reruns")
+}
+
+func TestLean_Proofs_returnsFrom_old_keeps_reruns(t *testing.T) {
+	mrProofs.Check(t, "Workflow.returnsFrom_old_keeps_reruns")
+}
+
+func TestLean_Proofs_returns_need_ids_below(t *testing.T) {
+	mrProofs.Check(t, "Workflow.returns_need_ids_below")
+}
+
+func TestLean_Proofs_returns_need_no_wrap(t *testing.T) {
+	mrProofs.Check(t, "Workflow.returns_need_no_wrap")
+}
+
+func TestLean_Proofs_returns_old_keeps_reruns(t *testing.T) {
+	mrProofs.Check(t, "Workflow.returns_old_keeps_reruns")
+}
+
+func TestLean_Proofs_startFrom_old_unmarked(t *testing.T) {
+	mrProofs.Check(t, "Workflow.startFrom_old_unmarked")
+}
+
+var mrSettleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAttest",
+	"Workflow.SettleAttest.heldMove_reruns_bound",
+	"Workflow.SettleAttest.movesFrom_reruns_bound",
+	"Workflow.SettleAttest.rejoined_reruns_bound")
+
+func TestLean_SettleAttest_heldMove_reruns_bound(t *testing.T) {
+	mrSettleAttest.Check(t, "Workflow.SettleAttest.heldMove_reruns_bound")
+}
+
+func TestLean_SettleAttest_movesFrom_reruns_bound(t *testing.T) {
+	mrSettleAttest.Check(t, "Workflow.SettleAttest.movesFrom_reruns_bound")
+}
+
+func TestLean_SettleAttest_rejoined_reruns_bound(t *testing.T) {
+	mrSettleAttest.Check(t, "Workflow.SettleAttest.rejoined_reruns_bound")
+}

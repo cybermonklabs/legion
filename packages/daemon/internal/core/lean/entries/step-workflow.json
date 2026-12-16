@@ -9087,6 +9087,66 @@
       "name": "Workflow.Faults.ReviewRerunFrame.freshNext_resets",
       "module": "Cores.Workflow.Faults.ReviewRerunFrame",
       "test": "TestLean_Faults_ReviewRerunFrame_freshNext_resets"
+    },
+    {
+      "name": "Workflow.held_starts_need_ids_below",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_C5Starts_held_starts_need_ids_below"
+    },
+    {
+      "name": "Workflow.held_starts_need_no_wrap",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_C5Starts_held_starts_need_no_wrap"
+    },
+    {
+      "name": "Workflow.returns_need_ids_below",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_returns_need_ids_below"
+    },
+    {
+      "name": "Workflow.returns_need_no_wrap",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_returns_need_no_wrap"
+    },
+    {
+      "name": "Workflow.returns_old_keeps_reruns",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_returns_old_keeps_reruns"
+    },
+    {
+      "name": "Workflow.returnsFrom_old_keeps_reruns",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_returnsFrom_old_keeps_reruns"
+    },
+    {
+      "name": "Workflow.defected_old_leaves_open_defects",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_defected_old_leaves_open_defects"
+    },
+    {
+      "name": "Workflow.movesOn_old_keeps_reruns",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_movesOn_old_keeps_reruns"
+    },
+    {
+      "name": "Workflow.startFrom_old_unmarked",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_startFrom_old_unmarked"
+    },
+    {
+      "name": "Workflow.SettleAttest.movesFrom_reruns_bound",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_movesFrom_reruns_bound"
+    },
+    {
+      "name": "Workflow.SettleAttest.rejoined_reruns_bound",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_rejoined_reruns_bound"
+    },
+    {
+      "name": "Workflow.SettleAttest.heldMove_reruns_bound",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_heldMove_reruns_bound"
     }
   ],
   "faults": [

@@ -45,18 +45,19 @@ theorem cases :
       (step returnInputsCase (NewReport 200 inputsFailReport)).2 ≠ []) := by
   decide +kernel
 
-/-- Clause 22 fails: the normal return emits, and the settle only appends effects. -/
+/-- Clause 22 fails: the normal return emits, and the settle only appends effects. The case keeps the runner's id
+contract (no agent wait, `LastEffect` 0), and its failure records no defect. -/
 theorem refutes_normal : ¬ ValidReportAdvances dropNormal := by
   intro h
   obtain ⟨⟨hv, hnl, hf, hn, he, _⟩, _⟩ := cases
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h22, _⟩ :=
     h.at normalPlan 200 normalReport
-  obtain ⟨pre, hS, hR⟩ := h22 hv rfl hnl hf hn
+  obtain ⟨pre, hS, hR⟩ := h22 hv rfl hnl hf hn (by decide +kernel) (by decide +kernel)
   obtain ⟨m, hm⟩ := settle_grows pre
   have h2 := congrArg Prod.snd hS
   simp only at h2
   rw [he, hm] at h2
-  exact returnsFrom_ne rfl hR (List.append_eq_nil_iff.mp h2.symm).1
+  exact returnsFrom_ne rfl hR (fun _ => by decide +kernel) (List.append_eq_nil_iff.mp h2.symm).1
 
 /-- Clause 23 fails: the attester must wait or be done unless the settle emits; this step does neither. -/
 theorem refutes_inputs : ¬ ValidReportAdvances dropInputs := by
