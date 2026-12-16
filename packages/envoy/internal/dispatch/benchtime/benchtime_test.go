@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // samplePlan is an EXPLAIN (ANALYZE, BUFFERS) answer as Postgres writes one, with the two time
@@ -188,7 +190,7 @@ func TestAFigureTheRowMissesFailsOnlyItsTimedTwin(t *testing.T) {
 		return
 	}
 	name := t.Name()
-	environment := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+	environment := slices.DeleteFunc(testexec.SelfEnv(os.Environ()), func(variable string) bool {
 		return strings.HasPrefix(variable, TimingEnv+"=") || strings.HasPrefix(variable, missedFigureChildEnv+"=")
 	})
 	for _, run := range []struct {

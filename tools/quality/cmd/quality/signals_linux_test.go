@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
@@ -96,7 +97,7 @@ func TestQualityCLIHangupStopsItsSession(t *testing.T) {
 	t.Cleanup(func() { _ = stderr.Close() })
 	cmd := exec.CommandContext(ctx, binary, "report", "--repo", repo, "--base", base, "--head", head, "--out", out)
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "PATH="+bin, "QUALITY_CACHE="+t.TempDir(), "GITHUB_ACTIONS=")
+	cmd.Env = testexec.SelfEnv(os.Environ(), "PATH="+bin, "QUALITY_CACHE="+t.TempDir(), "GITHUB_ACTIONS=")
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {

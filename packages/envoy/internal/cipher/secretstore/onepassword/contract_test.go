@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // dropSectionVariable, set, makes TestTheStoreContractOverTheFake run the contract over a fake
@@ -38,7 +39,7 @@ func TestTheStoreContractOverTheFake(t *testing.T) {
 // lost its tags cannot pass it.
 func TestTheStoreContractCatchesADroppedCipherSection(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run", "^TestTheStoreContractOverTheFake$", "-test.count=1", "-test.timeout=60s")
-	cmd.Env = append(os.Environ(), dropSectionVariable+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), dropSectionVariable+"=1")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("the store contract passed over a fake that drops the cipher section; want it to fail on the tags\n%s", out)

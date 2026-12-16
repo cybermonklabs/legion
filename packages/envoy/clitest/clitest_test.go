@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // Every fake is this test binary run again with fakeEnv set: TestMain then runs the command line
@@ -780,7 +781,7 @@ func requireFails(t *testing.T, child, path string, failed []string, says ...str
 func runChild(t *testing.T, child string, env ...string) (string, error) {
 	t.Helper()
 	cmd := copyCommand(t, "-test.run=^TestConformanceChild$", "-test.v", "-test.count=1")
-	cmd.Env = append(append(os.Environ(), oneP, childEnv+"="+child), env...)
+	cmd.Env = testexec.SelfEnv(append(os.Environ(), oneP, childEnv+"="+child), env...)
 	cmd.Stdin = strings.NewReader("standard input no run of the binary may read\n")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -1071,7 +1072,7 @@ func fakeCommand(defect string, args ...string) *exec.Cmd {
 		panic(err)
 	}
 	cmd := exec.Command(self, args...)
-	cmd.Env = append(os.Environ(), fakeEnv+"="+defect)
+	cmd.Env = testexec.SelfEnv(os.Environ(), fakeEnv+"="+defect)
 	return cmd
 }
 

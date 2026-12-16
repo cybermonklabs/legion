@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // openPTY opens a pseudo-terminal: the controller, the side a terminal emulator writes what a
@@ -948,7 +949,7 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := tc.command
-			cmd.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
+			cmd.Env = testexec.SelfEnv(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 			if err := cmd.Start(); err != nil {
@@ -1003,7 +1004,7 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 		`ulimit -c "$(ulimit -Hc)" && exec env --default-signal=QUIT "$0" -test.run='^TestPromptSignalHelper$'`,
 		testBinary(t))
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {

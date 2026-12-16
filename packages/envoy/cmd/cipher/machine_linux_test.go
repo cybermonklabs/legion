@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // tableRows splits a table the CLI printed into its header's columns and each row's fields.
@@ -311,7 +312,7 @@ func startGrantSession(t *testing.T, binary, sock, url string) *grantSession {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(binary, "register", "--exec", "--wait", "5", "--", self, "-test.run", "^TestGrantSessionHelper$")
-	cmd.Env = append(append(os.Environ(), hostIsolation(t)...),
+	cmd.Env = testexec.SelfEnv(append(os.Environ(), hostIsolation(t)...),
 		"AGENT_SECRETS_GRANT_HELPER=1",
 		"AGENT_SECRETS_GRANT_BINARY="+binary,
 		"AGENT_SECRETS_GRANT_RESULTS="+results,

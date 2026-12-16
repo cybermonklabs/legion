@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -318,7 +319,7 @@ func TestAKilledTestBinaryLeavesNoHelper(t *testing.T) {
 	// made there.
 	dir := t.TempDir()
 	child := exec.Command(os.Args[0], "-test.run=^TestAHelperChild$", "-test.count=1", "-test.timeout=5m")
-	child.Env = append(os.Environ(), helperChildEnv+"="+dir, "TMPDIR="+dir, "GOTMPDIR="+dir)
+	child.Env = testexec.SelfEnv(os.Environ(), helperChildEnv+"="+dir, "TMPDIR="+dir, "GOTMPDIR="+dir)
 	said, err := os.Create(filepath.Join(dir, "said"))
 	if err != nil {
 		t.Fatal(err)

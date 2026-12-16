@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -330,7 +331,7 @@ func legionCopyRefusal() error {
 func TestACopyStartedAsLegionRunsAsLegion(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(legionCopy(t), "-h")
-	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), testMainEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if want := newRoot(io.Discard, io.Discard, processWorkspace()).Short + "\n"; err != nil || !strings.HasPrefix(string(out), want) {
 		t.Fatalf("a copy started as legion with -h: %v, want exit 0 and legion's help, which starts %q\n%s", err, want, out)
@@ -729,7 +730,7 @@ func heldSocket(t *testing.T) (*os.File, int) {
 func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, string) {
 	t.Helper()
 	command := exec.Command(legionCopy(t), "start", "--config", config)
-	command.Env = append(os.Environ(), testMainEnv+"=1", "LEGION_LISTEN_FD=3")
+	command.Env = testexec.SelfEnv(os.Environ(), testMainEnv+"=1", "LEGION_LISTEN_FD=3")
 	command.ExtraFiles = []*os.File{descriptor}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr

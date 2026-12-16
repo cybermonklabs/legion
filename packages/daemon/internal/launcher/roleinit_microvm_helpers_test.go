@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"golang.org/x/sys/unix"
 )
 
@@ -46,7 +47,7 @@ func microVMStageReport(t *testing.T, plan microVMPlan) (map[string]string, stri
 		t.Fatal(err)
 	}
 	stage := exec.Command(self, reentry(t, "TestMicroVMRoleStageHelper")...)
-	stage.Env = append(os.Environ(), microVMStageEnv+"="+string(encoded))
+	stage.Env = testexec.SelfEnv(os.Environ(), microVMStageEnv+"="+string(encoded))
 	asMicroVMStage(stage)
 	output, err := stage.CombinedOutput()
 	if err != nil {
@@ -126,7 +127,7 @@ func runProbeOf(t *testing.T, probe microVMProbe) error {
 		return err
 	}
 	cmd := exec.Command(stageSelf, reentry(t, "TestMicroVMRoleProbeHelper")...)
-	cmd.Env = append(os.Environ(), microVMProbeEnv+"="+string(body))
+	cmd.Env = testexec.SelfEnv(os.Environ(), microVMProbeEnv+"="+string(body))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

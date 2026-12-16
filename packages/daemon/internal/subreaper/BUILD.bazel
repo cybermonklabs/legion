@@ -36,11 +36,13 @@ go_test(
             "//packages/daemon/internal/clock/clocktest",
             "//packages/daemon/internal/runtime/shellprefix",
             "//packages/daemon/internal/testwait",
+            "//packages/envoy/testexec",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/clock/clocktest",
             "//packages/daemon/internal/runtime/shellprefix",
             "//packages/daemon/internal/testwait",
+            "//packages/envoy/testexec",
         ],
         "//conditions:default": [],
     }),

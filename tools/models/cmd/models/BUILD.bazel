@@ -38,6 +38,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":models_lib"],
     deps = [
+        "//packages/envoy/testexec",
         "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",
         "//tools/models/internal/selection",

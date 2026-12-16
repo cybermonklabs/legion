@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -508,7 +509,7 @@ type heapPeerProcess struct {
 func startHeapPeer(t *testing.T, serverURL, artifactID, login string) *heapPeerProcess {
 	t.Helper()
 	cmd := exec.Command(heapPeerCopy(t))
-	cmd.Env = append(
+	cmd.Env = testexec.SelfEnv(
 		withoutEnvKeys(os.Environ(), heapPeerChildEnv, heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv),
 		heapPeerChildEnv+"=1",
 		heapPeerURLEnv+"="+serverURL,

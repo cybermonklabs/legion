@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
@@ -239,6 +240,7 @@ func helper(args []string) error {
 	childArgs := append([]string(nil), args...)
 	childArgs[3] = "child"
 	cmd := exec.Command(exe, append([]string{"-test.run=^" + args[1] + "$", "--"}, childArgs...)...)
+	cmd.Env = testexec.SelfEnv(os.Environ())
 	cmd.Dir, err = os.Getwd()
 	if err != nil {
 		return err

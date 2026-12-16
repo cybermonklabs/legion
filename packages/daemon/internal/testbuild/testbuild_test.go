@@ -95,7 +95,7 @@ func TestBazelBinarySurvivesFixtureGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestBazelBinarySurvivesFixtureGuard$")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = testexec.SelfEnv(os.Environ(),
 		child+"=1",
 		"LEGION_TEST_BUILD_BAZEL=1",
 		"LEGION_TEST_BUILD_DISPATCH=_main/dispatch",

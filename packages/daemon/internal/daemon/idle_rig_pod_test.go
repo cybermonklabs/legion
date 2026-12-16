@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -342,7 +343,11 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "legion")
-	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n"
+	// The launcher hands the role process this test process's environment (its mergeEnv over
+	// os.Environ()), so the script drops Bazel's test-runner variables before it starts the test
+	// binary (testexec.SelfUnset).
+	script := "#!/bin/sh\n" + testexec.SelfUnset()
+	script += idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n"
 	if deadline, bounded := t.Deadline(); bounded {
 		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"

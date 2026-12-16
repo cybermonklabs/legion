@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // HoldsSeed allocates at most one decoded copy per decoding, at most three in all, and nothing for
@@ -34,7 +35,7 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 	// test beside it would be counted into.
 	if os.Getenv(allocsChildEnv) == "" {
 		child := exec.Command(os.Args[0], "-test.run", "^"+t.Name()+"$", "-test.count=1", "-test.v")
-		child.Env = append(os.Environ(), allocsChildEnv+"=1")
+		child.Env = testexec.SelfEnv(os.Environ(), allocsChildEnv+"=1")
 		output, err := child.CombinedOutput()
 		if err != nil || !strings.Contains(string(output), "--- PASS: "+t.Name()+" (") {
 			t.Fatalf("measured in a process of its own, %s did not pass: %v\n%s", t.Name(), err, output)

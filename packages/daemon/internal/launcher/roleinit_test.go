@@ -133,7 +133,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := exec.Command(self, reentry(t, "TestRoleInitStageHelper")...)
-	stage.Env = append(os.Environ(), roleInitStageEnv+"="+string(encoded))
+	stage.Env = testexec.SelfEnv(os.Environ(), roleInitStageEnv+"="+string(encoded))
 	// The stage's own IPC namespace, as a container's, so the message queue it makes to stand for
 	// the container's lands in no namespace of the machine's.
 	stage.SysProcAttr = &syscall.SysProcAttr{
@@ -859,7 +859,7 @@ func runGeneration(t *testing.T, plan stagePlan, layout agentPlan, generation ui
 		},
 		Role: plan.Role, Generation: generation,
 		Argv: append([]string{stageSelf}, reentry(t, "TestRoleInitAgentHelper")...),
-	}, append(os.Environ(), roleInitAgentEnv+"="+string(agent)), os.Stdout, os.Stderr)
+	}, testexec.SelfEnv(os.Environ(), roleInitAgentEnv+"="+string(agent)), os.Stdout, os.Stderr)
 	if err != nil {
 		return roleHold{unreadable: "no role-init was started"}, err
 	}
@@ -1735,7 +1735,7 @@ func TestTheUncoverProbeReportsAnUnlockedCoverRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	control := exec.Command(self, reentry(t, "TestTheUncoverProbeReportsAnUnlockedCoverRemoved")...)
-	control.Env = append(os.Environ(), uncoverControlEnv+"="+t.TempDir())
+	control.Env = testexec.SelfEnv(os.Environ(), uncoverControlEnv+"="+t.TempDir())
 	control.SysProcAttr = roleStageAttr()
 	output, err := control.CombinedOutput()
 	if err != nil {
@@ -1931,7 +1931,7 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := exec.Command(self, reentry(t, "TestTheRoleNamespaceCheckRunsARoleGeneration")...)
-	check.Env = append(os.Environ(), roleCheckEnv+"="+stageMountPoint(t))
+	check.Env = testexec.SelfEnv(os.Environ(), roleCheckEnv+"="+stageMountPoint(t))
 	check.SysProcAttr = roleStageAttr()
 	output, err := check.CombinedOutput()
 	if err != nil {
@@ -2450,7 +2450,7 @@ func roleDrainReport(t *testing.T, plan roleDrainPlan) (map[string]string, strin
 	// Once the stage has exited, its output is read for a second more at most: a process of the
 	// role's that still held the pipe would otherwise hold this wait.
 	stage.WaitDelay = time.Second
-	stage.Env = append(os.Environ(), roleDrainEnv+"="+string(encoded))
+	stage.Env = testexec.SelfEnv(os.Environ(), roleDrainEnv+"="+string(encoded))
 	stage.SysProcAttr = roleStageAttr()
 	output, err := stage.CombinedOutput()
 	if err != nil {
@@ -2505,7 +2505,7 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 			return err
 		}
 	}
-	process, err := newRoleProcess(cfg, append(os.Environ(), roleDrainBoundEnv+"="+plan.Bound.String()), os.Stdout, os.Stderr)
+	process, err := newRoleProcess(cfg, testexec.SelfEnv(os.Environ(), roleDrainBoundEnv+"="+plan.Bound.String()), os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}

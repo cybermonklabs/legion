@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -101,7 +102,7 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := exec.Command(plan.Self, "-test.run=^TestReviewStageHelper$")
-	stage.Env = append(os.Environ(), reviewStageEnv+"="+string(encoded))
+	stage.Env = testexec.SelfEnv(os.Environ(), reviewStageEnv+"="+string(encoded))
 	stage.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -374,7 +375,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: s.cover, Role: role, Generation: 1,
 			Argv: []string{s.self, "-test.run=^TestReviewAgentHelper$"},
-		}, s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
+		}, testexec.SelfEnv(s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state))), os.Stdout, os.Stdout)
 		if err != nil {
 			return err
 		}
@@ -535,7 +536,7 @@ func requireRoleInitLeavesNothing(t *testing.T, plan reviewLeftoverPlan, lastLin
 		t.Fatal(err)
 	}
 	stage := exec.Command(plan.Self, reentry(t, "TestReviewLeftoverStageHelper")...)
-	stage.Env = append(os.Environ(), reviewLeftoverStageEnv+"="+string(encoded))
+	stage.Env = testexec.SelfEnv(os.Environ(), reviewLeftoverStageEnv+"="+string(encoded))
 	stage.SysProcAttr = roleStageAttr()
 	stage.WaitDelay = time.Second
 	output, err := stage.CombinedOutput()
@@ -665,7 +666,7 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: s.cover, Role: "reviewer", Generation: 1, MicroVM: plan.MicroVM,
 		Argv: []string{filepath.Join(plan.Mount, "no-such-shim")},
-	}, s.roleEnv(s.located.Dir, head, told...), &stdout, &stderr)
+	}, testexec.SelfEnv(s.roleEnv(s.located.Dir, head, told...)), &stdout, &stderr)
 	if err != nil {
 		return err
 	}

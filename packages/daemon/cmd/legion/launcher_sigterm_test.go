@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
@@ -104,7 +105,7 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	// launcher that sent it nothing still exits soon after the grace, for the rows to fail by name.
 	cmd := exec.Command(legionCopy(t), "launcher", "--connect", "tcp://"+listener.Addr().String(), "--sandbox", "s", "--pod-uid", "p",
 		"--token-file", token, "--role", "controller", "--private-dir", private, "--stop-grace", "10s")
-	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), testMainEnv+"=1")
 	// A file rather than a pipe: the stand-in inherits the launcher's stdout and stderr, so with a
 	// pipe Wait would also wait for a stand-in that outlives the launcher.
 	cmd.Stdout, cmd.Stderr = logFile, logFile

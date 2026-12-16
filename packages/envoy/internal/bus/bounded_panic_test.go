@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // A panic in a call the wait of BoundedOn and BoundedOnConnection runs on a goroutine of its own
@@ -210,7 +211,7 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 			if os.Getenv(latePanicChildEnv) == "" {
 				test, rowName, _ := strings.Cut(t.Name(), "/")
 				child := exec.Command(os.Args[0], "-test.run", "^"+test+"$/^"+rowName+"$", "-test.count=1", "-test.timeout=30s")
-				child.Env = append(os.Environ(), latePanicChildEnv+"=1")
+				child.Env = testexec.SelfEnv(os.Environ(), latePanicChildEnv+"=1")
 				output, err := child.CombinedOutput()
 				var exited *exec.ExitError
 				if !errors.As(err, &exited) ||

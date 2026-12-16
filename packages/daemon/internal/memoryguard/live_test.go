@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/termsafe"
 )
@@ -576,7 +577,7 @@ func (r *liveRun) startHelpers() string {
 	ready := make(chan struct{})
 	var once sync.Once
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryGuardLiveSandbox$")
-	cmd.Env = append(os.Environ(), liveHolderEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), liveHolderEnv+"=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	holder, err := startLiveChild(r.out, "holder", cmd, func(line string) {
 		if strings.HasPrefix(line, "held ") {
@@ -1458,7 +1459,7 @@ func (r *liveRun) startHeld(kind string, n int) (*liveChild, <-chan struct{}, er
 // scenario's, and takes its pid as the scenario's for the classifier.
 func (r *liveRun) startGrower() string {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryGuardLiveSandbox$")
-	cmd.Env = append(os.Environ(), liveHolderEnv+"=1", liveHolderBytesEnv+"=0", liveHolderGrowEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), liveHolderEnv+"=1", liveHolderBytesEnv+"=0", liveHolderGrowEnv+"=1")
 	onLine := r.heldLines("grower", cmd, true, func() {})
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	if reason := r.runScenario("grower", cmd, onLine); reason != "" {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // storeCheckRefusesVariable, set, makes TestTheStoreCheckRunsAfterTheStoreOpensAndBeforeItsFirstRead
@@ -104,7 +105,7 @@ func TestAStoreCheckThatRefusesStopsTheRig(t *testing.T) {
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
 	}
 	cmd := exec.Command(os.Args[0], "-test.run", "^TestTheStoreCheckRunsAfterTheStoreOpensAndBeforeItsFirstRead$", "-test.count=1", "-test.v", "-test.timeout=120s")
-	cmd.Env = append(os.Environ(), storeCheckRefusesVariable+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), storeCheckRefusesVariable+"=1")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("the rig started with a check that refused its store; want it to fail\n%s", out)

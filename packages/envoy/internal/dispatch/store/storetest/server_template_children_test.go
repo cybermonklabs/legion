@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The rows of this file start copies of this test binary (os.Args[0], -test.run=^…$, docs/testing.md
@@ -77,7 +78,7 @@ func startRowChild(t *testing.T, admin *pgx.Conn, name string, set rowOpenSet, a
 	}
 	child := &rowChild{name: name, exited: make(chan struct{})}
 	child.cmd = exec.CommandContext(testwait.Context(t), os.Args[0], slices.Concat(args, []string{"-test.timeout=" + rowChildTimeout.String()})...)
-	child.cmd.Env = slices.Concat(os.Environ(), []string{openSetEnv + "=" + string(encoded)}, env)
+	child.cmd.Env = testexec.SelfEnv(os.Environ(), slices.Concat([]string{openSetEnv + "=" + string(encoded)}, env)...)
 	child.cmd.Stdout, child.cmd.Stderr = &child.output, &child.output
 	if err := child.cmd.Start(); err != nil {
 		t.Fatalf("start the copy %s: %v", name, err)

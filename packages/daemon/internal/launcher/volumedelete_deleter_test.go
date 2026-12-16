@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -821,7 +822,7 @@ func TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom(t *testing.T) {
 			// reads GOTMPDIR first): an empty mount point here, which the child covers with a
 			// memory filesystem of its own before anything is made in it.
 			memory := t.TempDir()
-			child.Env = append(os.Environ(), volumeTrimOwnHoldEnv+"="+sweep, "TMPDIR="+memory, "GOTMPDIR="+memory)
+			child.Env = testexec.SelfEnv(os.Environ(), volumeTrimOwnHoldEnv+"="+sweep, "TMPDIR="+memory, "GOTMPDIR="+memory)
 			child.SysProcAttr = attr
 			output, err := child.CombinedOutput()
 			if err != nil {

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -934,7 +935,7 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 	output := &lockedBuffer{}
 	child := exec.Command(self, reentry(t, "TestVolumeGuardNamespaceHelper")...)
 	child.Dir = "/"
-	child.Env = append(os.Environ(), volumeGuardNamespaceEnv+"="+string(plan))
+	child.Env = testexec.SelfEnv(os.Environ(), volumeGuardNamespaceEnv+"="+string(plan))
 	child.SysProcAttr = attr
 	child.Stdout, child.Stderr = output, output
 	if err := child.Start(); err != nil {
@@ -1062,7 +1063,7 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 		}
 		started := exec.Command(argv0, reentry(t, "TestVolumeGuardProcessHelper")...)
 		started.Dir = "/"
-		started.Env = append(os.Environ(), volumeGuardProcessEnv+"="+string(plan))
+		started.Env = testexec.SelfEnv(os.Environ(), volumeGuardProcessEnv+"="+string(plan))
 		started.Stdout, started.Stderr = os.Stdout, os.Stderr
 		if err := started.Start(); err != nil {
 			fmt.Fprintln(os.Stderr, "volume-guard namespace child:", process.Kind, err)

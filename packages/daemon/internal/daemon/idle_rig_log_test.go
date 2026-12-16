@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // logFileChildEnv tells the re-executed test binary to run the helper below, which is skipped in
@@ -39,7 +41,7 @@ func TestAFailedTestLeavesNoDaemonLog(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	child := exec.Command(os.Args[0], "-test.run", "^TestTheIdleRigLogHelperFails$", "-test.v")
-	child.Env = append(os.Environ(), logFileChildEnv+"=1", "TMPDIR="+dir, "GOTMPDIR="+dir)
+	child.Env = testexec.SelfEnv(os.Environ(), logFileChildEnv+"=1", "TMPDIR="+dir, "GOTMPDIR="+dir)
 	out, err := child.CombinedOutput()
 	if err == nil {
 		t.Fatalf("the child was meant to fail; it passed:\n%s", out)

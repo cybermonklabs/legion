@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -71,7 +72,7 @@ func ghHoldRelayLock(t *testing.T, dir string) ghHeldRelayLock {
 	}
 	path := filepath.Join(dir, ".lock")
 	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheCacheLockHolder$")
-	cmd.Env = append(os.Environ(), "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
+	cmd.Env = testexec.SelfEnv(os.Environ(), "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
 	var stderr testlog.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()

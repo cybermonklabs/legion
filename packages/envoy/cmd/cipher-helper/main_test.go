@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // registerEnv names the helper socket a child of this test binary registers with as a session
@@ -105,7 +106,7 @@ func TestAProcessStartedAsASessionRootStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsASessionRootRegisters(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(registerCopy(t), "-h")
-	cmd.Env = append(os.Environ(), registerEnv+"="+filepath.Join(t.TempDir(), "no-helper.sock"))
+	cmd.Env = testexec.SelfEnv(os.Environ(), registerEnv+"="+filepath.Join(t.TempDir(), "no-helper.sock"))
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if want := "register: "; !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(string(out), want) {
@@ -296,7 +297,7 @@ func fakeBroker(t *testing.T) *httptest.Server {
 func registerChild(t *testing.T, sock string) {
 	t.Helper()
 	cmd := exec.Command(registerCopy(t))
-	cmd.Env = append(os.Environ(), registerEnv+"="+sock)
+	cmd.Env = testexec.SelfEnv(os.Environ(), registerEnv+"="+sock)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

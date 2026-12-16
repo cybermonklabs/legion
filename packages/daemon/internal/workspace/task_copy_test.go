@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -577,7 +578,7 @@ func newHelperRun(t *testing.T, issue string) helperRun {
 func (h helperRun) start(t *testing.T, role, who, branch string, env ...string) *exec.Cmd {
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run=^TestHelperProvision$", "-test.count=1")
-	command.Env = append(os.Environ(), helperRoleEnv+"="+role, helperWhoEnv+"="+who, helperHomeEnv+"="+os.Getenv("HOME"), helperLogEnv+"="+h.log,
+	command.Env = testexec.SelfEnv(os.Environ(), helperRoleEnv+"="+role, helperWhoEnv+"="+who, helperHomeEnv+"="+os.Getenv("HOME"), helperLogEnv+"="+h.log,
 		helperReleaseEnv+"="+h.release, helperIssueEnv+"="+h.issue, helperBranchEnv+"="+branch)
 	command.Env = append(command.Env, env...)
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr

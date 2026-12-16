@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -33,7 +34,7 @@ func TestTwoClonesInOneProcessBuildOneTemplate(t *testing.T) {
 	}
 
 	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
-	child.Env = append(os.Environ(), cloneChildVariable+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), cloneChildVariable+"=1")
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
 	if err := child.Run(); err != nil {

@@ -750,7 +750,7 @@ func sessionPeerShim() int {
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
 	agent := exec.Command(self, args...)
-	agent.Env = append(shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid()), peerStandInEnv+"=agent")
+	agent.Env = testexec.SelfEnv(shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid()), peerStandInEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if err := agent.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
@@ -809,7 +809,7 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 		fail(err)
 	}
 	child := exec.Command(self, reentry(t, "TestSessionPeerStandInHelper")...)
-	child.Env = append(os.Environ(), peerStandInEnv+"=child")
+	child.Env = testexec.SelfEnv(os.Environ(), peerStandInEnv+"=child")
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		fail(err)

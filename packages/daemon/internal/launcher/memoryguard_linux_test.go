@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -84,7 +85,7 @@ func runInMicroVMStage(t *testing.T) bool {
 		levels[at] = regexp.QuoteMeta(level)
 	}
 	stage := exec.Command(self, append(reentry(t, strings.Join(levels, "$/^")), "-test.v")...)
-	stage.Env = append(os.Environ(), microVMCaseEnv+"="+t.Name())
+	stage.Env = testexec.SelfEnv(os.Environ(), microVMCaseEnv+"="+t.Name())
 	asMicroVMStage(stage)
 	output, err := stage.CombinedOutput()
 	switch {
@@ -171,7 +172,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 		part = "microvm-init"
 	}
 	initProcess := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
-	initProcess.Env = append(os.Environ(), memoryGuardRoleEnv+"="+part)
+	initProcess.Env = testexec.SelfEnv(os.Environ(), memoryGuardRoleEnv+"="+part)
 	initProcess.ExtraFiles = []*os.File{readyWrite, statusWrite}
 	initProcess.SysProcAttr = attr
 	output := &lockedBuffer{}
@@ -351,7 +352,7 @@ func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 		}
 	}
 	hold := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
-	hold.Env = append(os.Environ(), memoryGuardRoleEnv+"=hold")
+	hold.Env = testexec.SelfEnv(os.Environ(), memoryGuardRoleEnv+"=hold")
 	hold.ExtraFiles = []*os.File{ready}
 	hold.Stdout, hold.Stderr = os.Stdout, os.Stderr
 	hold.SysProcAttr = &syscall.SysProcAttr{
@@ -746,7 +747,7 @@ func controllerGuardHelper() {
 // shim is gone, as each of the agent's commands reads the agent's.
 func controllerGuardShim() error {
 	agent := exec.Command(os.Getenv(controllerGuardAgentEnv), "--mode", "rpc", controllerGuardSecret)
-	agent.Env = append(os.Environ(), controllerGuardEnv+"=agent")
+	agent.Env = testexec.SelfEnv(os.Environ(), controllerGuardEnv+"=agent")
 	agent.Stderr = os.Stderr
 	if _, err := agent.StdinPipe(); err != nil {
 		return err
@@ -776,7 +777,7 @@ func controllerGuardAgent() error {
 	}
 	dir := os.Getenv(controllerGuardDirEnv)
 	eval := exec.Command(self, ompEvalKernel, controllerGuardSecret)
-	eval.Env = append(os.Environ(), controllerGuardEnv+"=eval")
+	eval.Env = testexec.SelfEnv(os.Environ(), controllerGuardEnv+"=eval")
 	python := exec.Command(os.Getenv(controllerGuardPythonEnv), "-u", filepath.Join(dir, "kernel.py"), controllerGuardSecret)
 	python.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	shell := exec.Command("/bin/sh", "-c", fmt.Sprintf(controllerShellCommand, controllerShellHeld), controllerGuardSecret)

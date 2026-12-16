@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The bounds the listener's CI store keeps its memory to as its bucket grows, set from a
@@ -303,7 +304,7 @@ func startHeapServer(t *testing.T) *heapServer {
 		timeout = time.Until(deadline).String()
 	}
 	child := exec.Command(os.Args[0], "-test.run=^TestTheCIStoreHeapServer$", "-test.count=1", "-test.timeout="+timeout)
-	child.Env = append(os.Environ(), heapServerEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), heapServerEnv+"=1")
 	stdin, err := child.StdinPipe()
 	if err != nil {
 		t.Fatalf("the server child's input: %v", err)

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -827,7 +828,7 @@ func TestAdmitIsGivenTheProcessThatConnects(t *testing.T) {
 			t.Fatal(err)
 		}
 		child := exec.Command(self, "-test.run=^TestSessionProxyPeerHelper$")
-		child.Env = append(os.Environ(), peerHelperEnv+"="+socket)
+		child.Env = testexec.SelfEnv(os.Environ(), peerHelperEnv+"="+socket)
 		child.Stdout, child.Stderr = os.Stderr, os.Stderr
 		hold, err := child.StdinPipe()
 		if err != nil {

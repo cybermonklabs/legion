@@ -4,8 +4,11 @@
 // package os meets while another goroutine of the process forks. RunsBeside runs the writes and
 // runs of a test of such a place beside forks, and fails the test if any run is refused as busy.
 // Unguarded names each write a module makes by package os that can meet the fault, and
-// RequireGuarded, which each module's internal/textcheck runs, fails the test on one.
-// docs/testing.md, "A file a test runs", states the rule.
+// RequireGuarded, which each module's internal/textcheck runs, fails the test on one. SelfEnv is
+// the environment of a child that runs the test binary itself again, without the variables that
+// make a process the target's own test run under Bazel (its shard, its filter, its report files);
+// SelfUnset is the same as a shell line, and UnsetRunnerEnv takes them out of the test process
+// for a TestMain. docs/testing.md, "A file a test runs", states the rule for a file a test runs.
 package testexec
 
 import (

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -223,7 +224,7 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			}
 			cmd := exec.CommandContext(testwait.Context(t), "git", "push", "origin", source+":refs/heads/result")
 			cmd.Dir = repo
-			cmd.Env = append(env, leakguard.CheckVar+"="+check)
+			cmd.Env = testexec.SelfEnv(env, leakguard.CheckVar+"="+check)
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
 			if err := cmd.Start(); err != nil {

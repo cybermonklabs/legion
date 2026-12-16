@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // poolHoldEnv runs TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool when set.
@@ -228,7 +229,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld(
 	ready(t)
 	ctx := testwait.Context(t)
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild$", "-test.timeout="+poolHeldChildTimeout.String(), "-test.v")
-	child.Env = append(os.Environ(), poolHeldChildEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), poolHeldChildEnv+"=1")
 	var output bytes.Buffer
 	child.Stdout, child.Stderr = &output, &output
 	if err := child.Run(); err != nil {

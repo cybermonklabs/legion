@@ -173,7 +173,7 @@ func TestPrebuiltRefusalsDoNotRunHostGo(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "go-called")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestPrebuiltRefusalChild$", "-test.v", "-test.count=1")
-			for _, entry := range os.Environ() {
+			for _, entry := range testexec.SelfEnv(os.Environ()) {
 				key, _, _ := strings.Cut(entry, "=")
 				switch key {
 				case "PATH", "ENVOY_TEST_BINARIES", "ENVOY_TEST_GO_OVERLAY", "TEST_SRCDIR", "TEST_WORKSPACE", "TEST_TARGET", buildChildEnv, prebuiltRefusalChildEnv, "CMDTEST_PREBUILT_MARKER":
@@ -289,7 +289,7 @@ func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	}
 	paths, log := filepath.Join(dir, "paths"), filepath.Join(dir, "builds")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestBuildChild$", "-test.v", "-test.count=1")
-	cmd.Env = append(os.Environ(), buildChildEnv+"="+mode, buildPathsEnv+"="+paths, goLogEnv+"="+log, goRealEnv+"="+real,
+	cmd.Env = testexec.SelfEnv(os.Environ(), buildChildEnv+"="+mode, buildPathsEnv+"="+paths, goLogEnv+"="+log, goRealEnv+"="+real,
 		"PATH="+stand+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
 )
@@ -41,9 +42,11 @@ func TestCallCancellationPreservesItsCauseAndStopsItsSession(t *testing.T) {
 				args[i] = quote(args[i])
 			}
 			// The response prefix is written before either helper announces readiness.
-			// exec retains the command's session while the helper creates another group.
+			// exec retains the command's session while the helper creates another group. call
+			// starts the script with the test's own environment, so it drops Bazel's test-runner
+			// variables before it starts the test binary (testexec.SelfUnset).
 			gh := filepath.Join(t.TempDir(), "gh")
-			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' %s\nexec %s\n", quote(row.prefix), strings.Join(args, " "))
+			script := fmt.Sprintf("#!/bin/sh\n%sprintf '%%s' %s\nexec %s\n", testexec.SelfUnset(), quote(row.prefix), strings.Join(args, " "))
 			if err := os.WriteFile(gh, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -1817,7 +1818,7 @@ func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
 	t.Parallel()
 	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
 	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
-	for _, entry := range os.Environ() {
+	for _, entry := range testexec.SelfEnv(os.Environ()) {
 		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") {
 			child.Env = append(child.Env, entry)
 		}

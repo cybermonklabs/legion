@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // gcloudSignalAt is the variable that makes TestGcloudSignInSignalHelper interrupt itself at one
@@ -251,7 +252,7 @@ type signInHelper struct {
 func startSignInHelper(t *testing.T, child gcptest.GcloudChild, env ...string) *signInHelper {
 	t.Helper()
 	cmd := exec.Command("env", "--default-signal=INT", os.Args[0], "-test.run=^TestGcloudSignInSignalHelper$", "-test.count=1")
-	cmd.Env = append(append(os.Environ(), "AGENT_SECRETS_GCLOUD_SIGNAL_HELPER="+child.PidFile, gcloudTestBinaryPid+"="+strconv.Itoa(os.Getpid())), env...)
+	cmd.Env = testexec.SelfEnv(append(os.Environ(), "AGENT_SECRETS_GCLOUD_SIGNAL_HELPER="+child.PidFile, gcloudTestBinaryPid+"="+strconv.Itoa(os.Getpid())), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	h := &signInHelper{cmd: cmd, out: &bytes.Buffer{}, waited: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = h.out, h.out

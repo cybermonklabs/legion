@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // measuredPrefix begins each line Measured logs, which Run counts.
@@ -27,7 +29,7 @@ func Child(env string) bool { return os.Getenv(env) != "" }
 func Run(t *testing.T, env string, want int) {
 	t.Helper()
 	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
-	child.Env = append(os.Environ(), env+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), env+"=1")
 	output, err := child.CombinedOutput()
 	t.Logf("the run of this test alone:\n%s", output)
 	if err != nil {

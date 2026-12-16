@@ -780,7 +780,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		row := paneDir(t, under, "credential", 0o777)
 		state := paneDir(t, row, "state", 0o777)
 		git := theProgramOf(t, fixturegit.CompiledGit(t))
-		host := paneSwitchOn(t, account, sudo, legion, paneEnviron, fixtureenv.Isolated(paneDir(t, row, "home", 0o777))...)
+		host := paneSwitchOn(t, account, sudo, legion, paneEnviron, testexec.SelfEnv(fixtureenv.Isolated(paneDir(t, row, "home", 0o777)))...)
 		// Every git of this row runs as the pane user, under the helper's isolated environment:
 		// a clone under a pane user is that user's own, as boot holds it to be, so the clones
 		// are made by that user and read back by it.

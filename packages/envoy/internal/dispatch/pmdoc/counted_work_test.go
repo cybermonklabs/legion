@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The parent selects the input and operation through the child's environment.
@@ -192,7 +193,7 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	if len(env) != 0 {
-		cmd.Env = append(cmd.Environ(), env...)
+		cmd.Env = testexec.SelfEnv(cmd.Environ(), env...)
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runErr := cmd.Run()

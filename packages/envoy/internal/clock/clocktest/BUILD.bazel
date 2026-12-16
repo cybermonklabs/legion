@@ -26,5 +26,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
     ],
 )

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
@@ -63,7 +64,7 @@ func TestMainGuardsTheReportsGitCalls(t *testing.T) {
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestMainGuardsTheReportsGitCalls$", "-test.v")
 	cmd.Dir = t.TempDir()
 	cmd.WaitDelay = time.Second
-	cmd.Env = append(os.Environ(),
+	cmd.Env = testexec.SelfEnv(os.Environ(),
 		marker+"="+repo, "QUALITY_TEST_GIT_ENV_BASE="+base,
 		"GIT_DIR="+filepath.Join(decoy, ".git"), "GIT_WORK_TREE="+decoy, "GIT_INDEX_FILE="+index,
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=quality.inherited", "GIT_CONFIG_VALUE_0=decoy",

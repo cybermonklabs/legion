@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
@@ -27,7 +28,9 @@ func TestRunCancellationBoundsEscapedSessionOutput(t *testing.T) {
 	}
 	fixture := processtest.New(t)
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	alias := "!" + quote(exe)
+	// git runs the alias with the test's own environment, so the alias drops Bazel's test-runner
+	// variables before it starts the test binary (testexec.SelfUnset).
+	alias := "!" + strings.TrimSuffix(testexec.SelfUnset(), "\n") + "; exec " + quote(exe)
 	for _, arg := range fixture.Args("TestRunSessionHelper", "session") {
 		alias += " " + quote(arg)
 	}

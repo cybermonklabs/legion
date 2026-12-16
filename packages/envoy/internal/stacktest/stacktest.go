@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // maxStackEnv carries the cap, in bytes, to the child process the parent runs, which caps its
@@ -42,7 +44,7 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T)) {
 		return
 	}
 	child := exec.Command(os.Args[0], "-test.run", runPattern(t.Name()), "-test.v", "-test.count=1")
-	child.Env = append(os.Environ(), maxStackEnv+"="+strconv.Itoa(maxStackBytes))
+	child.Env = testexec.SelfEnv(os.Environ(), maxStackEnv+"="+strconv.Itoa(maxStackBytes))
 	output, err := child.CombinedOutput()
 	if err == nil && hasVerdict(string(output), "SKIP", t.Name()) {
 		t.Skipf("under a %d-byte stack cap, %s skipped:\n%s", maxStackBytes, t.Name(), output)

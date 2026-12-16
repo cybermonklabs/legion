@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -121,7 +122,7 @@ func TestAProcessStartedAsTheFakeOMPStartsNoReapHelper(t *testing.T) {
 		return
 	}
 	probe := exec.Command(os.Args[0], "-test.run=^TestAProcessStartedAsTheFakeOMPStartsNoReapHelper$")
-	probe.Env = append(os.Environ(), reapRefusalProbeEnv+"=1")
+	probe.Env = testexec.SelfEnv(os.Environ(), reapRefusalProbeEnv+"=1")
 	out, err := probe.CombinedOutput()
 	switch {
 	case strings.Contains(string(out), "probe started a reap helper"):
@@ -152,7 +153,7 @@ func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 		t.Fatal(err)
 	}
 	h := &reapHelper{cmd: exec.Command(self, "-test.run=^TestReapingShimHelper$"), out: newSyncBuffer(), done: make(chan struct{})}
-	h.cmd.Env = append(os.Environ(), reapHelperEnv+"="+string(encoded))
+	h.cmd.Env = testexec.SelfEnv(os.Environ(), reapHelperEnv+"="+string(encoded))
 	h.cmd.Stdout, h.cmd.Stderr = h.out, h.out
 	if err := h.cmd.Start(); err != nil {
 		t.Fatal(err)

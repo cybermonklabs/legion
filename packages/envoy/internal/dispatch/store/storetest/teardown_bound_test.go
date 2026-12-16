@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // teardownHoldEnv runs TestTheDropsTakeABoundOfTheirOwnNotTheTests: a Go duration, how long the
@@ -76,7 +77,7 @@ func TestTheDropsTakeABoundOfTheirOwnNotTheTests(t *testing.T) {
 		t.Fatalf("create the record of the child's held logins: %v", err)
 	}
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTheDropsTakeABoundOfTheirOwnChild$", "-test.timeout="+teardownChildTimeout.String(), "-test.v")
-	child.Env = append(os.Environ(), teardownChildEnv+"="+trigger)
+	child.Env = testexec.SelfEnv(os.Environ(), teardownChildEnv+"="+trigger)
 	var output bytes.Buffer
 	child.Stdout, child.Stderr = &output, &output
 	if err := child.Start(); err != nil {

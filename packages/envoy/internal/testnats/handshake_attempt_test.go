@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // heldAttemptConn connects to hold's URL with a client whose handshake attempts last timeout and
@@ -81,7 +82,7 @@ func TestAnswersWithinAttemptFailsACallThatWaitsOutTheAttempt(t *testing.T) {
 		childTimeout = time.Until(end).String()
 	}
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestAnswersWithinAttemptChild$", "-test.timeout="+childTimeout, "-test.v")
-	child.Env = append(os.Environ(), attemptChildEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), attemptChildEnv+"=1")
 	output, err := child.CombinedOutput()
 	text := string(output)
 	if err == nil {

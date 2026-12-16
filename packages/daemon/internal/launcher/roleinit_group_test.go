@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -115,7 +116,7 @@ func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 	defer guard()
 	stage := exec.CommandContext(ctx, self, reentry(t, "TestRoleGroupStageHelper")...)
 	stage.WaitDelay = time.Second
-	stage.Env = append(os.Environ(), roleGroupStageEnv+"="+string(encoded))
+	stage.Env = testexec.SelfEnv(os.Environ(), roleGroupStageEnv+"="+string(encoded))
 	stage.SysProcAttr = roleStageAttr()
 	out, err := stage.StdoutPipe()
 	if err != nil {
@@ -366,7 +367,7 @@ func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, strin
 	// Once the stage has exited, its output is read for a second more at most: a process of the
 	// role's that still held the pipe would otherwise hold this wait.
 	stage.WaitDelay = time.Second
-	stage.Env = append(os.Environ(), roleGroupStageEnv+"="+string(encoded))
+	stage.Env = testexec.SelfEnv(os.Environ(), roleGroupStageEnv+"="+string(encoded))
 	stage.SysProcAttr = roleStageAttr()
 	output, err := stage.CombinedOutput()
 	if err != nil {
@@ -438,7 +439,7 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 		}
 	}
 	tmp := filepath.Join(cfg.RolesDir, RoleHomesDir, role, "tmp")
-	process, err := newRoleProcess(cfg, append(os.Environ(), roleGroupShimEnv+"="+plan.Case), os.Stdout, os.Stderr)
+	process, err := newRoleProcess(cfg, testexec.SelfEnv(os.Environ(), roleGroupShimEnv+"="+plan.Case), os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -738,7 +739,7 @@ func groupShimHang() int {
 func orphanedByExit(deadline time.Time) (string, error) {
 	file := "/tmp/control-member"
 	session := exec.Command(stageSelf, "-test.run=^TestRoleGroupShimHelper$")
-	session.Env = append(os.Environ(), roleGroupShimEnv+"=session", roleGroupControlEnv+"="+file)
+	session.Env = testexec.SelfEnv(os.Environ(), roleGroupShimEnv+"=session", roleGroupControlEnv+"="+file)
 	session.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if out, err := session.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("the session: %v: %s", err, out)
@@ -779,7 +780,7 @@ func awaitHungUp(member int, deadline time.Time, stat procStatRead) (string, err
 // for it.
 func groupControlSession() int {
 	leader := exec.Command(stageSelf, "-test.run=^TestRoleGroupShimHelper$")
-	leader.Env = append(os.Environ(), roleGroupShimEnv+"=leader")
+	leader.Env = testexec.SelfEnv(os.Environ(), roleGroupShimEnv+"=leader")
 	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	leader.Stdout, leader.Stderr = os.Stdout, os.Stderr
 	if err := leader.Run(); err != nil {

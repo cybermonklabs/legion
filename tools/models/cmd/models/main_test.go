@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
@@ -394,7 +395,7 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ci_tools_field() { echo 0.62.4; }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
+	cmd.Env = testexec.SelfEnv(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	wantJob := "go -C tools run ./models/cmd/models job lock --depth ci --stage exhaustive --image "

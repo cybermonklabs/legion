@@ -28,41 +28,7 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
         "@com_github_spf13_cobra//:cobra",
-    ] + select({
-        "@rules_go//go/platform:aix": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:android": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:darwin": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:dragonfly": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:freebsd": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:illumos": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:ios": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:linux": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:netbsd": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:openbsd": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:solaris": [
-            "//packages/envoy/testexec",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )

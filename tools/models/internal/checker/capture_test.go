@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestCaptureMeasuresStartedProcesses(t *testing.T) {
@@ -140,7 +142,7 @@ func TestCaptureKeepsAFailedWaitAsTheProblem(t *testing.T) {
 		return
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCaptureKeepsAFailedWaitAsTheProblem$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "CHECKER_TEST_FAILED_WAIT=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), "CHECKER_TEST_FAILED_WAIT=1")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, output)
 	}

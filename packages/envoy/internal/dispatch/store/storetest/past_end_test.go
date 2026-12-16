@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // pastEndChildEnv selects TestATestsAdminStatementPastTheConnectEndStillRunsChild in a child of
@@ -51,7 +52,7 @@ func TestATestsAdminStatementPastTheConnectEndStillRuns(t *testing.T) {
 	ready(t)
 	ctx := testwait.Context(t)
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestATestsAdminStatementPastTheConnectEndStillRunsChild$", "-test.timeout="+pastEndChildTimeout.String(), "-test.v")
-	child.Env = append(os.Environ(), pastEndChildEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), pastEndChildEnv+"=1")
 	var output bytes.Buffer
 	child.Stdout, child.Stderr = &output, &output
 	if err := child.Run(); err != nil {

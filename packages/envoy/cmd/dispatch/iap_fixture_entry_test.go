@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // iapFixtureServeEnv marks a copy of this test binary that the Dispatch e2e harness starts as a
@@ -102,14 +103,14 @@ func TestTheIAPFixtureTakesALoopbackKeySetAlone(t *testing.T) {
 func TestACopyStartedAsTheIAPFixtureRunsTheRealEntry(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(dispatchCopy(t), "-h")
-	cmd.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=http://127.0.0.1:9/keys")
+	cmd.Env = testexec.SelfEnv(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=http://127.0.0.1:9/keys")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
 		t.Fatalf("a copy started as the IAP fixture with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
 	}
 	keyless := exec.Command(dispatchCopy(t))
-	keyless.Env = append(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=")
+	keyless.Env = testexec.SelfEnv(os.Environ(), iapFixtureServeEnv+"=1", iapFixtureKeySetEnv+"=")
 	out, err = keyless.CombinedOutput()
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), iapFixtureKeySetEnv) {
 		t.Fatalf("a copy started as the IAP fixture with no key set: %v, want exit 2 naming %s\n%s", err, iapFixtureKeySetEnv, out)

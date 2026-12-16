@@ -5,6 +5,7 @@ go_library(
     srcs = ["stacktest.go"],
     importpath = "github.com/sjawhar/envoy/internal/stacktest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testexec"],
 )
 
 go_test(
@@ -12,4 +13,5 @@ go_test(
     srcs = ["stacktest_test.go"],
     embed = [":stacktest"],
     tags = ["native-envoy-go"],
+    deps = ["//packages/envoy/testexec"],
 )

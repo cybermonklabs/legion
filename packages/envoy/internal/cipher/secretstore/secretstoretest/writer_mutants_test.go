@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const writerMutantVariable = "WRITER_CONTRACT_MUTANT"
@@ -358,7 +359,7 @@ func TestWriterContractOnMutants(t *testing.T) {
 	} {
 		t.Run(mutant, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run", "^TestWriterContractOnMutant$", "-test.count=1")
-			cmd.Env = append(os.Environ(), writerMutantVariable+"="+mutant)
+			cmd.Env = testexec.SelfEnv(os.Environ(), writerMutantVariable+"="+mutant)
 			out, err := cmd.CombinedOutput()
 			if len(breaks) == 0 {
 				if err != nil {

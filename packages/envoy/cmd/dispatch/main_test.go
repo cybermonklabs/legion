@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -2068,7 +2069,7 @@ func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(dispatchCopy(t), "-h")
-	cmd.Env = append(os.Environ(), memoryTestServeEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), memoryTestServeEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {

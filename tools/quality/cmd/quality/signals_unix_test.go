@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestSignalContextHelper(t *testing.T) {
@@ -57,7 +59,7 @@ func signalContextChild(t *testing.T, ignored bool) {
 		cmd = exec.CommandContext(ctx, "sh", append([]string{"-c", "trap '' HUP; exec \"$@\"", "sh", exe}, args...)...)
 	}
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), "QUALITY_TEST_SIGNAL_CONTEXT="+mode)
+	cmd.Env = testexec.SelfEnv(os.Environ(), "QUALITY_TEST_SIGNAL_CONTEXT="+mode)
 	cmd.WaitDelay = time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("signal context child (%s): %v\n%s", mode, err, out)

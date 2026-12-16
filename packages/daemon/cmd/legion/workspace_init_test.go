@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -1222,7 +1223,7 @@ func (v *issueVolume) start(t *testing.T, tag, issue string, env ...string) *ini
 	}
 	// The process under test runs the real git and jj, so it starts from fixtureenv.Isolated, as
 	// the test's own fixtures do, and the volume's overrides come after and win.
-	p.cmd.Env = fixtureenv.Isolated(t.TempDir())
+	p.cmd.Env = testexec.SelfEnv(fixtureenv.Isolated(t.TempDir()))
 	for name, value := range overrides {
 		p.cmd.Env = append(p.cmd.Env, name+"="+value)
 	}

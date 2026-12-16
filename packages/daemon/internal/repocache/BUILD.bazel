@@ -60,5 +60,13 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testexec",
+        ],
+        "//conditions:default": [],
+    }),
 )

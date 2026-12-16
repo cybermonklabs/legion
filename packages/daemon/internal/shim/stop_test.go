@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -249,7 +250,7 @@ func shimRunningACommand(t *testing.T, workspace string, request shimwire.Frame,
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+	cfg.Env = testexec.SelfEnv(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace, "HANGING_JJ_RECORD="+record)
 	cfg.Env = append(cfg.Env, env...)
 	clock := newClock()

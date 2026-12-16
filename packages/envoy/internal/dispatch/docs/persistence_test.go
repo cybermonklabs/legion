@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // docsTestParallelism is how many of this package's tests run at once when the command line names
@@ -139,7 +140,7 @@ func TestAProcessStartedAsAHeapPeerStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsAHeapPeerRunsAsThePeer(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(heapPeerCopy(t), "-h")
-	cmd.Env = append(withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv), heapPeerChildEnv+"=1")
+	cmd.Env = testexec.SelfEnv(withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv), heapPeerChildEnv+"=1")
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

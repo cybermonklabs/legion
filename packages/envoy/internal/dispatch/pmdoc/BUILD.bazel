@@ -295,6 +295,7 @@ go_test(
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_yuin_goldmark//:goldmark",

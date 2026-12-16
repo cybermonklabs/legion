@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // storeVarsChildInput is what TestProxyTrustStoreVarsChild reads: the command's environment
@@ -88,7 +90,7 @@ func runStoreVarsChild(t *testing.T, caPEM string, environ []string) storeVarsCh
 		t.Fatal(err)
 	}
 	var env []string
-	for _, e := range os.Environ() {
+	for _, e := range testexec.SelfEnv(os.Environ()) {
 		if !strings.HasPrefix(e, "SSL_CERT_FILE=") && !strings.HasPrefix(e, "SSL_CERT_DIR=") {
 			env = append(env, e)
 		}

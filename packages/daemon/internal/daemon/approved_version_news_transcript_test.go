@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -1029,7 +1030,7 @@ func TestApprovedVersionNewsRunWhoseCleanupFails(t *testing.T) {
 func TestApprovedVersionNewsARunLinePrintsHarnessForAFaultInItsCleanup(t *testing.T) {
 	t.Parallel()
 	child := exec.Command(os.Args[0], "-test.run", "^TestApprovedVersionNewsRunWhoseCleanupFails$", "-test.v")
-	child.Env = append(os.Environ(), sessionsCleanupChildEnv+"=1", "LEGION_TEST_PG_DSN=")
+	child.Env = testexec.SelfEnv(os.Environ(), sessionsCleanupChildEnv+"=1", "LEGION_TEST_PG_DSN=")
 	out, err := child.CombinedOutput()
 	if err == nil {
 		t.Fatalf("the child was meant to fail; it passed:\n%s", out)

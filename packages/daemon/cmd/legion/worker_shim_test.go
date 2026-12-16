@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -424,7 +425,7 @@ esac
 	first := exec.Command(os.Args[0], "worker-shim",
 		"--connect", "unix://"+socket, "--boot-token-file", token, "--warm-codegraph",
 		"--", "sh", "-c", `echo $$ > "$0"; echo '{"type":"fake_ready"}'; ticks=0; while [ "$ticks" -lt 1200 ]; do sleep 0.05; ticks=$((ticks+1)); done`, agentPID)
-	first.Env = append(os.Environ(), testMainEnv+"=1")
+	first.Env = testexec.SelfEnv(os.Environ(), testMainEnv+"=1")
 	var printed bytes.Buffer
 	first.Stdout, first.Stderr = &printed, &printed
 	first.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
@@ -695,7 +696,7 @@ exit 9
 			command := exec.Command(legionCopy(t), "worker-shim",
 				"--connect", "unix://"+socket, "--boot-token-file", token,
 				"--", "sh", "-c", agent, "sh", record, running)
-			command.Env = append(os.Environ(), testMainEnv+"=1")
+			command.Env = testexec.SelfEnv(os.Environ(), testMainEnv+"=1")
 			var printed bytes.Buffer
 			command.Stdout, command.Stderr = &printed, &printed
 			// A shim that ran no stop leaves the agent holding these pipes until it gives up on

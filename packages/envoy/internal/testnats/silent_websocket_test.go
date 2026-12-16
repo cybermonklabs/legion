@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -47,7 +48,7 @@ func TestAConnectToASilentWebSocketServerFailsByNameAtTheWaitsEnd(t *testing.T) 
 		return
 	}
 	child := exec.Command(os.Args[0], "-test.run", "^"+t.Name()+"$", "-test.count=1", "-test.timeout="+silentWebSocketDeadline.String())
-	child.Env = append(os.Environ(), silentWebSocketChildEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), silentWebSocketChildEnv+"=1")
 	output, _ := child.CombinedOutput() // the child fails by design: its server never answers
 	if bytes.Contains(output, []byte("panic: test timed out")) || !silentWebSocketEnd.Match(output) {
 		t.Fatalf("the child's connect to a wss:// server that sends nothing did not fail at the end of Connect's wait, on the deadline its dial set, before its %s deadline:\n%s", silentWebSocketDeadline, output)

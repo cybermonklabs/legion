@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const statusEnv = "ENVOY_STACKTEST_STATUS"
@@ -33,7 +35,7 @@ func TestUnderReportsChildStatus(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			child := exec.Command(os.Args[0], "-test.run", "^TestUnderChildStatus$", "-test.v", "-test.count=1")
-			child.Env = append(os.Environ(), "GOMAXPROCS=1", statusEnv+"="+test.name)
+			child.Env = testexec.SelfEnv(os.Environ(), "GOMAXPROCS=1", statusEnv+"="+test.name)
 			output, err := child.CombinedOutput()
 			if (err != nil) != test.fails {
 				t.Fatalf("child error = %v, want failure %t\n%s", err, test.fails, output)

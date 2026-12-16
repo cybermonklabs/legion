@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -429,7 +430,7 @@ func roleInitByHand(t *testing.T, self string, cfg RoleInitConfig, attr *syscall
 	defer read.Close()
 	var output bytes.Buffer
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = mergeEnv(os.Environ(), extra)
+	cmd.Env = mergeEnv(testexec.SelfEnv(os.Environ()), extra)
 	cmd.ExtraFiles = []*os.File{write}
 	cmd.Stdout, cmd.Stderr = &output, &output
 	cmd.SysProcAttr = attr

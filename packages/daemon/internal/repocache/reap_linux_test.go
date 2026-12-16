@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -113,7 +114,7 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 		args = append(args, "-test.timeout="+max(left, time.Second).String())
 	}
 	command := exec.Command(os.Args[0], args...)
-	command.Env = append(os.Environ(), "REPOCACHE_REAP_HELPER=1")
+	command.Env = testexec.SelfEnv(os.Environ(), "REPOCACHE_REAP_HELPER=1")
 	out, err := command.CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {

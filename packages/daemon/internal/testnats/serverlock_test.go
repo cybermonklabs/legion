@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -49,7 +50,7 @@ func TestATakenExternalServerIsLockedForABinaryWithAnotherTMPDIR(t *testing.T) {
 	tmpdir := t.TempDir()
 	try := func(t *testing.T) string {
 		child := exec.Command(os.Args[0], "-test.run", "^TestTheExternalLockChild$", "-test.count=1")
-		child.Env = append(os.Environ(), lockChildEnv+"="+url, "TMPDIR="+tmpdir)
+		child.Env = testexec.SelfEnv(os.Environ(), lockChildEnv+"="+url, "TMPDIR="+tmpdir)
 		out, err := child.CombinedOutput()
 		if err != nil {
 			t.Fatalf("the child failed: %v\n%s", err, out)

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
@@ -68,7 +69,7 @@ func requireRoleNamespaces(t *testing.T) {
 	var output []byte
 	if err == nil {
 		probe := exec.Command(self, reentry(t, "TestRoleNamespaceProbeHelper")...)
-		probe.Env = append(os.Environ(), roleProbeEnv+"="+t.TempDir())
+		probe.Env = testexec.SelfEnv(os.Environ(), roleProbeEnv+"="+t.TempDir())
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()
 	}

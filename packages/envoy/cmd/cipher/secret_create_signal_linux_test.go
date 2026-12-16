@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // TestCreateSignalHelper is the process the tests below signal. It creates on GCP's fake Secret
@@ -217,7 +218,7 @@ type createProcess struct {
 // has been waited for, and it is the one that waits: the rows read the end from waited.
 func startCreate(t *testing.T, cmd *exec.Cmd, env ...string) *createProcess {
 	t.Helper()
-	cmd.Env = append(append(os.Environ(), "AGENT_SECRETS_CREATE_HELPER=1"), env...)
+	cmd.Env = testexec.SelfEnv(append(os.Environ(), "AGENT_SECRETS_CREATE_HELPER=1"), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

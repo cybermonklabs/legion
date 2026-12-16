@@ -130,7 +130,9 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 		}
 	})
 	bin := t.TempDir()
-	wrapper := "#!/bin/sh\nexec \"$QUALITY_DOCKER_BINARY\" -test.run=^TestDockerCommandHelper$ -- \"$@\"\n"
+	// The adapter starts this wrapper with the test's own environment, so it drops Bazel's
+	// test-runner variables before it starts the test binary (testexec.SelfUnset).
+	wrapper := "#!/bin/sh\n" + testexec.SelfUnset() + "exec \"$QUALITY_DOCKER_BINARY\" -test.run=^TestDockerCommandHelper$ -- \"$@\"\n"
 	if err := testexec.WriteFile(filepath.Join(bin, "docker"), []byte(wrapper), 0o755); err != nil {
 		t.Fatal(err)
 	}

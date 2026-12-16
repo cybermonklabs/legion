@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // testEnrollmentID is the enrollment id these tests' key dir fixture "issues" (writes into the
@@ -552,7 +553,7 @@ func (k *proofKey) verify(r *http.Request, publicURL string) error {
 func startAgentSecrets(t *testing.T, binary, broker, keyDir string, env []string, args ...string) *call {
 	t.Helper()
 	cmd := exec.Command(binary, args...)
-	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), env...)
+	cmd.Env = testexec.SelfEnv(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), env...)
 	return startCall(t, cmd)
 }
 

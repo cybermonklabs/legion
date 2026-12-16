@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const databaseGuardChild = "MERGEBOT_TEST_DATABASE_GUARD_CHILD"
@@ -87,7 +88,7 @@ func runDatabaseTestProcess(t *testing.T, name string, values map[string]string)
 		t.Fatal(err)
 	}
 	command := exec.CommandContext(t.Context(), executable, "-test.run=^"+name+"$", "-test.v", "-test.timeout=90s")
-	for _, entry := range os.Environ() {
+	for _, entry := range testexec.SelfEnv(os.Environ()) {
 		key, _, _ := strings.Cut(entry, "=")
 		if _, changed := values[key]; !changed {
 			command.Env = append(command.Env, entry)

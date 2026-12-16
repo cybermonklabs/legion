@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // ProcessReady opens the line a helper process prints once it serves (StartProcess): what follows
@@ -170,7 +171,7 @@ func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process,
 	}
 
 	cmd := exec.Command(program, args...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = testexec.SelfEnv(os.Environ(), env...)
 	cmd.Stdin = inR
 	cmd.Stdout = outW
 	cmd.Stderr = outW

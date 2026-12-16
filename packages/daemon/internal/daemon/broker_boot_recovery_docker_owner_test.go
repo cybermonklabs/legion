@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -201,7 +202,7 @@ func newBootDockerCase(t *testing.T, switches ...string) *bootDockerCase {
 // it reads none.
 func (c *bootDockerCase) driver(scenario string) (*exec.Cmd, *bytes.Buffer) {
 	child := exec.Command(os.Args[0], "-test.run", "^TestBootDockerOwnerChild$", "-test.count=1", "-test.v")
-	child.Env = append(os.Environ(),
+	child.Env = testexec.SelfEnv(os.Environ(),
 		"PATH="+c.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		bootDockerChildEnv+"="+scenario,
 		bootDockerJournalEnv+"="+c.journal,

@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // x509ChildCredential and x509ChildIAM carry, to the child, the credential file it mints with and
@@ -96,7 +98,7 @@ func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
 			}
 
 			child := exec.Command(os.Args[0], "-test.run", "^"+strings.Split(t.Name(), "/")[0]+"$", "-test.count=1", "-test.v")
-			child.Env = append(os.Environ(), append(env, x509ChildCredential+"="+files.credential, "SSL_CERT_FILE="+roots, "SSL_CERT_DIR="+dir)...)
+			child.Env = testexec.SelfEnv(os.Environ(), append(env, x509ChildCredential+"="+files.credential, "SSL_CERT_FILE="+roots, "SSL_CERT_DIR="+dir)...)
 			out, err := child.CombinedOutput()
 			if err != nil || !bytes.Contains(out, []byte(row.want)) {
 				t.Fatalf("the child did not print %q (%v):\n%s", row.want, err, out)

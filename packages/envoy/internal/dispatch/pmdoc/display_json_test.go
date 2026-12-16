@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The display tree a response carries is ReadForDisplay's own tree as the wire encoding writes
@@ -102,7 +103,7 @@ func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
 	const child = "PMDOC_DISPLAY_CACHE_LIMIT_CHILD"
 	if os.Getenv(child) != "1" {
 		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse$")
-		command.Env = append(os.Environ(), child+"=1", "GOMEMLIMIT=4GiB")
+		command.Env = testexec.SelfEnv(os.Environ(), child+"=1", "GOMEMLIMIT=4GiB")
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("first-use memory limit: %v\n%s", err, output)
 		}

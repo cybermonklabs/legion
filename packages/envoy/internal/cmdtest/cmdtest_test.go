@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -90,7 +91,7 @@ func TestAProcessStartedAsTheHeldPortChildStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsTheHeldPortChildRunsAsTheChild(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(heldPortChildCopy(t), "-h")
-	cmd.Env = append(os.Environ(), heldPortChildEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), heldPortChildEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if want := "held-port child: wait for the line to serve: EOF\n"; !errors.As(err, &exit) || exit.ExitCode() != 1 || string(out) != want {
@@ -146,7 +147,7 @@ func TestHeldPortStaysHeldUntilItsProcessServes(t *testing.T) {
 	}
 	inode := strconv.FormatUint(stat.Ino, 10)
 	cmd := exec.Command(heldPortChildCopy(t))
-	cmd.Env = append(os.Environ(), heldPortChildEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), heldPortChildEnv+"=1")
 	held.Pass(cmd, heldPortFD)
 	serve, err := cmd.StdinPipe()
 	if err != nil {
@@ -210,6 +211,7 @@ func TestStartThenRunsAfterExitBeforeExited(t *testing.T) {
 	t.Parallel()
 	// -test.run=^$ makes this test binary run no test and exit 0.
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = testexec.SelfEnv(os.Environ())
 	var runs int
 	entered := make(chan bool, 1)
 	release := make(chan struct{})

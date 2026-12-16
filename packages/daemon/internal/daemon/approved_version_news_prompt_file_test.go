@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -74,7 +75,7 @@ const promptFileChildEnv = "APPROVED_VERSION_NEWS_PROMPT_FILE_CHILD"
 // The child checks one pane, not the outer chain that must write passed.txt.
 func promptFileChildCommand(directory string, environ []string) *exec.Cmd {
 	child := exec.Command(os.Args[0], "-test.run", "^TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText$", "-test.count=1")
-	child.Env = append(environ, promptFileChildEnv+"="+directory, stepModelsEvidenceEnv+"=")
+	child.Env = testexec.SelfEnv(environ, promptFileChildEnv+"="+directory, stepModelsEvidenceEnv+"=")
 	return child
 }
 

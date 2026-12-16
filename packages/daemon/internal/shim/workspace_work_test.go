@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -254,7 +255,7 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+	cfg.Env = testexec.SelfEnv(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+t.TempDir())
 	run(t, cfg, newClock())
 	p := daemon.accept(t)
@@ -343,7 +344,7 @@ func (f *workFixture) ask(frame string, send func(p *peer)) {
 	daemon := listen(f.t, path)
 	child := newOMP(f.t)
 	cfg := config(f.t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(f.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+	cfg.Env = testexec.SelfEnv(fixtureenv.Isolated(f.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
 	run(f.t, cfg, newClock())
 	p := daemon.accept(f.t)

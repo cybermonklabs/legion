@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -90,7 +91,7 @@ func TestAMoveGivesUpNamingAFunctionThatNeverReturns(t *testing.T) {
 	// The child is waited for through Returns, and runs on testwait.Context, which ends it where
 	// that wait gives up, so this row cannot outlast its own binary's deadline.
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestAMoveWhoseFunctionNeverReturnsChild$", "-test.timeout="+moveChildTimeout, "-test.v")
-	child.Env = append(os.Environ(), childEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), childEnv+"=1")
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
 	var ran error
@@ -154,7 +155,7 @@ func TestAStartedMoveThatGivesUpFailsTheTestByName(t *testing.T) {
 	// As in TestAMoveGivesUpNamingAFunctionThatNeverReturns, the child is waited for through
 	// Returns and runs on testwait.Context, so this row cannot outlast its own binary's deadline.
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestAStartedMoveThatGivesUpChild$", "-test.timeout="+childTimeout, "-test.v")
-	child.Env = append(os.Environ(), childEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), childEnv+"=1")
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
 	var ran error

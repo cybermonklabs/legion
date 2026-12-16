@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 )
 
@@ -736,8 +737,11 @@ func TestStartApalacheNeverAcceptsAForeignListener(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		env := checker.Environment()
-		env[ownedListenerHelperEnv] = "1"
+		env := checker.Env{}
+		for _, entry := range testexec.SelfEnv(os.Environ(), ownedListenerHelperEnv+"=1") {
+			key, value, _ := strings.Cut(entry, "=")
+			env[key] = value
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -628,7 +629,7 @@ func helperCommand(t *testing.T, name string) (*exec.Cmd, context.Context) {
 		t.Fatal(err)
 	}
 	helper := exec.CommandContext(ctx, exe, "-test.run=^$")
-	helper.Env = append(os.Environ(),
+	helper.Env = testexec.SelfEnv(os.Environ(),
 		helperEnv+"="+name,
 		helperBoundEnv+"="+(R/2).String(),
 		helperDirEnv+"="+t.TempDir(),

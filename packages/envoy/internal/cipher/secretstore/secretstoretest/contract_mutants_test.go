@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // mutantVariable names the mutant TestStoreContractOnMutant's store carries; unset is "none".
@@ -197,7 +198,7 @@ func TestStoreContractOnMutants(t *testing.T) {
 			// seconds: the reference store's clock moves only by Pass, so a mutant read that
 			// never settles waits until the case gives up.
 			cmd := exec.Command(os.Args[0], "-test.run", "^TestStoreContractOnMutant$", "-test.count=1", "-test.timeout=40s")
-			cmd.Env = append(os.Environ(), mutantVariable+"="+mutant)
+			cmd.Env = testexec.SelfEnv(os.Environ(), mutantVariable+"="+mutant)
 			out, err := cmd.CombinedOutput()
 			if breaks == "" {
 				if err != nil {

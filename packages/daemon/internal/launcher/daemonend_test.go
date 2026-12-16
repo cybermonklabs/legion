@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -248,7 +249,7 @@ func init() {
 func runChild(t *testing.T, run, child string, timeout time.Duration) (string, int) {
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1", "-test.v", "-test.timeout="+timeout.String())
-	command.Env = append(os.Environ(), helloWaitChildEnv+"="+child)
+	command.Env = testexec.SelfEnv(os.Environ(), helloWaitChildEnv+"="+child)
 	out, err := command.CombinedOutput()
 	code := 0
 	if exit, failed := err.(*exec.ExitError); failed {

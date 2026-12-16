@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
@@ -122,7 +123,7 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 		t.Fatal(err)
 	}
 	helper := exec.Command(self, "-test.run=^TestReviewRunnerHelper$")
-	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
+	helper.Env = testexec.SelfEnv(os.Environ(), reviewRunnerEnv+"="+string(encoded))
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},

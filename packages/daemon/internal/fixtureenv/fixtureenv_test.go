@@ -51,7 +51,7 @@ func TestMustGuardEndsATestProcessWhoseGuardFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := exec.Command(os.Args[0], "-h")
-	child.Env = append(os.Environ(), guardFailureChildEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), guardFailureChildEnv+"=1")
 	out, err := child.CombinedOutput()
 	var exited *exec.ExitError
 	if !errors.As(err, &exited) || exited.ExitCode() != 1 {

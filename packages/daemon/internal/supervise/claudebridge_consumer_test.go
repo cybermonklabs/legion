@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -116,7 +117,7 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := append(os.Environ(), bridgeConsumerChild+"=1", "LEGION_BRIDGE_CONSUMER_GATE="+gate.Addr().String(), "CLAUDE_CONFIG_DIR="+dir)
+	env := testexec.SelfEnv(os.Environ(), bridgeConsumerChild+"=1", "LEGION_BRIDGE_CONSUMER_GATE="+gate.Addr().String(), "CLAUDE_CONFIG_DIR="+dir)
 	env = append(env, extraEnv...)
 	done := make(chan error, 1)
 	go func() {

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
@@ -95,7 +96,7 @@ func TestAProcessStartedAsTheChildStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsTheChildRunsAsTheChild(t *testing.T) {
 	t.Parallel()
 	child := exec.Command(tokenChildCopy(t), "-h")
-	child.Env = append(os.Environ(), childConfig+"={}")
+	child.Env = testexec.SelfEnv(os.Environ(), childConfig+"={}")
 	out, err := child.Output()
 	var result childResult
 	decodeErr := json.Unmarshal(out, &result)
@@ -112,7 +113,7 @@ func tokenInFreshProcess(t *testing.T, cfg Config, env ...string) childResult {
 		t.Fatal(err)
 	}
 	child := exec.Command(tokenChildCopy(t))
-	child.Env = append(append(os.Environ(), env...), childConfig+"="+string(encoded))
+	child.Env = append(testexec.SelfEnv(os.Environ(), env...), childConfig+"="+string(encoded))
 	out, err := child.Output()
 	if err != nil {
 		t.Fatalf("child: %v", err)

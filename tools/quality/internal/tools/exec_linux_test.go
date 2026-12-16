@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
 )
@@ -34,8 +35,11 @@ func startSessionCommand(t *testing.T) *sessionCommand {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &sessionCommand{cancel: cancel, done: make(chan struct{})}
 	dir := t.TempDir()
+	// command adds to the test's own environment, so a shell that drops Bazel's test-runner
+	// variables execs the test binary in its place (testexec.SelfUnset).
 	go func() {
-		_, c.err = command(ctx, dir, nil, exe, fixture.Args("TestCommandSessionHelper", "group")...)
+		args := append([]string{"-c", testexec.SelfUnset() + `exec "$0" "$@"`, exe}, fixture.Args("TestCommandSessionHelper", "group")...)
+		_, c.err = command(ctx, dir, nil, "/bin/sh", args...)
 		close(c.done)
 	}()
 	t.Cleanup(func() {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // A wait that fails leaves no process state, so Stop reads no CPU and Exit gives the wait's own
@@ -29,7 +31,7 @@ func TestServerStopReadsNoCPUAfterAFailedWait(t *testing.T) {
 		return
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestServerStopReadsNoCPUAfterAFailedWait$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "CHECKER_TEST_FAILED_WAIT=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), "CHECKER_TEST_FAILED_WAIT=1")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, output)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // teardownEndChildEnv selects TestTheTeardownEndsAtItsBoundChild in a child of this test binary.
@@ -101,7 +102,7 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	bound := teardownEndChildTimeout + testdb.TeardownGrace
 	ctx := testwait.Context(t)
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTheTeardownEndsAtItsBoundChild$", "-test.timeout="+teardownEndChildTimeout.String(), "-test.v")
-	child.Env = append(os.Environ(), DatabaseURLEnv+"="+server.String(), teardownEndChildEnv+"=1")
+	child.Env = testexec.SelfEnv(os.Environ(), DatabaseURLEnv+"="+server.String(), teardownEndChildEnv+"=1")
 	child.Stdout, child.Stderr = &output, &output
 	err := child.Run()
 	for _, hold := range relay.holds() {

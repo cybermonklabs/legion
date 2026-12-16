@@ -44,7 +44,7 @@ func TestASignalKillsAnyRunningChildsGroup(t *testing.T) {
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	t.Cleanup(func() { child.CleanUp(t) })
 	cmd := exec.Command("env", "--default-signal=INT", os.Args[0], "-test.run=^TestChildSignalHelper$", "-test.count=1")
-	cmd.Env = append(os.Environ(), childSignalHelper+"="+child.PidFile)
+	cmd.Env = testexec.SelfEnv(os.Environ(), childSignalHelper+"="+child.PidFile)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {

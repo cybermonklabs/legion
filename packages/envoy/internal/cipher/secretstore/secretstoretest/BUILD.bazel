@@ -26,5 +26,6 @@ go_test(
         ":secretstoretest",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/testexec",
     ],
 )

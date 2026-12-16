@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
@@ -540,7 +541,7 @@ func (s *microVMStage) startSentinel() (*microVMSentinel, error) {
 		return nil, err
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = testexec.SelfEnv(os.Environ(), env...)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -901,7 +902,7 @@ func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
 // with argv its shim and env added to the stage's own environment.
 func (s *microVMStage) startShim(role string, generation uint64, argv, env []string) (*roleProcess, error) {
 	process, err := newRoleProcess(RoleInitConfig{RoleCover: s.cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
-		append(os.Environ(), env...), os.Stdout, os.Stderr)
+		testexec.SelfEnv(os.Environ(), env...), os.Stdout, os.Stderr)
 	if err != nil {
 		return nil, err
 	}

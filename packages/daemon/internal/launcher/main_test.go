@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -75,6 +76,10 @@ var guardKeep []string
 // would connect to and query the store every agent of the deployment reads and writes. Each test
 // here that needs a session database names its own (testdb.DSNFile).
 //
+// It takes out Bazel's test-runner variables last (testexec.UnsetRunnerEnv), for the same merge: a
+// copy of this binary that the launcher starts would otherwise run only this run's shard of the
+// tests, and write this run's report files.
+//
 // The shim stand-in of the session peer test is this binary run as `<binary> worker-shim`, the
 // argv a shim has (roleShim). The test framework would read that argument as no test flag and run
 // every test, so TestMain runs the stand-in before anything else, and only in a process that
@@ -105,6 +110,13 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(1)
 		}
+	}
+	// The launcher starts its children, copies of this binary among them, under mergeEnv over
+	// os.Environ(), which test code cannot pass through testexec.SelfEnv; so the process itself
+	// drops Bazel's test-runner variables, which this run has read by now.
+	if err := testexec.UnsetRunnerEnv(); err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		os.Exit(1)
 	}
 	os.Exit(m.Run())
 }
@@ -177,7 +189,7 @@ func TestACopyStartedAsAMainHelperRunsAsTheHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, "-h")
-	cmd.Env = append(os.Environ(), mainHelperProbeEnv+"=1")
+	cmd.Env = testexec.SelfEnv(os.Environ(), mainHelperProbeEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || string(out) != mainHelperProbeLine {
 		t.Fatalf("a copy started as a main helper with -h: %v, printed %q, want exit 0 and %q", err, out, mainHelperProbeLine)

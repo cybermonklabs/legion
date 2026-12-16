@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -559,7 +560,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 	}
 	useRoleLayout(t, cfg.Home, cfg.HomeMounts, cfg.FixedRoot)
 	out := &lockedBuffer{}
-	process, err := newRoleProcess(cfg, os.Environ(), out, out)
+	process, err := newRoleProcess(cfg, testexec.SelfEnv(os.Environ()), out, out)
 	if err != nil {
 		t.Fatal(err)
 	}

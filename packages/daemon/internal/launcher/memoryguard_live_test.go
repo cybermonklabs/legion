@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -2749,7 +2750,7 @@ func controllerLiveHelper() {
 // The agent reads its stdin, the shim's pipe, until the shim is gone.
 func controllerLiveShim() error {
 	agent := exec.Command(os.Getenv(controllerLiveAgentEnv), "--mode", "rpc")
-	agent.Env = append(os.Environ(), controllerLiveEnv+"=agent")
+	agent.Env = testexec.SelfEnv(os.Environ(), controllerLiveEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if _, err := agent.StdinPipe(); err != nil {
 		return err
@@ -3098,7 +3099,7 @@ func (r *issueLiveRun) probeRoleNamespaces() string {
 	var output []byte
 	if err == nil {
 		probe := exec.Command(self, reentry(r.t, "TestRoleNamespaceProbeHelper")...)
-		probe.Env = append(os.Environ(), roleProbeEnv+"="+r.t.TempDir())
+		probe.Env = testexec.SelfEnv(os.Environ(), roleProbeEnv+"="+r.t.TempDir())
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()
 	}
@@ -3617,7 +3618,7 @@ func issueLiveHelper() {
 // pipe, until the shim is gone.
 func issueLiveShim() error {
 	agent := exec.Command(filepath.Join(os.Getenv(issueLiveDirEnv), issueLiveAgentName), "--mode", "rpc")
-	agent.Env = append(os.Environ(), issueLiveEnv+"=agent")
+	agent.Env = testexec.SelfEnv(os.Environ(), issueLiveEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if _, err := agent.StdinPipe(); err != nil {
 		return err

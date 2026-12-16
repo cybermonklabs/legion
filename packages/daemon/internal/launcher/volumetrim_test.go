@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -2906,7 +2907,7 @@ func startHandleHelper(t *testing.T, path string) int {
 	}
 	marker := filepath.Join(t.TempDir(), "holding")
 	child := exec.Command(self, reentry(t, "TestVolumeTrimHandleHelper")...)
-	child.Env = append(os.Environ(), volumeTrimHandleEnv+"="+path+"\n"+marker)
+	child.Env = testexec.SelfEnv(os.Environ(), volumeTrimHandleEnv+"="+path+"\n"+marker)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		t.Fatal(err)

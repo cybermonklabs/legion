@@ -220,7 +220,7 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 		t.Fatal(err)
 	}
 	cmd := exec.Command(launcher, "-test.run", "^TestRegisterLauncherHelper$")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = testexec.SelfEnv(os.Environ(),
 		"AGENT_SECRETS_LAUNCHER_HELPER=1",
 		"AGENT_SECRETS_LAUNCHER_BINARY="+binary,
 		"AGENT_SECRETS_LAUNCHER_SESSION=s-3890",
@@ -614,7 +614,7 @@ func TestRegisterAcceptsARootAboveTheLauncher(t *testing.T) {
 	// room asked for is the helper's socket path under a directory testtmp.Dir makes there.
 	helperTmp := testtmp.Dir(t, filepath.Join("lg4294967295", "agent-secrets", "helper.sock"))
 	root := exec.Command("sh", rootScript, self, "-test.run=^TestRegisterAcceptsARootAboveTheLauncherHelper$", "-test.count=1")
-	root.Env = append(os.Environ(), "AGENT_SECRETS_ROOT_ABOVE_HELPER=1", "TMPDIR="+helperTmp)
+	root.Env = testexec.SelfEnv(os.Environ(), "AGENT_SECRETS_ROOT_ABOVE_HELPER=1", "TMPDIR="+helperTmp)
 	var out bytes.Buffer
 	root.Stdout, root.Stderr = &out, &out
 	// The tree is a process group of its own, so a stall kills all three processes, and Wait stops

@@ -313,7 +313,7 @@ func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Star
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+	cfg.Env = testexec.SelfEnv(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+pod.issue)
 	cfg.WarmCodegraph = warm
 	run(t, cfg, newClock())

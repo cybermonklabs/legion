@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -136,7 +137,7 @@ func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "omp.pid")
 	cmd := exec.Command(fakeOMPCopy(t), "-h")
-	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_STDIN="+filepath.Join(dir, "stdin"), "FAKE_OMP_PID="+pidFile)
+	cmd.Env = testexec.SelfEnv(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_STDIN="+filepath.Join(dir, "stdin"), "FAKE_OMP_PID="+pidFile)
 	out, err := cmd.CombinedOutput()
 	published, readErr := os.ReadFile(pidFile)
 	if err != nil || readErr != nil || string(published) != strconv.Itoa(cmd.Process.Pid) {
@@ -438,7 +439,7 @@ func startFakeOMPShim(t *testing.T, legion, addr string, env []string, flags ...
 	}
 	args := append([]string{"worker-shim", "--connect", addr, "--boot-token-file", tokenPath}, flags...)
 	shim.process = exec.Command(legion, append(args, "--", self)...)
-	shim.process.Env = append(append(os.Environ(), fakeOMPEnv+"=1",
+	shim.process.Env = append(testexec.SelfEnv(os.Environ(), fakeOMPEnv+"=1",
 		"FAKE_OMP_STDIN="+shim.stdinRecord, "FAKE_OMP_PID="+shim.pidPath), env...)
 	shim.process.Stdout = shim.output
 	shim.process.Stderr = shim.output
