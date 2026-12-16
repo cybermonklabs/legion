@@ -259,7 +259,7 @@ function sessionHeldLine(count: number, reason: NonNullable<Agent["held_reason"]
     case "undecided_input":
       return `${messages}: the session has not confirmed whether it arrived`;
     case "behind_undecided":
-      return `${messages}: waiting behind an earlier message the session has not confirmed`;
+      return `${messages}, starting with one the session has not confirmed`;
   }
 }
 

@@ -549,7 +549,7 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
     const remaining =
       reason === "record_unsaved"
         ? "1 message held: the session's record cannot be saved"
-        : "1 message held: waiting behind an earlier message the session has not confirmed";
+        : "2 messages held, starting with one the session has not confirmed";
     try {
       openLiveView(read, [held]);
       expect(await screen.findByText(notice)).toBeInTheDocument();
@@ -563,7 +563,7 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
         seedChunk(
           client,
           [`session:${SESSION}`],
-          [{ ...agent, held_count: 1, held_reason: reason }]
+          [{ ...agent, held_count: reason === "record_unsaved" ? 1 : 2, held_reason: reason }]
         );
       });
       expect(await screen.findByText(remaining)).toBeInTheDocument();
