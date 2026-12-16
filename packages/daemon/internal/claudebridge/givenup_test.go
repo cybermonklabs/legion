@@ -323,8 +323,9 @@ func TestACardWaitingOnAnOlderSendsLineWaitsForTheLinesNextOfferAndLeavesItsHold
 	})
 	r.release("card")
 	row := unannouncedRow(t, r, releasedLaterMessage)
+	// The card's answer and G's hold are checked apart, so a head that fails both shows each.
 	if got := cards.lineFor("the card's answer"); got.ID != releasedCardEvent || !got.OK {
-		t.Fatalf("G's card got %+v, want taken once G's line ran under row %s; the bridge logged:\n%s", got, row, r.log)
+		t.Errorf("G's card got %+v, want taken once G's line ran under row %s; the bridge logged:\n%s", got, row, r.log)
 	}
 	cleared := heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone}
 	if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), cleared) }) {
