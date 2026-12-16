@@ -47,7 +47,10 @@ import (
 // completion), the read of a task's branches and the read of a linked pull request through the
 // live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
 
-// bootedReplayWait bounds every wait of the booted rig for something the daemon does.
+// bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
+// boot's wait for GitHub's answer to a read of every row (startRead), which the test binary's
+// deadline bounds, since the start read reads the rows one after another and that wait grows with
+// the rows of the boot.
 const bootedReplayWait = 60 * time.Second
 
 // replayNumbers numbers the pull requests of every row of this process: the hooks are keyed by the
@@ -379,12 +382,15 @@ func replaySHA(key, what string) string {
 
 // boot starts the daemon with the overrides tune changes, its controller tick and entry sweep held
 // off so no fact of the daemon's own comes between the ones a row publishes, and waits for the boot
-// fact this boot applies and for GitHub's answer to the start read's read of every row. The start
-// read (readIssuesAtStart) runs on a goroutine of its own beside the boot fact and logs no line
-// when it ends: one still running when a run shows its row's pull request on GitHub would find it
-// on the task's branch and record it, a recorder the run neither starts nor holds. Once GitHub has
-// answered its read of a row, the list of the task's branch or the read by number of a pull request
-// the record holds open on that branch, the start read records nothing of that row.
+// fact this boot applies and then, for each row, for GitHub's answer to a list of the open pull
+// requests of the row's repository or to a read by number of one of the row's pull requests, by
+// any reader (startRead). The start read (readIssuesAtStart) runs on a goroutine of its own beside
+// the boot fact and logs no line when it ends: one still running when a run shows its row's pull
+// request on GitHub would find it on the task's branch and record it, a recorder the run neither
+// starts nor holds. The start read makes such a read of each row it reads, and records no pull
+// request that GitHub shows only after answering it. The wait is no proof that the start read
+// read a row: for a row whose links the rig's Dispatch shows at the boot (showLinks), the boot's
+// read of links makes such a read too.
 func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Helper()
 	before := b.bootMarks()
@@ -394,7 +400,7 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 	b.mu.Lock()
 	rows := slices.Clone(b.rows)
 	b.mu.Unlock()
-	testwait.Until(b.t, "GitHub's answer to the start read of every row (readIssuesAtStart)", func() ([]string, bool) {
+	testwait.Until(b.t, "GitHub's answer to a list or a read by number of every row's pull requests (startRead)", func() ([]string, bool) {
 		var unread []string
 		for _, r := range rows {
 			if !r.startRead() {
@@ -1043,9 +1049,9 @@ type replayPull struct {
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
 	// of a link), answered from published.
 	armed bool
-	// readSinceBoot is whether, since the rig last booted the daemon (booting), GitHub was asked
-	// for the open pull requests of the pull request's repository or for the pull request by its
-	// number: the start read's read of the row (startRead).
+	// readSinceBoot is whether, since boot last called booting (bootUnwaited does not), any reader
+	// asked GitHub for the open pull requests of the pull request's repository, on any branch, or
+	// for the pull request by its number, whatever GitHub answered (startRead).
 	readSinceBoot bool
 }
 
@@ -1098,9 +1104,10 @@ func (g *replayGitHub) booting() {
 	}
 }
 
-// startRead says whether GitHub has answered the start read's read of the row since the last boot:
-// the list of its task's branch, in the row's own repository, or the read by number of the pull
-// request the record holds open on that branch, its other pull request where it has one.
+// startRead says whether, since boot last called booting, GitHub has answered any reader's list of
+// the open pull requests of the row's repository or read by number of the row's pull request, or
+// of its other pull request where it has one: a read the start read makes of each row it reads,
+// and the boot's read of links of a row whose links the rig's Dispatch shows.
 func (r *replayRow) startRead() bool {
 	r.b.gh.mu.Lock()
 	defer r.b.gh.mu.Unlock()
