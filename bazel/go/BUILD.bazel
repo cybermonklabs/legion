@@ -1,5 +1,6 @@
 load(
     "//bazel/go:cover_test_binary_tests.bzl",
+    "cover_test_binary_covermode_test",
     "cover_test_binary_flags_test",
     "cover_test_binary_race_test",
     "cover_test_binary_relative_options_test",
@@ -103,6 +104,23 @@ cover_test_binary_tags_test(
 cover_test_binary_race_test(
     name = "cover_test_binary_race_test",
     target_under_test = "//bazel/go/testdata/cover:counted",
+)
+
+# The build's -covermode is the target's covermode, atomic unless it names another, and the action
+# lists what it counts in <name>.packages, which the binary's runfiles hold; with cover_imports the
+# action adds the packages the package imports.
+cover_test_binary_covermode_test(
+    name = "cover_test_binary_default_covermode_test",
+    cover_imports = False,
+    covermode = "atomic",
+    target_under_test = "//bazel/go/testdata/cover:counted",
+)
+
+cover_test_binary_covermode_test(
+    name = "cover_test_binary_covermode_test",
+    cover_imports = True,
+    covermode = "count",
+    target_under_test = "//bazel/go/testdata/cover:counted_count",
 )
 
 # The test each go_test with services runs inside its service_test (defs.bzl): a src of the

@@ -131,3 +131,26 @@ cover_test_binary_race_test = analysistest.make(
         str(Label("@rules_go//go/config:race")): True,
     },
 )
+
+def _covermode_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    action = _action(env)
+    if action:
+        modes = [a for a in action.argv if a.startswith("-covermode=")]
+        asserts.equals(env, ["-covermode=" + ctx.attr.covermode], modes, "the -covermode arguments")
+        imports = "imports" if ctx.attr.cover_imports else "noimports"
+        asserts.true(env, imports in action.argv, "%s is an argument of %r" % (imports, action.argv[1:]))
+        target = analysistest.target_under_test(env)
+        packages = target.label.name + ".packages"
+        asserts.true(env, packages in [f.basename for f in action.outputs.to_list()], "%s is an output" % packages)
+        runfiles = [f.basename for f in target[DefaultInfo].default_runfiles.files.to_list()]
+        asserts.true(env, packages in runfiles, "%s is in the runfiles %r" % (packages, runfiles))
+    return analysistest.end(env)
+
+cover_test_binary_covermode_test = analysistest.make(
+    _covermode_test_impl,
+    attrs = {
+        "covermode": attr.string(mandatory = True),
+        "cover_imports": attr.bool(mandatory = True),
+    } | _PINS,
+)

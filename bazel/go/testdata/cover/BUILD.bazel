@@ -90,3 +90,19 @@ go_cover_test_binary(
     tags = ["manual"],
     visibility = ["//bazel/go:__pkg__"],
 )
+
+# The same package in count mode, counting what it imports, for the analysis test of those two
+# attributes.
+go_cover_test_binary(
+    name = "counted_count",
+    testonly = True,
+    srcs = [
+        "counted.go",
+        "counted_test.go",
+        "go.mod",
+    ],
+    cover_imports = True,
+    covermode = "count",
+    tags = ["manual"],
+    visibility = ["//bazel/go:__pkg__"],
+)
