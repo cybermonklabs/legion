@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier } from "../src/legion-inbox"
 import { readReplayState, replayStateFile } from "../src/replay-state"
@@ -44,11 +44,23 @@ interface Line {
   content?: string
   count?: number
 }
-async function rig(code: "undecided" | "take_unrecorded" | "frame_unrecorded") {
+/** A channel session whose bridge holds `evt-42`'s line for `code` and takes every other line,
+ *  but a failure notice's line where `notice` names a code to hold it for too. */
+async function rig(
+  code: "undecided" | "take_unrecorded" | "frame_unrecorded",
+  notice?: "undecided",
+) {
   const directory = scratch()
   const path = join(directory, "i")
   const lines: Line[] = []
-  let receipts: Socket | undefined
+  const receipts: Socket[] = []
+  const answer = (line: Line): object => {
+    if (line.id === "evt-42") return { ok: false, code }
+    if (notice !== undefined && line.content?.includes("message not shown")) {
+      return { ok: false, code: notice }
+    }
+    return { ok: true }
+  }
   const server = createServer((socket) => {
     sockets.add(socket)
     socket.setEncoding("utf8")
@@ -59,11 +71,9 @@ async function rig(code: "undecided" | "take_unrecorded" | "frame_unrecorded") {
         const line = JSON.parse(buffer.slice(0, end)) as Line
         buffer = buffer.slice(end + 1)
         lines.push(line)
-        if (line.kind === "receipts") receipts = socket
+        if (line.kind === "receipts") receipts.push(socket)
         else if (line.kind === undefined)
-          socket.write(
-            `${JSON.stringify({ id: line.id, ...(line.id === "evt-42" ? { ok: false, code } : { ok: true }) })}\n`,
-          )
+          socket.write(`${JSON.stringify({ id: line.id, ...answer(line) })}\n`)
       }
     })
   })
@@ -90,13 +100,15 @@ async function rig(code: "undecided" | "take_unrecorded" | "frame_unrecorded") {
   return {
     nats,
     lines,
+    receipts,
     session,
     directory,
-    receipt: async (kind: "settled" | "refused", count?: number) => {
-      const socket = await until("the receipts connection", () => receipts)
-      const uuid = lines.find((line) => line.id === "evt-42")?.uuid
+    /** Writes the bridge's `kind` line of the line of `id` on the newest receipts connection. */
+    receipt: async (kind: "settled" | "refused", count?: number, id = "evt-42") => {
+      const socket = await until("the receipts connection", () => receipts.at(-1))
+      const uuid = lines.find((line) => line.id === id)?.uuid
       socket.write(
-        `${JSON.stringify({ kind, id: "evt-42", uuid, ...(count === undefined ? {} : { count, error: "prompt_check" }) })}\n`,
+        `${JSON.stringify({ kind, id, uuid, ...(count === undefined ? {} : { count, error: "prompt_check" }) })}\n`,
       )
     },
   }
@@ -178,3 +190,46 @@ test("relay third refused receipt gives up with today's failure notice once with
     await r.session.shutdown()
   }
 })
+
+// A notice names no message, so the bridge can hold its line as it holds a frame's, and refuse it
+// later. The give-up notice is shown, and the frame it names reported, only once the bridge takes
+// that line; a refused one leaves the frame reported to nobody, so it goes back to the stream,
+// unrecorded.
+for (const [receipt, answer] of [
+  ["settled", "done"],
+  ["refused", "nak"],
+] as const) {
+  test(`relay give-up whose failure notice the bridge holds and then ${receipt === "settled" ? "takes is answered done" : "refuses goes back to the stream unrecorded"}`, async () => {
+    const r = await rig("frame_unrecorded", "undecided")
+    try {
+      r.nats.emitRelay("ses_claude", {
+        subject: directSubject,
+        seq: 1,
+        raw: deliveryRaw,
+        reply: "_INBOX.held",
+      })
+      for (const count of [1, 2, 3]) await r.receipt("refused", count)
+      const notice = await until("the failure notice's line", () =>
+        r.lines.find(
+          (line) => line.kind === undefined && line.content?.includes("message not shown"),
+        ),
+      )
+      // The frame's hold ended at its third refusal, which closed the receipts connection; the
+      // notice's hold opens the next one.
+      await until("the notice's receipts connection", () => r.receipts.length === 2)
+      await r.receipt(receipt, receipt === "refused" ? 1 : undefined, notice.id)
+      expect(await settled("the given-up frame's answer", r.nats.settled("_INBOX.held"))).toBe(
+        answer,
+      )
+      if (receipt === "refused") {
+        expect(
+          (await readReplayState(replayStateFile(r.directory, "ses_claude"))).ledger.some(
+            (entry) => entry.event_id === "evt-42",
+          ),
+        ).toBe(false)
+      }
+    } finally {
+      await r.session.shutdown()
+    }
+  })
+}

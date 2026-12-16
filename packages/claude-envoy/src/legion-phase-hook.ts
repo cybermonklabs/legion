@@ -227,8 +227,10 @@ export interface PhaseHookDeps {
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
   /** Writes one line, of the event id `eventId`, into the session over the bridge's inbox, which
    * turns it into a user turn whose input frame is `inboxUserUUID(eventId)` (`./inbox-uuid`), and
-   * resolves once the bridge has queued it. Undefined for a session outside a Legion pane, where
-   * nothing can reach the worker between its turns. */
+   * resolves once the bridge has taken it, a line it holds once its `settled` line takes it; it
+   * rejects when the bridge refuses the line, at once or after a hold (`phaseHookInbox` in
+   * `./envoy-channel-server`). Undefined for a session outside a Legion pane, where nothing can
+   * reach the worker between its turns. */
   readonly inbox: ((text: string, eventId: string) => Promise<void>) | undefined
   /** The server's own Envoy client's `publish`, or undefined when Envoy is off for the session:
    * the architect is then not told, and the count still climbs. */
@@ -559,7 +561,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   }
 
   /** Writes `text` into the session over the bridge's inbox as the line of `eventId`, and settles
-   * as the inbox does: it rejects when the bridge did not queue the line. A session with no inbox
+   * as the inbox does: it rejects when the bridge did not take the line. A session with no inbox
    * says so and writes nothing, and that is no failure: no later attempt could reach the worker
    * either. */
   const writeToSession = async (
