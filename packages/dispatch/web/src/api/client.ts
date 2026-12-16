@@ -48,7 +48,6 @@ import {
   timeNamedWrite,
   type WritePressRoute,
 } from "../lib/browser-timings";
-import { settledWithLimit } from "../lib/settled";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -1115,7 +1114,8 @@ async function errorFrom(response: Response): Promise<ApiError> {
 }
 
 /** How many records a page reads at a time at their own routes, where the Dispatch behind it
- *  has no read of several (`getReferenceReads`): as many as a browser opens to one host. */
+ *  has no read of several (`getReferenceReads`): as many as a browser opens to one host. The
+ *  bound is the page's client's, shared by every read of several it makes at once. */
 const REFERENCE_READS_IN_FLIGHT = 6;
 
 /** The statuses whose response carries no body, which `new Response` refuses one for. */
@@ -2661,6 +2661,11 @@ export class DispatchApiClient {
    *  serves, for as long as this client lives. */
   #referenceReadsRouteAbsent = false;
 
+  /** The reads of a record at its own route this client has out (`#queuedReferenceRead`), at most
+   *  `REFERENCE_READS_IN_FLIGHT`, and those waiting for one of them to end, in the order asked. */
+  #referenceReadsOut = 0;
+  readonly #referenceReadsWaiting: (() => void)[] = [];
+
   /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
    *  names each single read by the path and query this client sends it at (`routeUrl`), and the
    *  answer holds one member per read, in order, each the status and the JSON body that single
@@ -2682,14 +2687,31 @@ export class DispatchApiClient {
         this.#referenceReadsRouteAbsent = true;
       }
     }
-    const settled = await settledWithLimit(reads, REFERENCE_READS_IN_FLIGHT, (read) =>
-      this.oneReferenceRead(read)
-    );
+    const settled = await Promise.allSettled(reads.map((read) => this.#queuedReferenceRead(read)));
     const items = settled.map((result) => {
       if (result.status === "rejected") throw result.reason;
       return result.value;
     });
     return { items, limit: items.length, offset: 0, total: items.length };
+  }
+
+  /** `oneReferenceRead` within the client's bound (`REFERENCE_READS_IN_FLIGHT`): a read past it
+   *  waits for one out to end, which hands it its place, so the reads go in the order asked. */
+  async #queuedReferenceRead(read: string): Promise<ReferenceReadMember> {
+    if (this.#referenceReadsOut < REFERENCE_READS_IN_FLIGHT) {
+      this.#referenceReadsOut += 1;
+    } else {
+      const place = Promise.withResolvers<void>();
+      this.#referenceReadsWaiting.push(place.resolve);
+      await place.promise;
+    }
+    try {
+      return await this.oneReferenceRead(read);
+    } finally {
+      const next = this.#referenceReadsWaiting.shift();
+      if (next === undefined) this.#referenceReadsOut -= 1;
+      else next();
+    }
   }
 
   /** One member of a read of several records, read at its own path: the status and body that
