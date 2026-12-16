@@ -843,4 +843,9 @@ func TestAReviewersPromptGivesAFooterForEachPullRequestItsRecordLinks(t *testing
 	if prompt := h.wantPrompts(2)[1].Message; !strings.Contains(prompt, "review round two") || !gives(prompt) {
 		t.Fatalf("the reviewer was sent %q once the record answered, want the round's task with a footer for %s at its head", prompt, read.linked[0].Name)
 	}
+	for _, asked := range read.askedFor() {
+		if asked != h.token {
+			t.Fatalf("the machine read the linked pull requests for the claims %v, want each read for its own claim %s", read.askedFor(), h.token)
+		}
+	}
 }
