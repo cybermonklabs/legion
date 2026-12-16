@@ -107,8 +107,9 @@ const CREDENTIAL_RULES = /^ {2}rules: ([a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._
 /**
  * The scan of a case whose `world.scan` is `credentials`: `<legion> leak-check credentials
  * "rebuilt case"` over the lines `scanWithLeakGuard` feeds the public check. The form runs
- * gitleaks' default rule set and one rule of its own, for Dispatch's agent token, with the
- * allowlists of a Dispatch document token, a personal token's id and an SSH key's fingerprint
+ * gitleaks' default rule set and two rules of its own, for Dispatch's agent token and for a secret
+ * assigned to an upper-case name, with the allowlists of a Dispatch document token, a personal
+ * token's id and an SSH key's fingerprint
  * (packages/daemon/internal/leakguard's CheckCredentials), so
  * it refuses credentials and private keys and passes a customer's name or a private name, which
  * may stay in the build bucket; it exits as the text form does. Its refusal prints the line and

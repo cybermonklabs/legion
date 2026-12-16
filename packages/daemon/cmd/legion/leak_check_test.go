@@ -571,7 +571,7 @@ func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	}
 	password := "True" + base64.RawURLEncoding.EncodeToString(sum[18:30])
 	code, printed = leakCheck(t, "PGPASS"+"WORD="+password+" psql -h db.example\n", "credentials", kind)
-	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 1: generic-api-key\n  rules: generic-api-key\n"; code != 3 || printed != want {
+	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 1: named-secret-assignment\n  rules: named-secret-assignment\n"; code != 3 || printed != want {
 		t.Errorf("legion leak-check credentials over a password that starts with true = exit %d, stderr %q; want exit 3 and %q", code, printed, want)
 	}
 	for _, text := range []string{
