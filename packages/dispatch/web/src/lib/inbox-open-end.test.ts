@@ -73,8 +73,11 @@ test("an element in view with no entry makes a missing observation, never an ear
   });
 });
 
-test("no element in view gives no end", () => {
-  expect(endOf([paint("root", 240)], [])).toEqual({ missing: [] });
+test("no element in view gives no end, and names that as its reason", () => {
+  expect(endOf([paint("root", 240)], [])).toEqual({
+    missing: [],
+    reason: "nothing_in_view",
+  });
 });
 
 test("an element's entry painted out of view never stands for it in view", () => {

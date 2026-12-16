@@ -160,14 +160,14 @@ It adds two replies from Bob to the `issue-comment` thread, each holding only a 
 The fake GitHub holds that public repository, and a project every person sees names it, so the snippet route answers Alice its lines through the App alone, with no linked account; `e2e/github-line-snippets.e2e.ts` holds what the route answers each reader.
 Alice's read mark leaves the two replies the thread's only unread ones, so each open places them in view.
 The row's first open reads the snippets and draws their figures.
-The row then opens the thread again from the list, and the page draws the figures from the answers it kept before the reopened bodies first paint: in a candidate, just after the open's renewal of each body, so the renewal's target moves onto each figure.
+The row then opens the thread again from the list, and the page draws the figures from the answers it kept as each reopened body is built, before that body first paints: in a candidate the snippet's lines and header groups take the tag of the paragraph or list item they replace.
 Both builds record that open as `issue-comment/github-snippet`, and each reply's figure (its link, file, lines, commit, language and code) as `issue-comment/github-snippet/figures`; the row fails where a reply draws no such figure.
 A candidate's open must hold each reply's lines at its completed-result mark, with both figures in view, and the mark must be timed by an element's native paint (`render_source` `element`), not by a frame estimate.
 The row attaches the context of each such mark, read inside the page's own `addAction` call (`watchOpenMarks`), as `github-snippet-open-marks.json`.
 Two controls must fail it.
 A candidate that draws no snippet figure fails at the first open's figures.
-A candidate whose snippet drawing does not carry the open's target onto the figure (`drawGitHubSnippets` with no `continued`, and `continueInboxOpenTarget` copying no tag) fails at the mark, which a frame estimate times: the list item keeps the tag, and Chromium credits the words to the figure's own boxes, so it never times the item.
-The paragraph reply alone would not catch that control, since a rescan then finds the figure's lines and Chromium times them.
+A candidate whose snippet drawing does not give its parts the replaced holder's tag (`drawGitHubSnippets` copying no `elementtiming`) fails at the mark, which a frame estimate times: the list item keeps the tag, and Chromium credits the words to the figure's own boxes, so it never times the item.
+The paragraph reply alone would not catch that control, since the figure's lines then replace the tagged paragraph whole and Chromium times another holder in view.
 
 The agent conversation exercises a live session reply and separately probes the issue-only `PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author.
 Their observed refusals must preserve both stored and drawn content.
@@ -622,7 +622,7 @@ DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
 
 With `DISPATCH_E2E_THREAD_PAINT_CENSUS=1`, each selected-conversation update and each reply-pair update also attaches `<update>-element-timing-census.json`.
 For each page, from witness installation to the measured paint, it lists every pane mutation that adds, removes or sets an `elementtiming` element, and the `elementtiming` elements of the changed turn (a selected-conversation update) or of the changed thread (a reply pair) at the end.
-No verdict reads it: it shows whether the Inbox-open paint renewal ran on an update long after the open completed.
+No verdict reads it: it shows which elements an update that is not an open added, removed or tagged, long after the open completed.
 
 With `DISPATCH_E2E_THREAD_PAINT_TRACE=1`, the selected-conversation retention row traces each side's browser from its draft step until its first measured update completes, or until the row fails, and attaches `retention-trace-selected.json.gz` and `retention-trace-control.json.gz`.
 Each reply-pair update is traced the same way, from before its write until its measurement ends, as `<update>-trace-selected.json.gz` and `<update>-trace-control.json.gz`.

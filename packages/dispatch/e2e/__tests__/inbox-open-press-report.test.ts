@@ -1514,10 +1514,11 @@ test("a lab record whose missing observation carries the reader's scroll fails t
 
 // --- the insertion probe ----------------------------------------------------------------------
 
-/** One element the insertion probe saw: when it was put in, the identifier it carries (the
- *  probe's own for the press by default) and each paint of it, in ms from the press. */
+/** One element the insertion probe saw: when it was put in (null: before the press, so the probe
+ *  saw no insertion of it), the identifier it carries (the probe's own for the press by default)
+ *  and each paint of it, in ms from the press. */
 interface Probed {
-  readonly inserted?: number;
+  readonly inserted?: number | null;
   readonly identifier?: string;
   readonly paints?: readonly {
     readonly at: number;
@@ -1569,10 +1570,9 @@ function probedOpen(
         renderTime: inputAt + paint.at,
       }))
     ),
-    insertions: elements.map((element, at) => ({
-      at: inputAt + (element.inserted ?? 10),
-      element: at + 1,
-    })),
+    insertions: elements.flatMap((element, at) =>
+      element.inserted === null ? [] : [{ at: inputAt + (element.inserted ?? 10), element: at + 1 }]
+    ),
     prefix,
     tagged,
   };
@@ -1684,31 +1684,90 @@ test("a base missing observation stays of unknown time, its cause saying the bas
   expect(judgement.byLowerBound).toBe(0);
 });
 
-test("a base repeated press that finds no fresh element gets no figure", () => {
+test("a base repeated press that finds nothing in view put in for its open gets no figure, whatever the probe tagged elsewhere in the press", () => {
   const earlier = probePrefix("desktop", "retired-decision", "repeated", 1);
-  const kept = probedOpen(
-    "desktop",
-    "retired-decision",
-    "repeated",
-    3,
-    150,
-    [{ identifier: `${earlier}1`, paints: [{ at: 60 }] }, { identifier: `${earlier}2` }],
-    {}
+  const stale = [
+    { identifier: `${earlier}1`, paints: [{ at: 60 }] },
+    { identifier: `${earlier}2` },
+  ];
+  const judgement = judge(
+    replace(
+      probedCase("desktop", "retired-decision"),
+      probedOpen("desktop", "retired-decision", "repeated", 3, 150, stale, {}),
+      probedOpen("desktop", "retired-decision", "repeated", 5, 150, stale, { markdown: 2 }),
+      // The application's only generation in view, on an element put in before the press.
+      probedOpen(
+        "desktop",
+        "retired-decision",
+        "repeated",
+        7,
+        150,
+        [{ identifier: "inbox-open:3:thread-1:«r1»", inserted: null }],
+        {}
+      )
+    ),
+    { probe: "insertion" }
   );
-  const judgement = judge(replace(probedCase("desktop", "retired-decision"), kept), {
-    probe: "insertion",
-  });
 
-  expect(pressOf(judgement, "desktop", "retired-decision", "repeated", 3)).toMatchObject({
-    ms: null,
-    probe: { ms: null, noFigure: true },
-  });
-  // No figure is no open of unknown time: the percentile holds the 19 others alone.
+  for (const index of [3, 5, 7]) {
+    const press = pressOf(judgement, "desktop", "retired-decision", "repeated", index);
+    expect(press, `repeated-${index}`).toMatchObject({
+      ms: null,
+      probe: { ms: null, noFigure: true },
+    });
+    expect(press.probe?.cause, `repeated-${index}`).toContain("other_selection");
+  }
+  expect(
+    pressOf(judgement, "desktop", "retired-decision", "repeated", 5).probe?.taggedNothing
+  ).toBe(false);
+  // No figure is no open of unknown time: the percentile holds the 17 others alone. A press in
+  // which the probe tagged nothing is counted apart, and decides nothing by that alone.
   expect(sequenceOf(judgement, "desktop", "repeated")).toMatchObject({
-    counts: { noFigure: 1 },
+    counts: { noFigure: 3, taggedNothing: 2 },
     n: REQUIRED_PRESSES,
     p90Range: [118, 118],
   });
+});
+
+test("a probe's press with no demanded element in view at its decision gets no figure, and names nothing_in_view as its reason", () => {
+  const judgement = judge(
+    replace(
+      probedCase("desktop", "agent"),
+      probedOpen("desktop", "agent", "first", 6, 180, [
+        { offscreen: true, paints: [{ at: 90, shown: false }] },
+      ])
+    ),
+    { probe: "insertion" }
+  );
+
+  const press = pressOf(judgement, "desktop", "agent", "first", 6);
+  expect(press).toMatchObject({
+    byLowerBound: false,
+    ms: null,
+    probe: { noFigure: true, taggedNothing: false },
+  });
+  expect(press.probe?.cause).toContain("nothing_in_view");
+  expect(sequenceOf(judgement, "desktop", "first").counts.noFigure).toBe(1);
+});
+
+test("a candidate's missing observation whose page saw no demanded element in view names nothing_in_view and keeps unknown time", () => {
+  const missed = missedPaint(260, { kept_view: false, ms: 240 });
+  const judgement = judge(
+    replace(
+      caseOf("desktop", "agent"),
+      open("desktop", "agent", "first", 2, {
+        ...missed,
+        missed_paint: { ...missed.missed_paint, incomplete: "nothing_in_view" },
+      })
+    )
+  );
+
+  expect(pressOf(judgement, "desktop", "agent", "first", 2)).toMatchObject({
+    missedCheck: "nothing_in_view",
+    ms: null,
+    native: "no element paint",
+  });
+  expect(sequenceOf(judgement, "desktop", "first").n).toBe(REQUIRED_PRESSES);
 });
 
 test("an early in-view paint followed by completion offscreen ends the probe's open at that paint, and a slice attached in view after it moves the end to the slice's paint", () => {

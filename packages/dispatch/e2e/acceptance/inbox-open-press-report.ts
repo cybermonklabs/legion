@@ -83,8 +83,12 @@ import {
   stamp,
   TimingError,
 } from "../../scripts/expert-path/expert-path-inputs";
-import { INBOX_OPEN_HOLDER_KINDS } from "../../web/src/lib/inbox-open-end";
-import { RENDER_SOURCE, TIMING_MARK } from "../../web/src/lib/timing-contract";
+import { INBOX_OPEN_HOLDER_KINDS, INBOX_OPEN_MISSING } from "../../web/src/lib/inbox-open-end";
+import {
+  type InboxOpenIncomplete,
+  RENDER_SOURCE,
+  TIMING_MARK,
+} from "../../web/src/lib/timing-contract";
 import {
   BOUND_MS,
   COMMENT_READ,
@@ -162,6 +166,9 @@ export interface PressJudgement {
   readonly byLowerBound: boolean;
   /** The reader's scroll before completion that the press's mark records, ms from the press. */
   readonly readerScroll: number | null;
+  /** The completion check the page's watch last stopped at, for a missing observation whose mark
+   *  records why: `nothing_in_view` where no demanded element was in view at all. */
+  readonly missedCheck: InboxOpenIncomplete | null;
   /** A probe run's reading of the press; null in a run without the insertion probe. */
   readonly probe: ProbeJudgement | null;
 }
@@ -173,8 +180,11 @@ export interface ProbeJudgement {
   /** The press to the page's own mark, the moment the end rule reads the view at: all that the
    *  base's mark, a frame estimate, gives. */
   readonly decisionMs: number | null;
-  /** Nothing in view at the decision was built for this open, so the press has no figure. */
+  /** Nothing in view at the decision was put in for this open, so the press has no figure. */
   readonly noFigure: boolean;
+  /** The probe tagged nothing anywhere in the press: on the base, a sign that the shared list's
+   *  entries miss `main`'s markup. It decides nothing. */
+  readonly taggedNothing: boolean;
   /** Why the press has no time, where it has none. */
   readonly cause: string | null;
 }
@@ -206,6 +216,8 @@ export interface SequenceJudgement {
     readonly readerScroll: number;
     /** Presses of a probe run with no figure (`ProbeJudgement.noFigure`). */
     readonly noFigure: number;
+    /** Presses of a probe run in which the probe tagged nothing (`ProbeJudgement.taggedNothing`). */
+    readonly taggedNothing: number;
   };
 }
 
@@ -455,12 +467,27 @@ function membershipOf(
 const ONE_SIDED =
   "the build recorded no hold, so its lower bound is one-sided and evidences nothing: its time is unknown";
 
+/** Why a press of a probe run has no figure, by the reason the probe's end gives. */
+const NO_FIGURE = {
+  [INBOX_OPEN_MISSING.nothingInView]:
+    "no demanded element carrying an identifier was in view at the decision",
+  [INBOX_OPEN_MISSING.otherSelection]:
+    "each element in view at the decision carried another press's or selection's identifier, or was put in before the press",
+} as const;
+
 function probeJudgementOf(press: PressRecord, mark: Mark | undefined): ProbeJudgement {
   const record = press.insertionProbe ?? null;
   const fromInput = (at: number) => (press.inputAt === null ? null : at - press.inputAt);
   if (record === null) {
-    return { cause: "the press kept no probe record", decisionMs: null, ms: null, noFigure: false };
+    return {
+      cause: "the press kept no probe record",
+      decisionMs: null,
+      ms: null,
+      noFigure: false,
+      taggedNothing: false,
+    };
   }
+  const taggedNothing = Object.values(record.tagged).every((count) => count === 0);
   const decisionMs = record.decision === null ? null : fromInput(record.decision.moment);
   const end = insertionProbeEnd(record);
   if (end === null) {
@@ -470,15 +497,16 @@ function probeJudgementOf(press: PressRecord, mark: Mark | undefined): ProbeJudg
       decisionMs,
       ms: null,
       noFigure: false,
+      taggedNothing,
     };
   }
   if ("noFreshElement" in end) {
     return {
-      cause:
-        "nothing in view at the decision was built for this open, and the probe tagged nothing in the press",
+      cause: `no figure, nothing in view was put in for this open (${end.noFreshElement}): ${NO_FIGURE[end.noFreshElement]}`,
       decisionMs,
       ms: null,
       noFigure: true,
+      taggedNothing,
     };
   }
   if ("end" in end) {
@@ -488,21 +516,25 @@ function probeJudgementOf(press: PressRecord, mark: Mark | undefined): ProbeJudg
       decisionMs,
       ms,
       noFigure: false,
+      taggedNothing,
     };
   }
-  const unpainted =
-    end.missing.length === 0
-      ? "nothing tagged for this open was in view at the decision"
-      : `${end.missing.length} in view at the decision with no valid entry: ${end.missing
-          .slice(0, 5)
-          .map(({ name, reason }) => `${name} (${reason})`)
-          .join("; ")}`;
+  const unpainted = `${end.missing.length} in view at the decision with no valid entry: ${end.missing
+    .slice(0, 5)
+    .map(({ name, reason }) => `${name} (${reason})`)
+    .join("; ")}`;
   const bound = mark?.missedPaint?.lower_bound;
   const evidence =
     bound === undefined
       ? ONE_SIDED
       : `lower bound ${bound.ms} ms at the release of ${bound.hold}, which ${bound.kept_view ? "kept that part of the view from being shown" : "only delayed the mark"}`;
-  return { cause: `${unpainted}; ${evidence}`, decisionMs, ms: null, noFigure: false };
+  return {
+    cause: `${unpainted}; ${evidence}`,
+    decisionMs,
+    ms: null,
+    noFigure: false,
+    taggedNothing,
+  };
 }
 
 function judgePress(
@@ -560,6 +592,7 @@ function judgePress(
         : event === undefined
           ? "no mark"
           : "completed",
+    missedCheck: mark?.missedPaint?.incomplete ?? null,
     probe,
     readerScroll: mark?.missedPaint?.reader_scroll?.at_ms ?? null,
     sequence: press.sequence,
@@ -718,6 +751,7 @@ function judgeSequence(
         noFigure,
         noMark: count((press) => press.mark === "none"),
         readerScroll: offending.scroll.length,
+        taggedNothing: counted.filter((press) => press.probe?.taggedNothing === true).length,
         undelivered: count((press) => press.mark === "undelivered"),
         unknownBound: count((press) => press.boundClass === "unknown"),
       },
@@ -1568,6 +1602,7 @@ function attemptLines(
               `decision at ${shown(press.probe.decisionMs)} ms`,
               ...(press.probe.cause === null ? [] : [press.probe.cause]),
             ]),
+        ...(press.missedCheck === null ? [] : [`the page's watch stopped at ${press.missedCheck}`]),
         ...(press.byLowerBound ? ["counted above the target by its lower bound"] : []),
         ...(press.readerScroll === null
           ? []
@@ -1590,10 +1625,10 @@ function probeLines(stored: StoredRun, judgement: Judgement): string[] {
   const lines = [
     "## Insertion probe",
     "",
-    "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown.",
+    "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown. A press with nothing in view at its mark that was put in for its open has no figure. A press in which the probe tagged nothing decides nothing by that alone: on the base, it says an entry of the shared list misses `main`'s markup.",
     "",
-    `| Layout | Kind | Sequence | ${parts.join(" | ")} | no figure |`,
-    `| --- | --- | --- | ${parts.map(() => "---").join(" | ")} | --- |`,
+    `| Layout | Kind | Sequence | ${parts.join(" | ")} | no figure | probe tagged nothing |`,
+    `| --- | --- | --- | ${parts.map(() => "---").join(" | ")} | --- | --- |`,
   ];
   for (const entry of judgement.sequences) {
     const inCase = sameCase(entry.layout, entry.kind, entry.sequence);
@@ -1602,7 +1637,7 @@ function probeLines(stored: StoredRun, judgement: Judgement): string[] {
         .filter(inCase)
         .reduce((sum, press) => sum + (press.insertionProbe?.tagged[part] ?? 0), 0);
     lines.push(
-      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${parts.map(tagged).join(" | ")} | ${entry.counts.noFigure} |`
+      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${parts.map(tagged).join(" | ")} | ${entry.counts.noFigure} | ${entry.counts.taggedNothing} |`
     );
   }
   return [...lines, ""];

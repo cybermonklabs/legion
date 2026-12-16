@@ -62,11 +62,17 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "deletion",
   },
   {
-    // The base's hosts lay a byline out in different boxes: a flex item around an inline byline,
-    // a byline that is itself a flex item, or a flex byline whose link or control is one. Every
-    // element of the byline and its host are named, and only the box whose own inline content
-    // holds the name is demanded (`inboxOpenDemanded`).
-    base: ":has(> [data-agent-name]), [data-agent-name], [data-agent-name] *",
+    // On `main` a byline's name is inline words in its link, so the box that times them is the
+    // nearest block box around them: its host (a turn head's flex item, the clamp of AskHeader's
+    // "Asked by" or of a reply quote), the byline itself where a flex row lays it out, or its link
+    // or the asker's clamp where the byline is a flex row. A build that draws the owner's name box
+    // times that box instead, so none of these is named where it holds one, and a probe on the
+    // candidate covers exactly what the application times.
+    base:
+      ":has(> [data-agent-name]):not(:has([data-inbox-open-text])), " +
+      "[data-agent-name]:not(:has([data-inbox-open-text])), " +
+      "[data-agent-name] > a:not(:has([data-inbox-open-text])), " +
+      "[data-agent-name] [data-ask-asker-name]:not(:has([data-inbox-open-text]))",
     candidate: "[data-agent-name] [data-inbox-open-text]",
     part: "byline",
   },
@@ -189,17 +195,24 @@ export interface InboxOpenEntry<E> {
   readonly intersectionRect?: { readonly width: number; readonly height: number };
 }
 
-/** Why an element in view at the decision has no valid entry. */
+/** Why the end rule has no end: why an element in view at the decision has no valid entry, or
+ *  that no demanded element was in view at all. */
 export const INBOX_OPEN_MISSING = {
   noEntry: "no_entry",
   paintedOutOfView: "painted_out_of_view",
   beforeInsertion: "before_insertion",
   otherSelection: "other_selection",
+  nothingInView: "nothing_in_view",
 } as const;
 export type InboxOpenMissing = (typeof INBOX_OPEN_MISSING)[keyof typeof INBOX_OPEN_MISSING];
+/** Why one element in view at the decision has no valid entry. */
+export type InboxOpenElementMissing = Exclude<
+  InboxOpenMissing,
+  typeof INBOX_OPEN_MISSING.nothingInView
+>;
 /** Which reason names an element whose entries fail in different ways: a paint of it as it stands
  *  says more than a stale paint, and a stale paint more than another selection's. */
-const MISSING_RANK: Readonly<Record<InboxOpenMissing, number>> = {
+const MISSING_RANK: Readonly<Record<InboxOpenElementMissing, number>> = {
   [INBOX_OPEN_MISSING.noEntry]: 0,
   [INBOX_OPEN_MISSING.otherSelection]: 1,
   [INBOX_OPEN_MISSING.beforeInsertion]: 2,
@@ -208,7 +221,13 @@ const MISSING_RANK: Readonly<Record<InboxOpenMissing, number>> = {
 
 export type InboxOpenEnd<E> =
   | { readonly end: number }
-  | { readonly missing: readonly { readonly element: E; readonly reason: InboxOpenMissing }[] };
+  | {
+      readonly missing: readonly {
+        readonly element: E;
+        readonly reason: InboxOpenElementMissing;
+      }[];
+    }
+  | { readonly missing: readonly []; readonly reason: typeof INBOX_OPEN_MISSING.nothingInView };
 
 /**
  * The Inbox open's end rule. The open ends at the latest `renderTime` among the valid entries of
@@ -217,7 +236,7 @@ export type InboxOpenEnd<E> =
  * the element's latest insertion at that moment (`latestInsertion`). Chromium makes no later entry
  * for an element it painted out of view, and an element put into the page again gets a new entry
  * after it. Where an element in view has no valid entry, the answer names each such element and
- * why instead.
+ * why instead, and where no demanded element is in view, it says that.
  *
  * So an extra tagged element in view can only make the end later, and a missing entry never makes
  * it earlier: it makes the open a missing observation.
@@ -237,9 +256,10 @@ export function inboxOpenEnd<E>({
   readonly moment: number;
   readonly prefix: string;
 }): InboxOpenEnd<E> {
+  if (inView.length === 0) return { missing: [], reason: INBOX_OPEN_MISSING.nothingInView };
   const judged = new Map<
     E,
-    { readonly inserted: number | undefined; end?: number; reason: InboxOpenMissing }
+    { readonly inserted: number | undefined; end?: number; reason: InboxOpenElementMissing }
   >();
   for (const element of inView) {
     judged.set(element, {
@@ -250,7 +270,7 @@ export function inboxOpenEnd<E>({
   for (const entry of entries) {
     const verdict = entry.element === null ? undefined : judged.get(entry.element);
     if (verdict === undefined) continue;
-    let reason: InboxOpenMissing | undefined;
+    let reason: InboxOpenElementMissing | undefined;
     const rect = entry.intersectionRect;
     if (!entry.identifier.startsWith(prefix) || entry.identifier.length <= prefix.length) {
       reason = INBOX_OPEN_MISSING.otherSelection;
@@ -269,12 +289,12 @@ export function inboxOpenEnd<E>({
     }
   }
   let end = Number.NEGATIVE_INFINITY;
-  const missing: { element: E; reason: InboxOpenMissing }[] = [];
+  const missing: { element: E; reason: InboxOpenElementMissing }[] = [];
   for (const [element, verdict] of judged) {
     if (verdict.end === undefined) missing.push({ element, reason: verdict.reason });
     else end = Math.max(end, verdict.end);
   }
-  return missing.length > 0 || judged.size === 0 ? { missing } : { end };
+  return missing.length > 0 ? { missing } : { end };
 }
 
 /** The latest time `element`, or an element around it, was put into the page at or before

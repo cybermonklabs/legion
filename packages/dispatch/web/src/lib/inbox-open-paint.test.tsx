@@ -5,6 +5,7 @@ import * as ReactDOM from "react-dom";
 
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { test } from "../__tests__/unmounting-test";
+import { BrowserDraws, type InboxPaintHold } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "./inbox-open-end";
 import {
@@ -407,28 +408,34 @@ function page({
 interface TimedPage {
   readonly main: HTMLElement;
   readonly screen: ReturnType<typeof mockFirstScreen>;
+  /** The holds each press started, which record its entries, insertions and reader's scrolls. */
+  readonly holds: readonly InboxPaintHold[];
   /** Draws the result as `parts` say, as a commit of the Inbox does. */
-  readonly draw: (parts: PageParts) => void;
+  readonly draw: (parts: PageParts) => Promise<void>;
   /** Moves the clock to `at` and runs the timers due by then. */
-  readonly to: (at: number) => void;
+  readonly to: (at: number) => Promise<void>;
   /** Runs the page's next animation frame at `at`. */
-  readonly frame: (at: number) => void;
+  readonly frame: (at: number) => Promise<void>;
   /** Has Chromium paint, at `at`, every tagged element not painted since it was put in. */
-  readonly paint: (at: number) => void;
+  readonly paint: (at: number) => Promise<void>;
   /** Presses at `at` to open the thread under `generation` and watches its result; `leave` ends
    *  the open's selection. */
-  readonly open: (generation: string, at: number) => { readonly leave: () => void };
+  readonly open: (generation: string, at: number) => Promise<{ readonly leave: () => void }>;
   /** The identifier the probe shows. */
   readonly identifier: () => string | null | undefined;
 }
 
 let pageCase = 0;
 
-/** A timed Inbox page under a stand-in for Chromium's paint observer, with every element in the
- *  main content laid out in view; answers the page writes the timing modules made while `body`
- *  ran. Where they made any, those are the answer even if `body` then failed, since a write can
- *  break what `body` reads next. */
-async function timingWritesOn(body: (page: TimedPage) => void): Promise<string[]> {
+/**
+ * A timed Inbox page under a stand-in for Chromium's paint observer, with every element in the
+ * main content laid out in view; answers the page writes the timing modules made while `body`
+ * ran. Each step of `body` ends once the page's mutation records have reached their observers, the
+ * press's hold's and the watch's among them, so their callbacks run while the writes are watched.
+ * Where the timing modules made any write, that is the answer even if `body` then failed, since a
+ * write can break what `body` reads next.
+ */
+async function timingWritesOn(body: (page: TimedPage) => Promise<void>): Promise<string[]> {
   // Each case needs its own page-lifetime observer and visit.
   const timings: typeof BrowserTimings = await import(
     `./browser-timings.ts?class-guard-${pageCase++}`
@@ -441,35 +448,56 @@ async function timingWritesOn(body: (page: TimedPage) => void): Promise<string[]
   ) {
     return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
   });
+  const holds: InboxPaintHold[] = [];
+  const hold = BrowserDraws.prototype.holdInboxPaints;
+  const holding = spyOn(BrowserDraws.prototype, "holdInboxPaints").mockImplementation(function (
+    this: BrowserDraws,
+    root: Node
+  ) {
+    const held = hold.call(this, root);
+    holds.push(held);
+    return held;
+  });
   const release = timings.holdFirstScreenWithoutContent("inbox");
   const spy = spyOnTimingWrites();
-  let view: { rerender: (ui: ReactNode) => void } | undefined;
+  let view: { rerender: (ui: ReactNode) => void; unmount: () => void } | undefined;
   let clock = 0;
   const painted = new WeakSet<Element>();
-  const to = (at: number) => {
+  const advance = (at: number) => {
     screen.now.mockReturnValue(at);
     jest.advanceTimersByTime(at - clock);
     clock = at;
+  };
+  const delivered = async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    queueMicrotask(resolve);
+    await promise;
+    await Promise.resolve();
   };
   let failure: unknown;
   try {
     screen.observe("/", timings.observeBrowserTimings);
     timings.startBrowserVisit("/", "/", "inbox", undefined);
-    body({
-      draw: (parts) => {
+    await body({
+      draw: async (parts) => {
         act(() => {
           if (view === undefined) view = render(page(parts), { container: main });
           else view.rerender(page(parts));
         });
+        await delivered();
       },
-      frame: (at) => {
-        to(at);
+      frame: async (at) => {
+        advance(at);
+        await delivered();
         screen.runFrame(at);
+        await delivered();
       },
+      holds,
       identifier: () => main.querySelector("[data-identifier]")?.getAttribute("data-identifier"),
       main,
-      open: (generation, at) => {
-        to(at);
+      open: async (generation, at) => {
+        advance(at);
+        await delivered();
         const press = timings.beginNamedPress("dispatch.inbox.open", {
           isTrusted: true,
           target: main,
@@ -497,16 +525,21 @@ async function timingWritesOn(body: (page: TimedPage) => void): Promise<string[]
           },
         };
       },
-      paint: (at) => {
-        to(at + 5);
+      paint: async (at) => {
+        advance(at + 5);
+        await delivered();
         const fresh = [...main.querySelectorAll("[elementtiming]")].filter(
           (element) => !painted.has(element)
         );
         for (const element of fresh) painted.add(element);
         screen.emit(fresh.map((element) => elementPaint(element, at)));
+        await delivered();
       },
       screen,
-      to,
+      to: async (at) => {
+        advance(at);
+        await delivered();
+      },
     });
   } catch (error) {
     failure = error;
@@ -515,6 +548,7 @@ async function timingWritesOn(body: (page: TimedPage) => void): Promise<string[]
     act(() => view?.unmount());
     release();
     timings.identifyBrowserUser(undefined);
+    holding.mockRestore();
     layout.mockRestore();
     screen.restore();
   }
@@ -531,130 +565,182 @@ function expectElementMark(screen: ReturnType<typeof mockFirstScreen>): void {
 const SLICES = ["The first slice", "The second slice", "The third slice"];
 
 test("the timing modules write nothing while a body is drawn again as it attaches in slices", async () => {
-  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
-    draw({ generation: "1", words: SLICES });
-    open("1", 100);
-    paint(110);
-    frame(116);
-    to(120);
-    draw({ generation: "1", words: ["Redrawn first", "Redrawn second", "Redrawn third"] });
-    paint(125);
-    frame(132);
-    to(150);
-    paint(160);
-    frame(170);
-    frame(186);
+  const writes = await timingWritesOn(async ({ draw, frame, main, open, paint, screen }) => {
+    await open("1", 100);
+    await draw({ generation: "1", words: SLICES });
+    // Its first slice is on the page and the rest are still to come.
+    expect(main.querySelectorAll("p")).toHaveLength(1);
+    await draw({ generation: "1", words: ["Redrawn first", "Redrawn second", "Redrawn third"] });
+    await frame(116);
+    expect(screen.mark).not.toHaveBeenCalled();
+    await paint(120);
+    await frame(132);
+    expect(
+      [...main.querySelectorAll("[data-inbox-open-body] p")].map((p) => p.textContent)
+    ).toEqual(["Redrawn first", "Redrawn second", "Redrawn third"]);
     expectElementMark(screen);
   });
   expect(writes).toEqual([]);
 });
 
 test("the timing modules write nothing while a body is drawn again after its open's mark", async () => {
-  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
-    draw({ generation: "1", words: SLICES });
-    open("1", 100);
-    to(110);
-    paint(120);
-    frame(130);
-    frame(146);
+  const writes = await timingWritesOn(async ({ draw, frame, open, paint, screen, to }) => {
+    await draw({ generation: "1", words: SLICES });
+    await open("1", 100);
+    await to(110);
+    await paint(120);
+    await frame(130);
+    await frame(146);
     expectElementMark(screen);
-    draw({ generation: "1", words: ["A live edit"] });
-    paint(200);
-    frame(216);
-    to(16_000);
+    await draw({ generation: "1", words: ["A live edit"] });
+    await paint(200);
+    await frame(216);
+    await to(16_000);
     expectElementMark(screen);
   });
   expect(writes).toEqual([]);
 });
 
 test("the timing modules write nothing while an add-on draws into its own element", async () => {
-  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
-    open("1", 100);
-    draw({ code: "const a = 1;", generation: "1", words: ["Above the code"] });
-    paint(110);
-    frame(116);
-    draw({ code: "const a = 2;", generation: "1", words: ["Above the code"] });
-    to(130);
-    paint(140);
-    frame(150);
-    frame(166);
+  const writes = await timingWritesOn(async ({ draw, frame, open, paint, screen, to }) => {
+    await open("1", 100);
+    await draw({ code: "const a = 1;", generation: "1", words: ["Above the code"] });
+    await paint(110);
+    await frame(116);
+    await draw({ code: "const a = 2;", generation: "1", words: ["Above the code"] });
+    await to(130);
+    await paint(140);
+    await frame(150);
+    await frame(166);
     expectElementMark(screen);
   });
   expect(writes).toEqual([]);
 });
 
 test("the timing modules write nothing while the page names a scroller and gives its label back", async () => {
-  const writes = await timingWritesOn(({ draw, frame, open, paint, screen }) => {
-    open("1", 100);
-    draw({ generation: "1", named: true, words: ["Before the table"] });
-    paint(110);
-    frame(116);
-    draw({ generation: "1", named: false, words: ["Before the table"] });
-    frame(132);
-    frame(148);
+  const writes = await timingWritesOn(async ({ draw, frame, open, paint, screen }) => {
+    await open("1", 100);
+    await draw({ generation: "1", named: true, words: ["Before the table"] });
+    await paint(110);
+    await frame(116);
+    await draw({ generation: "1", named: false, words: ["Before the table"] });
+    await frame(132);
+    await frame(148);
     expectElementMark(screen);
   });
   expect(writes).toEqual([]);
 });
 
+test("the timing modules write nothing while the reader scrolls, presses, touches and types in the result during its open", async () => {
+  const writes = await timingWritesOn(async ({ draw, frame, holds, main, open, paint, screen }) => {
+    await open("1", 100);
+    await draw({ generation: "1", named: true, words: ["Before the table"] });
+    const scroller = main.querySelector<HTMLElement>("[role=region]");
+    if (scroller === null) throw new Error("The scroller was not named.");
+    // A scroller whose content overflows it, pressed on its scrollbar.
+    for (const [name, value] of [
+      ["scrollHeight", 400],
+      ["clientHeight", 100],
+      ["clientWidth", 180],
+    ] as const) {
+      Object.defineProperty(scroller, name, { configurable: true, value });
+    }
+    scroller.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 195 }));
+    scroller.dispatchEvent(new Event("scroll"));
+    scroller.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    scroller.dispatchEvent(new Event("wheel", { bubbles: true }));
+    scroller.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "PageDown" }));
+    scroller.dispatchEvent(new Event("scroll"));
+    await paint(110);
+    await frame(116);
+    await frame(132);
+    expectElementMark(screen);
+    expect(holds[0]?.readerScrolls.get(scroller)).toBe(100);
+  });
+  expect(writes).toEqual([]);
+});
+
 test("the timing modules write nothing while the reader selects the result again during its open", async () => {
-  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
-    draw({ generation: "1", words: SLICES });
-    const first = open("1", 100);
-    frame(116);
-    to(120);
+  const writes = await timingWritesOn(async ({ draw, frame, open, paint, screen, to }) => {
+    await draw({ generation: "1", words: SLICES });
+    const first = await open("1", 100);
+    await frame(116);
+    await to(120);
     first.leave();
-    draw({ generation: "3", words: SLICES });
-    open("3", 130);
-    to(160);
-    paint(170);
-    frame(180);
-    frame(196);
+    await draw({ generation: "3", words: SLICES });
+    await open("3", 130);
+    await to(160);
+    await paint(170);
+    await frame(180);
+    await frame(196);
     expectElementMark(screen);
   });
   expect(writes).toEqual([]);
 });
 
 test("the timing modules write nothing while a byline settles", async () => {
-  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
-    open("1", 100);
-    draw({ byline: { name: "session-1", settled: false }, generation: "1", words: ["A reply"] });
-    paint(110);
-    frame(116);
-    frame(132);
-    to(200);
+  const writes = await timingWritesOn(async ({ draw, frame, open, paint, screen, to }) => {
+    await open("1", 100);
+    await draw({
+      byline: { name: "session-1", settled: false },
+      generation: "1",
+      words: ["A reply"],
+    });
+    await paint(110);
+    await frame(116);
+    await frame(132);
+    await to(200);
     expect(screen.mark).not.toHaveBeenCalled();
-    draw({ byline: { name: "Ada", settled: true }, generation: "1", words: ["A reply"] });
-    paint(210);
-    frame(220);
+    await draw({ byline: { name: "Ada", settled: true }, generation: "1", words: ["A reply"] });
+    await paint(210);
+    await frame(220);
     expectElementMark(screen);
   });
   expect(writes).toEqual([]);
 });
 
+// The end rule reads the press's record of what was put into the page, so that record must be
+// made while the open waits, from its press.
+test("the press's hold records each element put into the result from the press, and none put in before it", async () => {
+  const writes = await timingWritesOn(async ({ draw, holds, main, open, to }) => {
+    await draw({ generation: "1", words: ["Drawn before the press"] });
+    const before = main.querySelector("p");
+    await open("1", 100);
+    await to(120);
+    await draw({ generation: "1", words: ["Drawn again after it"] });
+    const after = main.querySelector("p");
+    expect(holds).toHaveLength(1);
+    expect(before === null || after === null || before === after).toBe(false);
+    expect(holds[0]?.insertions.get(after as Node)).toBe(120);
+    expect(holds[0]?.insertions.has(before as Node)).toBe(false);
+  });
+  expect(writes).toEqual([]);
+});
+
 test("an owner keeps its identifier when its result leaves the selection and when its open marks", async () => {
-  const writes = await timingWritesOn(({ draw, frame, identifier, open, paint, screen }) => {
-    draw({ generation: "1", words: ["A reply"] });
+  const writes = await timingWritesOn(async ({ draw, frame, identifier, open, paint, screen }) => {
+    await draw({ generation: "1", words: ["A reply"] });
     const drawn = identifier();
     expect(drawn).toStartWith(inboxOpenPrefix("1", "thread-1"));
-    open("1", 100);
-    paint(110);
-    frame(116);
-    frame(132);
+    await open("1", 100);
+    await paint(110);
+    await frame(116);
+    await frame(132);
     expectElementMark(screen);
     expect(identifier()).toBe(drawn);
-    draw({ generation: "2", scoped: false, words: ["A reply"] });
+    await draw({ generation: "2", scoped: false, words: ["A reply"] });
     expect(identifier()).toBe(drawn);
   });
   expect(writes).toEqual([]);
 });
 
 test("an owner selected again under a new generation takes a new identifier", async () => {
-  const writes = await timingWritesOn(({ draw, identifier }) => {
-    draw({ generation: "1", words: ["A reply"] });
+  const writes = await timingWritesOn(async ({ draw, identifier }) => {
+    await draw({ generation: "1", words: ["A reply"] });
     const first = identifier();
-    draw({ generation: "2", scoped: false, words: ["A reply"] });
-    draw({ generation: "3", words: ["A reply"] });
+    await draw({ generation: "2", scoped: false, words: ["A reply"] });
+    await draw({ generation: "3", words: ["A reply"] });
     expect(identifier()).toStartWith(inboxOpenPrefix("3", "thread-1"));
     expect(identifier()).not.toBe(first);
   });

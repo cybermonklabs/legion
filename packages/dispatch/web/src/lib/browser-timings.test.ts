@@ -2524,6 +2524,46 @@ test("a paragraph put back after its snippet is withdrawn and never painted agai
   });
 });
 
+// A shown body's tagged element can hold no words of its own (an empty paragraph, a cell, a list
+// item whose words sit in a block inside it): it witnesses the body, but the open demands no entry
+// of it, so with nothing else in view the end rule has nothing to end on.
+test("an Inbox open with no demanded element in view is a missing observation that says so", async () => {
+  await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+    content.textContent = "";
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(1_232);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 132,
+          element_timing: "supported",
+          missed_paint: {
+            changes: [],
+            checked_ms: 1_132,
+            checks: { accepted: 1 },
+            commit_ms: 100,
+            entries: [{ check: "accepted", id: "root", render_ms: 140 }],
+            incomplete: "nothing_in_view",
+            layout_changes: 0,
+            lower_bound: { hold: "target_unpainted", kept_view: false, ms: 116 },
+            targets: 0,
+            unpainted: [],
+          },
+          press_to_mark_ms: 1_132,
+          render_bound_ms: 16,
+          render_source: "frame_bound",
+        },
+      ],
+    ]);
+  });
+});
+
 test("an entry of another selection's identifier never ends the open", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
     const kept = document.createElement("p");

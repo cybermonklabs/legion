@@ -127,6 +127,7 @@ const KEPT_VIEW: Readonly<Record<InboxOpenIncomplete, boolean>> = {
   [INBOX_OPEN_INCOMPLETE.bodyWithoutTarget]: false,
   [INBOX_OPEN_INCOMPLETE.noBody]: false,
   [INBOX_OPEN_INCOMPLETE.targetUnpainted]: false,
+  [INBOX_OPEN_INCOMPLETE.nothingInView]: false,
 };
 
 /** The keys that scroll the scroller holding the focus where the page does not take them. */
@@ -639,7 +640,12 @@ export class BrowserDraws {
     const stopAt = (check: InboxOpenIncomplete): false => {
       const at = performance.now();
       if (journal !== undefined) journal.last = { at, check };
-      if (check !== INBOX_OPEN_INCOMPLETE.targetUnpainted) holding = check;
+      if (
+        check !== INBOX_OPEN_INCOMPLETE.targetUnpainted &&
+        check !== INBOX_OPEN_INCOMPLETE.nothingInView
+      ) {
+        holding = check;
+      }
       const wasDrawing = drawing;
       // A pass that stops at a body before it reaches the stand-ins or the bylines still finds the
       // result drawing while a stand-in, or a byline the registry has not settled, is in view.
@@ -721,6 +727,7 @@ export class BrowserDraws {
       }
       released ??= { at, hold: INBOX_OPEN_INCOMPLETE.targetUnpainted };
       const answer = endAt(at);
+      if ("reason" in answer) return stopAt(INBOX_OPEN_INCOMPLETE.nothingInView);
       if (!("end" in answer)) return stopAt(INBOX_OPEN_INCOMPLETE.targetUnpainted);
       output({ at: answer.end, context: { render_source: RENDER_SOURCE.element } });
       return true;

@@ -68,6 +68,8 @@ import { RENDER_SOURCE } from "../web/src/lib/timing-contract";
 import { baseUrl, createArtifactComment, createComment, createMessage, getAsk } from "./api";
 import { responseAttributionHeader } from "./harness-processes";
 import {
+  type AfterEstimate,
+  type AskThreadSeen,
   BOUND_MS,
   type BoundEvidence,
   COMMENT_READ,
@@ -85,6 +87,7 @@ import {
   type PressRecord,
   type ProbeRecord,
   type ProbeSetting,
+  pressPath,
   REQUIRED_PRESSES,
   type RecordedSeed,
   type ResourceEntry,

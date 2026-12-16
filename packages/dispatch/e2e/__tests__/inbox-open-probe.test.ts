@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { Window } from "happy-dom";
-import { INBOX_OPEN_HOLDER_KINDS } from "../../web/src/lib/inbox-open-end";
+import { type Element as PageElement, Window } from "happy-dom";
+import { INBOX_OPEN_HOLDER_KINDS, inboxOpenDemanded } from "../../web/src/lib/inbox-open-end";
 import {
   INSERTION_PROBE_SCRIPT,
   type InsertionProbeRecord,
@@ -24,7 +24,7 @@ interface InstalledProbe {
 
 /** A Chromium element entry as the probe reads it. */
 interface FakeEntry {
-  readonly element: Element | null;
+  readonly element: PageElement | null;
   readonly identifier: string;
   readonly renderTime: number;
   readonly loadTime: number;
@@ -60,7 +60,7 @@ function probedPage(html: string) {
   const installed: unknown = Reflect.get(page, "__insertionProbe");
   if (installed === undefined) throw new Error("INSERTION_PROBE_SCRIPT installed no probe");
   const probe = installed as InstalledProbe;
-  const get = (selector: string): Element => {
+  const get = (selector: string): PageElement => {
     const found = page.document.querySelector(selector);
     if (found === null) throw new Error(`the page holds no ${selector}`);
     return found;
@@ -71,7 +71,7 @@ function probedPage(html: string) {
     page,
     /** Hands the live observer a paint of `element` at `renderTime`, in view unless `shown` is
      *  false, under the identifier it carries. */
-    paint(element: Element, renderTime: number, shown = true) {
+    paint(element: PageElement, renderTime: number, shown = true) {
       const observer = observers.at(-1);
       if (observer === undefined) throw new Error("the probe observes no paints");
       observer.callback({
@@ -93,7 +93,7 @@ function probedPage(html: string) {
 }
 
 /** Places `element` at `top` in the 1024 × 768 window, 20 px tall. */
-function placeAt(element: Element, top: number): void {
+function placeAt(element: PageElement, top: number): void {
   Object.defineProperty(element, "getBoundingClientRect", {
     configurable: true,
     value: () => ({ bottom: top + 20, height: 20, left: 0, right: 600, top, width: 600 }),
@@ -316,5 +316,70 @@ test("each React owner's entry tags the candidate's untagged text box, and never
       )
     );
     expect(owned.textBoxes, part).toEqual(["inbox-open:4:thread-1:«r9»"]);
+  }
+});
+
+/** Whether the shared rule demands an entry of `element`: happy-dom's element stands in for the
+ *  DOM's. */
+const demanded = (element: PageElement) => inboxOpenDemanded(element as unknown as Element);
+
+/** A session's byline in each host the base draws one in, as `main` draws it: the name inline in
+ *  its link, inside a host span (`#host`) that its flex row lays out as a block of its own, beside
+ *  the host's own words. Chromium makes a flex item a block, which `display: block` stands for. */
+const MAIN_BYLINE_HOSTS: Readonly<Record<string, string>> = {
+  "a turn head": `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap"><span id="host" style="display: block"><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span> · <time>5m</time></span></p></div>`,
+  "AskHeader's Asked by": `<span class="flex min-w-0 items-baseline gap-x-2" data-dispatch-ask-asked=""><span class="truncate min-w-0" id="host" style="display: block" title="Planner">Asked by <span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span></span><span class="shrink-0">5m</span></span>`,
+  "a reply quote": `<span class="flex min-w-0 max-w-full items-center gap-1"><span class="min-w-0 truncate" id="host" style="display: block">Replying to <span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span> </span><span class="min-w-0 flex-1">The quoted words</span></span>`,
+};
+
+/** The same hosts as the candidate draws them with the application's `elementtiming` removed, as
+ *  the eligibility control does: the name in the owner's inline-block box inside its link, and the
+ *  "Asked by" and reply-quote hosts cutting their own line (`CUT_LINE_HOST`). */
+const CONTROL_BYLINE_HOSTS: Readonly<Record<string, string>> = {
+  "a turn head": `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap"><span id="host"><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a class="group/byline" href="/agents/planner"><span class="inline-block max-w-full" data-inbox-open-text=""><span class="text-link">Planner</span></span></a></span> · <time>5m</time></span></p></div>`,
+  "AskHeader's Asked by": `<span class="flex min-w-0 items-baseline gap-x-2" data-dispatch-ask-asked=""><span class="truncate min-w-0 flex items-baseline" id="host" title="Planner"><span class="shrink-0 whitespace-pre">Asked by </span><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a class="group/byline" href="/agents/planner"><span class="inline-block max-w-full" data-inbox-open-text=""><span class="text-link">Planner</span></span></a></span></span><span class="shrink-0">5m</span></span>`,
+  "a reply quote": `<span class="flex min-w-0 max-w-full items-center gap-1"><span class="min-w-0 truncate flex items-baseline" id="host"><span class="shrink-0 whitespace-pre">Replying to </span><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a class="group/byline" href="/agents/planner"><span class="inline-block max-w-full" data-inbox-open-text=""><span class="text-link">Planner</span></span></a></span><span data-byline-tail=""></span> </span><span class="min-w-0 flex-1">The quoted words</span></span>`,
+};
+
+/** The page after `html` is put into the result with the probe armed, with its record. */
+async function probedHost(html: string, read: (get: (selector: string) => PageElement) => void) {
+  const { get, page, probe, settle } = probedPage(
+    `<section data-inbox-thread="thread-1"></section>`
+  );
+  try {
+    probe.arm(RESULT, PREFIX);
+    get(RESULT).insertAdjacentHTML("beforeend", html);
+    await settle();
+    read(get);
+    return probe.stop(null);
+  } finally {
+    await page.happyDOM.abort();
+  }
+}
+
+test("on the base's markup the probe tags each byline's host, the nearest block box of the name, whose inline link is never demanded", async () => {
+  for (const [host, html] of Object.entries(MAIN_BYLINE_HOSTS)) {
+    const record = await probedHost(html, (get) => {
+      const box = get("#host");
+      expect(box.getAttribute("elementtiming") ?? "", host).toStartWith(PREFIX);
+      expect(demanded(box), host).toBe(true);
+      expect(demanded(get("[data-agent-name] > a")), host).toBe(false);
+    });
+    expect(record?.tagged.byline ?? 0, host).toBeGreaterThan(0);
+  }
+});
+
+test("on the eligibility control's markup the probe leaves each byline's host untagged and tags the owner's name box alone", async () => {
+  for (const [host, html] of Object.entries(CONTROL_BYLINE_HOSTS)) {
+    await probedHost(html, (get) => {
+      const box = get("#host");
+      expect(box.hasAttribute("elementtiming"), host).toBe(false);
+      expect(
+        [...box.querySelectorAll(`[elementtiming^="${PREFIX}"]`)].map((tagged) =>
+          tagged.hasAttribute("data-inbox-open-text")
+        ),
+        host
+      ).toEqual([true]);
+    });
   }
 });

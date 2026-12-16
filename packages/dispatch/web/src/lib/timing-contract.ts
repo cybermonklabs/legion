@@ -89,7 +89,9 @@ export const INBOX_ENTRY_CHECK = {
   unjudged: "unjudged",
 } as const;
 export type InboxEntryCheck = (typeof INBOX_ENTRY_CHECK)[keyof typeof INBOX_ENTRY_CHECK];
-/** The completion checks of an Inbox open's result watch, each one a pass can stop at. */
+/** The completion checks of an Inbox open's result watch, each one a pass can stop at. A pass that
+ *  gets past every hold stops at `target_unpainted` while a demanded element in view has no valid
+ *  entry, and at `nothing_in_view` while no demanded element is in view at all. */
 export const INBOX_OPEN_INCOMPLETE = {
   pendingMarkdown: "pending_markdown",
   pictureLoading: "picture_loading",
@@ -98,6 +100,7 @@ export const INBOX_OPEN_INCOMPLETE = {
   laterShown: "later_shown",
   namesPending: "names_pending",
   targetUnpainted: "target_unpainted",
+  nothingInView: "nothing_in_view",
 } as const;
 export type InboxOpenIncomplete =
   (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
