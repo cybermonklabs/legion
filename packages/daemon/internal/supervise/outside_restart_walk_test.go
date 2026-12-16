@@ -216,6 +216,7 @@ const (
 // walk such a result after a read's verdict alone, and how many sweep reports land at each of
 // those points.
 func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
+	t.Parallel()
 	var reads, acks, displacedReports, turnEnds, turnStarts, held, suspended, earlierReads, earlierSentAgain, sweeps int
 	var liveEnds [3]int
 	var sweepsAt [5]int

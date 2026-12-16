@@ -50,12 +50,13 @@ func boundByTheEnvironment() error {
 	return boundByTheDeadline(deadline)
 }
 
-// testDeadlineEnviron is the variable that hands a run of this binary as `legion` the deadline of
-// the binary that started it, for an environment a test builds itself rather than from os.Environ,
-// which already holds it; none under -timeout 0.
-func testDeadlineEnviron() []string {
+// legionCopyEnviron is what a run of this binary as `legion` takes from the binary that started it,
+// for an environment a test builds itself rather than from os.Environ, which already holds it:
+// copyGORACE, and the deadline of that binary (testDeadlineEnv), none under -timeout 0.
+func legionCopyEnviron() []string {
+	environ := []string{"GORACE=" + copyGORACE}
 	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
-		return []string{testDeadlineEnv + "=" + deadline}
+		environ = append(environ, testDeadlineEnv+"="+deadline)
 	}
-	return nil
+	return environ
 }

@@ -971,8 +971,8 @@ async function childrenThatLeft(
  * approval of an issue the owner owns (`owned`), since the world seeds no root but the owner's
  * tree. A root's design gate registers its basis on an issue of the root's own Dispatch `child_of`
  * chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root was under the issue it rests on when it
- * came to rest, and it rests there for its generation wherever it moves after (record/store.go
- * rests_on).
+ * came to rest, and it rests there for its generation wherever it moves after
+ * (record/store_design_gates.go rests_on).
  *
  * The walk reaches every issue that was under an owned issue at any time Dispatch's logs hold. It
  * starts at the owned issues and reads, at the moment, each issue it reaches: its children then,

@@ -416,8 +416,7 @@ const server = Bun.serve({
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     // An upload is multipart where it carries a file and JSON where it carries inline content,
     // as the route takes both: a file's part is recorded as the text it carried, since the
-    // recorder below parses every body as JSON and would throw on those bytes
-    // (`dispatch-askgate.test.ts` reads an upload the same way).
+    // recorder below parses every body as JSON and would throw on those bytes.
     if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "POST") {
       const sent = request.headers.get("content-type")?.startsWith("multipart/")
         ? (await request.formData()).get("file")
@@ -1480,7 +1479,7 @@ describe("the dispatch CLI", () => {
 
   // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
   // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
-  // tells it from a write Dispatch refused (a near copy, an AskGate block), which exits 1.
+  // tells it from a write Dispatch refused (a near copy), which exits 1.
   test("a command missing a required argument is a usage error, exit 2", async () => {
     const { code, stdout } = await run(["issue", "--project", "DSP"], omp);
     expect(code).toBe(2);
@@ -2277,38 +2276,18 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // With DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run runs no step, so a markdown --path file that
-  // is not there, which the check made once the flags are read leaves, is never read: the dry run
-  // prints the arguments and sends nothing.
-  test("with DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run of a markdown --path file that is not there prints the arguments", async () => {
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--path", "gone.md"];
-    const dry = await run([...argv, "--dry-run"], { ...omp, DISPATCH_DRY_RUN_LOCAL: "1" });
-    expect(dry).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ issue: "DSP-1", name: "a.md", path: "gone.md" }, null, 2)}\n`,
-      stderr: "",
-    });
-    expect(requests).toEqual([]);
-  });
-
   // A markdown --path file that is neither a regular file nor a directory is not read, as a file
-  // Dispatch stores as its bytes is not (review round 13 of INFRA-4224): a FIFO stats with size 0,
-  // and the check made once the flags are read waited forever on its read, so AskGate's own dry run
-  // (DISPATCH_DRY_RUN_LOCAL=1) hung where it had returned at once. With the variable and without
-  // it, the dry run prints the arguments, writes nothing on stderr and sends no request: the dry
-  // run's step asks no file round trip about a file it holds no bytes of. A read that waits fails
-  // the test by its timeout.
-  test("an upload's dry run of a markdown --path file that is a FIFO prints the arguments without reading it, with DISPATCH_DRY_RUN_LOCAL=1 and without", async () => {
+  // Dispatch stores as its bytes is not: a FIFO stats with size 0, and a read of one that no
+  // process writes waits forever. The dry run prints the arguments, writes nothing on stderr and
+  // sends no request: the dry run's step asks no file round trip about a file it holds no bytes
+  // of. A read that waits fails the test by its timeout.
+  test("an upload's dry run of a markdown --path file that is a FIFO prints the arguments without reading it", async () => {
     execFileSync("mkfifo", [join(stateDir, "f.md")]);
     const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--path", "f.md", "--dry-run"];
     const json = `${JSON.stringify({ issue: "DSP-1", name: "a.md", path: "f.md" }, null, 2)}\n`;
-    for (const local of ["1", undefined]) {
-      requests.length = 0;
-      const named = `DISPATCH_DRY_RUN_LOCAL=${local ?? "unset"}`;
-      const dry = await run(argv, { ...omp, DISPATCH_DRY_RUN_LOCAL: local });
-      expect(dry, named).toEqual({ code: 0, stdout: json, stderr: "" });
-      expect(requests, named).toEqual([]);
-    }
+    const dry = await run(argv, omp);
+    expect(dry).toEqual({ code: 0, stdout: json, stderr: "" });
+    expect(requests).toEqual([]);
   });
 
   // INFRA-4224: the call of a markdown --path file asks the file round trip about the bytes it
@@ -2728,8 +2707,8 @@ describe("the dispatch CLI", () => {
     }
   });
 
-  // A dry run whose round trip cannot run passes and says why on stderr: an AskGate that runs the
-  // call after a failed dry run would post the write unreviewed. The JSON stays alone on stdout.
+  // A dry run whose round trip cannot run passes and says why on stderr. The JSON stays alone on
+  // stdout.
   test("an upload's dry run passes when the round trip fails, naming the failure on stderr", async () => {
     const cases = [
       {
@@ -2787,15 +2766,6 @@ describe("the dispatch CLI", () => {
       );
       expect(dry.stderr, argv.join(" ")).toEndWith(" The call is refused for the same reason.\n");
     }
-    expect(requests).toEqual([]);
-  });
-
-  // AskGate reads the arguments alone: with DISPATCH_DRY_RUN_LOCAL=1 the dry run asks Dispatch
-  // nothing, and the call refuses a respelled text itself.
-  test("with DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run checks the arguments alone, sending nothing", async () => {
-    roundTrip = (markdown) => Response.json({ markdown: markdown.replace("* one", "- one") });
-    const dry = await run([...UPLOAD, "--dry-run"], { ...omp, DISPATCH_DRY_RUN_LOCAL: "1" }, NOTES);
-    expect(dry).toEqual({ code: 0, stdout: NOTES_JSON, stderr: "" });
     expect(requests).toEqual([]);
   });
 
@@ -4285,8 +4255,7 @@ describe("the dispatch CLI's envoy.json", () => {
         ...child,
       });
       expect(stdout).toStartWith("dispatch: DISPATCH_HOST is not set.");
-      // An agent in a Python cell reads this first. With a made-up session id, the CLI finds no
-      // AskGate record, so the write posts with no review.
+      // An agent in a Python cell reads this first.
       expect(stdout).toContain("From an agent's session, send the command as a bash call.");
       expect(stdout).toContain("set DISPATCH_SESSION_ID to the id of your own session");
       expect(code).toBe(2);
