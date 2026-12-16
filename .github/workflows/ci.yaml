@@ -685,7 +685,7 @@ jobs:
       # why: .github/ci-notes/ci-job-targets.md#test-times
       - &times
         name: Keep the times this leg's tests ran
-        if: always()
+        if: always() && (github.event_name == 'merge_group' || github.event_name == 'schedule')
         run: .github/scripts/test-times.sh leg "$RUNNER_TEMP/leg/ordinary/verdict.json" "$RUNNER_TEMP/test-times-leg"
       - &times-upload
         name: Upload the times this leg's tests ran
