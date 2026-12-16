@@ -53,12 +53,14 @@ func interruptRow(frameRow string) string {
 
 // repairLabel marks a row a repair wrote as Legion's, not Claude Code's: Repair is the repair,
 // "stopped_turn" or "lost_row"; Row the row's part, "frame" or "interrupt" of a stopped turn, or
-// what the line Claude Code showed of a lost row shows (observedAssistant and its kin); Parent,
-// for a lost row, where its parentUuid comes from: "tool_use", the answer that holds the call a
-// tool result answers, as Claude Code links one, or "observed", the newest row that chains from the
-// row Claude Code showed before it through rows it never shows (chainEnd), which is no claim of the
-// native parent; and DisplayID, for an answer whose line names no message id, the stable identity
-// a reader shows it by in place of one.
+// what the line Claude Code showed of a lost row shows (observedAssistant and its kin), or
+// "interrupted_tool", the result row of a call a kill cut (labelCutCall); Parent, for a lost row,
+// where its parentUuid comes from: "tool_use", the answer that holds the call a tool result
+// answers, as Claude Code links one, "observed", the newest row that chains from the row Claude
+// Code showed before it through rows it never shows (chainEnd), or "chain_end", the transcript's
+// own chain end where the row shown before it is in no source (ownChainEnd), neither of which is a
+// claim of the native parent; and DisplayID, for an answer whose line names no message id, the
+// stable identity a reader shows it by in place of one.
 type repairLabel struct {
 	Repair    string `json:"repair"`
 	Row       string `json:"row"`
