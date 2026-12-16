@@ -296,7 +296,7 @@ boardTest(
       "Control+M",
       "Shift+Tab",
     ]);
-    await expect(writing.locator('[role="listitem"][data-enabled="true"]')).toHaveCount(13);
+    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(13);
     for (const [label, keys] of [
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
