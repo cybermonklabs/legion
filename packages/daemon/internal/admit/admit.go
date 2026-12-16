@@ -3251,7 +3251,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
-	if pausedBelow {
+	// A paused issue a person brought back that needs no slot where it stands — a root waiting on
+	// its children, or one released for a wait — is no admission: its pause ends here and its
+	// claims start where they stopped (resumeUnslottedReturns).
+	resumedBack, err := a.resumeUnslottedReturns(ctx, tx, issues, facts)
+	if err != nil {
+		return 0, nil, err
+	}
+	if pausedBelow || resumedBack {
 		if read, err = a.readPass(ctx, tx); err != nil {
 			return 0, nil, err
 		}
@@ -3618,6 +3625,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					issue.Status = "in_progress"
 				}
 				issue.Ancestry = nil
+				// A root answered while a pause held it comes back by its answer once a person
+				// brought the pause back (the line places it so only then): the pause ends with
+				// the resume, so the architect's start below is no start of a paused issue.
+				if issue.Backlog != nil {
+					if err := a.store.EndBacklogPause(ctx, tx, issue.Key); err != nil {
+						return admitted, released, err
+					}
+					issue.Backlog = nil
+				}
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 				}
@@ -4124,8 +4140,8 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 	return released, nil
 }
 
-// pauseBelowStops pauses each issue of issues whose run started below an issue whose pause holds
-// it (record.Issue.AncestorStopped, workflow's PauseBelowStop), and reports whether it paused any.
+// pauseBelowStops pauses each issue of issues whose run started below an issue that stops it
+// (record.Issue.AncestorStopped, workflow's PauseBelowStop), and reports whether it paused any.
 func (a *Admission) pauseBelowStops(ctx context.Context, tx pgx.Tx, issues []record.Issue) (bool, error) {
 	paused := false
 	for _, issue := range issues {
@@ -4138,10 +4154,39 @@ func (a *Admission) pauseBelowStops(ctx context.Context, tx pgx.Tx, issues []rec
 	return paused, nil
 }
 
+// resumeUnslottedReturns ends the pause of each issue a person brought back that needs no slot
+// where it stands (record.ReturnsWithNoSlot) and starts its claims where they stopped, as the
+// line's LineReturnedFromBacklog promotion does with the slot such an issue does not need. It
+// reports whether it resumed any.
+func (a *Admission) resumeUnslottedReturns(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) (bool, error) {
+	returns := record.ReturnsWithNoSlot(issues, facts)
+	byKey := make(map[string]record.Issue, len(issues))
+	for _, issue := range issues {
+		byKey[issue.Key] = issue
+	}
+	now := a.now()
+	for _, issue := range returns {
+		back, err := a.engine.ResumeFromBacklog(ctx, tx, issue)
+		if err != nil {
+			return false, fmt.Errorf("resume %s from its pause: %w", issue.Key, err)
+		}
+		root := back
+		if !claim.IsTreeRoot(back.Key, back.Tree) {
+			root = byKey[back.Tree]
+		}
+		if err := a.startMidPhaseMembers(ctx, tx, root, issues, facts.OwedRows, false, now, back.Key); err != nil {
+			return false, err
+		}
+		a.logOnCommit(ctx, "admission resumes an issue brought back from its pause that needs no slot where it stands", "issue", back.Key, "phase", back.Phase)
+	}
+	return len(returns) > 0, nil
+}
+
 // awaitingUnresumable returns why an awaiting root of this project may not resume (workflow's
 // Unresumable, the one rule ReconcileAwaiting also asks) and whether this pass must remove it. It
 // asks nothing of the slots because a row answers none of what it asks: the question is whether
-// this root may come back at all, which its label and its Dispatch claim decide, and the root
+// this root may come back at all, which its Dispatch claim decides (its label's removal pauses it
+// instead, workflow's labelMove), and the root
 // keeps its row through the whole wait either way (record.KeepsSlot).
 func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {

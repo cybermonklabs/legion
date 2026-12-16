@@ -59,11 +59,12 @@ func (e *Engine) backlogLeave(ctx context.Context, tx pgx.Tx, issue *record.Issu
 }
 
 // pausesOnBacklog says whether a move to backlog pauses issue rather than taking it out of the
-// workflow: it is in the workflow, its run has started — it holds its admission slot or has stood
-// in a phase of its run (record.Issue.TakenBack) — and, for a root, the operator holds no tree
-// under its key (record.OperatorHoldsTree), whose claims and pod are the operator's. An issue that
-// never started has no agent and no work to save, and the line's return of a pause resumes claims:
-// it opens no tree and starts no first phase.
+// workflow: it is in the workflow, its run has started — it holds its admission slot, has stood
+// in a phase of its run (record.Issue.TakenBack), or gave its slot back for a wait while its run
+// goes on (record.Issue.ReleasedForWaitAt) — and, for a root, the operator holds no tree under
+// its key (record.OperatorHoldsTree), whose claims and pod are the operator's. An issue that never
+// started has no agent and no work to save, and the line's return of a pause resumes claims: it
+// opens no tree and starts no first phase.
 func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if !record.InWorkflow(issue) {
 		return false, nil
@@ -73,7 +74,7 @@ func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 			return false, err
 		}
 	}
-	if issue.TakenBack {
+	if issue.TakenBack || issue.ReleasedForWaitAt != nil {
 		return true, nil
 	}
 	slots, err := e.store.Slots(ctx, tx)
@@ -113,11 +114,12 @@ func (e *Engine) savePause(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		TreeGeneration: root.TreeRun(), Save: true})
 }
 
-// PauseBelowStop pauses an issue whose run started below an issue whose pause holds it
-// (record.Issue.AncestorStopped): a move to backlog, or the legion label taken off a root, stops
-// every issue below it as well (design row 31 of INFRA-3570). The pause is the backlog's own
-// (savePause), and it writes the issue no status, so it keeps the status Dispatch shows; it comes
-// back when the pause above it does (record.Issue.ReturnsFromBacklog). An issue a pause already
+// PauseBelowStop pauses an issue whose run started below an issue that stops it
+// (record.Issue.AncestorStopped): a move to backlog, icebox or triage, or the legion label taken
+// off a root, stops every issue below it as well (design row 31 of INFRA-3570, rule 2 of
+// INFRA-6532's tree model). The pause is the backlog's own (savePause), and it writes the issue no
+// status, so it keeps the status Dispatch shows; it comes back when the issue above is back in the
+// workflow with its label (record.Issue.ReturnsFromBacklog). An issue a pause already
 // holds, and one whose run never started, are left as they are: the waiting line offers neither a
 // start while an ancestor holds it (record.Waiting). It reports whether it paused issue. Admission's
 // pass asks it of every issue it reads (admit's pauseBelowStops).

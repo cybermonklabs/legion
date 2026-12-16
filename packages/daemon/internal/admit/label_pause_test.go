@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -143,12 +144,16 @@ func TestTheLabelTakenOffARootReleasedForAWaitPausesIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	released := fixedNow.Add(-time.Minute)
 	putIssue(t, pool, record.Issue{
 		Key: labelRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "run", Tree: labelRoot,
-		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 5, ReleasedForWaitAt: &released,
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 5,
 	})
 	inTx(t, pool, func(tx pgx.Tx) { seedLifecycleTx(t, tx, labelRoot) })
+	// The mark is ReleaseSlotForWait's alone (PutStanding keeps the stored value), so it is set as
+	// that release sets it.
+	if _, err := pool.Exec(context.Background(), `update issues set released_for_wait_at = $2 where key = $1`, labelRoot, fixedNow.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 
 	apply(t, pool, admission, "label-off", labelEvent(6, "in_progress", false), admission.engine)
 	if got := issue(t, pool, labelRoot); got.Backlog == nil || got.HandedOver {
@@ -156,5 +161,116 @@ func TestTheLabelTakenOffARootReleasedForAWaitPausesIt(t *testing.T) {
 	}
 	if n := saves(t, pool); n != 1 {
 		t.Fatalf("the label's removal queued %d saves of %s, want one", n, labelRoot)
+	}
+}
+
+// A root that waits on a person and loses its legion label is paused as a move to backlog pauses
+// it (Main's ruling on INFRA-3570 design row 31: one rule), not taken out of the workflow. A
+// person's answer while the label is off — an approval that opens its gate, or an answer of its
+// ask — resumes nothing; the label put back brings the root back by that answer: the pause ends
+// and the architect starts once, on the slot the root kept.
+func TestTheLabelTakenOffARootThatWaitsOnAPersonPausesItAndTheLabelBackResumesItsAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		awaiting record.Awaiting
+		answer   func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
+	}{
+		{name: "an approval opens its gate", awaiting: record.Awaiting{GateVersion: 3, Artifact: "artifact-root"},
+			answer: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved-gate",
+					intake.DispatchArtifact{Key: labelRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, admission.engine, admission); err != nil {
+					t.Fatalf("approve gate: %v", err)
+				}
+			}},
+		{name: "a person answers its ask", awaiting: record.Awaiting{Ask: "ask-77", Since: record.EventMark{Seq: 5}},
+			answer: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
+				if _, err := pool.Exec(context.Background(), `update issues set awaiting_answered_at = now(), awaiting_answered_by = 'ask' where key = $1`, labelRoot); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			root := record.Issue{
+				Key: labelRoot, Tree: labelRoot, Project: testProject, Title: "run", Phase: phase.AwaitingPerson,
+				Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				LastDispatchSeq: 5, Awaiting: &tc.awaiting,
+			}
+			putIssue(t, pool, root)
+			seedLifecycle(t, pool, root.Key)
+			takeSlot(t, pool, root.Key)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
+					t.Fatalf("seed closed gate: %v", err)
+				}
+			})
+
+			apply(t, pool, admission, "label-off", labelEvent(6, "in_progress", false), admission.engine)
+			if got := issue(t, pool, labelRoot); got.Backlog == nil || got.Status != "in_progress" || got.Phase != phase.AwaitingPerson {
+				t.Fatalf("%s after its label came off = phase %s, status %s, pause %+v; want it paused, still waiting on its person at in_progress", labelRoot, got.Phase, got.Status, got.Backlog)
+			}
+			if n := saves(t, pool); n != 1 {
+				t.Fatalf("the label's removal queued %d saves of %s, want one", n, labelRoot)
+			}
+			if _, err := pool.Exec(context.Background(), `update issues set backlog_saved_at = now() where key = $1`, labelRoot); err != nil {
+				t.Fatal(err)
+			}
+
+			tc.answer(t, pool, admission)
+			apply(t, pool, admission, "pass-label-off", labelEvent(7, "in_progress", false), admission.engine)
+			if got := issue(t, pool, labelRoot); got.Backlog == nil || got.Phase != phase.AwaitingPerson {
+				t.Fatalf("%s after an answer with its label off = phase %s, pause %+v; want it still paused, nothing resumed", labelRoot, got.Phase, got.Backlog)
+			}
+
+			apply(t, pool, admission, "label-back", labelEvent(8, "in_progress", true), admission.engine)
+			got := issue(t, pool, labelRoot)
+			if got.Backlog != nil || got.Awaiting != nil || got.Phase == phase.AwaitingPerson || !got.HandedOver {
+				t.Fatalf("%s after its label came back = phase %s, pause %+v, awaiting %+v; want its pause ended and its answer resumed", labelRoot, got.Phase, got.Backlog, got.Awaiting)
+			}
+			starts := 0
+			for _, effect := range effects(t, pool) {
+				if payload, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == labelRoot && payload.Op == "start" && payload.Role == claim.RoleArchitect {
+					starts++
+				}
+			}
+			if starts != 1 {
+				t.Fatalf("%s's return queued %d architect starts, want one", labelRoot, starts)
+			}
+		})
+	}
+}
+
+// Rule 2 of INFRA-6532's tree model, as the store reads it (record.Issue.AncestorStopped): an
+// issue is stopped by any recorded ancestor, of its own project or another, that is held (triage,
+// backlog, icebox) or is a root whose legion label is off, and by no closed one: 6 under the done
+// 5 of another project runs (design point 6).
+func TestAnIssueIsStoppedByAHeldOrUnlabelledAncestorOfAnyProjectAndNeverByAClosedOne(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	put := func(key, parent, project, status string, handed bool) {
+		t.Helper()
+		issue := record.Issue{Key: key, Tree: key, Project: project, Title: key, Phase: phase.Implementing, Generation: 1, Status: status,
+			Rank: "A", HandedOver: handed, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1}
+		if parent != "" {
+			issue.Parent = &parent
+		}
+		putIssue(t, pool, issue)
+	}
+	put("OTHER-5", "", "OTHER", "done", true)
+	put("LEGION-6", "OTHER-5", testProject, "in_progress", true)
+	put("OTHER-7", "", "OTHER", "backlog", true)
+	put("LEGION-8", "OTHER-7", testProject, "in_progress", true)
+	put("LEGION-9", "", testProject, "in_progress", false)
+	put("LEGION-10", "LEGION-9", testProject, "in_progress", true)
+	put("OTHER-11", "", "OTHER", "icebox", true)
+	put("OTHER-12", "OTHER-11", "OTHER", "done", true)
+	put("LEGION-13", "OTHER-12", testProject, "todo", true)
+	for key, want := range map[string]bool{"LEGION-6": false, "LEGION-8": true, "LEGION-10": true, "LEGION-13": true, "OTHER-12": true, "OTHER-5": false} {
+		if got := issue(t, pool, key).AncestorStopped; got != want {
+			t.Errorf("%s AncestorStopped = %t, want %t", key, got, want)
+		}
 	}
 }

@@ -1684,6 +1684,39 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 // position instead.
 const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 
+// ReturnsWithNoSlot is each paused issue a person brought back (Issue.ReturnsFromBacklog) that
+// needs no slot where it stands (LineFacts.NeedsSlot, the line's own rule): a root that waits on its
+// children, or one that gave its slot back for a wait. The line offers such an issue no place, so
+// its return is no admission: admission's pass ends its pause and starts its claims where they
+// stopped without a slot (admit's resumeUnslottedReturns). An answered root is not among them: its
+// return is the line's LineAnswered, whose promotion ends the pause. Neither is the root of a tree
+// the line has still to promote, nor an issue of such a tree.
+func ReturnsWithNoSlot(issues []Issue, facts LineFacts) []Issue {
+	pass := passOver(issues, facts)
+	byKey := pass.own()
+	queued := queuedRoots(issues, facts)
+	live := liveRoots(issues, facts, queued)
+	waitsForPromotion := make(map[string]struct{}, len(queued))
+	for _, root := range queued {
+		waitsForPromotion[root.Key] = struct{}{}
+	}
+	var back []Issue
+	for _, issue := range issues {
+		if !issue.ReturnsFromBacklog() || issue.Answered() {
+			continue
+		}
+		if _, queuedTree := waitsForPromotion[issue.Tree]; queuedTree {
+			continue
+		}
+		root, recorded := byKey[issue.Tree]
+		_, running := live[issue.Tree]
+		if recorded && !facts.NeedsSlot(issue, root, running) {
+			back = append(back, issue)
+		}
+	}
+	return back
+}
+
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in
 // the rule's order, then new starts in key order for determinism. OrderLine applies Dispatch's
@@ -1827,10 +1860,11 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// stand at admitted, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
-		// An issue below one whose pause holds it (Issue.AncestorStopped) waits for nothing here,
-		// answered or not: it comes back when that pause does, and its own pause, where its run had
-		// started, returns then (ReturnsFromBacklog).
-		if issue.AncestorStopped {
+		// An issue below one that stops it (Issue.AncestorStopped), and a paused issue nothing has
+		// brought back (Issue.ReturnsFromBacklog), wait for nothing here, answered or not and
+		// whatever wait marks them: each comes back when its own pause, or the pause above it,
+		// does.
+		if issue.AncestorStopped || (issue.Backlog != nil && !issue.ReturnsFromBacklog()) {
 			hold(issue)
 			continue
 		}

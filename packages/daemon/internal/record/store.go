@@ -194,13 +194,16 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` + string(tasksStoppedColumn))
 
 // ancestorStoppedColumn is Issue.AncestorStopped of the issue of the outer row of issues: an issue
-// of its parent chain holds every issue below it (Issue.HoldsBelow). Its pause stands and comes
-// back by nothing of its own: its save has still to succeed, its status takes it out of the
-// workflow (OutOfWorkflowStatuses) or its phase is done, or it is a root whose legion label is off
-// (Issue.LabelOff).
+// of its parent chain stops every issue below it (Issue.StopsBelow): its status holds work
+// (HoldStatus, so a done ancestor stops nothing), or it is a root whose legion label is off
+// (Issue.LabelOff). The walk reads every recorded ancestor, whatever its project.
 var ancestorStoppedColumn = builtSQL(`exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
-	select 1 from up join issues a on a.key = up.key where a.backlog_paused_at is not null and not (a.backlog_saved_at is not null
-	and a.status not in (` + sqlTexts(OutOfWorkflowStatuses) + `) and a.phase <> '` + string(phase.Done) + `' and not (a.key = a.tree and not a.handed_over)))`)
+	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `) or (a.key = a.tree and not a.handed_over))`)
+
+// holdStatuses is the statuses HoldStatus answers true for, from OutOfWorkflowStatuses.
+func holdStatuses() []string {
+	return slices.DeleteFunc(slices.Clone(OutOfWorkflowStatuses), func(status string) bool { return !HoldStatus(status) })
+}
 
 // sqlTexts is values written as a list of SQL text literals, for a statement built once from the
 // package's own constant lists (ancestorStoppedColumn); no value holds a quote.

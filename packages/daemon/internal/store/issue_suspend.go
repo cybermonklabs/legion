@@ -129,27 +129,26 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 	return act, nil
 }
 
-// ancestorHolds is whether an issue of issue's parent chain holds it (record.Issue.HoldsBelow): a
-// pause of that issue stands that comes back by nothing of its own, its save still to succeed, its
-// status out of the workflow (outOfWorkflow, the workflow's rule), its phase done, or a root whose
-// legion label is off. The issue's own pause then holds it too, whatever its own status.
+// ancestorHolds is whether an issue of issue's parent chain stops it (record.Issue.StopsBelow): its
+// status holds work (outOfWorkflow, the workflow's rule, done excepted, since a closed issue stops
+// nothing below it), or it is a root whose legion label is off. The issue's own pause then holds it
+// too, whatever its own status.
 func ancestorHolds(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
 	rows, err := tx.Query(ctx, `with recursive up(key) as (select parent from issues where key = $1
 		union select p.parent from issues p join up on p.key = up.key)
-		select a.status, a.phase, a.backlog_saved_at is not null, a.key = a.tree and not a.handed_over
-		from up join issues a on a.key = up.key where a.backlog_paused_at is not null`, issue)
+		select a.status, a.key = a.tree and not a.handed_over from up join issues a on a.key = up.key`, issue)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 	holds := false
 	for rows.Next() {
-		var status, at string
-		var saved, labelOff bool
-		if err := rows.Scan(&status, &at, &saved, &labelOff); err != nil {
+		var status string
+		var labelOff bool
+		if err := rows.Scan(&status, &labelOff); err != nil {
 			return false, err
 		}
-		holds = holds || !(saved && !outOfWorkflow(status) && phase.Phase(at) != phase.Done && !labelOff)
+		holds = holds || labelOff || (outOfWorkflow(status) && status != "done")
 	}
 	return holds, rows.Err()
 }

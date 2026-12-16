@@ -49,20 +49,28 @@ func (i Issue) StoppedForBacklog() bool {
 	return i.Backlog != nil && i.Backlog.SavedAt != nil
 }
 
-// ReturnsFromBacklog is whether a todo brought a saved pause back into the workflow: the issue
+// ReturnsFromBacklog is whether a person brought a saved pause back into the workflow: the issue
 // stands in the line (Waiting, LineReturnedFromBacklog), and its promotion starts its claims where
 // they stopped, at once on the slot it still holds, or on the slot admission gives it. A root
 // whose legion label is off (LabelOff) comes back only once the label is back on it, and an issue
-// below one whose pause holds it (AncestorStopped) only once that issue comes back.
+// below one that stops it (AncestorStopped) only once that issue is back in the workflow with its
+// label.
 func (i Issue) ReturnsFromBacklog() bool {
 	return i.returnsOfItsOwn() && !i.AncestorStopped
 }
 
-// HoldsBelow is whether a pause of issue stands that its own status and label bring nothing back
-// of: every issue below it stands stopped with it (Issue.AncestorStopped). The store reads the same
-// rule over an issue's ancestors in SQL (ancestorStoppedColumn).
-func (i Issue) HoldsBelow() bool {
-	return i.Backlog != nil && !i.returnsOfItsOwn()
+// StopsBelow is whether issue stops the work at and below it (rule 2 of INFRA-6532's tree model,
+// its blocksB): its status holds work — out of the workflow, done excepted, since a closed issue
+// stops nothing below it — or it is a root whose legion label is off (LabelOff). The store reads the
+// same rule over an issue's ancestors in SQL (ancestorStoppedColumn).
+func (i Issue) StopsBelow() bool {
+	return HoldStatus(i.Status) || i.LabelOff()
+}
+
+// HoldStatus says whether status holds the work at and below its issue: a status out of the
+// workflow (OutOfWorkflowStatuses) other than done.
+func HoldStatus(status string) bool {
+	return OutOfWorkflow(status) && status != DoneStatus
 }
 
 // returnsOfItsOwn is whether issue's saved pause comes back by its own status and label, whatever

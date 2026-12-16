@@ -26,7 +26,7 @@ const (
 	HeldTreeClosed HeldReason = "tree_closed"
 	// HeldTreeParked is an issue of a tree that was parked, its root in backlog or icebox: the
 	// two statuses of OutOfWorkflowStatuses that stop work without finishing it. So is an issue an
-	// ancestor's pause holds (Issue.AncestorStopped), a root's label taken off among them.
+	// ancestor stops (Issue.AncestorStopped), a root's label taken off among them.
 	HeldTreeParked HeldReason = "tree_parked"
 	// HeldLabelOff is a root of its own tree whose record says the Legion label is off
 	// (Issue.HandedOver): nothing hands it to the daemon.
