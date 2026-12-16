@@ -42,12 +42,12 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_purge", Storage: nats.MemoryStorage})
+	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_purge", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
 	record := []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
-	written, err := kvchunk.Write(testwait.Context(t), kv, "live", record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
+	written, err := kvchunk.Write(t.Context(), kv, "live", record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		return kv.Put("live", head)
 	}, stillClock(), slog.Default(), "record", nil)
 	if err != nil || !written.Layout.Chunked() {
@@ -62,6 +62,9 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 		return len(info.State.Subjects)
 	}
 	before := subjects()
+	// The purges run under the test's own deadline: PurgeMarkers bounds each request whose context
+	// names no deadline by bus.RequestTimeout on the wall clock (markers.go), which no option of the
+	// held client reaches.
 	for _, key := range malformedChunkKeys {
 		if purged, err := kvchunk.PurgeMarkers(testwait.Context(t), kv, []string{key}); err == nil || purged != 0 {
 			t.Fatalf("a purge of the malformed chunk key %q answered %d purged (%v), want it refused", key, purged, err)

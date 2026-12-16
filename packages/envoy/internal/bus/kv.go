@@ -140,6 +140,33 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
 }
 
+// WithJetStreamDefaultTimeout has every jetstream handle the bus opens on the client's connection,
+// the one a KV handle's watches and its calls under a context go through (wrapKeyValue, so
+// EnsureKeyValue's, OpenKeyValue's and WrapKeyValue's), take d as nats.go's default timeout
+// (jetstream.WithDefaultTimeout): the bound nats.go gives each request on that handle whose context
+// names no deadline, a write's acknowledgement (CreateWithin, UpdateWithin, PutWithin, DeleteWithin)
+// and a read of a key or of the stream, in place of its own 5 s on the wall clock, which no clock of
+// the client's (WithClock) reaches. A d of zero or less keeps nats.go's 5 s, as a client without the
+// option does. It is for a test's client whose own clock the test holds (bustest.Held), so a call
+// the test needs answered ends at the test's give-up and not at a bound of nats.go's that a loaded
+// machine can pass. It is not WithRequestWait, which bounds the client's legacy JetStream contexts
+// and which test builds of cmd/listener set (listenerRequestWaitOptions, natsStart.options): no
+// build of a program sets this one, so every deployed client keeps nats.go's 5 s.
+func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.jetStreamDefaultTimeout = d })
+}
+
+// jetStreamOptions are the options of each jetstream handle the bus opens on the client's
+// connection (wrapKeyValue): the default timeout WithJetStreamDefaultTimeout set, and none, so
+// nats.go's own 5 s, for a client that set none or one of zero or less, a zero-value Client, and a
+// nil one (clientOwning's for a connection no client owns).
+func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
+	if c == nil || c.jetStreamDefaultTimeout <= 0 {
+		return nil
+	}
+	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(c.jetStreamDefaultTimeout)}
+}
+
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
 // as a rebuild does. It raises nothing either: the start that opened the bucket with EnsureKeyValue
 // did that. Both of its requests end when ctx does: the jetstream handle's open is made under ctx,
@@ -184,7 +211,9 @@ const (
 
 // wrapKeyValue is WrapKeyValue, with two things its callers choose, under ctx, which bounds the
 // handle's open as well as RequestTimeout does. Its lines, the WARNs of a wait on the member and
-// of an open sent again, go where the client owning conn writes (loggerOwning).
+// of an open sent again, go where the client owning conn writes (loggerOwning). The jetstream
+// handle it opens takes the owning client's default timeout (WithJetStreamDefaultTimeout), and
+// nats.go's own on a connection no client owns.
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
@@ -212,12 +241,12 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// Its lines go where the client owning conn writes, and where slog.Default() points at each
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
-	js, err := jetstream.New(conn)
+	owner := clientOwning(conn)
+	js, err := jetstream.New(conn, owner.jetStreamOptions()...)
 	if err != nil {
 		return KeyValue{}, err
 	}
 	request := "KV_" + kv.Bucket() + " handle open"
-	owner := clientOwning(conn)
 	if owner != nil && owner.streamMessageReads {
 		kv, err = newStreamMessageReads(owner, conn, kv)
 		if err != nil {

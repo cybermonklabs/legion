@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -46,6 +47,20 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	return known.RecordRegistrationWithin(testwait.Context(t), admission, record)
 }
 
+// openKnownHeld is openKnown on a held bus client (bustest.HeldClient), with the store's open and
+// serve waits (WithKnownSessionOpenWait, WithKnownSessionServeWait) the time left to the test's
+// give-up. Each bound the bus arms itself for a bucket call on the client's connection, a leader
+// read's bus.RequestTimeout among them, runs on a clock nothing moves before the give-up, and each
+// request on the bucket's jetstream handle whose context names no deadline, a write's
+// acknowledgement among them, waits to the give-up (bus.WithJetStreamDefaultTimeout), not nats.go's
+// five seconds. So a row on it calls the store under a context with no deadline and is not ended
+// by a fixed wait a loaded machine can outlast.
+func openKnownHeld(t *testing.T, now func() time.Time) *KnownSessions {
+	t.Helper()
+	conn := bustest.Fixture(bustest.HeldClient(t, testnats.URL(t)).Connection())
+	return openKnownOn(t, conn, now, WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
+}
+
 // A record keeps the principal its session last registered as through every write that is no
 // registration's - an interest change, a rewrite of unchanged content past the refresh age, a clean
 // stop - whatever principal the record handed to it carries: only a registration, fenced on its
@@ -64,7 +79,8 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	// a chunk key (knownCache.Apply), and this test's records are stored whole. So the subtests
 	// below move the clock through knownClock's lock.
 	clock := &knownClock{at: time.Now()}
-	known := openKnown(t, clock.Now)
+	known := openKnownHeld(t, clock.Now)
+	// No deadline: the held client's waits end at the test's give-up (openKnownHeld).
 	ctx := context.Background()
 	requirePrincipal := func(t *testing.T, after, want string) {
 		t.Helper()
@@ -157,7 +173,8 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		service = "example-fleet"
 	)
 	clock := time.Now()
-	known := openKnown(t, func() time.Time { return clock })
+	known := openKnownHeld(t, func() time.Time { return clock })
+	// No deadline: the held client's waits end at the test's give-up (openKnownHeld).
 	ctx := context.Background()
 	read := func(t *testing.T, sessionID string) (KnownSession, bool) {
 		t.Helper()
