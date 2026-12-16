@@ -1179,11 +1179,9 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		return answered(got)
 	default:
 	}
-	// ctx wins over a loss seen at the same moment.
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	return zero, jetStreamCallLost(client, nil)
+	// Mutant end-as-loss: every end of the wait is the running client's loss, ctx's end and the
+	// owner's stop among them.
+	return zero, namedJetStreamCall(&connectionLost{client: client})
 }
 
 // jetStreamCallLost is the answer of a JetStream call waited for by boundedBeside or
