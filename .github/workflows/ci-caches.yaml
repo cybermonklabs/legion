@@ -302,7 +302,8 @@ jobs:
   envoy-race:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
-    # Cold: the race build 143 s, modules 7 s, the sizing program 15 s (probe run 45779631560).
+    # Cold: the race build 143 s, modules 7 s, the sizing program 15 s (probe run 45779631560, of
+    # the broader package list the fill built before it took its readers' packages alone).
     timeout-minutes: 20
     outputs:
       go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
@@ -332,18 +333,14 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The race build of the packages go-envoy-race-fill-build.sh lists, each test binary built and
-      # started as go test starts it, running no test. Their tests run as Bazel race targets, whose
-      # objects Bazel's caches hold, so the host go of ci.yaml's test-arm64 legs reads three parts of
-      # this build: the sizing program's objects below, in every leg; internal/session's race test
-      # binary, in session_stale_bound_ten_runs_then_package_test; and, in the forced-order
-      # targets alone, the race standard library, the packages it shares and their vet facts, for
-      # the `go test -tags odatrace -race` that forced-order.sh runs on hooktest, internal/bus,
-      # consumernames, cmd/listener, internal/dispatch/legion and internal/topology against a hooked
-      # copy of nats-server in a directory of its own (nats-server, and what imports it, compile
-      # there). A trial fill for hooktest and cmd/listener alone left no vet facts (the reader ran
-      # 916 vet actions, 896 on packages the trial compiled, 39.1 s of command CPU, in the pod), and
-      # the download it saves is not measured, so the fill keeps this broad race build.
+      # The race test binaries of the packages the readers build under -race, each built and started
+      # as go test starts it, running no test. They are the forced-order targets' packages, whose
+      # `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of nats-server in a
+      # directory of its own (nats-server, what imports it and the odatrace files compile there), so
+      # those targets read the race standard library, the packages they share and their vet facts;
+      # and internal/session, whose race test binary session_stale_bound_ten_runs_then_package_test
+      # reads whole. Then the sizing program, whose objects every leg's pg-connection-ceiling.sh
+      # reads. A `go build -race` would leave no vet facts, so the fill runs `go test`.
       - name: Build the race test binaries and the sizing program
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
