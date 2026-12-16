@@ -11,7 +11,7 @@ Run every bun step from `<root>/packages/proof-editor`, where the editor harness
 
 ## Files
 
-- `cases.ts`: the generated set: the texts, each item's places in a text, how a place maps into the editor, the cases, the dimension matrix (`dimensionMatrix`, `DIMENSIONS`), and plan item 37's closed families (`pieceMatrix`, `emptyFirstMatrix`, `item37Texts`, spec v92's `afterCodeMatrix`, beside its rows, `specV92Texts`, plan v156's `definitionQuoteMatrix`, plan v161's `hChainMatrix` and plan v165's `rawIntentMatrix`) with their gate (`pieceFamilyErrors`). The H-chain and raw-intent groups are appended after every earlier case id; each raw-intent row's exact offset must be an Enter case of its text. The pass-list seeds (`seedTexts`), the nested marker-words family (`nestedMarkerWordsTexts`) and the footnote-list family (`footnoteListTexts`) are appended last, in that order (The set, below).
+- `cases.ts`: the generated set: the texts, each item's places in a text, how a place maps into the editor, the cases, the dimension matrix (`dimensionMatrix`, `DIMENSIONS`), and plan item 37's closed families (`pieceMatrix`, `emptyFirstMatrix`, `item37Texts`, spec v92's `afterCodeMatrix`, beside its rows, `specV92Texts`, plan v156's `definitionQuoteMatrix`, plan v161's `hChainMatrix` and plan v165's `rawIntentMatrix`) with their gate (`pieceFamilyErrors`). The H-chain and raw-intent groups are appended after every earlier case id; each raw-intent row's exact offset must be an Enter case of its text. The pass-list seeds (`seedTexts`), the nested marker-words family (`nestedMarkerWordsTexts`), the footnote-list family (`footnoteListTexts`) and the list-respell family (`listRespellTexts`) are appended last, in that order (The set, below).
 - `run.ts`: `collect` (presses the keys and puts in the word shapes in both boxes) and `compare` (reads the items and blocks, classifies each case, checks coverage and applies the gate).
 - `named.ts`: the named differences, which pass the gate: each one's id, one-line reason and test, `classify`, which gives each comparison its class (Classes, below), and `judgedClass`, which holds a kept key to the editor's own document and fails what the box's own code did besides its text (`box-threw`, `native-edit-breach`).
 - `noop.ts`: R2's and R7's keys that change nothing (`noOpOf`): `first-item` and `first-level`, from the editor's own items right before and right after its key, and `read-back-refusal`, the plain move read back as the box reads it (`readBackRefusalAt`, which also gives the reason and evidence, and `plainMoveAt`, the plain move itself, which for a newline key with words after its caret is the split as the box's reader must read it (`splitCandidate`), which spec v88's typed-word read-back and spec v92's empty-item read-back judge; `plainNewlineAt` gives that newline key's own result with its caret), decided from the text before the key (`held-no-op`, below); and plan v128's split column (`splitColumnKept`). Every refusal's witness names its unit, one of the four reasons (`READ_BACK_REASONS`: `outside-block-changed`, `moved-item-not-preserved`, `typed-word-changes-later-block`, `empty-item-read-as-words`), a plain move other than the input, and two readings that differ.
@@ -344,6 +344,16 @@ A marker after a label on its line takes its column as the definition's later li
 On an item's marker line, a quote that follows an outer marker counts in the marker's column (`- > [^1]: - a`, `listItemsOf`).
 An item whose first block is a definition that opens its marker line with a list shares that line, as `- - Bravo` does (`ItemPlaces.sharesLine`): its places are its line start and inside its marker, where the newline key's plain move splits before the label (`splitOf`), a new empty item above. The key still changes nothing there (`typed-word-changes-later-block`): a word typed at the caret the split leaves, right before the label, would turn the definition into words, where the editor writes the new empty item and keeps its caret in the item's empty first paragraph.
 The appended-group row checks this group as it checks the seeds, right after the nested marker-words group's last case, and `footnoteListControls` checks the model at the reported carets, beside the same lists without their label.
+
+### Lists a Shift+Tab would join
+
+After the footnote-list group, as one group of its own, so every earlier case id stays: `<kind>/list-respell/<holder>-<following>` (`listRespellTexts`), 12 texts and 2,952 cases, ids 360,174 to 363,125.
+In a bullet and a numbered list, `b` holds a sublist `c`, and the list right after `b`'s list in `a` shares that sublist's mark: `- a` / `  - b` / `    * c` / `  * d`, and `1. a` / `   1. b` / `      1) c` / `   5) d` (`one`), each with a second following list whose mark `d`'s does not use, `  + e` and `   7. e` (`two`) (`LIST_RESPELL_FOLLOWING`); at the top level, in a quote and in a footnote definition whose label line opens the list (`LIST_RESPELL_HOLDERS`).
+Shift+Tab on `b` puts `a`'s later blocks into `b`, so `d`'s list stands right after `c`'s, where the editor keeps two lists.
+The model writes `d`'s items with a mark neither `d`'s list nor the list right after it uses, each number kept, the first free of `-`, `*`, `+` or of `.`, `)` (`respellFollowing` in `noop.ts`): `- a` / `- b` / `  * c` / `  - d`, and `1. a` / `2. b` / `   1) c` / `   5. d`.
+Where no mark is left, a numbered list followed by a list of the other delimiter (`5) d` / `7. e`), the lists would read as one, and the key changes nothing: a read-back refusal with reason `lists-joined`, whose witness names `d`'s item and the first item of the list it reads in before and after the move (the architect's ruling).
+The items and blocks the comparison reads hold no list's identity or numbers, so the comparison does not see two lists joined; only the model's read-back does.
+The appended-group row checks this group right after the footnote-list group's last case, and `listRespellControls` checks the model's moves and its refusal beside a following list of another mark, which needs no respell.
 
 ### The new-item typing target
 
@@ -678,7 +688,7 @@ LINUX-3461 carries its three shapes by its subject as recorded at dispatch://LIN
 Each class that lets a case pass without reading as the editor's document has fixture rows of two sides: a real case that must keep the class, and a misapplied case, the same evidence with one thing changed, that must not get it.
 A row names its title as `fixtures.ts` writes it and the line of its `want(`; a title ending in `…` is that title's start.
 `bun <tool>/fixtures.ts <root>` runs every row.
-`fixtures.ts` exports `fixtureHelpers`, `writerCarrierControls`, `excuseControls`, `appendedGroupControls` and `footnoteListControls`, so a bounded script can import and run the rows this section adds without the whole file.
+`fixtures.ts` exports `fixtureHelpers`, `writerCarrierControls`, `excuseControls`, `appendedGroupControls`, `footnoteListControls` and `listRespellControls`, so a bounded script can import and run the rows this section adds without the whole file.
 
 | Excuse class | Real case keeps the class | Misapplied case fails |
 | --- | --- | --- |
@@ -713,6 +723,7 @@ A row names its title as `fixtures.ts` writes it and the line of its `want(`; a 
 | `read-back-refusal` reason `moved-item-not-preserved` | `11 plan v77 moved-item refusal control…` (3202); `11 the texts whose correctly moved adopted block is not preserved` (5108); `held block: Tab never leaves…` (7534) (its first four values: the 12 indented-code Tabs and the 20 `v203-closing-fence` selections refuse) | `11 v66 accepted lifts…` (3128); `11 plan v77 accepts adopted blocks…` (3148); `held block: Tab never leaves…` (7534) (its last two values: the 42 moving Tabs of `top-numbered-numbered-list-from-2` move) |
 | `read-back-refusal` reason `typed-word-changes-later-block` | `v88 ${name} refuses` (6356) | `v88 ${name} moves` (6368); `v88 the 64 A3 texts' Enter after Zed moves` (6374) |
 | `read-back-refusal` reason `empty-item-read-as-words` | `v92 ${id}: ${key} changes nothing…` (6509); `v92 ${id}: the box that writes the split fails the gate, the kept box is held` (6525) | `v92 ${id}: ${key} moves` (6550); `v154 ${id}: the key moves, a blank line before the item it leaves` (6742) |
+| `read-back-refusal` reason `lists-joined` | `list respell: Shift+Tab keeps the list after the old list apart…` (`listRespellControls`, the sixth value: `5) d` followed by `7. e`) | the same row's other values: a free mark respells `d`'s list and the key moves |
 | newline refusal X1 | `Excuse ${name}: a real refusal is held…` (338) (X1, first four values); `sweep ${name}` (5820) (H-2); `O7 fence${caret}: closing a preceding fence cannot waive later outside damage` (6252), X1's later-block check at carets 6, 7 and 8 | `Excuse ${name}: a real refusal is held…` (338) (X1, last three values: the key on `- Alpha` / `- ` / `- Charlie` moves, and a box that refuses it differs); `O7 an already closed fence gets only the ordinary separators…` (6244) |
 | newline refusal X2 | `Excuse ${name}: a real refusal is held…` (338) (X2, first four values); `sweep ${name}` (5820) (H-3, v251 control) | `Excuse ${name}: a real refusal is held…` (338) (X2, last three values) |
 | newline refusal X3 | `Excuse ${name}: a real refusal is held…` (338) (X3, first four values); `v39 line 54: where the join fails a check and the own-line form fails check 4…` (5884) | `Excuse ${name}: a real refusal is held…` (338) (X3, last three values); `v90 P-lift-para refuses, B-blank-split-more moves…` (6471) |
@@ -744,9 +755,9 @@ The sets:
 
 | Set | Texts | Carets | Selections |
 | --- | --- | --- | --- |
-| `generated` | `planSet`'s 2,439 texts | 107,079 | each selection a Tab or Shift+Tab case of the text names (`offsetOf` of its two places, the smaller first) |
+| `generated` | `planSet`'s 2,451 texts | 107,573 | each selection a Tab or Shift+Tab case of the text names (`offsetOf` of its two places, the smaller first) |
 | `census1` | set 1's 37,953 frozen texts | 1,757,052 | the line selections below |
-| `census2` | set 2's 42,008 LF texts | 1,673,253 | the line selections below |
+| `census2` | set 2's 42,020 LF texts | 1,673,747 | the line selections below |
 
 A census text's line selections run from each line start to each later line start, and on list item lines (the lines `sampledCarets` reads, as set 2's census defines them) from a line's start to the end of that line or a later one and from a line's end to a later line's start; the two lines stand at most 8 apart, so every pair is taken in all but the longest 1% of texts.
 

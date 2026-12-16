@@ -1175,6 +1175,37 @@ export function footnoteListTexts(): TextSpec[] {
   );
 }
 
+/** The lists of `listRespellTexts`, by kind and by how many lists follow the old list in the
+ *  parent item: `b`'s sublist `c` and the list `d` after `b`'s list share a mark, and `e`'s list,
+ *  where there is one, uses the mark `d`'s does not. Shift+Tab on `b` puts `d`'s list right after
+ *  `c`'s, in `b`, where the editor keeps two lists: the key writes `d`'s items with a mark neither
+ *  it nor `e`'s list uses, and where no such mark is left, a numbered list's two delimiters, the
+ *  key changes nothing. */
+export const LIST_RESPELL_FOLLOWING = ["one", "two"] as const;
+const LIST_RESPELL_LISTS: Readonly<Record<"bullet" | "numbered", Readonly<Record<(typeof LIST_RESPELL_FOLLOWING)[number], readonly string[]>>>> = {
+  bullet: { one: ["- a", "  - b", "    * c", "  * d"], two: ["- a", "  - b", "    * c", "  * d", "  + e"] },
+  numbered: { one: ["1. a", "   1. b", "      1) c", "   5) d"], two: ["1. a", "   1. b", "      1) c", "   5) d", "   7. e"] },
+};
+
+/** Where `listRespellTexts` puts those lists: at the top level, in a quote, and in a footnote
+ *  definition whose label line opens them. */
+export const LIST_RESPELL_HOLDERS = ["top", "quote", "footnote"] as const;
+
+/** A Shift+Tab whose lifted item's last list would join the list that follows the old list in the
+ *  parent item (`LIST_RESPELL_LISTS`), in each holder of `LIST_RESPELL_HOLDERS`. */
+export function listRespellTexts(): TextSpec[] {
+  return (["bullet", "numbered"] as const).flatMap((kind) =>
+    LIST_RESPELL_HOLDERS.flatMap((holder) =>
+      LIST_RESPELL_FOLLOWING.map((following) => {
+        const lines = LIST_RESPELL_LISTS[kind][following];
+        const held = holder === "top" ? lines : holder === "quote" ? lines.map((line) => `> ${line}`)
+          : lines.map((line, index) => (index === 0 ? `[^1]: ${line}` : `    ${line}`));
+        return { id: `${kind}/list-respell/${holder}-${following}`, kind, shape: "list-respell", text: held.join("\n") };
+      })
+    )
+  );
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -1784,7 +1815,7 @@ export function generateTexts(): TextSpec[] {
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
-  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts());
+  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts());
   return texts;
 }
 
@@ -2273,8 +2304,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const seeds = plans.findIndex(({ spec }) => spec.id.startsWith("seeds/"));
   const nestedMarkerWords = plans.findIndex(({ spec }) => spec.id.includes("/nested-marker-words/"));
   const footnoteList = plans.findIndex(({ spec }) => spec.id.includes("/footnote-list/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, plans.length];
+  const listRespell = plans.findIndex(({ spec }) => spec.id.includes("/list-respell/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

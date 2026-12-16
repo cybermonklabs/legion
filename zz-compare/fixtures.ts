@@ -365,7 +365,7 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// The seeds, and after them the nested marker-words family and the footnote-list family, are
+// The seeds, and after them the nested marker-words, footnote-list and list-respell families, are
 // appended after every earlier case so no recorded case id moves, and an appended text that
 // repeats an earlier text would count one shape twice.
 export async function appendedGroupControls(root: string) {
@@ -375,6 +375,7 @@ export async function appendedGroupControls(root: string) {
     { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
     { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
     { holds: (id: string) => id.includes("/footnote-list/"), name: "footnote lists" },
+    { holds: (id: string) => id.includes("/list-respell/"), name: "list respells" },
   ];
   const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
   const all = appended.flat();
@@ -388,7 +389,7 @@ export async function appendedGroupControls(root: string) {
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds, the nested marker-words family and the footnote-list family append both phases after every earlier case, each text with every key family", [
+  want("seeds, the nested marker-words, footnote-list and list-respell families append both phases after every earlier case, each text with every key family", [
     earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
     appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
     texts.size === all.length,
@@ -1920,7 +1921,7 @@ const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions and the
 // groups appended after them.
-const appendedLast = (id: string) => id.startsWith("seeds/") || id.includes("/nested-marker-words/") || id.includes("/footnote-list/");
+const appendedLast = (id: string) => id.startsWith("seeds/") || id.includes("/nested-marker-words/") || id.includes("/footnote-list/") || id.includes("/list-respell/");
 const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !appendedLast(plan.spec.id));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
@@ -7523,6 +7524,7 @@ await ruling6Controls(root);
 await chainLineControls(root);
 await movedWordsControls(root);
 await footnoteListControls(root);
+await listRespellControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7817,4 +7819,48 @@ export async function footnoteListControls(root: string) {
     typedBeforeLabel(...lifted, "- x\n- Zed[^1]: - a\n      - b\n", "* x\n* Zed\n  [^1]: * a\n", "Shift-Tab"),
     typedBeforeLabel(...lifted, "- x\n- Zed[^1]: - a\n      - b\n", "* x\n* Zed\n  [^1]: * a\n      * c\n", "Shift-Tab"),
   ], ["typed-after-blank-paragraph", "typed-after-blank-paragraph", "typed-after-blank-paragraph", "differs", "differs", "differs", "differs"]);
+}
+
+// Shift+Tab on `b` puts the list after `b`'s old list into `b`, right after `b`'s own sublist; the
+// editor keeps two lists there. Where that list shares the sublist's mark, the model writes it with
+// a mark neither it nor the list after it uses, each number kept, so the two stay apart; where no
+// mark is left, a numbered list followed by one with the other delimiter, the key changes nothing
+// (`lists-joined`, the architect's ruling). A following list with another mark needs no respell.
+export async function listRespellControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  // Where the list holding each item whose first paragraph is `words` starts, in one reading of `text`.
+  const listsOf = (text: string, ...words: string[]) => {
+    const found = new Map<string, number | undefined>();
+    const visit = (node: MdNode, list: MdNode | undefined) => {
+      const first = node.children?.[0]?.position;
+      if (node.type === "listItem") found.set(text.slice(first?.start.offset ?? 0, first?.end?.offset ?? 0), list?.position?.start.offset);
+      for (const child of node.children ?? []) visit(child, node.type === "list" ? node : list);
+    };
+    visit(parse(text), undefined);
+    return words.map((each) => found.get(each));
+  };
+  const lift = (text: string) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: 1, name: "line-end" }, key: "Shift-Tab", scope: "caret" } as const;
+    const moved = plainMoveAt(text, parse, places, spec);
+    const [c, d] = listsOf(moved, "c", "d");
+    return [moved, c !== d, readBackRefusalAt(text, parse, places, spec)?.reason ?? null];
+  };
+  want("list respell: Shift+Tab keeps the list after the old list apart from the lifted item's sublist with a free mark, each number kept; with no free mark it changes nothing; another mark needs no respell", [
+    lift("- a\n  - b\n    * c\n  * d"),
+    lift("- a\n  - b\n    * c\n  * d\n  + e"),
+    lift("1. a\n   1. b\n      1) c\n   5) d"),
+    lift("> - a\n>   - b\n>     * c\n>   * d"),
+    lift("[^1]: - a\n      - b\n        * c\n      * d"),
+    lift("1. a\n   1. b\n      1) c\n   5) d\n   7. e"),
+    lift("- a\n  - b\n    + c\n  * d"),
+  ], [
+    ["- a\n- b\n  * c\n  - d", true, null],
+    ["- a\n- b\n  * c\n  - d\n  + e", true, null],
+    ["1. a\n2. b\n   1) c\n   5. d", true, null],
+    ["> - a\n> - b\n>   * c\n>   - d", true, null],
+    ["[^1]: - a\n    - b\n      * c\n      - d", true, null],
+    ["1. a\n2. b\n   1) c\n   5) d\n   7. e", false, "lists-joined"],
+    ["- a\n- b\n  + c\n  * d", true, null],
+  ]);
 }
