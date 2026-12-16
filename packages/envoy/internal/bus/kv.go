@@ -1668,7 +1668,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
 // (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
 // window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
-// intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets is not a
+// intake's flush of its hand-backs (delivery's flushHandBacks) and a relay's read of the replies
+// its connection was delivered (SessionConsumers.ReadDelivered). A read of roles.Buckets is not a
 // Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
 // that client's connection before it starts the read. The listener's flush that /healthz and
 // /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's

@@ -78,7 +78,8 @@ const (
 	relayReceiptWait = 3 * time.Second
 	// relayReplyReadWait bounds the read of the replies already delivered to the session-consumer
 	// connection that a relay makes before it pauses on its receipt wait or hands its frames back
-	// (readReplies): a flush's round trip and the reply handler's work on what it had queued.
+	// (readReplies): a flush's round trip and the reply handler's work on what it had queued. It
+	// is the relays' replyReadWait outside tests.
 	relayReplyReadWait = 2 * time.Second
 	// relayPauseFirst and relayPauseMax bound the wait before a paused relay restarts at the ack
 	// floor and sends the session its unanswered messages again; it doubles from the first to the
@@ -264,11 +265,14 @@ type sessionRelays struct {
 	inbox       string
 	replyPrefix string
 	// pauseFirst and pauseMax bound a paused relay's backoff; receiptWait bounds how long its
-	// oldest unanswered frame may wait before it pauses. Set before the first relay starts
-	// and read-only after.
-	pauseFirst  time.Duration
-	pauseMax    time.Duration
-	receiptWait time.Duration
+	// oldest unanswered frame may wait before it pauses; replyReadWait bounds its read of the
+	// replies its connection holds before it pauses or hands back (readReplies), which a test
+	// lengthens so a row that holds a reply until the read waits for it does not turn on how fast
+	// the machine is. Set before the first relay starts and read-only after.
+	pauseFirst    time.Duration
+	pauseMax      time.Duration
+	receiptWait   time.Duration
+	replyReadWait time.Duration
 	// formerSettle is how long a former holder that released the lease may still be settling the
 	// frames it had unanswered, counted from this pod's acquisition (lease.FormerSettleWait): a
 	// relay waits it out before it restarts a session's consumer at its ack floor, so the acks
@@ -902,26 +906,27 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
 	}
 	m := &sessionRelays{
-		delivery:     delivery,
-		cfg:          cfg,
-		registry:     cfg.registry,
-		sessions:     cfg.sessions,
-		machineID:    cfg.machineID,
-		logger:       cfg.logger,
-		inbox:        inbox,
-		replyPrefix:  inbox + ".",
-		pauseFirst:   relayPauseFirst,
-		nakDelay:     relayNakDelay,
-		pauseMax:     relayPauseMax,
-		receiptWait:  relayReceiptWait,
-		handOverWait: bus.SessionPullDrainWait,
-		loopDone:     make(chan struct{}),
-		events:       map[string]relayNotice{},
-		wake:         make(chan struct{}, 1),
-		relays:       map[string]*relayRun{},
-		stopped:      map[string]<-chan struct{}{},
-		restarts:     make(chan struct{}, relayRestartLimit),
-		frames:       map[string]*relayFrame{},
+		delivery:      delivery,
+		cfg:           cfg,
+		registry:      cfg.registry,
+		sessions:      cfg.sessions,
+		machineID:     cfg.machineID,
+		logger:        cfg.logger,
+		inbox:         inbox,
+		replyPrefix:   inbox + ".",
+		pauseFirst:    relayPauseFirst,
+		nakDelay:      relayNakDelay,
+		pauseMax:      relayPauseMax,
+		receiptWait:   relayReceiptWait,
+		replyReadWait: relayReplyReadWait,
+		handOverWait:  bus.SessionPullDrainWait,
+		loopDone:      make(chan struct{}),
+		events:        map[string]relayNotice{},
+		wake:          make(chan struct{}, 1),
+		relays:        map[string]*relayRun{},
+		stopped:       map[string]<-chan struct{}{},
+		restarts:      make(chan struct{}, relayRestartLimit),
+		frames:        map[string]*relayFrame{},
 	}
 	m.reMark = m.reMarkWithheldGap
 	m.frameBound = m.pullBound
@@ -2756,17 +2761,17 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 
 // readReplies returns once every reply the server had delivered to the session-consumer
 // connection when it was called has been handled (onReply), so a frame whose answer had reached
-// the connection unread is answered, and acked on a done, or once relayReplyReadWait has passed,
-// or ctx has ended (bus.SessionConsumers.ReadDelivered). A relay judges its frames on its own
-// clock: a process that was not scheduled for longer than the receipt wait finds that wait, and
-// its lease's validity, run out at once, with the session's answers waiting unread on its
-// connection, and whichever of its relay and its reply handler ran first would decide whether the
-// session is sent an answered message again. A read cut short leaves what it did not reach
-// unread, and the relay goes on with the frames as they stand. The bound is on the wall clock,
-// not the relay's: it bounds a round trip to the server and the reply handler's work, and no
-// wait the relay's clock times.
+// the connection unread is answered, and acked on a done, or once replyReadWait has passed, or ctx
+// has ended (bus.SessionConsumers.ReadDelivered, which answers at that bound however long nats.go
+// holds its connection lock). A relay judges its frames on its own clock: a process that was not
+// scheduled for longer than the receipt wait finds that wait, and its lease's validity, run out at
+// once, with the session's answers waiting unread on its connection, and whichever of its relay
+// and its reply handler ran first would decide whether the session is sent an answered message
+// again. A read cut short leaves what it did not reach unread, and the relay goes on with the
+// frames as they stand. The bound is on the wall clock, not the relay's: it bounds a round trip to
+// the server and the reply handler's work, and no wait the relay's clock times.
 func (m *sessionRelays) readReplies(ctx context.Context) {
-	readCtx, cancel := context.WithTimeout(ctx, relayReplyReadWait)
+	readCtx, cancel := context.WithTimeout(ctx, m.replyReadWait)
 	defer cancel()
 	_ = m.delivery.consumers.ReadDelivered(readCtx)
 }

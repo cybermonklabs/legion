@@ -201,13 +201,13 @@ func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 // SIGKILL of the active pod while it has a message in hand, on a session T that refuses every
 // frame of that pod's relay, and a second message to T queued behind it on T's own consumer. The
 // standby takes over: both of T's messages and every message published after the kill reach their
-// sessions within 15 s, each session's in the order they were published and each once, and the
-// standby lists the registered sessions throughout. It catches a take-over that leaves the
-// queued message, and any message the server pushed to the killed pod as it died, to the 60 s ack
-// wait, so those come after the newer ones, and late. What waits behind the frame in hand is T's
-// own consumer's: another session's messages do not queue behind it, and the standby's relay
-// restarts that consumer at its ack floor, which is what brings both messages back at once rather
-// than at the consumer's own 60 s ack wait.
+// sessions within 15 s, each session's in the order they were published and each once, under its
+// own event id (requireKnown), and the standby lists the registered sessions throughout. It
+// catches a take-over that leaves the queued message, and any message the server pushed to the
+// killed pod as it died, to the 60 s ack wait, so those come after the newer ones, and late. What
+// waits behind the frame in hand is T's own consumer's: another session's messages do not queue
+// behind it, and the standby's relay restarts that consumer at its ack floor, which is what brings
+// both messages back at once rather than at the consumer's own 60 s ack wait.
 //
 // T refuses the killed pod's relay and takes the successor's by which relay sent each frame
 // (refuseRelayOf), not by a switch the row turns once the successor is active: the successor
@@ -231,14 +231,15 @@ const mpSuccessorStall = 8 * time.Second
 // the session's answers reach the successor while it is stopped, unread. Continued, it finds its
 // receipt wait and its lease's validity both run out, so its relays reach their pause or hand
 // their frames back as its term ends, with those answers still unread on its connection. Every
-// message still reaches its session once, in the order it was published, within the take-over
-// bound and the stall. It catches a relay that pauses, or hands back, a frame whose answer it
-// holds unread, and so sends the session that message again; a relay that counts the stop against
-// the receipt wait of a frame it published before it, and pauses on a frame the session could not
-// yet have answered; a relay that goes on sending frames past its lease's loss deadline and hands
-// them back with their answers in flight; and a new term whose relay restarts a session's consumer
-// while the old term's relay of that session is still handing its frames back, whose naks then
-// reach the recreated consumer and deliver the message once more.
+// message still reaches its session once, under its own event id (requireKnown), in the order it
+// was published, within the take-over bound and the stall. It catches a relay that pauses, or
+// hands back, a frame whose answer it holds unread, and so sends the session that message again;
+// a relay that counts the stop against the receipt wait of a frame it published before it, and
+// pauses on a frame the session could not yet have answered; a relay that goes on sending frames
+// past its lease's loss deadline and hands them back with their answers in flight; and a new term
+// whose relay restarts a session's consumer while the old term's relay of that session is still
+// handing its frames back, whose naks then reach the recreated consumer and deliver the message
+// once more.
 func TestTwoPodsSIGKILLWithTheSuccessorStoppedDeliversEachMessageOnce(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound and the stall.
 	mpSIGKILLHandsOver(t, mpSuccessorStall)
@@ -303,6 +304,7 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 	serving.requireOrder(t, messages)
 	time.Sleep(time.Second)
 	serving.requireOnce(t, messages)
+	serving.requireKnown(t, messages)
 	mpWaitActive(t, b, time.Second)
 	watch.requireServed(t, killed)
 }

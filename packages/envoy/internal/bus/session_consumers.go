@@ -212,7 +212,7 @@ type SessionConsumers struct {
 	// their lines.
 	logger *slog.Logger
 	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// recordFault, flushEnded and drainBegun.
+	// recordFault, flushEnded, drainBegun and readWaiting.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -238,10 +238,13 @@ type SessionConsumers struct {
 	recordFault func(sessionID string) error
 	// flushEnded, when not nil, is told how each pull started after it was set ended the flush
 	// its Detach sends. drainBegun, when not nil, is called by each pull started after it was set
-	// once its Detach has begun the drain and before it waits for it. Both are nil outside tests
-	// (SetFlushObserver, SetDrainObserver).
-	flushEnded func(SessionPullFlushEnd)
-	drainBegun func()
+	// once its Detach has begun the drain and before it waits for it. readWaiting, when not nil, is
+	// called by each ReadDelivered once it has queued its barrier and before it waits for the
+	// handlers to reach it. All three are nil outside tests (SetFlushObserver, SetDrainObserver,
+	// SetReadObserver).
+	flushEnded  func(SessionPullFlushEnd)
+	drainBegun  func()
+	readWaiting func()
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -419,6 +422,15 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.drainBegun = observe
 }
 
+// SetReadObserver has every ReadDelivered call observe once it has queued its barrier, and before
+// it waits for the subscriptions' handlers to reach it; nil removes it. It is a seam for tests,
+// which let go a reply handler they hold only once a read waits for it; nothing else sets it.
+func (s *SessionConsumers) SetReadObserver(observe func()) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.readWaiting = observe
+}
+
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
 // session's messages before one is acked, in place of SessionConsumerMaxAckPending: an edge
 // listener holds its sessions' frames in flight to what a relay socket buffers for a client
@@ -500,18 +512,44 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 // the client read everything the server sent before its PONG, and a barrier (nats.Conn.Barrier)
 // waits for every asynchronous subscription of the connection to handle what it had queued
 // before it. A connection that is not connected skips the flush, since nothing more reaches it
-// until it is back, and still waits for what it holds. It returns ctx's error when ctx ends
-// first, and the client's when the connection is closed.
+// until it is back, and still waits for what it holds. A link that drops while the flush waits
+// does the same: nats.go answers that flush nats.ErrConnectionClosed, since its read loop clears
+// the pending flushes at the drop (processOpErr in v1.55.0), and reconnects the same connection,
+// whose subscriptions still hold what it read before the drop, so the read goes on to the barrier.
+// A flush that failed otherwise, or once ctx had ended, is the read's answer. A closed connection's
+// barrier answers nats.ErrConnectionClosed, which is returned.
+//
+// It returns ctx's error once ctx ends, whatever nats.go is doing then. Each step of the read (the
+// status read, the flush's PING and the barrier's queueing) waits for nats.go's connection lock,
+// which nats.go holds through a reconnect's dial and handshake, so the read runs on a goroutine of
+// its own and is waited for within ctx (Bounded): a relay's pause or hand-back (cmd/listener
+// readReplies) waits no longer than the bound it gives the read. A read left running ends once
+// nats.go lets the lock go, at its flush, which then finds ctx ended, or at its wait for the
+// barrier, and changes nothing. ctx must carry a deadline: nats.go refuses a flush under a ctx
+// with none (nats.ErrNoDeadlineContext), and the read then answers that error.
 func (s *SessionConsumers) ReadDelivered(ctx context.Context) error {
+	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.readDelivered(ctx) })
+	return err
+}
+
+// readDelivered is ReadDelivered's read, on the goroutine Bounded runs it on.
+func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	conn := s.client.Connection()
 	if conn.IsConnected() {
-		if err := conn.FlushWithContext(ctx); err != nil {
+		err := conn.FlushWithContext(ctx)
+		if err != nil && (ctx.Err() != nil || !errors.Is(err, nats.ErrConnectionClosed)) {
 			return err
 		}
 	}
 	handled := make(chan struct{})
 	if err := conn.Barrier(func() { close(handled) }); err != nil {
 		return err
+	}
+	s.pendingMu.Lock()
+	waiting := s.readWaiting
+	s.pendingMu.Unlock()
+	if waiting != nil {
+		waiting()
 	}
 	select {
 	case <-handled:
