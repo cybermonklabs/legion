@@ -1507,7 +1507,7 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
 // The block read also reads projects: the document check reads the project of the document its
 // path names and that project's visibility (withinSeenDocument, artifactProject), and what the
-// caller sees (access.Resolve), before the handler runs (INFRA-6168).
+// caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
 	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},

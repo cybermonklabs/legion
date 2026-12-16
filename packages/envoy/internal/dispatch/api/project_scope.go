@@ -270,7 +270,7 @@ func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Reque
 // artifact's, so it resolves to no project and reads nothing: a route that takes such an id
 // refuses it itself, before it uses the database (TestArtifactIDRoutesValidateBeforeDatabaseUse).
 // Every spelling Postgres reads as a uuid is read, so this resolves the artifact each handler's
-// query resolves (INFRA-264, TestAProjectScopedTokenWritesAnotherProjectsObjects).
+// query resolves (TestAProjectScopedTokenWritesAnotherProjectsObjects).
 func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	if _, ok := postgresUUID(id); !ok {
 		return "", false, nil
