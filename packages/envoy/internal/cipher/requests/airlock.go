@@ -889,6 +889,24 @@ type AirlockSecret struct {
 	// the federated token out (azureLoginSplit). Neither is a secret: the session is handed both
 	// in the clear.
 	Azure secrets.AzureLoginValue
+	// GitHubDelegation is the scope a github-app installations value was minted for, which the
+	// proxy states to the GitHub gateway: nil for any other name.
+	GitHubDelegation *GitHubDelegation
+}
+
+// GitHubDelegation is what the release of a github-app name whose value is one installation token
+// per account minted those tokens for: the stored secret they were minted from, the repositories
+// and the permissions the mint asked for. The proxy states it, for the account of the token a call
+// is handled for, to the GitHub gateway, which decides by it what the call may read (proxy's
+// github_gateway.go).
+type GitHubDelegation struct {
+	// Source is the stored github-app secret the profile is cut from (mintSource).
+	Source string
+	// Repositories are the minted scope's "owner/name", lowercase, sorted, each once; nil is every
+	// repository the installations reach.
+	Repositories []string
+	// Permissions are the profile's, before the cut to what an installation holds.
+	Permissions map[string]string
 }
 
 // AirlockValues runs the full release checks of Values - the record chain, the policy

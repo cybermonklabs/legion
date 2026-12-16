@@ -406,6 +406,31 @@ type Config struct {
 	// by a dpop block, every dpop block binds one destination's host alone, with a non-empty allow
 	// list, carried in Authorization alone, and no block of another kind binds it.
 	ProxyPrivateUpstreams []PrivateUpstream
+	// BROKER_GITHUB_GATEWAY_URL: the GitHub gateway's URL, a scheme and a host with its port, such
+	// as http://github-gateway.envoy.svc.cluster.local:8080. The airlock proxy sends a GET or a HEAD
+	// to api.github.com there in place of GitHub when the request carries the placeholder of a name
+	// whose value is one installation token per account (github.value installations) minted from a
+	// source BROKER_GITHUB_GATEWAY_SOURCES names: it takes the minted token out, presents the
+	// token BROKER_GITHUB_GATEWAY_TOKEN_FILE holds, and states the grant the call is made for in
+	// Legion-Gateway-Delegation, and the gateway decides what that grant may read. A request the
+	// gateway does not answer is answered 502, and never sent to GitHub. Every other request goes
+	// to GitHub as it would with the setting unset. The URL is held to the rule of
+	// BROKER_PROXY_PRIVATE_UPSTREAM's URLs: http or https, a host, a port from 1 to 65535, no user,
+	// path other than /, query or fragment, and a host every dial of the proxy may open, an address
+	// inside the broker's own cluster (netaddr.DestinationRefusal with
+	// BROKER_AIRLOCK_CLUSTER_RANGES), unless BROKER_AIRLOCK_TEST_DIAL_ALLOW names that host and
+	// port. The three gateway settings are set together or not at all, and the start is refused,
+	// naming them, for any other combination.
+	GitHubGatewayURL *url.URL
+	// BROKER_GITHUB_GATEWAY_SOURCES: the whitespace-separated stored github-app secrets, such as
+	// LEGION_IMPLEMENT_APP, whose profiles' reads go to the GitHub gateway
+	// (BROKER_GITHUB_GATEWAY_URL), in the order written. Each is an agent-secret name, named once.
+	GitHubGatewaySources []string
+	// BROKER_GITHUB_GATEWAY_TOKEN_FILE: the file holding the broker's projected ServiceAccount token
+	// for the GitHub gateway's audience, which the proxy reads at each call it sends to the gateway
+	// (BROKER_GITHUB_GATEWAY_URL), so the token the kubelet rotates in is the one presented. A call
+	// whose token cannot be read is answered 503 GITHUB_GATEWAY_UNAVAILABLE and sent nowhere.
+	GitHubGatewayTokenFile string
 	// kubernetesServiceHost is KUBERNETES_SERVICE_HOST as Load read it, which Kubernetes sets in
 	// every container to the address of the cluster's kubernetes Service. It is no setting of the
 	// broker's, so the configuration reference leaves it out. RequireAirlock reads it once the boot

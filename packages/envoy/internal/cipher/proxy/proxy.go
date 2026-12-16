@@ -245,6 +245,8 @@ type Options struct {
 	// in this process alone, and the key every token this pod mints for a minted capability's
 	// grant is bound to. Nil refuses every request to such a host, since no proof can be made.
 	DPoPKey *ecdsa.PrivateKey
+	// GitHubGateway is not built yet.
+	GitHubGateway *GitHubGateway
 }
 
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a

@@ -3,6 +3,16 @@
 // an agent's grant, and the gateway's own refusals.
 package gatewaywire
 
+import "errors"
+
+// Encode is not built yet.
+func Encode(Delegation) (string, error) { return "", errors.New("gatewaywire: Encode is not built") }
+
+// Decode is not built yet.
+func Decode(string) (Delegation, error) {
+	return Delegation{}, errors.New("gatewaywire: Decode is not built")
+}
+
 const (
 	DelegationHeader  = "Legion-Gateway-Delegation" // base64url, no padding, of a Delegation's JSON
 	AccountHeader     = "Legion-Gateway-Account"    // a service caller's installation account on a repository-less route

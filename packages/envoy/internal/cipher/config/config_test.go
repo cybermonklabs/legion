@@ -1259,6 +1259,135 @@ func TestTheCheckOfADestinationsAddressIsTheStartsRule(t *testing.T) {
 	}
 }
 
+// The three settings of the GitHub gateway, each named by the refusals below.
+const (
+	gitHubGatewayURLVar     = "BROKER_GITHUB_GATEWAY_URL"
+	gitHubGatewaySourcesVar = "BROKER_GITHUB_GATEWAY_SOURCES"
+	gitHubGatewayFileVar    = "BROKER_GITHUB_GATEWAY_TOKEN_FILE"
+)
+
+// gitHubGatewayEnv is airlockEnv with the three gateway settings set to values the start takes.
+func gitHubGatewayEnv() map[string]string {
+	e := airlockEnv()
+	e[gitHubGatewayURLVar] = "http://github-gateway.envoy.svc.cluster.local:8080"
+	e[gitHubGatewaySourcesVar] = " EXAMPLE_APP_KEY  OTHER_APP_KEY "
+	e[gitHubGatewayFileVar] = "/var/run/secrets/tokens/github-gateway"
+	return e
+}
+
+// TestTheGitHubGatewaySettingsAreAllOrNone: BROKER_GITHUB_GATEWAY_URL,
+// BROKER_GITHUB_GATEWAY_SOURCES and BROKER_GITHUB_GATEWAY_TOKEN_FILE are set together or not at
+// all. With none set, or each blank, nothing is read; with all three, Load reads the URL, each
+// source in the order written and the file; each of the six ways of setting one or two of them is
+// refused, naming all three. A source that is no agent-secret name, and one named twice, are
+// refused naming the sources setting.
+func TestTheGitHubGatewaySettingsAreAllOrNone(t *testing.T) {
+	names := []string{gitHubGatewayURLVar, gitHubGatewaySourcesVar, gitHubGatewayFileVar}
+	blank := airlockEnv()
+	for _, name := range names {
+		blank[name] = " "
+	}
+	for what, e := range map[string]map[string]string{"unset": airlockEnv(), "blank": blank} {
+		cfg, err := Load(env(e))
+		if err != nil || cfg.GitHubGatewayURL != nil || cfg.GitHubGatewaySources != nil || cfg.GitHubGatewayTokenFile != "" {
+			t.Fatalf("Load with the three settings %s = %v, %v, %q, %v; want none read", what, cfg.GitHubGatewayURL, cfg.GitHubGatewaySources, cfg.GitHubGatewayTokenFile, err)
+		}
+	}
+	all := gitHubGatewayEnv()
+	cfg, err := Load(env(all))
+	if err != nil {
+		t.Fatalf("Load with the three settings set: %v", err)
+	}
+	if cfg.GitHubGatewayURL == nil || cfg.GitHubGatewayURL.String() != all[gitHubGatewayURLVar] ||
+		!slices.Equal(cfg.GitHubGatewaySources, []string{"EXAMPLE_APP_KEY", "OTHER_APP_KEY"}) || cfg.GitHubGatewayTokenFile != all[gitHubGatewayFileVar] {
+		t.Fatalf("Load read %v, %q, %q; want the URL, the two sources in order and the file the environment names", cfg.GitHubGatewayURL, cfg.GitHubGatewaySources, cfg.GitHubGatewayTokenFile)
+	}
+	for mask := 1; mask < 7; mask++ {
+		e := airlockEnv()
+		var set []string
+		for i, name := range names {
+			if mask&(1<<i) != 0 {
+				e[name] = all[name]
+				set = append(set, name)
+			}
+		}
+		_, err := Load(env(e))
+		if err == nil {
+			t.Errorf("Load with %v set alone = nil; want a refusal naming the three settings", set)
+			continue
+		}
+		for _, name := range names {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("Load with %v set alone = %v; want a refusal naming %s", set, err, name)
+			}
+		}
+	}
+	for what, sources := range map[string]string{
+		"a source that is no secret name": "EXAMPLE_APP_KEY not/a/name",
+		"a source named twice":            "EXAMPLE_APP_KEY OTHER_APP_KEY EXAMPLE_APP_KEY",
+	} {
+		e := gitHubGatewayEnv()
+		e[gitHubGatewaySourcesVar] = sources
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), gitHubGatewaySourcesVar) {
+			t.Errorf("Load with %s (%q) = %v; want a refusal naming %s", what, sources, err, gitHubGatewaySourcesVar)
+		}
+	}
+}
+
+// TestTheGatewayURLIsHeldToTheDestinationRule: BROKER_GITHUB_GATEWAY_URL is a scheme and a host
+// inside the broker's own cluster, held to the private destination's rule
+// (PrivateUpstreamDialable): a service name, a private address and a public address inside
+// BROKER_AIRLOCK_CLUSTER_RANGES are read, and so is a loopback address BROKER_AIRLOCK_TEST_DIAL_ALLOW
+// names with its port, the local stack's. A loopback address, a cloud metadata server's address,
+// localhost, a public address outside the ranges, a URL that is not http or https, and a URL with
+// a user, a path, a query or a fragment are each refused naming the setting, and no refusal
+// quotes the part of the URL a credential can sit in.
+func TestTheGatewayURLIsHeldToTheDestinationRule(t *testing.T) {
+	for _, row := range []struct{ value, dialAllow, ranges string }{
+		{"http://github-gateway.envoy.svc.cluster.local:8080", "", ""},
+		{"https://10.0.0.5", "", ""},
+		{"http://10.0.0.5:8080/", "", ""},
+		{"http://34.118.224.10:8080", "", "34.118.224.0/20"},
+		{"http://127.0.0.1:18090", "127.0.0.1:18090", ""},
+	} {
+		e := gitHubGatewayEnv()
+		e[gitHubGatewayURLVar] = row.value
+		e["BROKER_AIRLOCK_TEST_DIAL_ALLOW"] = row.dialAllow
+		e["BROKER_AIRLOCK_CLUSTER_RANGES"] = row.ranges
+		cfg, err := Load(env(e))
+		if err != nil || cfg.GitHubGatewayURL == nil || cfg.GitHubGatewayURL.String() != row.value {
+			t.Errorf("Load(%s=%q, dial allow %q, ranges %q) = %v, %v; want the URL read", gitHubGatewayURLVar, row.value, row.dialAllow, row.ranges, cfg.GitHubGatewayURL, err)
+		}
+	}
+	const userWord = "secret-word"
+	for _, row := range []struct{ name, value, want string }{
+		{"a loopback address", "http://127.0.0.1:8080", "a loopback or link-local address"},
+		{"a loopback IPv6 address", "http://[::1]:8080", "a loopback or link-local address"},
+		{"the IPv4 metadata server", "http://169.254.169.254", "a loopback or link-local address"},
+		{"Google's IPv6 metadata server", "http://[fd20:ce::254]", "a cloud metadata server's address"},
+		{"localhost", "http://localhost:8080", "resolves to loopback"},
+		{"a public address", "http://8.8.8.8:8080", "which this proxy would also tunnel to"},
+		{"an ftp URL", "ftp://10.0.0.5/" + userWord, "must be http or https"},
+		{"a URL with no host", "http://:8080/" + userWord, "names no host"},
+		{"a URL with a user", "http://u:" + userWord + "@10.0.0.5:8080", "carries a user"},
+		{"a URL with a path", "http://10.0.0.5:8080/" + userWord, "has a path"},
+		{"a URL with a query", "http://10.0.0.5:8080?q=" + userWord, "has a query"},
+		{"a URL with a fragment", "http://10.0.0.5:8080#" + userWord, "has a fragment"},
+		{"a URL that does not parse", "http://u:" + userWord + "@[10.0.0.5", "does not parse"},
+	} {
+		e := gitHubGatewayEnv()
+		e[gitHubGatewayURLVar] = row.value
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), gitHubGatewayURLVar) || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: Load(%s=%q) = %v; want a refusal naming the setting and %q", row.name, gitHubGatewayURLVar, row.value, err, row.want)
+			continue
+		}
+		if strings.Contains(err.Error(), userWord) {
+			t.Errorf("%s: the refusal quotes a part of the URL a credential can sit in: %v", row.name, err)
+		}
+	}
+}
+
 // privateEntry is the proxy block the private destination's host is bound by: the profile
 // DISPATCH_RESULTS_TOKEN's (resultsEntry), bound to dispatch.test.
 func privateEntry() proxyrules.Binding {
