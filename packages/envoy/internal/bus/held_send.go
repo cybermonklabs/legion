@@ -162,15 +162,18 @@ func (s *heldSend) leave(unsent bool) (heldResult, bool, bool) {
 }
 
 // heldSendEnded is the answer of a request to subject whose caller stopped waiting for its held send
-// (heldSend.wait) under ctx: once ctx has ended, ctx's end, as a request answers it: while nothing
-// was published, a wait for a reconnecting connection that ctx ended, before the publish
-// (windowEndedBeforePublish, reconnectWaitEnded); once the publish had begun, ctx's own error.
+// (heldSend.wait) under ctx: once ctx has ended, ctx's end, as a request answers it. While nothing
+// was published that is the window's end before the publish, the answer publishConfirmed gives a
+// window spent before its publish (windowEndedBeforePublish, errWindowElapsed), so the answer is
+// the same whether the caller's wait or the sender's own window check reads the end first. It
+// carries ctx's error and names no reconnect: a caller that cancels its own request reads it as
+// that cancel, not as a read the bus left unanswered. Once the publish had begun, ctx's own error.
 // While ctx runs, the loss of the connection, unsent when nothing was published and with its send
 // not known once the publish had begun (lostOrClosed).
 func (c *Client) heldSendEnded(ctx context.Context, subject string, unsent bool) error {
 	if err := ctx.Err(); err != nil {
 		if unsent {
-			return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
+			return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(subject), err)}
 		}
 		return err
 	}
