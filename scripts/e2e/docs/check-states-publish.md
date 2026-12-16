@@ -55,6 +55,7 @@ No setting and no test hook touches the settler: it runs on the schedule a deplo
 
 The driver, `check-states-publish.ts`, acts as one session with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`.
 It records every result with this checkout's `dispatch result` and writes every handoff with its `dispatch handoff-write`, each run as a process with a home of its own.
+It makes those runs, and the psql sessions that read the run's database and hold the settler's lease, through `check-states-publish-processes.ts` beside it.
 It subscribes to `notifications.dispatch.issue.ACME-1.>`, which holds the subject the daemon's durable consumes (`notifications.dispatch.issue.>`), and keeps every event it reads there.
 Any `check.state_changed` envelope it reads fails the case it comes in, and the run: the summary counts them over the whole run, the setup's heads included.
 Its setup seeds the fake GitHub with `acme/app`, whose commits are the heads H1 and H2 (the record route refuses a result at a commit the repository does not hold), makes the project `ACME` with `acme/app` as its default repository, waits for the delivery intake to bind its durable, and makes the issue `ACME-1` with a Verification document holding the `before_merge` checks `k1` and `k2`, with the run's session as its tester.

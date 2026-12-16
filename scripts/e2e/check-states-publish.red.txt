@@ -89,11 +89,11 @@ cmd . postgres-service-settings.test.sh .github/scripts/postgres-service-setting
 # The cases of envoy-go-race-api (check states) read that job and its pull-request policy from the workflows, which the base lacks.
 cmd . workflow-expressions .github/scripts/workflow-expressions.test.sh -- bash .github/scripts/workflow-expressions.test.sh
 bun packages/dispatch writeUnderKey.stops.after.one.attempt.on.503.CHECK_STATES_UNSETTLED packages/dispatch/web/src/features/writes/keyed-write.test.ts
-e2e scripts/e2e/check-states-publish.sh open-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
-e2e scripts/e2e/check-states-publish.sh former-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
-e2e scripts/e2e/check-states-publish.sh no-change scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
-e2e scripts/e2e/check-states-publish.sh test-handoff scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
-e2e scripts/e2e/check-states-publish.sh test-handoff-unsettled scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh open-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/check-states-publish-processes.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh former-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/check-states-publish-processes.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh no-change scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/check-states-publish-processes.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh test-handoff scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/check-states-publish-processes.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh test-handoff-unsettled scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/check-states-publish-processes.ts scripts/e2e/lib/loopback-dsn.sh
 e2e scripts/e2e/check-states.sh ci-results-from-record scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_test.go packages/daemon/internal/daemon/check_states_live_ci_results_test.go packages/daemon/internal/daemon/check_states_live_github_test.go packages/daemon/internal/daemon/check_states_live_listener_test.go packages/daemon/internal/daemon/check_states_live_reads_test.go
 go packages/envoy/cmd/dispatch ^TestMergeGroupCancelInTwoDispatchProcesses$ packages/envoy/cmd/dispatch/merge_group_cancel_test.go
 go packages/envoy/cmd/dispatch ^TestMergeGroupCancelOffWithoutThePrimaryAppKey$ packages/envoy/cmd/dispatch/merge_group_cancel_test.go

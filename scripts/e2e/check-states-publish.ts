@@ -75,10 +75,15 @@
 // and the exit status is 1 when any case failed or the run read any such envelope. A step outside
 // the cases that fails (the sign-in, the project, the fake GitHub's seed, the delivery intake's
 // bind, the issue's seed) exits 2 naming it.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { connect, StringCodec } from "nats";
+import {
+  commandText,
+  type DispatchRun,
+  dispatchRunner,
+  printed,
+  runDatabase,
+  type Stored,
+} from "./check-states-publish-processes";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN ?? "";
@@ -139,11 +144,16 @@ const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
 /** The commit the default branch ends at, which heads no pull request. */
 const mainHead = "a0".repeat(20);
-/** duty.Exclusive's lease, a session-level two-key advisory lock: the namespace "LOOP"
- *  (duty's leaseNamespace, 0x4C4F4F50) and the hashtext of the lease's name, which for a settle
- *  of an issue is "check-states:" and the issue's key (api's checkStatesLeasePrefix). */
-const leaseNamespace = 0x4c4f4f50;
-const settlerLease = `check-states:${issue}`;
+
+/** The run's own database, read and locked with psql, and this checkout's `dispatch` command run
+ *  as the run's session (check-states-publish-processes.ts). */
+const { holdSettlerLease, owedMarks, sql, storedState } = runDatabase({
+  issue,
+  note,
+  pollMs,
+  url: databaseUrl,
+});
+const runDispatch = dispatchRunner({ session, token: agentToken, url: dispatchUrl });
 
 type Json = Record<string, unknown>;
 
@@ -236,57 +246,6 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
 
 function issuePath(rest = ""): string {
   return `/api/v1/issues/${encodeURIComponent(issue)}${rest}`;
-}
-
-/** What one run of the `dispatch` command answered: its exit code and what it printed. */
-interface DispatchRun {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-/** This checkout's `dispatch` command. */
-const dispatchCommand = join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts");
-
-/** Runs the `dispatch` command with `argv` against the run's own server as the run's session,
- *  with `stdin` on its standard input, and answers its exit code and what it printed, whatever
- *  the code. It gets a home of its own and the variables that name its host, its session and the
- *  server, so no envoy.json, token file or session state of the caller's is read. */
-async function runDispatch(argv: readonly string[], stdin?: string): Promise<DispatchRun> {
-  const home = mkdtempSync(join(tmpdir(), "check-states-publish-cli-"));
-  try {
-    const child = Bun.spawn([process.execPath, dispatchCommand, ...argv], {
-      env: {
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: session,
-        DISPATCH_TOKEN: agentToken,
-        DISPATCH_URL: dispatchUrl,
-        HOME: home,
-        PATH: process.env.PATH ?? "",
-      },
-      stderr: "pipe",
-      stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-      stdout: "pipe",
-    });
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code, stderr, stdout };
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
-}
-
-/** The command line `dispatch` with `argv`, as a FAIL line names it. */
-function commandText(argv: readonly string[]): string {
-  return `dispatch ${argv.join(" ")}`;
-}
-
-/** What a run printed, as one FAIL line carries it. */
-function printed(run: DispatchRun): string {
-  return `stdout ${JSON.stringify(run.stdout.trim())}, stderr ${JSON.stringify(run.stderr.trim())}`;
 }
 
 /** Records `verdict` of `check` at `commit` with `dispatch result`, as the tester: the run's
@@ -493,40 +452,6 @@ function checkNoStateEnvelope(after: number, end: Seen, what: string): void {
   note(`no check.state_changed envelope of ${issue} came after ${what}, up to ${window}`);
 }
 
-/** What the settler stored of a check at a head: its row of check_states, and the pull requests
- *  the row of check_state_sets at that head names (null where there is no such row). */
-interface Stored {
-  readonly repo: string;
-  readonly state: string;
-  readonly reason: string;
-  readonly roles: string[];
-  readonly event_seq: number;
-  readonly pull_requests: number[] | null;
-}
-
-/** The state of `check` at `head` as the settler stored it, read with psql; undefined where
- *  nothing is stored. */
-async function storedState(check: string, head: string): Promise<Stored | undefined> {
-  const rows = await sql(`select json_build_object('repo', s.repo, 'state', s.state,
-      'reason', s.reason, 'roles', s.roles, 'event_seq', s.event_seq, 'pull_requests', t.pull_requests)
-    from check_states s left join check_state_sets t
-      on t.issue_key = s.issue_key and t.repo = s.repo and t.head_sha = s.head_sha
-    where s.issue_key = '${issue}' and s.head_sha = '${head}' and s.check_block_id = '${check}'`);
-  if (rows === "") return undefined;
-  const lines = rows.split("\n");
-  if (lines.length !== 1) {
-    throw new Error(
-      `check_states holds ${lines.length} rows of ${check} at ${head.slice(0, 12)}, want 1: ${rows}`
-    );
-  }
-  return JSON.parse(lines[0] as string) as Stored;
-}
-
-/** How many marks of check_states_owed ACME-1 holds, due or not. */
-async function owedMarks(): Promise<number> {
-  return Number(await sql(`select count(*) from check_states_owed where issue_key = '${issue}'`));
-}
-
 /** A stored state in the words a case prints. */
 function storedText(check: string, head: string, stored: Stored | undefined): string {
   if (stored === undefined) return `${check} at ${head.slice(0, 12)}: nothing stored`;
@@ -545,30 +470,50 @@ function wanted(state: string, reason: string, roles: readonly string[]): string
   return `${state}/${reason}/${JSON.stringify(roles)}/[${pullRequest}]/${repo}`;
 }
 
+/** Waits, bounded, until ACME-1 owes no mark and each check of `checks` at `head` is stored as
+ *  `accepts` takes it, and answers what is stored, in the order of `checks`. The marks are read
+ *  first: the settle that deletes the last one stores its states in the same transaction, so a
+ *  state read after it is the one that settle left. `want` says what `accepts` takes, in the error
+ *  a wait that runs out throws. */
+async function awaitStates(
+  head: string,
+  checks: readonly string[],
+  accepts: (stored: Stored | undefined) => stored is Stored,
+  want: string,
+  what: string
+): Promise<Stored[]> {
+  const deadline = Date.now() + settleWaitMs;
+  for (;;) {
+    const owed = await owedMarks();
+    const states: (Stored | undefined)[] = [];
+    for (const check of checks) states.push(await storedState(check, head));
+    const texts = checks.map((check, index) => storedText(check, head, states[index]));
+    if (owed === 0 && states.every(accepts)) {
+      for (const text of texts) note(`stored: ${text}`);
+      note(`${issue} owes no check states mark`);
+      return states;
+    }
+    if (Date.now() >= deadline) {
+      const read = texts.map((text, index) => `${text} (${storedKey(states[index])})`).join(", ");
+      throw new Error(
+        `${settleWaitMs / 1_000} s after ${what}, ${read}, and ${issue} owes ${owed} check states mark(s), want ${want} and none owed`
+      );
+    }
+    await Bun.sleep(pollMs);
+  }
+}
+
 /** Waits, bounded, until ACME-1 owes no mark and `check` at `head` is stored as `want`, and
- *  answers what is stored. The marks are read first: the settle that deletes the last one stores
- *  its states in the same transaction, so a state read after it is the one that settle left. */
+ *  answers what is stored (awaitStates). */
 async function awaitStored(
   check: string,
   head: string,
   want: string,
   what: string
 ): Promise<Stored> {
-  const deadline = Date.now() + settleWaitMs;
-  for (;;) {
-    const owed = await owedMarks();
-    const stored = await storedState(check, head);
-    if (owed === 0 && stored !== undefined && storedKey(stored) === want) {
-      note(`stored: ${storedText(check, head, stored)}; ${issue} owes no check states mark`);
-      return stored;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `${settleWaitMs / 1_000} s after ${what}, ${storedText(check, head, stored)} (${storedKey(stored)}) and ${issue} owes ${owed} check states mark(s), want ${want} and none owed`
-      );
-    }
-    await Bun.sleep(pollMs);
-  }
+  const accepts = (stored: Stored | undefined): stored is Stored =>
+    stored !== undefined && storedKey(stored) === want;
+  return (await awaitStates(head, [check], accepts, want, what))[0] as Stored;
 }
 
 /** Fails the case, going on (failLater), unless `stored` names no event: event_seq 0, since this
@@ -596,25 +541,60 @@ async function storedWithNoEnvelope(
   checkNamesNoEvent(check, head, stored);
 }
 
-/** Waits, bounded, until ACME-1 owes no mark and both k1 and k2 are stored at `head`. */
+/** Waits, bounded, until ACME-1 owes no mark and both k1 and k2 are stored at `head`
+ *  (awaitStates). */
 async function awaitHeadStored(head: string, what: string): Promise<void> {
-  const deadline = Date.now() + settleWaitMs;
-  for (;;) {
-    const owed = await owedMarks();
-    const k1 = await storedState("k1", head);
-    const k2 = await storedState("k2", head);
-    if (owed === 0 && k1 !== undefined && k2 !== undefined) {
-      note(`stored: ${storedText("k1", head, k1)}`);
-      note(`stored: ${storedText("k2", head, k2)}`);
-      return;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `${settleWaitMs / 1_000} s after ${what}, ${storedText("k1", head, k1)}, ${storedText("k2", head, k2)}, and ${issue} owes ${owed} check states mark(s), want both stored and none owed`
-      );
-    }
-    await Bun.sleep(pollMs);
+  const accepts = (stored: Stored | undefined): stored is Stored => stored !== undefined;
+  await awaitStates(head, ["k1", "k2"], accepts, "both stored", what);
+}
+
+/** What a test handoff case checks once a run of `dispatch handoff-write --phase test` returned
+ *  after the session recorded `verdict` of `check` at H2 (checkHandoffAfterResult). */
+interface HandoffAfterResult {
+  /** What the run answered. */
+  readonly run: DispatchRun;
+  /** Whether the run is the case's second, as what the case prints names it. */
+  readonly second: boolean;
+  readonly check: string;
+  readonly verdict: "pass" | "fail";
+  /** How `check` at H2 is stored when the run returns, in storedKey's words. */
+  readonly want: string;
+  /** ACME-1's test handoffs before the case wrote any (testHandoffs). */
+  readonly before: readonly { id: string }[];
+  /** How many events the bus had carried before the result, where the case's window starts. */
+  readonly after: number;
+}
+
+/** The checks of a test handoff written after a result: the run exited 0; `check` at H2 is stored
+ *  as `want` when it returned, read at once, since the handoff waited for the result's settle;
+ *  ACME-1 holds exactly one new test handoff; no check.state_changed envelope came before that
+ *  handoff's handoff.recorded; the handoff's check states serial is unset; and the state names no
+ *  event. */
+async function checkHandoffAfterResult(handoff: HandoffAfterResult): Promise<void> {
+  const { after, before, check, run, verdict, want } = handoff;
+  const ordinal = handoff.second ? "second " : "";
+  const named = handoff.second ? "the second " : "";
+  if (run.code !== 0) {
+    throw new Error(
+      `${named}${commandText(handoffArgv)} exited ${run.code}, want 0: ${printed(run)}`
+    );
   }
+  note(`${named}dispatch handoff-write --phase test: ${run.stdout.trim()}`);
+  const stored = await storedState(check, H2);
+  note(`stored when the ${ordinal}handoff-write returned: ${storedText(check, H2, stored)}`);
+  if (stored === undefined || storedKey(stored) !== want) {
+    throw new Error(
+      `${check} at H2 is stored as ${storedKey(stored)} when the ${ordinal}handoff-write returned, want ${want}: the test handoff did not wait for the ${verdict}'s settle`
+    );
+  }
+  const written = await newTestHandoff(before);
+  checkNoStateEnvelope(
+    after,
+    await recordedEnvelope(after, written.id),
+    `the ${verdict} of ${check} at H2`
+  );
+  await checkNoSerial(written.id);
+  checkNamesNoEvent(check, H2, stored);
 }
 
 let opened = false;
@@ -679,88 +659,6 @@ async function retract(ids: readonly string[], what: string, reason: string): Pr
     await asSession("POST", `/api/v1/results/${encodeURIComponent(id)}/retract`, { reason });
     note(`retracted ${what} (${id})`);
   }
-}
-
-/** Runs one statement against the run's own database with psql and answers what it printed,
- *  rows bare and columns separated by `|` (`-tA`). */
-async function sql(statement: string): Promise<string> {
-  const child = Bun.spawn(
-    ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
-    { stderr: "pipe", stdout: "pipe" }
-  );
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  if (code !== 0) throw new Error(`psql exited ${code}: ${stderr.trim()}`);
-  return stdout.trim();
-}
-
-/** The application_name of the connection that holds the settler's lease, by which the lock's
- *  holder is told from a settle's own lease connection in pg_locks. */
-const leaseHolderName = "check-states-publish-lease";
-/** How many sessions named `leaseHolderName` hold the settler's lease of ACME-1 in the run's own
- *  database, which is the lock duty's leaseHeld reads (pg_locks' objsubid 2 for a two-key advisory
- *  lock). pg_locks shows every database of the server, and an advisory lock is a database's own,
- *  so a run beside this one on the same server, in a database of its own, is not counted. */
-const leaseHeldQuery = `select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-  where l.locktype = 'advisory' and l.granted and l.objsubid = 2
-    and l.database = (select oid from pg_database where datname = current_database())
-    and l.classid = ${leaseNamespace}::oid and l.objid = hashtext('${settlerLease}')::oid
-    and a.application_name = '${leaseHolderName}'`;
-
-/** A connection of the driver's own that holds the settler's lease of ACME-1, as another
- *  process's settle holds it: one psql session, alive until `release`. */
-interface HeldLease {
-  release(): Promise<void>;
-}
-
-/** Takes the settler's lease of ACME-1 on a psql session of its own and answers once pg_locks
- *  shows that session holding it. It takes the lock with pg_advisory_lock, the waiting form of the
- *  pg_try_advisory_lock a settle takes, so a settle running at that moment ends first and the
- *  session holds the lease the moment it is free. The hold is read from pg_locks, by the
- *  session's application_name, rather than from what psql prints, which the driver discards. */
-async function holdSettlerLease(): Promise<HeldLease> {
-  const child = Bun.spawn(["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
-    env: { ...process.env, PGAPPNAME: leaseHolderName },
-    stderr: "pipe",
-    stdin: "pipe",
-    stdout: "ignore",
-  });
-  child.stdin.write(`select pg_advisory_lock(${leaseNamespace}, hashtext('${settlerLease}'));\n`);
-  await child.stdin.flush();
-  const deadline = Date.now() + 10_000;
-  while ((await sql(leaseHeldQuery)) !== "1") {
-    if (child.exitCode !== null) {
-      throw new Error(
-        `psql ended before it held ${settlerLease}: ${await new Response(child.stderr).text()}`
-      );
-    }
-    if (Date.now() >= deadline) {
-      child.kill();
-      throw new Error(`the driver's psql session does not hold ${settlerLease} after 10 s`);
-    }
-    await Bun.sleep(pollMs);
-  }
-  note(`holding the settler's lease ${settlerLease} on a psql session of the driver's own`);
-  let released = false;
-  return {
-    async release() {
-      if (released) return;
-      released = true;
-      child.stdin.write(
-        `select pg_advisory_unlock(${leaseNamespace}, hashtext('${settlerLease}'));\n\\q\n`
-      );
-      await child.stdin.end();
-      const code = await child.exited;
-      const left = await sql(leaseHeldQuery);
-      note(
-        `let the settler's lease go (psql exited ${code}; sessions of the driver holding it: ${left})`
-      );
-      if (left !== "0") throw new Error(`the driver's psql session still holds ${settlerLease}`);
-    },
-  };
 }
 
 function note(line: string): void {
@@ -957,24 +855,15 @@ await runCase("test-handoff", async () => {
   const before = await testHandoffs();
   const after = seen.length;
   await recordResult("k2", "fail", H2);
-  const run = await writeTestHandoff();
-  if (run.code !== 0) {
-    throw new Error(`${commandText(handoffArgv)} exited ${run.code}, want 0: ${printed(run)}`);
-  }
-  note(`dispatch handoff-write --phase test: ${run.stdout.trim()}`);
-  // Read at once: the handoff waited for the settle of the fail's mark, so its state is stored.
-  const stored = await storedState("k2", H2);
-  note(`stored when the handoff-write returned: ${storedText("k2", H2, stored)}`);
-  const want = wanted("no", "fail", []);
-  if (stored === undefined || storedKey(stored) !== want) {
-    throw new Error(
-      `k2 at H2 is stored as ${storedKey(stored)} when the handoff-write returned, want ${want}: the test handoff did not wait for the fail's settle`
-    );
-  }
-  const handoff = await newTestHandoff(before);
-  checkNoStateEnvelope(after, await recordedEnvelope(after, handoff.id), "the fail of k2 at H2");
-  await checkNoSerial(handoff.id);
-  checkNamesNoEvent("k2", H2, stored);
+  await checkHandoffAfterResult({
+    after,
+    before,
+    check: "k2",
+    run: await writeTestHandoff(),
+    second: false,
+    verdict: "fail",
+    want: wanted("no", "fail", []),
+  });
 });
 
 await runCase("test-handoff-unsettled", async () => {
@@ -1025,25 +914,15 @@ await runCase("test-handoff-unsettled", async () => {
   } finally {
     await lease.release();
   }
-  const second = await writeTestHandoff();
-  if (second.code !== 0) {
-    throw new Error(
-      `the second ${commandText(handoffArgv)} exited ${second.code}, want 0: ${printed(second)}`
-    );
-  }
-  note(`the second dispatch handoff-write --phase test: ${second.stdout.trim()}`);
-  const stored = await storedState("k1", H2);
-  note(`stored when the second handoff-write returned: ${storedText("k1", H2, stored)}`);
-  const want = wanted("yes", "", ["tester"]);
-  if (stored === undefined || storedKey(stored) !== want) {
-    throw new Error(
-      `k1 at H2 is stored as ${storedKey(stored)} when the second handoff-write returned, want ${want}: the test handoff did not wait for the pass's settle`
-    );
-  }
-  const handoff = await newTestHandoff(before);
-  checkNoStateEnvelope(after, await recordedEnvelope(after, handoff.id), "the pass of k1 at H2");
-  await checkNoSerial(handoff.id);
-  checkNamesNoEvent("k1", H2, stored);
+  await checkHandoffAfterResult({
+    after,
+    before,
+    check: "k1",
+    run: await writeTestHandoff(),
+    second: true,
+    verdict: "pass",
+    want: wanted("yes", "", ["tester"]),
+  });
 });
 
 // --- summary -------------------------------------------------------------------------------------
