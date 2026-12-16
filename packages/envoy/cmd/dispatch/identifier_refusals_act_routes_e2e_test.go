@@ -147,7 +147,9 @@ func actRowRegisterMount(m actRowMount) {
 			if strings.Contains(prefix, "/unchanged") && credential == "broker-own-session" {
 				forms = actRowFormsPerson
 			}
-			forms = actRowCleanFormsFirst(forms)
+			if strings.HasSuffix(m.pattern, "/definitions") {
+				forms = actRowCleanFormsFirst(forms)
+			}
 			approve := m.approve || strings.Contains(m.pattern, "credential-requests") && (prefix == "state:approved" || prefix == "state:denied")
 			actRowRegisterDefs([]actRowEntryDef{{
 				ID: actRowID(m.method, m.pattern, field, branch), Method: m.method, Pattern: m.pattern,
