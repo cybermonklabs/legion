@@ -209,7 +209,8 @@ entry. With the variable unset, each call generates its own.
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
-`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
+CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0ba29150f1a6`, at
+`MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
