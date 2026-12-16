@@ -499,20 +499,8 @@
       "uncached_seconds": 0.6,
       "uncached_runs": ["49384048764"]
     },
-    "//:browser_image": {
-      "uncached_seconds": 105.5,
-      "uncached_runs": ["49384059347"]
-    },
     "//:gazelle_test": {
       "uncached_seconds": 2.6,
-      "uncached_runs": ["49384048764"]
-    },
-    "//:pgvector_textsearch_image": {
-      "uncached_seconds": 81.9,
-      "uncached_runs": ["49384059347"]
-    },
-    "//:pgvector_textsearch_image_arm64": {
-      "uncached_seconds": 44.2,
       "uncached_runs": ["49384048764"]
     },
     "//bazel/go/testdata/wrapped:explicit_external_test": {

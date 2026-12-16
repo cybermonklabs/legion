@@ -521,9 +521,11 @@ filegroup(
 # The start of each browser target's command, after any run identity reader: it exports
 # what Bazel built for the leg, from its runfiles, as the variables the harness reads
 # (.github/scripts/dispatch-browser-built-inputs.sh lists them), so no leg reads a build of the
-# job's own and no leg builds one. _FULL_BUILT adds the historical web app the full lane reads.
-# A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA), where $(rlocationpath)
-# finds it.
+# job's own and no leg builds one. _FULL_BUILT adds the historical web app the full lane reads,
+# and _VERIFIED_GITHUB_BUILT the webhook listener, its fixturebuckets and the signed-IAP server
+# that :e2e_verified_github's rows run.
+# A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA, _VERIFIED_GITHUB_BUILT_DATA),
+# where $(rlocationpath) finds it.
 _BUILT_OPTIONS = [
     "../../.github/scripts/dispatch-browser-built-inputs.sh",
     "--web-dist",
@@ -547,6 +549,14 @@ _FULL_BUILT = _BUILT_OPTIONS + [
 ]
 
 _FULL_BUILT_DATA = _BUILT_DATA + [":legacy_web_dist"]
+
+_VERIFIED_GITHUB_BUILT = _BUILT_OPTIONS + [
+    "--verified-github-binaries",
+    "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
+    "--",
+]
+
+_VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
 # setup-bazel writes the run identity outside the test key; the wrapper reads it only on execution.
 _RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
@@ -705,6 +715,59 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
         "DISPATCH_BUILD_CACHE",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
+# dispatch-browser.yaml also runs by name. UI and ACCOUNT run in the two-process OIDC profile, then
+# CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's
+# JetStream and the Postgres notification relay; each run lists its rows with --list first. Like
+# every browser target here it takes the web app, the server, the issuer and natsd from Bazel, and
+# with them the webhook listener with its fixturebuckets and the test-only IAP server
+# (_VERIFIED_GITHUB_BUILT). Each run starts its own stack, runs Chromium with one worker, retries
+# no row and writes under its own directory beneath e2e/test-results (--output), so it empties no
+# other target's results when it starts. It carries neither slow nor
+# merge-group-placement, so a pull request whose change reaches it runs it, as it runs
+# :e2e_multiprocess.
+step_test(
+    name = "e2e_verified_github",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _VERIFIED_GITHUB_BUILT + [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "--output e2e/test-results/e2e_verified_github/ui " +
+        "e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "e2e/github-snippet-cache.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "--output e2e/test-results/e2e_verified_github/cache " +
+        "e2e/github-snippet-cache.multiprocess.e2e.ts",
+    ],
+    data = _VERIFIED_GITHUB_BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
         "HOME",
