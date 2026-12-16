@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,6 +44,7 @@ writeFileSync(
   join(stubs, "docker"),
   `#!/bin/sh
 [ -z "$STUB_DOCKER_STARTED" ] || echo $$ > "$STUB_DOCKER_STARTED"
+[ -z "$STUB_DOCKER_ARGS" ] || printf '%s\\n' "$@" > "$STUB_DOCKER_ARGS"
 [ -z "$STUB_DOCKER_HOLD" ] || sleep "$STUB_DOCKER_HOLD"
 exit "$STUB_DOCKER_STATUS"
 `
@@ -51,7 +53,7 @@ chmodSync(join(stubs, "bun"), 0o755);
 chmodSync(join(stubs, "docker"), 0o755);
 
 /** One run of the script with the stand-ins and the container's status. */
-function visualRun(status: number, args: readonly string[]) {
+function visualRun(status: number, args: readonly string[], extraEnv: Record<string, string> = {}) {
   return runBounded({
     argv: ["sh", "e2e/visual-run.sh", ...args],
     bound: "short",
@@ -61,10 +63,29 @@ function visualRun(status: number, args: readonly string[]) {
       PATH: `${stubs}:/usr/bin:/bin`,
       STUB_DOCKER_STATUS: String(status),
       TMPDIR: stubs,
+      ...extraEnv,
     },
     from: import.meta.url,
   });
 }
+
+test(
+  "a Bazel web dist outside the checkout is visible in the browser container",
+  async () => {
+    const dist = join(stubs, "built-dist");
+    const link = join(stubs, "runfile-dist");
+    const dockerArgs = join(stubs, "docker-args");
+    mkdirSync(dist);
+    symlinkSync(dist, link);
+    const run = await visualRun(0, [], {
+      DISPATCH_E2E_WEB_DIST: link,
+      STUB_DOCKER_ARGS: dockerArgs,
+    });
+    expect(run.code).toBe(0);
+    expect(readFileSync(dockerArgs, "utf8").split("\n")).toContain(`${dist}:${dist}:ro`);
+  },
+  rowLimit("short")
+);
 
 /** The line a failed run ends with, naming `directory` as the run prints it: from the repository
  *  root, where a reader of a CI log and the job's upload start. */

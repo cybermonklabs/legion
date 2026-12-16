@@ -11,4 +11,5 @@ go_test(
     name = "dedupe_test",
     srcs = ["dedupe_test.go"],
     embed = [":dedupe"],
+    tags = ["native-envoy-go"],
 )

@@ -88,10 +88,11 @@ type searchBM25Params struct {
 
 // searchBM25ParamsFor is the numbering of a statement whose opener binds its own four from base
 // (searchQOpenerIn: own_keys at base, then status, author and updated_since, and updated_to fifth
-// under searchUntil), the acting credential at seen, and the viewer immediately after it. The
-// words, conditions and read's four arrays follow (searchBM25StatementArguments).
+// under searchUntil), the acting credential at seen, and the viewer immediately after it.
+// The two snippet-origin parameters follow (searchOriginLateral), then the words, conditions
+// and read's four arrays (searchBM25StatementArguments).
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 2, must: seen + 3, top: seen + 4}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6}
 	if window == searchUntil {
 		p.until = base + 4
 	}
@@ -227,9 +228,7 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // While the all-kind index is missing, each body scan supplies its own kind's score from its
 // ordered scan (bm25_get_current_score), which is such an index score; a title-only candidate is
 // scored from its text on its kind's text index if that index exists, and has no text score
-// otherwise. With k1=1.2, b=0.75 and an average length of 300, a 95-token document's index and
-// text scores differ by about 1.3%, and a 2,500-token document's by about 6%. The list's other
-// keys (written_at, kind, id) order equal scores.
+// otherwise. The list's other keys (written_at, kind, id) order equal scores.
 //
 // The body list holds the candidates the body scans found, by their text's score. The title list
 // holds every candidate whose name holds every word of the query, whichever scan found it, by its
@@ -266,11 +265,12 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // each run.
 //
 // missing is the set of search indexes that are not built. A scan naming a missing bm25 index
-// fails, and a list without its index may scan the whole table (store/README.md gives the measured
-// cost). The read uses only valid indexes: each kind's body scan needs its own index, so its body
-// list holds no item of a kind whose index is missing; the title list needs all three name indexes,
-// and the newest list needs the btree index. While the all-kind text index is missing, candidates
-// are scored on their own kind's index, so scores across kinds compare less well. A read the built
+// fails, and a list without its index may scan the whole table (cmd/dispatch/README.md gives the
+// measured cost in its paragraph "The search indexes are built after the boot's migrations."). The
+// read uses only valid indexes: each kind's body scan needs its own index, so its body list holds
+// no item of a kind whose index is missing; the title list needs all three name indexes, and the
+// newest list needs the btree index. While the all-kind text index is missing, candidates are
+// scored on their own kind's index, so scores across kinds compare less well. A read the built
 // indexes answer nothing of is "", and readBM25 runs no query. names says whether read uses the
 // optional name-query argument; it depends only on kinds and missing, not project scope or window,
 // so all four reads use the same flag.

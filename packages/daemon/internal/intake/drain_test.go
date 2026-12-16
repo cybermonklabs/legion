@@ -49,6 +49,10 @@ const (
 	drainLegionIssues = 10
 	drainLegionSteps  = 5
 	drainLegion       = drainLegionIssues * drainLegionSteps
+	// drainKept is the events of other pull requests the daemon keeps, each in a transaction of its
+	// own that runs no handler: of each five others, the review and the checks settlement
+	// (drainBacklog).
+	drainKept = drainOthers * 2 / 5
 	// drainRoundTrip is the network between the daemon and its Postgres.
 	drainRoundTrip = 3 * time.Millisecond
 	// drainBound is how long the backlog may take to drain when the drain is measured.
@@ -215,9 +219,13 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		if waiting = count; waiting == 0 {
 			return true
 		}
-		if begun := counter.begun.Load(); begun > drainLegion {
-			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events and none for any other",
-				begun, waiting, drainLegion)
+		// Each Legion event costs its fact's transaction, and each review or checks settlement of
+		// a pull request the daemon does not record costs the transaction that keeps it (kept.go),
+		// which runs no handler. Every other event of another pull request, and every workflow run,
+		// still costs none.
+		if begun := counter.begun.Load(); begun > drainLegion+drainKept {
+			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events, one for each of the %d kept facts, and none for any other",
+				begun, waiting, drainLegion, drainKept)
 		}
 		return false
 	}) {
@@ -277,19 +285,21 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Errorf("the consumer and the handlers logged, want nothing at warn or above but lagWatch's line:\n%s", others.String())
 	}
 
-	// Only the Legion events took a transaction, and each was applied.
-	if begun := counter.begun.Load(); begun != drainLegion {
-		t.Errorf("%d transactions begun, want %d: one for each Legion event and none for any other", begun, drainLegion)
+	// Only the Legion events and the kept facts took a transaction, and each Legion event was
+	// applied. A kept fact's transaction writes its mark and its kept row and runs no handler
+	// (kept.go), so the marks hold the Legion events and the kept reviews and settlements.
+	if begun := counter.begun.Load(); begun != drainLegion+drainKept {
+		t.Errorf("%d transactions begun, want %d: one for each Legion event, one for each kept fact and none for any other", begun, drainLegion+drainKept)
 	}
 	var want []string
 	for _, event := range backlog {
-		if event.legion {
+		if event.legion || event.kept {
 			want = append(want, event.id)
 		}
 	}
 	slices.Sort(want)
 	if got := processedGitHubEvents(t, direct); !slices.Equal(got, want) {
-		t.Errorf("processed events = %v, want exactly the %d Legion events %v", got, len(want), want)
+		t.Errorf("processed events = %d, want exactly the %d Legion events and kept facts", len(got), len(want))
 	}
 	if got := asked.Load(); got != drainLegionIssues {
 		t.Errorf("GitHub was asked about %d reviewers, want %d: one for each Legion pull request's approval and none for any other pull request", got, drainLegionIssues)
@@ -299,12 +309,15 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 
 // drainEvent is one message of the backlog: its subject and envelope, the id its fact is applied
 // under (processed_events; intake's envoyEnvelope.factID: a webhook delivery's dedupe key, a
-// settlement's event id), and whether it is a Legion event.
+// settlement's event id), whether it is a Legion event, and whether the daemon keeps it for the
+// pull request it names, which it does not record (kept.go): a review or a checks settlement of
+// another pull request.
 type drainEvent struct {
 	subject string
 	data    []byte
 	id      string
 	legion  bool
+	kept    bool
 }
 
 // drainBacklog is drainOthers events of pull requests and workflows that are not Legion's, one
@@ -324,8 +337,10 @@ func drainBacklog() []drainEvent {
 			events = append(events, drainPullRequestEvent(fmt.Sprintf("other-%d", j), number-1, "synchronize", fmt.Sprintf("feature/change-%d", number-1), fmt.Sprintf("other-%d-b", number-1), at))
 		case 2:
 			events = append(events, drainReviewEvent(fmt.Sprintf("other-%d", j), number, int64(100_000+j), fmt.Sprintf("other-%d-a", number), at))
+			events[len(events)-1].kept = true
 		case 3:
 			events = append(events, drainChecksEvent(fmt.Sprintf("other-%d", j), number, fmt.Sprintf("other-%d-a", number), int64(200_000+j)))
+			events[len(events)-1].kept = true
 		case 4:
 			events = append(events, drainWorkflowRunEvent(fmt.Sprintf("other-%d", j), int64(300_000+j), at))
 		}

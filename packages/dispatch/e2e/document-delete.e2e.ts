@@ -15,7 +15,7 @@ import {
   listIssueArtifacts,
 } from "./api";
 import { documentEditor } from "./editor";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";
 

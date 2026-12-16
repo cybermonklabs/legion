@@ -15,8 +15,8 @@ import { documentEditor, holdFirstRequest } from "./editor";
 import { barAction } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
+import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
-import { resetDatabase } from "./seed";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";
 

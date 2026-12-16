@@ -563,6 +563,13 @@ func creatable(element Element) bool {
 	return !active.Load().uncreatable[element]
 }
 
+// createsElement reports whether this build may write element now: one its manifest creates, or
+// one it stages while this test process creates what it stages (CreateStagedForTest), as
+// refuseUncreatable judges a write's `minutes` values (refuseSetMinutes).
+func createsElement(element Element) bool {
+	return creatable(element) || createStaged.Load()
+}
+
 // DocumentSince returns D, the highest since among the declared elements doc holds: a client
 // whose schema version is D or more can represent all of doc. An element this build's manifest
 // does not declare counts for nothing, and a nil doc is 0. The walk stops at the first element
@@ -642,17 +649,39 @@ func unknownBeside(doc *Node, err error) error {
 	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.unknownName())
 }
 
-// refuseUncreatable is the refusal of a write that makes nodes holding an element this build reads
-// but may not create yet (creatable_since above SchemaVersion), naming the first one in document
-// order, or nil. The validation of every tree a write produces runs it: markdown parsed for a
-// write, Update, and the transforms that add content (Splice, InsertTableRows, RetypeBlock,
-// SetBlockAttributes, SetBlockBody). A transform that only deletes or moves blocks adds no
-// element, and reading a stored tree or stored markdown never refuses one. held is the document
-// the write starts from, nil for a write that starts from nothing: an element held already holds
-// is not created by the write, which keeps what a newer build wrote and edits beside it. held is
-// called only when nodes hold such an element. A test process told to (CreateStagedForTest)
-// refuses none.
+// refuseUncreatable is the refusal of a write that makes nodes, the whole document it stores,
+// holding an element this build reads but may not create yet (creatable_since above
+// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
+// run in the validation of every tree a write produces: markdown parsed for a write, Update, and
+// the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
+// SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
+// reading a stored tree or stored markdown never refuses one. held is the document the write
+// starts from, nil for a write that starts from nothing: an element held already holds is not
+// created by the write, which keeps what a newer build wrote and edits beside it. A `minutes`
+// value is judged first, on the block it stands on (refuseSetMinutes): one the block may keep
+// (heldMinutes) is kept, and any other is refused where this build cannot create the attribute
+// yet, or lies outside the bound where it can. That judgement runs in a test process told to
+// create what the manifest stages (CreateStagedForTest), which refuses no other element. held is
+// called only when nodes hold an element or a value to compare; the one that reads a document
+// (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
+	return refuseUncreatableIn(nodes, held, true)
+}
+
+// refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
+// document beside the blocks it keeps: markdown parsed to be written into a document
+// (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
+// and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
+func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
+	return refuseUncreatableIn(nodes, held, false)
+}
+
+// refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
+// is true, and refuseUncreatableFragment otherwise.
+func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
+	if err := refuseSetMinutes(nodes, held, whole); err != nil {
+		return err
+	}
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createStaged.Load() {
 		return nil
@@ -682,8 +711,14 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	}
 	for _, element := range made {
 		if !present[element] {
-			return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
+			return uncreatableRefusal(element)
 		}
 	}
 	return nil
+}
+
+// uncreatableRefusal is the refusal of a write that makes element, one this build reads but may not
+// create yet.
+func uncreatableRefusal(element Element) error {
+	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
 }

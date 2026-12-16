@@ -32,57 +32,81 @@ type Delivery struct {
 	RepositoryID int64  `json:"repository_id"`
 }
 
-// Deliveries lists every attempt the App webhook made at or after since, newest first, whatever
-// its status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
+// DeliveryPage is one page of the App webhook's attempts, newest first, and the link of the page
+// after it, empty at the last page.
+type DeliveryPage struct {
+	Attempts []Delivery
+	Next     string
+}
+
+// deliveriesPath is the App webhook's listing, under the client's API base.
+const deliveriesPath = "/app/hook/deliveries"
+
+// ErrPageLink is a page link DeliveryPage does not follow: one it cannot parse, or one that names
+// anything but the deliveries listing at the client's own API origin.
+var ErrPageLink = errors.New("not a link to this API's webhook delivery listing")
+
+// DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, whatever
+// their status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
 // delivered whatever its failures, and GitHub's status=failure filter takes only status codes from
-// 400 to 599, which leaves out an attempt that got no HTTP answer. It follows the Link header's
-// cursor from page to page and stops at the first attempt older than since. GitHub keeps three
-// days of attempts; nothing older is listed whatever since says. A rate-limited answer is a
-// *RateLimitError. before, when set, runs ahead of each page's request, and its error ends the
-// listing: the sweep uses it to check a shared rate limit before every request.
-func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() error) ([]Delivery, error) {
+// 400 to 599, which leaves out an attempt that got no HTTP answer. It reads the first page when
+// link is empty, and otherwise the page link names, as an earlier page's Next gave it. A caller
+// may have kept the link since, and the page is fetched with the App's JWT, so a link that names
+// anything but the deliveries listing at the client's API origin is refused as ErrPageLink before
+// any request. GitHub keeps three days of attempts. A rate-limited answer is a *RateLimitError, and
+// any other answer but 200 a *StatusError, so a caller tells GitHub's refusal of a link from a
+// failure of the network.
+func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, error) {
 	if c == nil {
-		return nil, ErrNoAppKey
+		return DeliveryPage{}, ErrNoAppKey
 	}
-	var listed []Delivery
-	target := c.base + "/app/hook/deliveries?per_page=100"
-	for target != "" {
-		if before != nil {
-			if err := before(); err != nil {
-				return nil, err
-			}
+	target := c.base + deliveriesPath + "?per_page=100"
+	if link != "" {
+		if err := c.deliveriesLink(link); err != nil {
+			return DeliveryPage{}, err
 		}
-		jwt, err := c.appJWT()
-		if err != nil {
-			return nil, err
-		}
-		body, status, header, err := c.request(ctx, c.appScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
-		if err != nil {
-			return nil, err
-		}
-		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-			return nil, limited
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
-		}
-		next, err := nextLink(header.Get("Link"), c.base)
-		if err != nil {
-			return nil, err
-		}
-		var page []Delivery
-		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
-		}
-		for _, delivery := range page {
-			if delivery.DeliveredAt.Before(since) {
-				return listed, nil
-			}
-			listed = append(listed, delivery)
-		}
-		target = next
+		target = link
 	}
-	return listed, nil
+	jwt, err := c.appJWT()
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	body, status, header, err := c.request(ctx, c.appScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
+		return DeliveryPage{}, limited
+	}
+	if status != http.StatusOK {
+		return DeliveryPage{}, fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
+	}
+	next, err := nextLink(header.Get("Link"), c.base)
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	page := DeliveryPage{Next: next}
+	if err := json.Unmarshal(body, &page.Attempts); err != nil {
+		return DeliveryPage{}, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
+	}
+	return page, nil
+}
+
+// deliveriesLink refuses link, as ErrPageLink naming it, unless it names the deliveries listing at
+// the client's API origin and base path.
+func (c *Client) deliveriesLink(link string) error {
+	parsed, err := url.Parse(link)
+	if err != nil {
+		return fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
+	}
+	base, err := url.Parse(c.base)
+	if err != nil {
+		return fmt.Errorf("parse API base %q: %w", c.base, err)
+	}
+	if parsed.Scheme != base.Scheme || parsed.Host != base.Host || parsed.Path != strings.TrimSuffix(base.Path, "/")+deliveriesPath {
+		return fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
+	}
+	return nil
 }
 
 // ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub

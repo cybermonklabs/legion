@@ -11,4 +11,5 @@ go_test(
     name = "openapifiles_test",
     srcs = ["files_test.go"],
     embed = [":openapifiles"],
+    tags = ["native-envoy-go"],
 )

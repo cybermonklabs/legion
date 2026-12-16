@@ -92,7 +92,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Take the root from `socketRoot(what, refusal)` (`@legion/test-fixtures/socket-root`): it answers `tmpdir()` when the suite's longest socket path fits under a directory made there, and `/tmp` otherwise, which it says once on stderr; `refusal` measures that path, `mkdtemp`'s six random characters included, and `socketPathRefusal(path)` is the refusal for a socket with no bound of its own.
   A directory per test is `temporaryDirectories(prefix, { root })`, which names it `<prefix>-XXXXXX` (`packages/claude-envoy/tests/legion-inbox.test.ts`, `packages/pi-envoy/extensions/tmux-place-omp.test.ts`).
   `temporaryTmpdir` takes no `root`, and `temporaryDirectory`'s name holds eight random characters where the refusal counts `mkdtemp`'s six, so a socket goes under neither.
-  claude-envoy's mod socket has a smaller bound, 100 bytes (`MOD_SOCKET_PATH_MAX_BYTES`): take its base from `modSocketScratch(prefix)` (`packages/claude-envoy/tests/mod-socket-scratch.ts`), which measures it with the product's own `resolveModSocketPath`, and read the session's socket through `sessionModSocket`, whose error carries the reason a session has none.
+  claude-envoy's mod socket has a smaller bound, 100 bytes (`MOD_SOCKET_PATH_MAX_BYTES`): take its base from `modSocketScratch(prefix)` (`packages/claude-envoy/tests/mod-socket-scratch.ts`), or `modSocketScratch(prefix, "HOME")` for a home whose `.claude` holds it, which measures it with the product's own `resolveModSocketPath`, and read the session's socket through `sessionModSocket`, whose error carries the reason a session has none.
   `modSocketScratch` is an exception to the first rule, an `mkdtemp` its caller removes, because suites call it from a shared server start (`reopen-server.ts`) and from a `beforeAll` (`mod.test.ts`), where a maker of `temporaryDirectories`, made at a test file's own module scope and never called from a `beforeAll`, cannot serve.
   Before you call such a suite done, run it under a `TMPDIR` of about 100 bytes, which leaves no socket path under a directory made there inside 107 bytes, so the suite runs on `socketRoot`'s fallback to `/tmp`.
 
@@ -147,10 +147,14 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   A URL a server must hold before it binds names a front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it).
   A port a process names as closed for its whole life is held bound and never listening (`holdRefusedPort` in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes), and a broker that must refuse and later answer at one address is a listener the row holds from its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in `packages/claude-envoy/tests/channel-nats.test.ts`).
 
-- Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, unless the row tests that cache.
+- Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, unless the row tests that cache or the process is a `dispatch` command a Playwright run of `packages/dispatch/e2e` starts (below).
   Where neither that variable nor `XDG_CACHE_HOME` names another place, Bun keeps its transpiler cache under HOME, so a child in an empty HOME writes a file and a rename for each module it caches (Bun caches only files above a size floor) before its own code runs: 282 for claude-envoy's channel server.
   Each is a directory-entry operation on the disk the HOME is on, and on a shared disk under load they made such a start take tens of seconds.
   With "0" the child transpiles as before and writes nothing (`NO_TRANSPILER_CACHE` in `packages/claude-envoy/tests/transpiler-cache.ts`).
+  The `dispatch` command processes of one Playwright run share one cache directory instead: `globalSetup` makes it under the temporary directory and names it in `DISPATCH_E2E_CLI_TRANSPILER_CACHE`, `runDispatch` hands it to each command as `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, and the run's end removes it (`packages/dispatch/e2e/cli-transpiler-cache.ts`).
+  The HOME of each row stays private to that row: the command still reads its configuration and its state from there alone.
+  The cache follows the content of each file, since an entry is a module's compiled code found by its source, so it holds no state, and a start after an edit compiles the edited file again and runs no stale code.
+  So a run compiles each module of the command once rather than once for each row, and writes nothing into a row's HOME.
 
 - Two caches stay where their tool puts them, under the user's cache directory, and this is the one rule here that holds only under a condition.
   Oh My Pi's native modules, about 125 MiB a pin, are hardlinked into each test's fresh HOME from one copy per binary at `$XDG_CACHE_HOME/legion/test-omp-natives`, or `$HOME/.cache/legion/test-omp-natives` where `XDG_CACHE_HOME` is unset (`nativesCacheRoot` in `packages/pi-shared/test/omp-natives.ts`);
@@ -158,7 +162,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Where the test's `TMPDIR` is on another filesystem than that cache, as on a dev box whose `TMPDIR` is on a data disk, `link(2)` fails with `EXDEV` and both sides' `linkTree` puts a symlink to the cached file in the HOME instead:
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
   The Go build and module caches of the `go run` and the `go test -c` in `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) stay for the same reason:
-  CI's `pi-legion` job restores `~/.cache/go-build` and `~/go/pkg/mod`, keyed `go-daemon-<runner os>-<runner arch>-go<version>`, before it runs that scenario (`.github/workflows/ci-job-pi-legion.yaml`).
+  CI's `test-x86_64` legs, which run the pi-legion suite, restore `~/.cache/go-build` and `~/go/pkg/mod`, keyed `go-daemon-<runner os>-<runner arch>-go<version>`, before any test runs (`.github/workflows/ci.yaml`).
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
   A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
   Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`).

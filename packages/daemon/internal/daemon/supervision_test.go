@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -807,6 +808,15 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	return let
 }
 
+// refusedWriteWindow is the probe interval a test that refuses a release (refuseRelease) runs its
+// daemon on. A claim write the store refused opens a window of one probe interval in which no
+// claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
+// the release the orphan sweep tries again waits for its end, which the machine reads on its clock.
+// The daemon tests' clock (stillClock) reads the wall clock and fires no timer, so the probe
+// interval sets nothing else, and testConfig's 30 s would hold the retried release for 30 s of the
+// wall clock after the store takes it.
+const refusedWriteWindow = 100 * time.Millisecond
+
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
 // claim launch_uncertain, which nothing but a release moves on. The daemon tries the release again
 // at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
@@ -814,6 +824,7 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProbeInterval = refusedWriteWindow
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{
@@ -1321,7 +1332,7 @@ func admitIssue(t *testing.T, cfg config.Config, issue string, role claim.Role, 
 			Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: issue, Phase: phase.Admitted,
 			Generation: 1, Status: "in_progress",
 		}
-		if err := records.PutIssue(context.Background(), tx, record); err != nil {
+		if err := recordtest.WriteIssue(context.Background(), tx, records, record); err != nil {
 			return err
 		}
 		return records.PutPhase(context.Background(), tx, recordpkg.PhaseRow{Issue: issue, Role: role, Claim: token})
@@ -1385,6 +1396,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		// no turn because the agent was busy carries both, and neither is dropped for the other.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
+		// The bridge's turn report number orders the result against the claim's reports; a result
+		// that loses it ends or counts the provider-error run as though it named none.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
@@ -1407,11 +1422,12 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
 	}
-	// The pump takes two events itself and maps neither (pump). A Drained is no agent fact, and the
-	// pump puts it behind the claim's events. A FinalTotals is what a launch counted, which no
-	// machine decides on.
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+2 || !slices.Contains(sealed, "Drained") || !slices.Contains(sealed, "FinalTotals") {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained and FinalTotals — map the new one", len(sealed), sealed, len(mapped))
+	// The pump takes three events itself and maps none (pump). A Drained and a Passed are no agent
+	// fact: the pump puts a Drained behind the claim's events and closes a Passed. A FinalTotals is
+	// what a launch counted, which no machine decides on.
+	kept := []string{"Drained", "FinalTotals", "Passed"}
+	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+len(kept) || slices.ContainsFunc(kept, func(name string) bool { return !slices.Contains(sealed, name) }) {
+		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps %v — map the new one", len(sealed), sealed, len(mapped), kept)
 	}
 }
 

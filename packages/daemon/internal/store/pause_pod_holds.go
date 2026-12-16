@@ -400,7 +400,7 @@ func pauseOwesLaunchWhere(project, issue string) string {
 //
 // A claim is one of a hold's claims (PausePodHold.ClaimsOnly) where it may run (claimMayRun) or
 // where a launch a pause still owes names it (pod_resumes.claim). Two claims of one issue can hold
-// one role (record.WorkerClaim), and a launch owed to one of them is not the other's: another claim
+// one role (record.Run.Claim), and a launch owed to one of them is not the other's: another claim
 // of the role is left out only where it may not run and no launch is owed to it. A launch owed to a
 // claim the store holds no row of leaves the hold with no claims (pausePodNeededOnlyByClaims).
 //
@@ -425,8 +425,6 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	// The unique open-hold index orders issues within a project. Keyset probes keep
 	// PostgreSQL from scanning other projects' open holds when its estimates are wrong.
 	// An ended hold older than since is needed only when its own pause has a late or owed resume.
-	// ofIssues follows each `where h.project = $1`: internal/textcheck's
-	// TestTheClaimsMatcherNamesEachStatementAsItIsSent sends the issue-set form built that way.
 	candidates := `with recursive standing_holds as (
 		(select h.issue, h.id from project_pause_pod_holds h
 			where h.project = $1` + ofIssues + ` and h.ended_at is null order by h.issue limit 1)
@@ -449,7 +447,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		// The claims inventory reads the whole query; Join avoids a left-deep expression.
+		// Join avoids a left-deep expression.
 		query := strings.Join([]string{
 			candidates, `select `, pausePodHoldColumns, `,
 				o.owed_roles, l.let_out,

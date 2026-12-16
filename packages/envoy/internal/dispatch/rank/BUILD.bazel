@@ -11,4 +11,5 @@ go_test(
     name = "rank_test",
     srcs = ["rank_test.go"],
     embed = [":rank"],
+    tags = ["native-envoy-go"],
 )

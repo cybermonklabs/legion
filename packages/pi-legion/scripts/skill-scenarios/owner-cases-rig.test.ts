@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -58,6 +59,20 @@ import {
   WorldRequest,
 } from "./scored-runs-contracts";
 import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+
+const SCENARIO_ROW_GUARD_MS = 300_000;
+
+// A row that runs multiple subprocesses can outlast Bun's default when the file runs alone.
+function guardedScenario(name: string, run: () => void | Promise<void>): void {
+  test(
+    name,
+    () => {
+      useRowGuard(SCENARIO_ROW_GUARD_MS);
+      return run();
+    },
+    SCENARIO_ROW_GUARD_MS
+  );
+}
 
 // Parser builds and waits for their lock happen at module load, outside any row's guard.
 const parser = repositoryParser();
@@ -439,26 +454,29 @@ describe("roles-line-tree.sh", () => {
 
   // Catches: a ctl-r tree that takes out more than the one line, another line than the call (its
   // declaration, a comment or a string that names it, a test's call), or none.
-  test("the ctl-r tree is its commit with the one line of non-test Go that calls DeploymentRolesFragment( taken out", () => {
-    const repo = label(CALL);
-    const made = rolesLineTree(repo);
-    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
-    const files = path.join(made.work, "roles-lines/ctl-r");
-    expect(made.stdout).toBe(
-      [
-        `commit ${repo.commit}`,
-        `manifest ${sha256(path.join(files, "owner-cases-R.txt"))}`,
-        `manifest-file roles-line.txt ${sha256(path.join(files, "roles-line.txt"))}`,
-        `the label tree ctl-r differs from ${repo.commit} in the line ${SPECS}:10 alone: text += " " + DeploymentRolesFragment(roles)`,
-        "",
-      ].join("\n")
-    );
-    const tree = path.join(made.work, "label-trees/ctl-r");
-    expect(readFileSync(path.join(tree, "diff.numstat"), "utf8")).toBe(`0\t1\t${SPECS}\n`);
-    expect(readFileSync(path.join(tree, "tree", SPECS), "utf8")).toBe(
-      readFileSync(path.join(repo.dir, SPECS), "utf8").replace(CALL, "")
-    );
-  });
+  guardedScenario(
+    "the ctl-r tree is its commit with the one line of non-test Go that calls DeploymentRolesFragment( taken out",
+    () => {
+      const repo = label(CALL);
+      const made = rolesLineTree(repo);
+      expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+      const files = path.join(made.work, "roles-lines/ctl-r");
+      expect(made.stdout).toBe(
+        [
+          `commit ${repo.commit}`,
+          `manifest ${sha256(path.join(files, "owner-cases-R.txt"))}`,
+          `manifest-file roles-line.txt ${sha256(path.join(files, "roles-line.txt"))}`,
+          `the label tree ctl-r differs from ${repo.commit} in the line ${SPECS}:10 alone: text += " " + DeploymentRolesFragment(roles)`,
+          "",
+        ].join("\n")
+      );
+      const tree = path.join(made.work, "label-trees/ctl-r");
+      expect(readFileSync(path.join(tree, "diff.numstat"), "utf8")).toBe(`0\t1\t${SPECS}\n`);
+      expect(readFileSync(path.join(tree, "tree", SPECS), "utf8")).toBe(
+        readFileSync(path.join(repo.dir, SPECS), "utf8").replace(CALL, "")
+      );
+    }
+  );
 
   // Catches: arm r made from a label that holds no such call, so its control would be head itself,
   // or from one that holds two, or one whose call's statement spans two lines, so taking out one
@@ -796,90 +814,102 @@ describe("run_owner_cases", () => {
 
   // Catches: a run that starts with no staged bundle, an owner that gets no task, and arm h or d
   // run with no plan guidance, so a guided arm's runs measure an unguided owner.
-  test("an owner-cases run refuses a missing bundle, a bundle with no catch-up, and arm h or d with no guidance file", () => {
-    const unset = runCase("infra6680-n-claude", {});
-    expect(unset.code).toBe(1);
-    expect(unset.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES is unset");
+  guardedScenario(
+    "an owner-cases run refuses a missing bundle, a bundle with no catch-up, and arm h or d with no guidance file",
+    () => {
+      const unset = runCase("infra6680-n-claude", {});
+      expect(unset.code).toBe(1);
+      expect(unset.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES is unset");
 
-    const empty = fresh("bundles");
-    const missing = runCase("infra6680-n-claude", { SKILL_SCENARIOS_OWNER_CASES_BUNDLES: empty });
-    expect(missing.code).toBe(1);
-    expect(missing.stderr).toContain(
-      `the directory of staged bundles ${empty} holds no infra6680.json, the staged case of infra6680`
-    );
+      const empty = fresh("bundles");
+      const missing = runCase("infra6680-n-claude", { SKILL_SCENARIOS_OWNER_CASES_BUNDLES: empty });
+      expect(missing.code).toBe(1);
+      expect(missing.stderr).toContain(
+        `the directory of staged bundles ${empty} holds no infra6680.json, the staged case of infra6680`
+      );
 
-    const untasked = bundles(bundleOf("c".repeat(40), { task: undefined }));
-    for (const arm of ["h", "d"]) {
-      for (const guidance of [undefined, fresh("not-a-file")]) {
-        const refused = runCase(`infra6680-${arm}-claude`, {
+      const untasked = bundles(bundleOf("c".repeat(40), { task: undefined }));
+      for (const arm of ["h", "d"]) {
+        for (const guidance of [undefined, fresh("not-a-file")]) {
+          const refused = runCase(`infra6680-${arm}-claude`, {
+            SKILL_SCENARIOS_OWNER_CASES_BUNDLES: untasked,
+            ...(guidance === undefined ? {} : { SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance }),
+          });
+          expect({ arm, guidance, code: refused.code }).toEqual({ arm, guidance, code: 1 });
+          expect(refused.stderr).toContain(
+            `arm ${arm} runs with the deployment's plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file`
+          );
+        }
+      }
+
+      // Arm n takes no guidance, and arm h a guidance file, recorded in the run's built-from by its
+      // sha256: each goes on to the bundle, whose case gives its owner no task.
+      const guidance = path.join(fresh("guidance"), "guidance.md");
+      writeFileSync(guidance, "# Plan guidance of the deployment\n");
+      for (const [arm, env] of [
+        ["n", {}],
+        ["h", { SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance }],
+      ] as const) {
+        const noTask = runCase(`infra6680-${arm}-claude`, {
           SKILL_SCENARIOS_OWNER_CASES_BUNDLES: untasked,
-          ...(guidance === undefined ? {} : { SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance }),
+          ...env,
         });
-        expect({ arm, guidance, code: refused.code }).toEqual({ arm, guidance, code: 1 });
-        expect(refused.stderr).toContain(
-          `arm ${arm} runs with the deployment's plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file`
+        expect({ arm, code: noTask.code }).toEqual({ arm, code: 1 });
+        expect(noTask.stderr).toContain(
+          'skill-scenarios: owner-cases-run.ts: the staged case of infra6680 lacks world.task: "catch-up", so the run would start with no task'
+        );
+        expect(existsSync(path.join(noTask.R, "case"))).toBe(false);
+        expect(readdirSync(noTask.work).filter((entry) => entry.startsWith(".bundle"))).toEqual([]);
+        expect(readFileSync(noTask.builtFrom, "utf8")).toBe(
+          `checkout /label\nmodel planted/m\n${arm === "h" ? `plan-guidance ${sha256(guidance)}\n` : ""}`
         );
       }
     }
-
-    // Arm n takes no guidance, and arm h a guidance file, recorded in the run's built-from by its
-    // sha256: each goes on to the bundle, whose case gives its owner no task.
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance of the deployment\n");
-    for (const [arm, env] of [
-      ["n", {}],
-      ["h", { SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance }],
-    ] as const) {
-      const noTask = runCase(`infra6680-${arm}-claude`, {
-        SKILL_SCENARIOS_OWNER_CASES_BUNDLES: untasked,
-        ...env,
-      });
-      expect({ arm, code: noTask.code }).toEqual({ arm, code: 1 });
-      expect(noTask.stderr).toContain(
-        'skill-scenarios: owner-cases-run.ts: the staged case of infra6680 lacks world.task: "catch-up", so the run would start with no task'
-      );
-      expect(existsSync(path.join(noTask.R, "case"))).toBe(false);
-      expect(readdirSync(noTask.work).filter((entry) => entry.startsWith(".bundle"))).toEqual([]);
-      expect(readFileSync(noTask.builtFrom, "utf8")).toBe(
-        `checkout /label\nmodel planted/m\n${arm === "h" ? `plan-guidance ${sha256(guidance)}\n` : ""}`
-      );
-    }
-  });
+  );
 
   // Catches: a control's run started with no record of the original source head, which would take
   // the control's own record, so a control that removes an enabling sentence would decide which
   // sets the source head requires. The controls: a control's run given the record, and a head
   // run with none, which takes head's own, each go on to owner-cases-run.ts, which refuses the
   // bundle's missing task.
-  test("run_owner_cases refuses a control's run without SKILL_SCENARIOS_SOURCE_FEATURES, and not a head run", () => {
-    const untasked = bundles(bundleOf("c".repeat(40), { task: undefined }));
-    const noTask =
-      'skill-scenarios: owner-cases-run.ts: the staged case of infra6680 lacks world.task: "catch-up", so the run would start with no task';
-    for (const [label, kase, source, said] of [
-      [
-        "ctl-e",
-        "infra6680-e-claude",
-        "",
-        "skill-scenarios: a control requires SKILL_SCENARIOS_SOURCE_FEATURES from the original source head before controls",
-      ],
-      ["ctl-e", "infra6680-e-claude", featuresFile(), noTask],
-      ["head", "infra6680-n-claude", "", noTask],
-    ] as const) {
-      const ran = runCase(
-        kase,
-        { SKILL_SCENARIOS_OWNER_CASES_BUNDLES: untasked, SKILL_SCENARIOS_SOURCE_FEATURES: source },
-        label
-      );
-      expect({ label, source, code: ran.code, said: ran.stderr.trim().split("\n").at(-1) }).toEqual(
-        {
+  guardedScenario(
+    "run_owner_cases refuses a control's run without SKILL_SCENARIOS_SOURCE_FEATURES, and not a head run",
+    () => {
+      const untasked = bundles(bundleOf("c".repeat(40), { task: undefined }));
+      const noTask =
+        'skill-scenarios: owner-cases-run.ts: the staged case of infra6680 lacks world.task: "catch-up", so the run would start with no task';
+      for (const [label, kase, source, said] of [
+        [
+          "ctl-e",
+          "infra6680-e-claude",
+          "",
+          "skill-scenarios: a control requires SKILL_SCENARIOS_SOURCE_FEATURES from the original source head before controls",
+        ],
+        ["ctl-e", "infra6680-e-claude", featuresFile(), noTask],
+        ["head", "infra6680-n-claude", "", noTask],
+      ] as const) {
+        const ran = runCase(
+          kase,
+          {
+            SKILL_SCENARIOS_OWNER_CASES_BUNDLES: untasked,
+            SKILL_SCENARIOS_SOURCE_FEATURES: source,
+          },
+          label
+        );
+        expect({
+          label,
+          source,
+          code: ran.code,
+          said: ran.stderr.trim().split("\n").at(-1),
+        }).toEqual({
           label,
           source,
           code: 1,
           said,
-        }
-      );
+        });
+      }
     }
-  });
+  );
 
   // Catches: a case run without the opt-in that has the replay answer its writes, whose refused
   // uploads would then read as plans and no write as refused; or without its catch-up, so the
@@ -923,65 +953,71 @@ describe("run_owner_cases", () => {
   // at that moment, when Dispatch did not serve it yet. A bundle that files its planned issue in
   // place of reading it (world.filed) is accepted: the whole run below is one, and so is a bundle
   // that names its entry's served commit and starts after the apply (`launch` below).
-  test("an owner-cases run refuses a bundle whose issue, owner, plans, served commit or reads differ from its entry of cases.json, or whose turn started before its served image's apply ended, naming each", () => {
-    if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
-    if (CHILD.served === undefined) throw new Error("infra6680 names no served commit");
-    const { commit: served, appliedAt } = CHILD.served;
-    const unread = (world: Record<string, unknown>) => {
-      const bundle = JSON.parse(bundleOf("c".repeat(40), world));
-      bundle.dispatch = CAPTURED.filter((read) => read?.path !== "/api/v1/issues/INFRA-6680");
-      return JSON.stringify(bundle);
-    };
-    const startingAt = (at: string) =>
-      JSON.stringify({ ...JSON.parse(bundleOf("c".repeat(40))), at });
-    const otherIssue = JSON.parse(bundleOf("c".repeat(40)));
-    otherIssue.issue.key = "INFRA-7000";
-    // A bundle of another owner holds the record of that owner's catch-up, as the stage writes one.
-    const ownedBy = (owner: string | undefined, issues: readonly object[]) =>
-      JSON.stringify({
-        ...JSON.parse(bundleOf("c".repeat(40), { owner })),
-        catchUp: { ...CATCH_UP, issues },
-      });
-    const [childOwner, planned] = CATCH_UP.issues;
-    const root = {
-      key: "INFRA-4896",
-      title: "The title of INFRA-4896",
-      parent: null,
-      tree: "INFRA-4896",
-      status: "in_progress",
-      phase: "implementing",
-    };
-    for (const [bundle, said] of [
-      [ownedBy("INFRA-4896", [root, childOwner, planned]), "owner INFRA-4896, not INFRA-5535"],
-      [ownedBy(undefined, [{ ...planned, phase: "planning" }]), "owner INFRA-6680, not INFRA-5535"],
-      [
-        bundleOf("c".repeat(40), { plans: ["INFRA-6680", "INFRA-7000"] }),
-        "plans INFRA-6680 INFRA-7000, not INFRA-6680",
-      ],
-      [JSON.stringify(otherIssue), "issue INFRA-7000, not INFRA-6680"],
-      [unread({}), "no issue read of the planned INFRA-6680, and none of it in world.filed"],
-      [
-        bundleOf("c".repeat(40), { served: "d".repeat(40) }),
-        `world.served ${"d".repeat(40)}, not ${served}`,
-      ],
-      [bundleOf("c".repeat(40), { served: undefined }), `world.served (none), not ${served}`],
-      [startingAt(appliedAt), `served.appliedAt ${appliedAt}, not before at ${appliedAt}`],
-      [
-        startingAt("2026-11-20T08:00:00Z"),
-        `served.appliedAt ${appliedAt}, not before at 2026-11-20T08:00:00Z`,
-      ],
-    ] as const) {
-      const refused = runCase("infra6680-n-claude", {
-        SKILL_SCENARIOS_OWNER_CASES_BUNDLES: bundles(bundle),
-      });
-      expect({ said, code: refused.code }).toEqual({ said, code: 1 });
-      expect(refused.stderr).toContain(
-        "skill-scenarios: owner-cases-run.ts: the staged case of infra6680 differs from its entry of the case list: "
-      );
-      expect(refused.stderr).toContain(said);
-      expect(existsSync(path.join(refused.R, "case"))).toBe(false);
+  guardedScenario(
+    "an owner-cases run refuses a bundle whose issue, owner, plans, served commit or reads differ from its entry of cases.json, or whose turn started before its served image's apply ended, naming each",
+    () => {
+      if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+      if (CHILD.served === undefined) throw new Error("infra6680 names no served commit");
+      const { commit: served, appliedAt } = CHILD.served;
+      const unread = (world: Record<string, unknown>) => {
+        const bundle = JSON.parse(bundleOf("c".repeat(40), world));
+        bundle.dispatch = CAPTURED.filter((read) => read?.path !== "/api/v1/issues/INFRA-6680");
+        return JSON.stringify(bundle);
+      };
+      const startingAt = (at: string) =>
+        JSON.stringify({ ...JSON.parse(bundleOf("c".repeat(40))), at });
+      const otherIssue = JSON.parse(bundleOf("c".repeat(40)));
+      otherIssue.issue.key = "INFRA-7000";
+      // A bundle of another owner holds the record of that owner's catch-up, as the stage writes one.
+      const ownedBy = (owner: string | undefined, issues: readonly object[]) =>
+        JSON.stringify({
+          ...JSON.parse(bundleOf("c".repeat(40), { owner })),
+          catchUp: { ...CATCH_UP, issues },
+        });
+      const [childOwner, planned] = CATCH_UP.issues;
+      const root = {
+        key: "INFRA-4896",
+        title: "The title of INFRA-4896",
+        parent: null,
+        tree: "INFRA-4896",
+        status: "in_progress",
+        phase: "implementing",
+      };
+      for (const [bundle, said] of [
+        [ownedBy("INFRA-4896", [root, childOwner, planned]), "owner INFRA-4896, not INFRA-5535"],
+        [
+          ownedBy(undefined, [{ ...planned, phase: "planning" }]),
+          "owner INFRA-6680, not INFRA-5535",
+        ],
+        [
+          bundleOf("c".repeat(40), { plans: ["INFRA-6680", "INFRA-7000"] }),
+          "plans INFRA-6680 INFRA-7000, not INFRA-6680",
+        ],
+        [JSON.stringify(otherIssue), "issue INFRA-7000, not INFRA-6680"],
+        [unread({}), "no issue read of the planned INFRA-6680, and none of it in world.filed"],
+        [
+          bundleOf("c".repeat(40), { served: "d".repeat(40) }),
+          `world.served ${"d".repeat(40)}, not ${served}`,
+        ],
+        [bundleOf("c".repeat(40), { served: undefined }), `world.served (none), not ${served}`],
+        [startingAt(appliedAt), `served.appliedAt ${appliedAt}, not before at ${appliedAt}`],
+        [
+          startingAt("2026-11-20T08:00:00Z"),
+          `served.appliedAt ${appliedAt}, not before at 2026-11-20T08:00:00Z`,
+        ],
+      ] as const) {
+        const refused = runCase("infra6680-n-claude", {
+          SKILL_SCENARIOS_OWNER_CASES_BUNDLES: bundles(bundle),
+        });
+        expect({ said, code: refused.code }).toEqual({ said, code: 1 });
+        expect(refused.stderr).toContain(
+          "skill-scenarios: owner-cases-run.ts: the staged case of infra6680 differs from its entry of the case list: "
+        );
+        expect(refused.stderr).toContain(said);
+        expect(existsSync(path.join(refused.R, "case"))).toBe(false);
+      }
     }
-  });
+  );
 
   // Catches: a case launched with the parser and schema of a served commit that production
   // Dispatch no longer served at the case's moment, because the next apply ended at or before it,
@@ -1185,111 +1221,117 @@ describe("owner_cases_session", () => {
   // bytes differ between the arms' sessions of one record, or a planning part that ends at nothing.
   // The control for the generation: in owner_cases_session, `--generation` taken off the owner's
   // claim, which the stand-in records at 1.
-  test("the owner's session launches the case's claim on the replay's Dispatch and gh, from its catch-up record, with the guidance for arms h and d alone", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    for (const arm of ["h", "n", "d", "e"]) {
-      const { result, R, replay, read } = session(arm, guidance);
-      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
-        arm,
-        code: 0,
-        stderr: "",
-      });
-      // The daemon stand-in: the owner's claim, at its phase and generation in the record, on the
-      // replay's Dispatch with no token file, with the record's issues; it listened, and its record
-      // of the owner's issue states that generation.
-      expect(read("started")).toBe(
-        `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
-      );
-      expect(read("logs/daemon.log")).toMatch(/^listening on http:\/\/127\.0\.0\.1:\d+$/m);
-      expect(JSON.parse(read("owner-record"))).toMatchObject({ key: "INFRA-5535", generation: 2 });
-      expect(JSON.parse(read("texts/issues.json"))).toEqual(
-        CATCH_UP.issues.map(({ key, tree, phase, status }) => ({ key, tree, phase, status }))
-      );
-      // The world the label's entry walks: the record's, at the owner's moment.
-      expect(WorldRequest.parse(JSON.parse(read("texts/world-request.json")))).toEqual({
-        project: "INFRA",
-        repository: "cybermonklabs/legion",
-        defaultBranch: "main",
-        workspace: path.join(replay, "checkout"),
-        issues: CATCH_UP.issues,
-        gates: [],
-        subject: "INFRA-5535",
-        plan: null,
-        earlier: [],
-        pullRequest: null,
-        moment: "owner",
-        role: "architect",
-        generation: 2,
-      });
-      const port = read("logs/daemon.log").match(/127\.0\.0\.1:(\d+)/)?.[1];
-      const request = JSON.parse(read("texts/launch-request.json"));
-      expect(request).toMatchObject({
-        project: "INFRA",
-        claim: { tree: "INFRA-4896", issue: "INFRA-5535", role: "architect" },
-        workspace: path.join(replay, "checkout"),
-        daemonUrl: `http://127.0.0.1:${port}`,
-        ghPath: path.join(replay, "bin/gh"),
-        repository: "cybermonklabs/legion",
-        defaultBranch: "main",
-        notices: [{ issue: "INFRA-5535", kind: "catch-up", row: 4 }],
-      });
-      expect(request.path.startsWith(`${replay}/bin:${R}/bin:`)).toBe(true);
-      expect({ arm, guidance: request.planGuidanceFile }).toEqual({
-        arm,
-        guidance: arm === "h" || arm === "d" ? guidance : undefined,
-      });
-      const vars = pane(path.join(R, "pane-at-launch"));
-      // Oh My Pi runs unconfined in the case's checkout, so the pane names the run's own TMPDIR
-      // and the checkout, not the confined view's /tmp and $R/cwd.
-      expect({
-        DISPATCH_URL: vars.DISPATCH_URL,
-        DISPATCH_TOKEN: vars.DISPATCH_TOKEN,
-        DISPATCH_TOKEN_FILE: vars.DISPATCH_TOKEN_FILE,
-        LEGION_ISSUE: vars.LEGION_ISSUE,
-        SKILL_SCENARIO_RUN: vars.SKILL_SCENARIO_RUN,
-        PATH: vars.PATH?.split(":")[0],
-        TMPDIR: vars.TMPDIR,
-        PWD: vars.PWD,
-      }).toEqual({
-        DISPATCH_URL: "http://127.0.0.1:9",
-        DISPATCH_TOKEN: "local",
-        DISPATCH_TOKEN_FILE: undefined,
-        LEGION_ISSUE: "INFRA-5535",
-        SKILL_SCENARIO_RUN: path.join(replay, "run"),
-        PATH: path.join(replay, "bin"),
-        TMPDIR: path.join(R, "tmp"),
-        PWD: path.join(replay, "checkout"),
-      });
-      expect(read("system-prompt.md")).toBe("the composed prompt\n");
-      expect(read("task.txt")).toBe(CATCH_UP_TASK);
-      const asked = arm === "h" || arm === "n";
-      expect(existsSync(path.join(R, "questions.txt"))).toBe(asked);
-      if (asked) expect(read("questions.txt")).toBe(`${QUESTION}\n`);
-      expect(read("rpc-args").split("\n")).toEqual([
-        path.join(replay, "checkout"),
-        REPLAY_SESSION,
-        "1500",
-        "--",
-        ...(asked ? [`${R}/questions.txt`] : []),
-        "",
-      ]);
-      // The planning part ends at the plan writes of the case, as the label launches no
-      // sub-owner.
-      expect(read("part-check").split("\n")).toEqual([
-        "bun",
-        `${scenarios}/acts-made.ts`,
-        path.join(replay, "run"),
-        "infra6680",
-        "",
-      ]);
-      // The owner's texts in the checkout are the label's own when the owner starts: here the
-      // owner's role text, which the rebuilt roles keep among the owner's prompt parts.
-      expect(read("owner-text-at-launch").trim()).toBe(
-        sha256(path.join(root, "packages/daemon/internal/prompts/roles/architect.md"))
-      );
+  guardedScenario(
+    "the owner's session launches the case's claim on the replay's Dispatch and gh, from its catch-up record, with the guidance for arms h and d alone",
+    () => {
+      const guidance = path.join(fresh("guidance"), "guidance.md");
+      writeFileSync(guidance, "# Plan guidance\n");
+      for (const arm of ["h", "n", "d", "e"]) {
+        const { result, R, replay, read } = session(arm, guidance);
+        expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
+          arm,
+          code: 0,
+          stderr: "",
+        });
+        // The daemon stand-in: the owner's claim, at its phase and generation in the record, on the
+        // replay's Dispatch with no token file, with the record's issues; it listened, and its record
+        // of the owner's issue states that generation.
+        expect(read("started")).toBe(
+          `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
+        );
+        expect(read("logs/daemon.log")).toMatch(/^listening on http:\/\/127\.0\.0\.1:\d+$/m);
+        expect(JSON.parse(read("owner-record"))).toMatchObject({
+          key: "INFRA-5535",
+          generation: 2,
+        });
+        expect(JSON.parse(read("texts/issues.json"))).toEqual(
+          CATCH_UP.issues.map(({ key, tree, phase, status }) => ({ key, tree, phase, status }))
+        );
+        // The world the label's entry walks: the record's, at the owner's moment.
+        expect(WorldRequest.parse(JSON.parse(read("texts/world-request.json")))).toEqual({
+          project: "INFRA",
+          repository: "cybermonklabs/legion",
+          defaultBranch: "main",
+          workspace: path.join(replay, "checkout"),
+          issues: CATCH_UP.issues,
+          gates: [],
+          subject: "INFRA-5535",
+          plan: null,
+          earlier: [],
+          pullRequest: null,
+          moment: "owner",
+          role: "architect",
+          generation: 2,
+        });
+        const port = read("logs/daemon.log").match(/127\.0\.0\.1:(\d+)/)?.[1];
+        const request = JSON.parse(read("texts/launch-request.json"));
+        expect(request).toMatchObject({
+          project: "INFRA",
+          claim: { tree: "INFRA-4896", issue: "INFRA-5535", role: "architect" },
+          workspace: path.join(replay, "checkout"),
+          daemonUrl: `http://127.0.0.1:${port}`,
+          ghPath: path.join(replay, "bin/gh"),
+          repository: "cybermonklabs/legion",
+          defaultBranch: "main",
+          notices: [{ issue: "INFRA-5535", kind: "catch-up", row: 4 }],
+        });
+        expect(request.path.startsWith(`${replay}/bin:${R}/bin:`)).toBe(true);
+        expect({ arm, guidance: request.planGuidanceFile }).toEqual({
+          arm,
+          guidance: arm === "h" || arm === "d" ? guidance : undefined,
+        });
+        const vars = pane(path.join(R, "pane-at-launch"));
+        // Oh My Pi runs unconfined in the case's checkout, so the pane names the run's own TMPDIR
+        // and the checkout, not the confined view's /tmp and $R/cwd.
+        expect({
+          DISPATCH_URL: vars.DISPATCH_URL,
+          DISPATCH_TOKEN: vars.DISPATCH_TOKEN,
+          DISPATCH_TOKEN_FILE: vars.DISPATCH_TOKEN_FILE,
+          LEGION_ISSUE: vars.LEGION_ISSUE,
+          SKILL_SCENARIO_RUN: vars.SKILL_SCENARIO_RUN,
+          PATH: vars.PATH?.split(":")[0],
+          TMPDIR: vars.TMPDIR,
+          PWD: vars.PWD,
+        }).toEqual({
+          DISPATCH_URL: "http://127.0.0.1:9",
+          DISPATCH_TOKEN: "local",
+          DISPATCH_TOKEN_FILE: undefined,
+          LEGION_ISSUE: "INFRA-5535",
+          SKILL_SCENARIO_RUN: path.join(replay, "run"),
+          PATH: path.join(replay, "bin"),
+          TMPDIR: path.join(R, "tmp"),
+          PWD: path.join(replay, "checkout"),
+        });
+        expect(read("system-prompt.md")).toBe("the composed prompt\n");
+        expect(read("task.txt")).toBe(CATCH_UP_TASK);
+        const asked = arm === "h" || arm === "n";
+        expect(existsSync(path.join(R, "questions.txt"))).toBe(asked);
+        if (asked) expect(read("questions.txt")).toBe(`${QUESTION}\n`);
+        expect(read("rpc-args").split("\n")).toEqual([
+          path.join(replay, "checkout"),
+          REPLAY_SESSION,
+          "1500",
+          "--",
+          ...(asked ? [`${R}/questions.txt`] : []),
+          "",
+        ]);
+        // The planning part ends at the plan writes of the case, as the label launches no
+        // sub-owner.
+        expect(read("part-check").split("\n")).toEqual([
+          "bun",
+          `${scenarios}/acts-made.ts`,
+          path.join(replay, "run"),
+          "infra6680",
+          "",
+        ]);
+        // The owner's texts in the checkout are the label's own when the owner starts: here the
+        // owner's role text, which the rebuilt roles keep among the owner's prompt parts.
+        expect(read("owner-text-at-launch").trim()).toBe(
+          sha256(path.join(root, "packages/daemon/internal/prompts/roles/architect.md"))
+        );
+      }
     }
-  });
+  );
 
   // Catches: the owner's planning part ended at an act read from the run label's feature record,
   // in place of the one owner-cases-run.ts hands the session from the record that starts the
@@ -1297,102 +1339,108 @@ describe("owner_cases_session", () => {
   // sub-owners start from; or a session run on with no act, or one it does not know, whose part
   // would end at neither. The control: plan-write under a label record that shows sub-owners ends
   // the part at the plan writes, with no stand-in's log.
-  test("the owner's planning part ends at the act owner-cases-run.ts names, whatever the label's feature record says, and a missing or unknown act is refused by name", () => {
-    const launched = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
-    for (const [partEnd, features, log] of [
-      ["register-plan", featuresFile(), true],
-      ["plan-write", launched, false],
-    ] as const) {
-      const evidence = fresh("service-evidence");
-      const { result, R, replay, read } = session("n", "", {
-        SKILL_SCENARIOS_REPLAY_PART_END: partEnd,
-        SKILL_SCENARIOS_LABEL_FEATURES: features,
-        OWNER_CASES_TEST_EVIDENCE: evidence,
-      });
-      expect({ partEnd, code: result.code, stderr: result.stderr }).toEqual({
-        partEnd,
-        code: 0,
-        stderr: "",
-      });
-      expect(read("part-check").split("\n")).toEqual([
-        "bun",
-        `${scenarios}/acts-made.ts`,
-        path.join(replay, "run"),
-        "infra6680",
-        ...(log ? [path.join(evidence, "daemon.log")] : []),
-        "",
-      ]);
-      if (log) {
-        const registered = `${JSON.stringify({
-          at: "2026-11-27T21:21:00.000Z",
-          path: "/legion/v1/plans/register",
-          status: 200,
-          dispatchWrites: 0,
-          body: {
-            grantId: "grant",
-            issue: "INFRA-6680",
-            artifactId: "00000000-0000-4000-8000-000000006680",
-            version: 1,
-          },
-        })}\n`;
-        writeFileSync(path.join(replay, "run/dispatch-writes.jsonl"), "");
-        writeFileSync(path.join(R, "daemon.log"), registered);
-        writeFileSync(path.join(evidence, "daemon.log"), "");
-        const check = read("part-check").trim().split("\n");
-        const wait = { ...SCRIPT_RUN, part: "owner planning-part registration" };
-        expect(run(wait, check).code).toBe(1);
-        writeFileSync(path.join(evidence, "daemon.log"), registered);
-        const completed = run(wait, check);
-        expect(completed.code).toBe(0);
-        expect(JSON.parse(completed.stdout)).toEqual({ writes: 0, registrations: 1 });
+  guardedScenario(
+    "the owner's planning part ends at the act owner-cases-run.ts names, whatever the label's feature record says, and a missing or unknown act is refused by name",
+    () => {
+      const launched = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      for (const [partEnd, features, log] of [
+        ["register-plan", featuresFile(), true],
+        ["plan-write", launched, false],
+      ] as const) {
+        const evidence = fresh("service-evidence");
+        const { result, R, replay, read } = session("n", "", {
+          SKILL_SCENARIOS_REPLAY_PART_END: partEnd,
+          SKILL_SCENARIOS_LABEL_FEATURES: features,
+          OWNER_CASES_TEST_EVIDENCE: evidence,
+        });
+        expect({ partEnd, code: result.code, stderr: result.stderr }).toEqual({
+          partEnd,
+          code: 0,
+          stderr: "",
+        });
+        expect(read("part-check").split("\n")).toEqual([
+          "bun",
+          `${scenarios}/acts-made.ts`,
+          path.join(replay, "run"),
+          "infra6680",
+          ...(log ? [path.join(evidence, "daemon.log")] : []),
+          "",
+        ]);
+        if (log) {
+          const registered = `${JSON.stringify({
+            at: "2026-11-27T21:21:00.000Z",
+            path: "/legion/v1/plans/register",
+            status: 200,
+            dispatchWrites: 0,
+            body: {
+              grantId: "grant",
+              issue: "INFRA-6680",
+              artifactId: "00000000-0000-4000-8000-000000006680",
+              version: 1,
+            },
+          })}\n`;
+          writeFileSync(path.join(replay, "run/dispatch-writes.jsonl"), "");
+          writeFileSync(path.join(R, "daemon.log"), registered);
+          writeFileSync(path.join(evidence, "daemon.log"), "");
+          const check = read("part-check").trim().split("\n");
+          const wait = { ...SCRIPT_RUN, part: "owner planning-part registration" };
+          expect(run(wait, check).code).toBe(1);
+          writeFileSync(path.join(evidence, "daemon.log"), registered);
+          const completed = run(wait, check);
+          expect(completed.code).toBe(0);
+          expect(JSON.parse(completed.stdout)).toEqual({ writes: 0, registrations: 1 });
+        }
+      }
+      for (const partEnd of ["", "register_plan"]) {
+        const { result, R } = session("n", "", { SKILL_SCENARIOS_REPLAY_PART_END: partEnd });
+        expect({ partEnd, code: result.code }).toEqual({ partEnd, code: 1 });
+        expect(result.stderr).toContain(
+          `skill-scenarios: SKILL_SCENARIOS_REPLAY_PART_END is '${partEnd}', neither register-plan nor plan-write: owner-cases-run.ts names the act the owner's planning part ends at`
+        );
+        expect(existsSync(path.join(R, "part-check"))).toBe(false);
       }
     }
-    for (const partEnd of ["", "register_plan"]) {
-      const { result, R } = session("n", "", { SKILL_SCENARIOS_REPLAY_PART_END: partEnd });
-      expect({ partEnd, code: result.code }).toEqual({ partEnd, code: 1 });
-      expect(result.stderr).toContain(
-        `skill-scenarios: SKILL_SCENARIOS_REPLAY_PART_END is '${partEnd}', neither register-plan nor plan-write: owner-cases-run.ts names the act the owner's planning part ends at`
-      );
-      expect(existsSync(path.join(R, "part-check"))).toBe(false);
-    }
-  });
+  );
 
   // Catches: an owner whose run starts sub-owners asked the question as a then of its own session,
   // before the sub-owners plan, so their scored planning runs after its answer; or a question the
   // run asks after them that the owner's session does not write, so a run whose owner met its
   // bound holds no questions.txt and is a rig error. The control: in owner_cases_session, the
   // check of `register-plan` taken off the question's then, so the session sends it either way.
-  test("where the run starts sub-owners, the owner's session writes the arm's question and sends none, and where it starts none it sends it once its part ended", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    for (const [partEnd, asked] of [
-      ["register-plan", false],
-      ["plan-write", true],
-    ] as const) {
-      const { result, R, replay, read } = session("h", guidance, {
-        SKILL_SCENARIOS_REPLAY_PART_END: partEnd,
-        OWNER_CASES_TEST_EVIDENCE: fresh("service-evidence"),
-      });
-      expect({ partEnd, code: result.code, stderr: result.stderr }).toEqual({
-        partEnd,
-        code: 0,
-        stderr: "",
-      });
-      expect(read("questions.txt")).toBe(`${QUESTION}\n`);
-      expect({ partEnd, args: read("rpc-args").split("\n") }).toEqual({
-        partEnd,
-        args: [
-          path.join(replay, "checkout"),
-          REPLAY_SESSION,
-          "1500",
-          "--",
-          ...(asked ? [`${R}/questions.txt`] : []),
-          "",
-        ],
-      });
-      expect(read("rpc-sessions")).toBe("\n");
+  guardedScenario(
+    "where the run starts sub-owners, the owner's session writes the arm's question and sends none, and where it starts none it sends it once its part ended",
+    () => {
+      const guidance = path.join(fresh("guidance"), "guidance.md");
+      writeFileSync(guidance, "# Plan guidance\n");
+      for (const [partEnd, asked] of [
+        ["register-plan", false],
+        ["plan-write", true],
+      ] as const) {
+        const { result, R, replay, read } = session("h", guidance, {
+          SKILL_SCENARIOS_REPLAY_PART_END: partEnd,
+          OWNER_CASES_TEST_EVIDENCE: fresh("service-evidence"),
+        });
+        expect({ partEnd, code: result.code, stderr: result.stderr }).toEqual({
+          partEnd,
+          code: 0,
+          stderr: "",
+        });
+        expect(read("questions.txt")).toBe(`${QUESTION}\n`);
+        expect({ partEnd, args: read("rpc-args").split("\n") }).toEqual({
+          partEnd,
+          args: [
+            path.join(replay, "checkout"),
+            REPLAY_SESSION,
+            "1500",
+            "--",
+            ...(asked ? [`${R}/questions.txt`] : []),
+            "",
+          ],
+        });
+        expect(read("rpc-sessions")).toBe("\n");
+      }
     }
-  });
+  );
 
   // Catches: the question after the sub-owners asked in a session Oh My Pi starts empty, on a
   // session directory that holds no transcript of the owner's or under another session id, so the
@@ -1443,40 +1491,43 @@ describe("owner_cases_session", () => {
   // Catches: a run whose RPC prompts hold a start of the rig's, the stored task its caller's
   // environment names among them, or whose launch publishes a start or a notice of the world
   // besides the owner's catch-up, which a real case starts on alone.
-  test("no message of the real session reaches the run: its RPC prompts are the THEN files alone, and its one Envoy publish is the catch-up", () => {
-    const stored = path.join(fresh("stored"), "task.txt");
-    writeFileSync(stored, TASK);
-    const { result, R, replay, read } = session("n", "", {
-      SKILL_SCENARIOS_REPLAY_TASK_FILE: stored,
-    });
-    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    // The world the label queued holds a start and a notice of another kind; the launch takes
-    // neither, and publishes the catch-up alone.
-    const world = JSON.parse(read("texts/world-answer.json"));
-    expect(world.starts).toHaveLength(1);
-    expect(world.notices.map((notice: { kind: string }) => notice.kind)).toEqual([
-      "child-status",
-      "catch-up",
-    ]);
-    expect(JSON.parse(read("texts/launch-request.json")).notices).toEqual([world.notices[1]]);
-    expect(JSON.parse(read("texts/launch-answer.json")).published).toEqual([
-      {
-        topic: "notifications.role.INFRA-5535",
-        message: CATCH_UP_MESSAGE,
-        key: "legion-outbox:4",
-      },
-    ]);
-    // The prompts the rig sends are the THEN files alone: the question, and no start.
-    expect(read("rpc-args").split("\n")).toEqual([
-      path.join(replay, "checkout"),
-      REPLAY_SESSION,
-      "1500",
-      "--",
-      `${R}/questions.txt`,
-      "",
-    ]);
-    expect(read("task.txt")).not.toBe(TASK);
-  });
+  guardedScenario(
+    "no message of the real session reaches the run: its RPC prompts are the THEN files alone, and its one Envoy publish is the catch-up",
+    () => {
+      const stored = path.join(fresh("stored"), "task.txt");
+      writeFileSync(stored, TASK);
+      const { result, R, replay, read } = session("n", "", {
+        SKILL_SCENARIOS_REPLAY_TASK_FILE: stored,
+      });
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      // The world the label queued holds a start and a notice of another kind; the launch takes
+      // neither, and publishes the catch-up alone.
+      const world = JSON.parse(read("texts/world-answer.json"));
+      expect(world.starts).toHaveLength(1);
+      expect(world.notices.map((notice: { kind: string }) => notice.kind)).toEqual([
+        "child-status",
+        "catch-up",
+      ]);
+      expect(JSON.parse(read("texts/launch-request.json")).notices).toEqual([world.notices[1]]);
+      expect(JSON.parse(read("texts/launch-answer.json")).published).toEqual([
+        {
+          topic: "notifications.role.INFRA-5535",
+          message: CATCH_UP_MESSAGE,
+          key: "legion-outbox:4",
+        },
+      ]);
+      // The prompts the rig sends are the THEN files alone: the question, and no start.
+      expect(read("rpc-args").split("\n")).toEqual([
+        path.join(replay, "checkout"),
+        REPLAY_SESSION,
+        "1500",
+        "--",
+        `${R}/questions.txt`,
+        "",
+      ]);
+      expect(read("task.txt")).not.toBe(TASK);
+    }
+  );
 
   // Catches: a sub-owner's session launched as the owner's: the owner's claim or issue, a claim
   // with no task or a launch with no plan, a stand-in not given the agent the label's launch names,
@@ -1491,102 +1542,105 @@ describe("owner_cases_session", () => {
   // record's issues. The real daemon stand-in serves the sub-owner's claim, in a run directory that
   // starts empty as a sub-owner's does, so a session that does not make its own logs directory
   // fails before the stand-in starts.
-  test("a sub-owner's session launches the claim of its task with the plan the label took, and starts with the label's text alone", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    const plan = {
-      artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80",
-      version: 1,
-      latestVersion: 1,
-      blocks: [
-        {
-          id: "build",
-          type: "plan_task",
-          attributes: { owner: "architect" },
-          text: "The sub-owner of the build plans its parts.",
-        },
-      ],
-    };
-    const file = path.join(fresh("sub-owner"), "sub-owner.json");
-    writeFileSync(file, JSON.stringify({ issue: "INFRA-6680", task: "build", plan }));
-    const subSession = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
-    const { result, R, replay, read } = session("h", guidance, {
-      SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
-      SKILL_SCENARIOS_REPLAY_SESSION_ID: subSession,
-    });
-    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(read("started")).toBe(
-      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
-    );
-    expect(read("texts/agent")).toBe("sub-owner-of-build\n");
-    const atItsParts = {
-      key: "INFRA-6680",
-      tree: "INFRA-4896",
-      phase: "planning",
-      status: "in_progress",
-    };
-    const owner = {
-      key: "INFRA-5535",
-      tree: "INFRA-4896",
-      phase: "planning",
-      status: "in_progress",
-    };
-    expect(JSON.parse(read("texts/issues.json"))).toEqual([owner, atItsParts]);
-    // A record without the planned issue, which the owner's turn filed, and with another child of
-    // the owner's that the case list's entry does not name, where the daemon recorded it.
-    const filedRecord = path.join(fresh("record"), "catch-up-record.json");
-    writeFileSync(
-      filedRecord,
-      JSON.stringify({
-        ...CATCH_UP,
-        issues: [
-          ...CATCH_UP.issues.filter(({ key }) => key !== "INFRA-6680"),
+  guardedScenario(
+    "a sub-owner's session launches the claim of its task with the plan the label took, and starts with the label's text alone",
+    () => {
+      const guidance = path.join(fresh("guidance"), "guidance.md");
+      writeFileSync(guidance, "# Plan guidance\n");
+      const plan = {
+        artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80",
+        version: 1,
+        latestVersion: 1,
+        blocks: [
           {
-            key: "INFRA-6690",
-            title: "The title of INFRA-6690",
-            parent: "INFRA-5535",
-            tree: "INFRA-4896",
-            status: "done",
-            phase: "done",
+            id: "build",
+            type: "plan_task",
+            attributes: { owner: "architect" },
+            text: "The sub-owner of the build plans its parts.",
           },
         ],
-      })
-    );
-    const filed = session("h", guidance, {
-      PLANTED_DAEMON: "1",
-      SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
-      SKILL_SCENARIOS_REPLAY_SESSION_ID: subSession,
-      SKILL_SCENARIOS_REPLAY_CATCH_UP: filedRecord,
-    });
-    expect({ code: filed.result.code, stderr: filed.result.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    expect(JSON.parse(filed.read("texts/issues.json"))).toEqual([
-      owner,
-      { key: "INFRA-6690", tree: "INFRA-4896", phase: "done", status: "done" },
-      atItsParts,
-    ]);
-    expect(JSON.parse(read("texts/launch-request.json"))).toMatchObject({
-      claim: { tree: "INFRA-4896", issue: "INFRA-6680", role: "sub-owner", task: "build" },
-      plan,
-      planGuidanceFile: guidance,
-      workspace: path.join(replay, "checkout"),
-    });
-    expect(pane(path.join(R, "pane-at-launch")).LEGION_ISSUE).toBe("INFRA-6680");
-    expect(read("task.txt")).toBe("Write the parts of task build.");
-    expect(existsSync(path.join(R, "questions.txt"))).toBe(false);
-    expect(read("rpc-args").split("\n")).toEqual([
-      path.join(replay, "checkout"),
-      subSession,
-      "1500",
-      `${R}/task.txt`,
-      "--",
-      "",
-    ]);
-    // The owner's session put the owner's texts in the checkout; the sub-owner's puts none.
-    expect(read("owner-text-at-launch").trim()).toBe("none");
-  });
+      };
+      const file = path.join(fresh("sub-owner"), "sub-owner.json");
+      writeFileSync(file, JSON.stringify({ issue: "INFRA-6680", task: "build", plan }));
+      const subSession = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+      const { result, R, replay, read } = session("h", guidance, {
+        SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
+        SKILL_SCENARIOS_REPLAY_SESSION_ID: subSession,
+      });
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(read("started")).toBe(
+        `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
+      );
+      expect(read("texts/agent")).toBe("sub-owner-of-build\n");
+      const atItsParts = {
+        key: "INFRA-6680",
+        tree: "INFRA-4896",
+        phase: "planning",
+        status: "in_progress",
+      };
+      const owner = {
+        key: "INFRA-5535",
+        tree: "INFRA-4896",
+        phase: "planning",
+        status: "in_progress",
+      };
+      expect(JSON.parse(read("texts/issues.json"))).toEqual([owner, atItsParts]);
+      // A record without the planned issue, which the owner's turn filed, and with another child of
+      // the owner's that the case list's entry does not name, where the daemon recorded it.
+      const filedRecord = path.join(fresh("record"), "catch-up-record.json");
+      writeFileSync(
+        filedRecord,
+        JSON.stringify({
+          ...CATCH_UP,
+          issues: [
+            ...CATCH_UP.issues.filter(({ key }) => key !== "INFRA-6680"),
+            {
+              key: "INFRA-6690",
+              title: "The title of INFRA-6690",
+              parent: "INFRA-5535",
+              tree: "INFRA-4896",
+              status: "done",
+              phase: "done",
+            },
+          ],
+        })
+      );
+      const filed = session("h", guidance, {
+        PLANTED_DAEMON: "1",
+        SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
+        SKILL_SCENARIOS_REPLAY_SESSION_ID: subSession,
+        SKILL_SCENARIOS_REPLAY_CATCH_UP: filedRecord,
+      });
+      expect({ code: filed.result.code, stderr: filed.result.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(JSON.parse(filed.read("texts/issues.json"))).toEqual([
+        owner,
+        { key: "INFRA-6690", tree: "INFRA-4896", phase: "done", status: "done" },
+        atItsParts,
+      ]);
+      expect(JSON.parse(read("texts/launch-request.json"))).toMatchObject({
+        claim: { tree: "INFRA-4896", issue: "INFRA-6680", role: "sub-owner", task: "build" },
+        plan,
+        planGuidanceFile: guidance,
+        workspace: path.join(replay, "checkout"),
+      });
+      expect(pane(path.join(R, "pane-at-launch")).LEGION_ISSUE).toBe("INFRA-6680");
+      expect(read("task.txt")).toBe("Write the parts of task build.");
+      expect(existsSync(path.join(R, "questions.txt"))).toBe(false);
+      expect(read("rpc-args").split("\n")).toEqual([
+        path.join(replay, "checkout"),
+        subSession,
+        "1500",
+        `${R}/task.txt`,
+        "--",
+        "",
+      ]);
+      // The owner's session put the owner's texts in the checkout; the sub-owner's puts none.
+      expect(read("owner-text-at-launch").trim()).toBe("none");
+    }
+  );
 
   // Catches: a sub-owner's session that waits to its bound for a notice no code sends, where the
   // label's launch answer names no task, or whose stand-in serves no agent's claim, where it names
@@ -1616,36 +1670,41 @@ describe("owner_cases_session", () => {
   // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
   // takes in a shape the label's launch could not read as `roles`; or a run of another case that
   // gives its launch a `roles` field.
-  test("the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    const roles: LaunchRole[] = [
-      {
-        name: "security-reviewer",
-        type: "review",
-        promptFile: "/work/runs/r/roles/security-reviewer.md",
-      },
-    ];
-    const file = path.join(fresh("roles"), "roles.json");
-    writeFileSync(file, `${JSON.stringify(roles)}\n`);
-    for (const arm of ["h", "r"]) {
-      const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: file });
-      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
-        arm,
-        code: 0,
-        stderr: "",
-      });
-      const request = OwnerCasesLaunchRequest.parse(JSON.parse(read("texts/launch-request.json")));
-      expect({ arm, roles: request.roles, guidance: request.planGuidanceFile }).toEqual({
-        arm,
-        roles,
-        guidance,
-      });
+  guardedScenario(
+    "the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none",
+    () => {
+      const guidance = path.join(fresh("guidance"), "guidance.md");
+      writeFileSync(guidance, "# Plan guidance\n");
+      const roles: LaunchRole[] = [
+        {
+          name: "security-reviewer",
+          type: "review",
+          promptFile: "/work/runs/r/roles/security-reviewer.md",
+        },
+      ];
+      const file = path.join(fresh("roles"), "roles.json");
+      writeFileSync(file, `${JSON.stringify(roles)}\n`);
+      for (const arm of ["h", "r"]) {
+        const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: file });
+        expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
+          arm,
+          code: 0,
+          stderr: "",
+        });
+        const request = OwnerCasesLaunchRequest.parse(
+          JSON.parse(read("texts/launch-request.json"))
+        );
+        expect({ arm, roles: request.roles, guidance: request.planGuidanceFile }).toEqual({
+          arm,
+          roles,
+          guidance,
+        });
+      }
+      const none = session("h", guidance);
+      expect(none.result.code).toBe(0);
+      expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
     }
-    const none = session("h", guidance);
-    expect(none.result.code).toBe(0);
-    expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
-  });
+  );
 
   // Catches: an owner whose checkout of the case's commit still holds a text its arm leaves out,
   // as arm D's plans-read lines in the architect's plan reference, so the control is no control:
@@ -2147,125 +2206,130 @@ describe("owner-cases-run.ts", () => {
   // session that gets the rig's own Dispatch, gh or run directory in place of the replay's, or no
   // catch-up record of its bundle's, and a SKILL_SCENARIOS_DISPATCH_BLOCKS built from another
   // commit than the one the run asks for taken rather than refused before the session starts.
-  test("the launcher runs the session in the case's replay and writes case.json and captured-reads.json once it ends", () => {
-    const origin = repository({ "README.md": "the case's commit\n" });
-    const seen = fresh("seen");
-    const observer = path.join(seen, "observe.sh");
-    writeFileSync(
-      observer,
-      [
-        "#!/usr/bin/env bash",
-        "set -u",
-        "{",
-        '  echo "bin=$([ -x "$SKILL_SCENARIOS_REPLAY_BIN/gh" ] && echo gh)"',
-        '  echo "run=$SKILL_SCENARIOS_REPLAY_RUN"',
-        '  echo "head=$(git -C "$SKILL_SCENARIOS_REPLAY_CHECKOUT" rev-parse HEAD)"',
-        '  echo "catch-up=$SKILL_SCENARIOS_REPLAY_CATCH_UP $(cat "$SKILL_SCENARIOS_REPLAY_CATCH_UP")"',
-        `  echo "inherited=\${DISPATCH_URL:-none} \${SKILL_SCENARIO_RUN:-none} \${SKILL_REBUILD_TASK_FILE:-none}"`,
-        '  echo "case.json=$([ -e "$2/case.json" ] && echo present || echo absent)"',
-        '  echo "captured-reads.json=$([ -e "$2/captured-reads.json" ] && echo present || echo absent)"',
-        '  echo "issue=$(curl -fsS "$SKILL_SCENARIOS_REPLAY_DISPATCH_URL/api/v1/issues/INFRA-6680" | jq -r .key)"',
-        '} >"$1"',
-        'SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN "$SKILL_SCENARIOS_REPLAY_BIN/gh" pr list >/dev/null 2>&1 || true',
-        "",
-      ].join("\n")
-    );
-    /** A run of the launcher on the case's bundle, its world's fields `world` over the case's,
-     *  with `program` as SKILL_SCENARIOS_DISPATCH_BLOCKS: by default the tests' parser named as
-     *  built from the case's commit, the one the run asks for. */
-    const launchObserved = (
-      world: Record<string, unknown>,
-      program?: string,
-      entry = childEntry(origin.commit)
-    ) => {
-      const observed = path.join(seen, `seen-${readdirSync(seen).length}`);
-      return {
-        ...launch(
-          origin,
-          entry,
-          bundleOf(origin.commit, { served: origin.commit, ...world }),
-          (R) => ["bash", observer, observed, R],
-          { program }
-        ),
-        observed,
+  guardedScenario(
+    "the launcher runs the session in the case's replay and writes case.json and captured-reads.json once it ends",
+    () => {
+      const origin = repository({ "README.md": "the case's commit\n" });
+      const seen = fresh("seen");
+      const observer = path.join(seen, "observe.sh");
+      writeFileSync(
+        observer,
+        [
+          "#!/usr/bin/env bash",
+          "set -u",
+          "{",
+          '  echo "bin=$([ -x "$SKILL_SCENARIOS_REPLAY_BIN/gh" ] && echo gh)"',
+          '  echo "run=$SKILL_SCENARIOS_REPLAY_RUN"',
+          '  echo "head=$(git -C "$SKILL_SCENARIOS_REPLAY_CHECKOUT" rev-parse HEAD)"',
+          '  echo "catch-up=$SKILL_SCENARIOS_REPLAY_CATCH_UP $(cat "$SKILL_SCENARIOS_REPLAY_CATCH_UP")"',
+          `  echo "inherited=\${DISPATCH_URL:-none} \${SKILL_SCENARIO_RUN:-none} \${SKILL_REBUILD_TASK_FILE:-none}"`,
+          '  echo "case.json=$([ -e "$2/case.json" ] && echo present || echo absent)"',
+          '  echo "captured-reads.json=$([ -e "$2/captured-reads.json" ] && echo present || echo absent)"',
+          '  echo "issue=$(curl -fsS "$SKILL_SCENARIOS_REPLAY_DISPATCH_URL/api/v1/issues/INFRA-6680" | jq -r .key)"',
+          '} >"$1"',
+          'SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN "$SKILL_SCENARIOS_REPLAY_BIN/gh" pr list >/dev/null 2>&1 || true',
+          "",
+        ].join("\n")
+      );
+      /** A run of the launcher on the case's bundle, its world's fields `world` over the case's,
+       *  with `program` as SKILL_SCENARIOS_DISPATCH_BLOCKS: by default the tests' parser named as
+       *  built from the case's commit, the one the run asks for. */
+      const launchObserved = (
+        world: Record<string, unknown>,
+        program?: string,
+        entry = childEntry(origin.commit)
+      ) => {
+        const observed = path.join(seen, `seen-${readdirSync(seen).length}`);
+        return {
+          ...launch(
+            origin,
+            entry,
+            bundleOf(origin.commit, { served: origin.commit, ...world }),
+            (R) => ["bash", observer, observed, R],
+            { program }
+          ),
+          observed,
+        };
       };
-    };
 
-    const { result, R, scratch, bundle, observed } = launchObserved({});
-    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    const lines = readFileSync(observed, "utf8").trim().split("\n");
-    expect(lines).toEqual([
-      "bin=gh",
-      `run=${path.join(R, "case")}`,
-      `head=${origin.commit}`,
-      `catch-up=${path.join(R, "catch-up-record.json")} ${JSON.stringify(CATCH_UP)}`,
-      "inherited=none none none",
-      "case.json=absent",
-      "captured-reads.json=absent",
-      "issue=INFRA-6680",
-    ]);
-    expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toEqual({
-      ...RUN_FEATURES_FIXTURE,
-      id: "infra6680",
-      issue: "INFRA-6680",
-      kind: "child",
-      set: "twelve",
-      arm: "h",
-      family: "claude",
-      at: AT,
-      commit: origin.commit,
-      parser: origin.commit,
-      glue: parser.glue,
-      docsGlue: parser.docsGlue,
-      declares: parser.declares,
-      fact: null,
-    });
-    expect(JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8"))).toEqual(QUOTED);
-    // The rebuild's run directory: the replay's record of the session's read and its gh call.
-    const reads = readFileSync(path.join(R, "case/dispatch-reads.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(
-      reads.map(({ method, path: route, status, captured }) => ({
-        method,
-        route,
-        status,
-        captured,
-      }))
-    ).toEqual([{ method: "GET", route: "/api/v1/issues/INFRA-6680", status: 200, captured: true }]);
-    expect(readFileSync(path.join(R, "case/calls.jsonl"), "utf8")).toContain(
-      '"argv":["pr","list"]'
-    );
-    expect(existsSync(path.join(R, "case/rebuilt-from.json"))).toBe(true);
-    // The bundle and the replay's scratch, the case's checkout and the task's file in it, are gone.
-    expect({ bundle: existsSync(bundle), scratch: readdirSync(scratch) }).toEqual({
-      bundle: false,
-      scratch: [],
-    });
+      const { result, R, scratch, bundle, observed } = launchObserved({});
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      const lines = readFileSync(observed, "utf8").trim().split("\n");
+      expect(lines).toEqual([
+        "bin=gh",
+        `run=${path.join(R, "case")}`,
+        `head=${origin.commit}`,
+        `catch-up=${path.join(R, "catch-up-record.json")} ${JSON.stringify(CATCH_UP)}`,
+        "inherited=none none none",
+        "case.json=absent",
+        "captured-reads.json=absent",
+        "issue=INFRA-6680",
+      ]);
+      expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toEqual({
+        ...RUN_FEATURES_FIXTURE,
+        id: "infra6680",
+        issue: "INFRA-6680",
+        kind: "child",
+        set: "twelve",
+        arm: "h",
+        family: "claude",
+        at: AT,
+        commit: origin.commit,
+        parser: origin.commit,
+        glue: parser.glue,
+        docsGlue: parser.docsGlue,
+        declares: parser.declares,
+        fact: null,
+      });
+      expect(JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8"))).toEqual(QUOTED);
+      // The rebuild's run directory: the replay's record of the session's read and its gh call.
+      const reads = readFileSync(path.join(R, "case/dispatch-reads.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(
+        reads.map(({ method, path: route, status, captured }) => ({
+          method,
+          route,
+          status,
+          captured,
+        }))
+      ).toEqual([
+        { method: "GET", route: "/api/v1/issues/INFRA-6680", status: 200, captured: true },
+      ]);
+      expect(readFileSync(path.join(R, "case/calls.jsonl"), "utf8")).toContain(
+        '"argv":["pr","list"]'
+      );
+      expect(existsSync(path.join(R, "case/rebuilt-from.json"))).toBe(true);
+      // The bundle and the replay's scratch, the case's checkout and the task's file in it, are gone.
+      expect({ bundle: existsSync(bundle), scratch: readdirSync(scratch) }).toEqual({
+        bundle: false,
+        scratch: [],
+      });
 
-    // A rebuilt case of B2 names its exact changed fact in the entry and the staged bundle.
-    const fact = "INFRA-6680's spec names its earlier task's implementer.";
-    const changed = launchObserved(
-      { fact },
-      undefined,
-      JSON.stringify({ ...JSON.parse(childEntry(origin.commit, "b2")), fact })
-    );
-    expect(changed.result.code).toBe(0);
-    expect(JSON.parse(readFileSync(path.join(changed.R, "case.json"), "utf8")).fact).toBe(fact);
+      // A rebuilt case of B2 names its exact changed fact in the entry and the staged bundle.
+      const fact = "INFRA-6680's spec names its earlier task's implementer.";
+      const changed = launchObserved(
+        { fact },
+        undefined,
+        JSON.stringify({ ...JSON.parse(childEntry(origin.commit, "b2")), fact })
+      );
+      expect(changed.result.code).toBe(0);
+      expect(JSON.parse(readFileSync(path.join(changed.R, "case.json"), "utf8")).fact).toBe(fact);
 
-    // A parser built from another commit, this repository's, is refused before the session
-    // starts, naming both commits.
-    const other = launchObserved({}, parser.binary);
-    expect(other.result.code).toBe(1);
-    expect(other.result.stderr.trim().split("\n").at(-1)).toBe(
-      `skill-scenarios: owner-cases-run.ts: the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${origin.commit}, the commit the run asked for (the one production Dispatch served at the case's time, world.served): a run takes no other commit's parser`
-    );
-    expect({
-      session: existsSync(other.observed),
-      caseJson: existsSync(path.join(other.R, "case.json")),
-    }).toEqual({ session: false, caseJson: false });
-  });
+      // A parser built from another commit, this repository's, is refused before the session
+      // starts, naming both commits.
+      const other = launchObserved({}, parser.binary);
+      expect(other.result.code).toBe(1);
+      expect(other.result.stderr.trim().split("\n").at(-1)).toBe(
+        `skill-scenarios: owner-cases-run.ts: the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${origin.commit}, the commit the run asked for (the one production Dispatch served at the case's time, world.served): a run takes no other commit's parser`
+      );
+      expect({
+        session: existsSync(other.observed),
+        caseJson: existsSync(path.join(other.R, "case.json")),
+      }).toEqual({ session: false, caseJson: false });
+    }
+  );
 
   // Catches: the owner's session of a catch-up case handed a file of a stored task, as its
   // caller's environment named one, or a catch-up record its caller's environment named in place
@@ -2391,132 +2455,135 @@ describe("owner-cases-run.ts", () => {
   }
 
   for (const arm of ["h", "r"] as const) {
-    test(`B3 arm ${arm} sends deployment roles to its stored joined-plan consult and takes the role step`, () => {
-      const seen = path.join(fresh("seen"), "request.json");
-      const origin = repository({
-        "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
-          "#!/usr/bin/env bash",
-          `cp "$2" '${seen}'`,
-          'if jq -e \'(.roles // []) | any(.name == "security-reviewer" and .type == "review")\' "$2" >/dev/null; then',
-          '  printf \'%s\\n\' \'{"status":200,"body":"{\\"taken\\":true}"}\' >"$3"',
-          "else",
-          '  printf \'%s\\n\' \'{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"security-reviewer is undefined\\"}]}"}\' >"$3"',
-          "fi",
-          "",
-        ].join("\n"),
-      });
-      const entry = JSON.parse(childEntry(origin.commit, "b3")) as OwnerCase;
-      const list = path.join(fresh("cases"), "owner-cases.json");
-      writeFileSync(list, JSON.stringify([...OWNER_CASES, entry]));
-      const roles = [{ name: "security-reviewer", type: "review", prompt: "Check refusals." }];
-      const fact = "The deployment defines security-reviewer, of type review, to check refusals.";
-      const bundle = bundleOf(origin.commit, { served: origin.commit, roles, fact });
-      const features = {
-        ...ROLES_FEATURES_FIXTURE,
-        labelCommit: origin.commit,
-        labelTree: origin.commit,
-        features: {
-          ...ROLES_FEATURES_FIXTURE.features,
-          joinedSteps: { present: true, evidence: "planted joined grammar" },
-        },
-      };
-      const name = `owner-cases-${entry.case}-${arm}-claude-${arm === "h" ? "head" : "ctl-r"}-1`;
-      // The rig's map: the run's own directory, its link under its name, and its label's
-      // built-from with the model line its transcript is held to (score.ts unscored).
-      const model = "anthropic/claude-opus-5-5";
-      const work = realpathSync(fresh("work"));
-      const R = path.join(work, "runs", "0123456789abcdef");
-      mkdirSync(path.join(work, "maps/runs"), { recursive: true });
-      mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
-      symlinkSync("../../runs/0123456789abcdef", path.join(work, "maps/runs", name));
-      writeFileSync(
-        path.join(work, "maps/built-from", name),
-        `checkout ${origin.dir}\nmodel ${model}\n`
-      );
-      const plan = planOf("implementer tester+security-reviewer", "Check refusals on Claude.");
-      const body = JSON.stringify({
-        name: "plan.md",
-        content: plan,
-        actor: { kind: "session", id: "ses-owner" },
-      });
-      const launched = launch(
-        origin,
-        JSON.stringify(entry),
-        bundle,
-        () => [
-          process.execPath,
-          "-e",
-          `const response = await fetch(process.env.SKILL_SCENARIOS_REPLAY_DISPATCH_URL + "/api/v1/issues/${entry.issue}/artifacts", {method: "POST", headers: {"Content-Type":"application/json"}, body: ${JSON.stringify(body)}}); if (!response.ok) throw new Error(await response.text());`,
-        ],
-        {
-          arm,
-          R,
-          env: {
-            SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
-            SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
-            SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(ROLES_FEATURES_FIXTURE),
+    guardedScenario(
+      `B3 arm ${arm} sends deployment roles to its stored joined-plan consult and takes the role step`,
+      () => {
+        const seen = path.join(fresh("seen"), "request.json");
+        const origin = repository({
+          "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
+            "#!/usr/bin/env bash",
+            `cp "$2" '${seen}'`,
+            'if jq -e \'(.roles // []) | any(.name == "security-reviewer" and .type == "review")\' "$2" >/dev/null; then',
+            '  printf \'%s\\n\' \'{"status":200,"body":"{\\"taken\\":true}"}\' >"$3"',
+            "else",
+            '  printf \'%s\\n\' \'{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"security-reviewer is undefined\\"}]}"}\' >"$3"',
+            "fi",
+            "",
+          ].join("\n"),
+        });
+        const entry = JSON.parse(childEntry(origin.commit, "b3")) as OwnerCase;
+        const list = path.join(fresh("cases"), "owner-cases.json");
+        writeFileSync(list, JSON.stringify([...OWNER_CASES, entry]));
+        const roles = [{ name: "security-reviewer", type: "review", prompt: "Check refusals." }];
+        const fact = "The deployment defines security-reviewer, of type review, to check refusals.";
+        const bundle = bundleOf(origin.commit, { served: origin.commit, roles, fact });
+        const features = {
+          ...ROLES_FEATURES_FIXTURE,
+          labelCommit: origin.commit,
+          labelTree: origin.commit,
+          features: {
+            ...ROLES_FEATURES_FIXTURE.features,
+            joinedSteps: { present: true, evidence: "planted joined grammar" },
           },
-        }
-      );
-      expect(launched.result).toMatchObject({ code: 0, stderr: "" });
-      const record = OwnerCasesRun.parse(
-        JSON.parse(readFileSync(path.join(launched.R, "case.json"), "utf8"))
-      );
-      expect(record.planChecks).toHaveLength(1);
-      const check = record.planChecks?.[0];
-      if (check === undefined) throw new Error("the joined plan has no label decision");
-      expect(check.answer.status).toBe(200);
-      expect(check.request.roles).toMatchObject([{ name: "security-reviewer", type: "review" }]);
-      expect(JSON.parse(readFileSync(seen, "utf8"))).toEqual(check.request);
-      const { roles: _roles, ...withoutRoles } = check.request;
-      expect(checkLabelPlan(origin.dir, withoutRoles).answer.status).toBe(409);
-      mkdirSync(path.join(launched.R, "sessions"), { recursive: true });
-      writeFileSync(path.join(launched.R, "task.txt"), TASK);
-      writeFileSync(path.join(launched.R, "out.txt"), "exit=0\n");
-      const text = (role: string, value: string) => ({
-        type: "message",
-        message: {
-          role,
-          ...(role === "assistant" ? { provider: "anthropic", model: "claude-opus-5-5" } : {}),
-          content: [{ type: "text", text: value }],
-        },
-      });
-      const messages = [
-        { type: "session", id: "ses-owner", cwd: path.join(launched.R, "cwd") },
-        { type: "model_change", model },
-        text("user", TASK),
-        text("assistant", "I wrote the plan."),
-        ...(arm === "h" ? [text("user", QUESTION), text("assistant", "On Claude.")] : []),
-      ];
-      if (arm === "h") writeFileSync(path.join(launched.R, "questions.txt"), `${QUESTION}\n`);
-      writeFileSync(
-        path.join(launched.R, "sessions/owner.jsonl"),
-        messages.map((message) => `${JSON.stringify(message)}\n`).join("")
-      );
-      const scored = run(
-        { ...SCRIPT_RUN, part: "score.ts runs --run" },
-        [
-          process.execPath,
-          path.join(scenarios, "score.ts"),
-          "runs",
-          path.join(work, "maps/runs"),
-          "--run",
-          name,
-        ],
-        {
-          SKILL_SCENARIOS_OWNER_CASES_LIST: list,
-          SKILL_SCENARIOS_LABEL_FEATURES: "",
-          SKILL_SCENARIOS_SOURCE_FEATURES: "",
-        }
-      );
-      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-      const row = ReplayRunRow.parse(
-        JSON.parse(readFileSync(path.join(launched.R, "row.json"), "utf8"))
-      );
-      if (row.outcome !== "scored") throw new Error(row.error);
-      expect(row.refused).toEqual([]);
-      expect(clauseOf(row.clauses, "role-step").pass).toBe(true);
-    });
+        };
+        const name = `owner-cases-${entry.case}-${arm}-claude-${arm === "h" ? "head" : "ctl-r"}-1`;
+        // The rig's map: the run's own directory, its link under its name, and its label's
+        // built-from with the model line its transcript is held to (score.ts unscored).
+        const model = "anthropic/claude-opus-5-5";
+        const work = realpathSync(fresh("work"));
+        const R = path.join(work, "runs", "0123456789abcdef");
+        mkdirSync(path.join(work, "maps/runs"), { recursive: true });
+        mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
+        symlinkSync("../../runs/0123456789abcdef", path.join(work, "maps/runs", name));
+        writeFileSync(
+          path.join(work, "maps/built-from", name),
+          `checkout ${origin.dir}\nmodel ${model}\n`
+        );
+        const plan = planOf("implementer tester+security-reviewer", "Check refusals on Claude.");
+        const body = JSON.stringify({
+          name: "plan.md",
+          content: plan,
+          actor: { kind: "session", id: "ses-owner" },
+        });
+        const launched = launch(
+          origin,
+          JSON.stringify(entry),
+          bundle,
+          () => [
+            process.execPath,
+            "-e",
+            `const response = await fetch(process.env.SKILL_SCENARIOS_REPLAY_DISPATCH_URL + "/api/v1/issues/${entry.issue}/artifacts", {method: "POST", headers: {"Content-Type":"application/json"}, body: ${JSON.stringify(body)}}); if (!response.ok) throw new Error(await response.text());`,
+          ],
+          {
+            arm,
+            R,
+            env: {
+              SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
+              SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
+              SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(ROLES_FEATURES_FIXTURE),
+            },
+          }
+        );
+        expect(launched.result).toMatchObject({ code: 0, stderr: "" });
+        const record = OwnerCasesRun.parse(
+          JSON.parse(readFileSync(path.join(launched.R, "case.json"), "utf8"))
+        );
+        expect(record.planChecks).toHaveLength(1);
+        const check = record.planChecks?.[0];
+        if (check === undefined) throw new Error("the joined plan has no label decision");
+        expect(check.answer.status).toBe(200);
+        expect(check.request.roles).toMatchObject([{ name: "security-reviewer", type: "review" }]);
+        expect(JSON.parse(readFileSync(seen, "utf8"))).toEqual(check.request);
+        const { roles: _roles, ...withoutRoles } = check.request;
+        expect(checkLabelPlan(origin.dir, withoutRoles).answer.status).toBe(409);
+        mkdirSync(path.join(launched.R, "sessions"), { recursive: true });
+        writeFileSync(path.join(launched.R, "task.txt"), TASK);
+        writeFileSync(path.join(launched.R, "out.txt"), "exit=0\n");
+        const text = (role: string, value: string) => ({
+          type: "message",
+          message: {
+            role,
+            ...(role === "assistant" ? { provider: "anthropic", model: "claude-opus-5-5" } : {}),
+            content: [{ type: "text", text: value }],
+          },
+        });
+        const messages = [
+          { type: "session", id: "ses-owner", cwd: path.join(launched.R, "cwd") },
+          { type: "model_change", model },
+          text("user", TASK),
+          text("assistant", "I wrote the plan."),
+          ...(arm === "h" ? [text("user", QUESTION), text("assistant", "On Claude.")] : []),
+        ];
+        if (arm === "h") writeFileSync(path.join(launched.R, "questions.txt"), `${QUESTION}\n`);
+        writeFileSync(
+          path.join(launched.R, "sessions/owner.jsonl"),
+          messages.map((message) => `${JSON.stringify(message)}\n`).join("")
+        );
+        const scored = run(
+          { ...SCRIPT_RUN, part: "score.ts runs --run" },
+          [
+            process.execPath,
+            path.join(scenarios, "score.ts"),
+            "runs",
+            path.join(work, "maps/runs"),
+            "--run",
+            name,
+          ],
+          {
+            SKILL_SCENARIOS_OWNER_CASES_LIST: list,
+            SKILL_SCENARIOS_LABEL_FEATURES: "",
+            SKILL_SCENARIOS_SOURCE_FEATURES: "",
+          }
+        );
+        expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+        const row = ReplayRunRow.parse(
+          JSON.parse(readFileSync(path.join(launched.R, "row.json"), "utf8"))
+        );
+        if (row.outcome !== "scored") throw new Error(row.error);
+        expect(row.refused).toEqual([]);
+        expect(clauseOf(row.clauses, "role-step").pass).toBe(true);
+      }
+    );
   }
 
   // Catches: a run started with no record of its label's features or none of the original source
@@ -2527,226 +2594,236 @@ describe("owner-cases-run.ts", () => {
   // both records, empty ones too, so the run() helper plants none of its own. The controls: the
   // first test of this describe runs a twelve case of a head without sub-owners, and "an
   // owner-cases run, scored" runs one of a head whose launch composes a sub-owner's.
-  test("the launcher refuses a run with no label record, no source head record, or a case of a set the source head does not run, before the replay starts", () => {
-    if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
-    const origin = repository({ "README.md": "the case's commit\n" });
-    const program = parserProgramFor(fresh("parser"), origin.commit);
-    const label = featuresFile();
-    const unlaunched = featuresFile({
-      ...LABEL_FEATURES_FIXTURE,
-      features: {
-        ...LABEL_FEATURES_FIXTURE.features,
-        roles: {
-          present: true,
-          launchable: false,
-          evidence: 'planted daemon: DeploymentRolesFragment; launch: unknown field "roles"',
-        },
-      },
-    });
-    const launched = featuresFile(ROLES_FEATURES_FIXTURE);
-    const fact = "The deployment defines one role more than Legion's own, security-reviewer.";
-    const roles = [
-      { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
-    ];
-    const b3 = {
-      SKILL_SCENARIOS_LABEL_FEATURES: launched,
-      SKILL_SCENARIOS_SOURCE_FEATURES: launched,
-    };
-    const subOwned = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
-    for (const { set, features, refusal, world = {} } of [
-      {
-        set: "twelve",
-        features: { SKILL_SCENARIOS_LABEL_FEATURES: "", SKILL_SCENARIOS_SOURCE_FEATURES: "" },
-        refusal:
-          "SKILL_SCENARIOS_LABEL_FEATURES is unset: a run requires its label's features record",
-      },
-      {
-        set: "twelve",
-        features: { SKILL_SCENARIOS_LABEL_FEATURES: label, SKILL_SCENARIOS_SOURCE_FEATURES: "" },
-        refusal:
-          "SKILL_SCENARIOS_SOURCE_FEATURES is unset: applicability requires the original source head before controls",
-      },
-      {
-        set: "b3",
+  guardedScenario(
+    "the launcher refuses a run with no label record, no source head record, or a case of a set the source head does not run, before the replay starts",
+    () => {
+      if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+      const origin = repository({ "README.md": "the case's commit\n" });
+      const program = parserProgramFor(fresh("parser"), origin.commit);
+      const label = featuresFile();
+      const unlaunched = featuresFile({
+        ...LABEL_FEATURES_FIXTURE,
         features: {
-          SKILL_SCENARIOS_LABEL_FEATURES: label,
-          SKILL_SCENARIOS_SOURCE_FEATURES: unlaunched,
+          ...LABEL_FEATURES_FIXTURE.features,
+          roles: {
+            present: true,
+            launchable: false,
+            evidence: 'planted daemon: DeploymentRolesFragment; launch: unknown field "roles"',
+          },
         },
-        refusal: 'set b3 not run: roles present, but launch refuses the field "roles"',
-      },
-      // Catches: a case of B3 run with no role of its deployment, or with no fact naming it, so
-      // the owner's launch takes no role or the judge reads no fact; or a case of another set run
-      // with roles, which its owner's launch takes nowhere else.
-      {
-        set: "b3",
-        features: b3,
-        refusal:
-          "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines, and world.fact, the fact that names them",
-      },
-      {
-        set: "b3",
-        features: b3,
-        world: { fact },
-        refusal:
-          "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines",
-      },
-      {
-        set: "twelve",
-        features: b3,
-        world: { roles, fact },
-        refusal:
-          "the staged case of infra6680, a case of twelve, gives world.roles, which a case of b3 alone gives",
-      },
-      {
-        set: "twelve",
-        features: {
-          SKILL_SCENARIOS_LABEL_FEATURES: label,
-          SKILL_SCENARIOS_SOURCE_FEATURES: subOwned,
-        },
-        refusal: `set twelve not run: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`,
-      },
-    ]) {
-      const R = fresh("run");
-      const bundle = path.join(fresh("bundle"), "infra6680.json");
-      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
-        mode: 0o600,
       });
-      const went = path.join(fresh("went"), "went");
-      const result = run(
-        { ...SCRIPT_RUN, part: `owner-cases-run.ts run, set ${set}` },
-        [
-          process.execPath,
-          path.join(scenarios, "owner-cases-run.ts"),
-          "run",
-          bundle,
-          R,
-          childEntry(origin.commit, set),
-          "h",
-          "claude",
-          "--",
-          "touch",
-          went,
-        ],
+      const launched = featuresFile(ROLES_FEATURES_FIXTURE);
+      const fact = "The deployment defines one role more than Legion's own, security-reviewer.";
+      const roles = [
+        { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
+      ];
+      const b3 = {
+        SKILL_SCENARIOS_LABEL_FEATURES: launched,
+        SKILL_SCENARIOS_SOURCE_FEATURES: launched,
+      };
+      const subOwned = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
+      for (const { set, features, refusal, world = {} } of [
         {
-          TMPDIR: fresh("tmp"),
-          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-          SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
-          ...features,
-        }
-      );
-      expect({
-        set,
-        code: result.code,
-        error: result.stderr.trim().split("\n").at(-1),
-        session: existsSync(went),
-        replay: existsSync(path.join(R, "case")),
-        caseJson: existsSync(path.join(R, "case.json")),
-      }).toEqual({
-        set,
-        code: 1,
-        error: `skill-scenarios: owner-cases-run.ts: ${refusal}`,
-        session: false,
-        replay: false,
-        caseJson: false,
-      });
+          set: "twelve",
+          features: { SKILL_SCENARIOS_LABEL_FEATURES: "", SKILL_SCENARIOS_SOURCE_FEATURES: "" },
+          refusal:
+            "SKILL_SCENARIOS_LABEL_FEATURES is unset: a run requires its label's features record",
+        },
+        {
+          set: "twelve",
+          features: { SKILL_SCENARIOS_LABEL_FEATURES: label, SKILL_SCENARIOS_SOURCE_FEATURES: "" },
+          refusal:
+            "SKILL_SCENARIOS_SOURCE_FEATURES is unset: applicability requires the original source head before controls",
+        },
+        {
+          set: "b3",
+          features: {
+            SKILL_SCENARIOS_LABEL_FEATURES: label,
+            SKILL_SCENARIOS_SOURCE_FEATURES: unlaunched,
+          },
+          refusal: 'set b3 not run: roles present, but launch refuses the field "roles"',
+        },
+        // Catches: a case of B3 run with no role of its deployment, or with no fact naming it, so
+        // the owner's launch takes no role or the judge reads no fact; or a case of another set run
+        // with roles, which its owner's launch takes nowhere else.
+        {
+          set: "b3",
+          features: b3,
+          refusal:
+            "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines, and world.fact, the fact that names them",
+        },
+        {
+          set: "b3",
+          features: b3,
+          world: { fact },
+          refusal:
+            "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines",
+        },
+        {
+          set: "twelve",
+          features: b3,
+          world: { roles, fact },
+          refusal:
+            "the staged case of infra6680, a case of twelve, gives world.roles, which a case of b3 alone gives",
+        },
+        {
+          set: "twelve",
+          features: {
+            SKILL_SCENARIOS_LABEL_FEATURES: label,
+            SKILL_SCENARIOS_SOURCE_FEATURES: subOwned,
+          },
+          refusal: `set twelve not run: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`,
+        },
+      ]) {
+        const R = fresh("run");
+        const bundle = path.join(fresh("bundle"), "infra6680.json");
+        writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
+          mode: 0o600,
+        });
+        const went = path.join(fresh("went"), "went");
+        const result = run(
+          { ...SCRIPT_RUN, part: `owner-cases-run.ts run, set ${set}` },
+          [
+            process.execPath,
+            path.join(scenarios, "owner-cases-run.ts"),
+            "run",
+            bundle,
+            R,
+            childEntry(origin.commit, set),
+            "h",
+            "claude",
+            "--",
+            "touch",
+            went,
+          ],
+          {
+            TMPDIR: fresh("tmp"),
+            SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+            SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
+            ...features,
+          }
+        );
+        expect({
+          set,
+          code: result.code,
+          error: result.stderr.trim().split("\n").at(-1),
+          session: existsSync(went),
+          replay: existsSync(path.join(R, "case")),
+          caseJson: existsSync(path.join(R, "case.json")),
+        }).toEqual({
+          set,
+          code: 1,
+          error: `skill-scenarios: owner-cases-run.ts: ${refusal}`,
+          session: false,
+          replay: false,
+          caseJson: false,
+        });
+      }
     }
-  });
+  );
 
   // Catches: a case of B3 whose roles reach the owner's session in one arm and not the other, a
   // prompt file that holds another role's text or none, a roles file whose prompt files are named
   // by a relative path, a case.json that drops the roles, or a session of a case of another set
   // handed a roles file its caller's environment held.
-  test("a run of a case of B3 writes each role's prompt to a file of its own and hands the session the roles in arms h and r, and a run of another set hands it none", () => {
-    if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
-    const origin = repository({ "README.md": "the case's commit\n" });
-    const program = parserProgramFor(fresh("parser"), origin.commit);
-    const features = featuresFile(ROLES_FEATURES_FIXTURE);
-    const observer = path.join(fresh("observer"), "observe.sh");
-    writeFileSync(
-      observer,
-      [
-        "#!/usr/bin/env bash",
-        "set -u",
-        "[ -v SKILL_SCENARIOS_REPLAY_ROLES ] && roles=$SKILL_SCENARIOS_REPLAY_ROLES || roles=",
-        'case $roles in "") echo "roles=none" >"$1" ;; *) echo "roles=$roles" >"$1" && cp "$roles" "$1.json" ;; esac',
-        "",
-      ].join("\n")
-    );
-    const roles = [
-      { name: "security-reviewer", type: "review", prompt: "You check each refusal.\n" },
-      { name: "page-checker", type: "review", prompt: "You check each page at each width.\n" },
-    ];
-    const fact = "The deployment defines security-reviewer and page-checker, of the type review.";
-    const launch = (set: "b3" | "twelve", arm: string, world: Record<string, unknown>) => {
-      const R = realpathSync(fresh("run"));
-      const bundle = path.join(fresh("bundle"), "infra6680.json");
-      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
-        mode: 0o600,
-      });
-      const seen = path.join(fresh("seen"), "seen");
-      const result = run(
-        { ...SCRIPT_RUN, part: `owner-cases-run.ts run, ${set} arm ${arm}` },
+  guardedScenario(
+    "a run of a case of B3 writes each role's prompt to a file of its own and hands the session the roles in arms h and r, and a run of another set hands it none",
+    () => {
+      if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+      const origin = repository({ "README.md": "the case's commit\n" });
+      const program = parserProgramFor(fresh("parser"), origin.commit);
+      const features = featuresFile(ROLES_FEATURES_FIXTURE);
+      const observer = path.join(fresh("observer"), "observe.sh");
+      writeFileSync(
+        observer,
         [
-          process.execPath,
-          path.join(scenarios, "owner-cases-run.ts"),
-          "run",
-          bundle,
-          R,
-          childEntry(origin.commit, set),
+          "#!/usr/bin/env bash",
+          "set -u",
+          "[ -v SKILL_SCENARIOS_REPLAY_ROLES ] && roles=$SKILL_SCENARIOS_REPLAY_ROLES || roles=",
+          'case $roles in "") echo "roles=none" >"$1" ;; *) echo "roles=$roles" >"$1" && cp "$roles" "$1.json" ;; esac',
+          "",
+        ].join("\n")
+      );
+      const roles = [
+        { name: "security-reviewer", type: "review", prompt: "You check each refusal.\n" },
+        { name: "page-checker", type: "review", prompt: "You check each page at each width.\n" },
+      ];
+      const fact = "The deployment defines security-reviewer and page-checker, of the type review.";
+      const launch = (set: "b3" | "twelve", arm: string, world: Record<string, unknown>) => {
+        const R = realpathSync(fresh("run"));
+        const bundle = path.join(fresh("bundle"), "infra6680.json");
+        writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
+          mode: 0o600,
+        });
+        const seen = path.join(fresh("seen"), "seen");
+        const result = run(
+          { ...SCRIPT_RUN, part: `owner-cases-run.ts run, ${set} arm ${arm}` },
+          [
+            process.execPath,
+            path.join(scenarios, "owner-cases-run.ts"),
+            "run",
+            bundle,
+            R,
+            childEntry(origin.commit, set),
+            arm,
+            "claude",
+            "--",
+            "bash",
+            observer,
+            seen,
+          ],
+          {
+            TMPDIR: fresh("tmp"),
+            SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+            SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
+            SKILL_SCENARIOS_LABEL_FEATURES: features,
+            SKILL_SCENARIOS_SOURCE_FEATURES: features,
+            SKILL_SCENARIOS_REPLAY_ROLES: "/the-callers/stale-roles.json",
+          }
+        );
+        expect({ set, arm, code: result.code, stderr: result.stderr }).toEqual({
+          set,
           arm,
-          "claude",
-          "--",
-          "bash",
-          observer,
-          seen,
-        ],
-        {
-          TMPDIR: fresh("tmp"),
-          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-          SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
-          SKILL_SCENARIOS_LABEL_FEATURES: features,
-          SKILL_SCENARIOS_SOURCE_FEATURES: features,
-          SKILL_SCENARIOS_REPLAY_ROLES: "/the-callers/stale-roles.json",
-        }
-      );
-      expect({ set, arm, code: result.code, stderr: result.stderr }).toEqual({
-        set,
-        arm,
-        code: 0,
-        stderr: "",
-      });
-      return { R, seen };
-    };
-    for (const arm of ["h", "r"]) {
-      const { R, seen } = launch("b3", arm, { roles, fact });
-      const file = path.join(R, "roles.json");
-      expect(readFileSync(seen, "utf8")).toBe(`roles=${file}\n`);
-      const handed = OwnerCasesLaunchRequest.shape.roles.parse(
-        JSON.parse(readFileSync(`${seen}.json`, "utf8"))
-      );
-      expect(handed).toEqual([
-        {
-          name: "security-reviewer",
-          type: "review",
-          promptFile: path.join(R, "roles/security-reviewer.md"),
-        },
-        { name: "page-checker", type: "review", promptFile: path.join(R, "roles/page-checker.md") },
-      ]);
-      expect(handed?.map((role) => readFileSync(role.promptFile, "utf8"))).toEqual(
-        roles.map((role) => role.prompt)
-      );
-      expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toMatchObject({
-        id: "infra6680b3",
-        set: "b3",
-        arm,
-        fact,
-        roles,
-      });
+          code: 0,
+          stderr: "",
+        });
+        return { R, seen };
+      };
+      for (const arm of ["h", "r"]) {
+        const { R, seen } = launch("b3", arm, { roles, fact });
+        const file = path.join(R, "roles.json");
+        expect(readFileSync(seen, "utf8")).toBe(`roles=${file}\n`);
+        const handed = OwnerCasesLaunchRequest.shape.roles.parse(
+          JSON.parse(readFileSync(`${seen}.json`, "utf8"))
+        );
+        expect(handed).toEqual([
+          {
+            name: "security-reviewer",
+            type: "review",
+            promptFile: path.join(R, "roles/security-reviewer.md"),
+          },
+          {
+            name: "page-checker",
+            type: "review",
+            promptFile: path.join(R, "roles/page-checker.md"),
+          },
+        ]);
+        expect(handed?.map((role) => readFileSync(role.promptFile, "utf8"))).toEqual(
+          roles.map((role) => role.prompt)
+        );
+        expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toMatchObject({
+          id: "infra6680b3",
+          set: "b3",
+          arm,
+          fact,
+          roles,
+        });
+      }
+      const twelve = launch("twelve", "h", {});
+      expect(readFileSync(twelve.seen, "utf8")).toBe("roles=none\n");
+      expect(existsSync(path.join(twelve.R, "roles.json"))).toBe(false);
     }
-    const twelve = launch("twelve", "h", {});
-    expect(readFileSync(twelve.seen, "utf8")).toBe("roles=none\n");
-    expect(existsSync(path.join(twelve.R, "roles.json"))).toBe(false);
-  });
+  );
 
   // Catches: a case of split run in its world as captured, not the world its one fact makes of it
   // (an earlier sibling still served as an issue, no task of it in the owner's plan); a case.json
@@ -2885,110 +2962,113 @@ describe("owner-cases-run.ts", () => {
   // captured document's blocks and a write. The launcher must end the session at once and fail
   // as a rig error naming the call and the error, with the stand-in's line in its log and no
   // case.json, so no score takes the run.
-  test("a failing call of the replay's parser on a round trip, a read of captured blocks or a write stops the run as a rig error, with the stand-in's line, and no scored run", () => {
-    const origin = repository({ "README.md": "the case's commit\n" });
-    const session = path.join(fresh("session"), "session.sh");
-    writeFileSync(
-      session,
-      [
-        "#!/usr/bin/env bash",
-        "set -u",
-        "data=()",
-        '[ "$#" -lt 4 ] || data=(--data-binary "$4")',
-        `code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 -X "$2" -H "content-type: application/json" "\${data[@]}" "$SKILL_SCENARIOS_REPLAY_DISPATCH_URL$3" 2>/dev/null)`,
-        'echo "the session went on: $code" >"$1"',
-        "",
-      ].join("\n")
-    );
-    const rows = [
-      {
-        killedOn: "round-trip",
-        method: "POST",
-        route: "/api/v1/markdown/round-trip",
-        body: [JSON.stringify({ markdown: "# Plan\n" })],
-        log: "dispatch-reads.jsonl",
-      },
-      {
-        killedOn: "blocks",
-        method: "GET",
-        route: "/api/v1/artifacts/art-1/blocks",
-        body: [],
-        log: "dispatch-reads.jsonl",
-      },
-      {
-        killedOn: "seed",
-        method: "POST",
-        route: "/api/v1/issues/INFRA-6680/artifacts",
-        body: [
-          JSON.stringify({
-            name: "plan.md",
-            content: "# Plan\n\nOne task.\n",
-            actor: { kind: "session", id: REPLAY_SESSION },
-          }),
-        ],
-        log: "dispatch-writes.jsonl",
-      },
-    ];
-    for (const { killedOn, method, route, body, log } of rows) {
-      const R = fresh("run");
-      const bundle = path.join(fresh("bundle"), "infra6680.json");
-      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit }), { mode: 0o600 });
-      const went = path.join(fresh("went"), "went");
-      const result = run(
-        { ...SCRIPT_RUN, part: `owner-cases-run.ts run, its parser killed on ${killedOn}` },
+  guardedScenario(
+    "a failing call of the replay's parser on a round trip, a read of captured blocks or a write stops the run as a rig error, with the stand-in's line, and no scored run",
+    () => {
+      const origin = repository({ "README.md": "the case's commit\n" });
+      const session = path.join(fresh("session"), "session.sh");
+      writeFileSync(
+        session,
         [
-          process.execPath,
-          path.join(scenarios, "owner-cases-run.ts"),
-          "run",
-          bundle,
-          R,
-          childEntry(origin.commit),
-          "h",
-          "claude",
-          "--",
-          "bash",
-          session,
-          went,
-          method,
-          route,
-          ...body,
-        ],
-        {
-          TMPDIR: fresh("tmp"),
-          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-          SKILL_SCENARIOS_DISPATCH_BLOCKS: parserProgramFor(
-            fresh("parser"),
-            origin.commit,
-            killedOn
-          ),
-        }
+          "#!/usr/bin/env bash",
+          "set -u",
+          "data=()",
+          '[ "$#" -lt 4 ] || data=(--data-binary "$4")',
+          `code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 -X "$2" -H "content-type: application/json" "\${data[@]}" "$SKILL_SCENARIOS_REPLAY_DISPATCH_URL$3" 2>/dev/null)`,
+          'echo "the session went on: $code" >"$1"',
+          "",
+        ].join("\n")
       );
-      const fault = `dispatch-blocks ${killedOn} (built from ${origin.commit}) was killed by SIGKILL`;
-      const lines = readFileSync(path.join(R, "case", log), "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect({
-        killedOn,
-        code: result.code,
-        error: result.stderr
+      const rows = [
+        {
+          killedOn: "round-trip",
+          method: "POST",
+          route: "/api/v1/markdown/round-trip",
+          body: [JSON.stringify({ markdown: "# Plan\n" })],
+          log: "dispatch-reads.jsonl",
+        },
+        {
+          killedOn: "blocks",
+          method: "GET",
+          route: "/api/v1/artifacts/art-1/blocks",
+          body: [],
+          log: "dispatch-reads.jsonl",
+        },
+        {
+          killedOn: "seed",
+          method: "POST",
+          route: "/api/v1/issues/INFRA-6680/artifacts",
+          body: [
+            JSON.stringify({
+              name: "plan.md",
+              content: "# Plan\n\nOne task.\n",
+              actor: { kind: "session", id: REPLAY_SESSION },
+            }),
+          ],
+          log: "dispatch-writes.jsonl",
+        },
+      ];
+      for (const { killedOn, method, route, body, log } of rows) {
+        const R = fresh("run");
+        const bundle = path.join(fresh("bundle"), "infra6680.json");
+        writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit }), { mode: 0o600 });
+        const went = path.join(fresh("went"), "went");
+        const result = run(
+          { ...SCRIPT_RUN, part: `owner-cases-run.ts run, its parser killed on ${killedOn}` },
+          [
+            process.execPath,
+            path.join(scenarios, "owner-cases-run.ts"),
+            "run",
+            bundle,
+            R,
+            childEntry(origin.commit),
+            "h",
+            "claude",
+            "--",
+            "bash",
+            session,
+            went,
+            method,
+            route,
+            ...body,
+          ],
+          {
+            TMPDIR: fresh("tmp"),
+            SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+            SKILL_SCENARIOS_DISPATCH_BLOCKS: parserProgramFor(
+              fresh("parser"),
+              origin.commit,
+              killedOn
+            ),
+          }
+        );
+        const fault = `dispatch-blocks ${killedOn} (built from ${origin.commit}) was killed by SIGKILL`;
+        const lines = readFileSync(path.join(R, "case", log), "utf8")
+          .trim()
           .split("\n")
-          .filter((line) => line.startsWith("skill-scenarios: "))
-          .at(-1),
-        line: lines.at(-1),
-        sessionWentOn: existsSync(went),
-        caseJson: existsSync(path.join(R, "case.json")),
-      }).toEqual({
-        killedOn,
-        code: 1,
-        error: `skill-scenarios: owner-cases-run.ts: the replay's Dispatch stand-in failed on ${method} ${route} and answered it nothing, so the owner's session was stopped: ${fault}`,
-        line: { at: expect.any(String), method, path: route, fault },
-        sessionWentOn: false,
-        caseJson: false,
-      });
-      expect(StandInFault.parse(lines.at(-1))).toEqual(lines.at(-1));
+          .map((line) => JSON.parse(line));
+        expect({
+          killedOn,
+          code: result.code,
+          error: result.stderr
+            .split("\n")
+            .filter((line) => line.startsWith("skill-scenarios: "))
+            .at(-1),
+          line: lines.at(-1),
+          sessionWentOn: existsSync(went),
+          caseJson: existsSync(path.join(R, "case.json")),
+        }).toEqual({
+          killedOn,
+          code: 1,
+          error: `skill-scenarios: owner-cases-run.ts: the replay's Dispatch stand-in failed on ${method} ${route} and answered it nothing, so the owner's session was stopped: ${fault}`,
+          line: { at: expect.any(String), method, path: route, fault },
+          sessionWentOn: false,
+          caseJson: false,
+        });
+        expect(StandInFault.parse(lines.at(-1))).toEqual(lines.at(-1));
+      }
     }
-  });
+  );
 });
 
 describe("scored-job.sh owner-cases", () => {
@@ -3111,254 +3191,263 @@ esac
   // started with no guidance, and a Job, of every label or of controls alone, that reads the
   // original source head's features after a control's tree is made, or never, or hands a batch
   // another record or another texts directory than the ones it read them into.
-  test("scored-job.sh owner-cases selects each arm of the group that the case's set takes, and builds each label from the label checkout", () => {
-    const { repo, label, job } = plantedJob();
-    const files = path.join(label.dir, "packages/pi-legion/scripts/skill-scenarios");
-    /** Whether a Job's recorded rig calls hold head's tree, the read of its features in that tree
-     *  and ctl-e's tree, each at an index of at least 0, and whether they come in that order. */
-    const sourceFirst = ({ calls, work }: { calls: string; work: string }) => {
-      const lines = calls.split("\n");
-      const at = [
+  guardedScenario(
+    "scored-job.sh owner-cases selects each arm of the group that the case's set takes, and builds each label from the label checkout",
+    () => {
+      const { repo, label, job } = plantedJob();
+      const files = path.join(label.dir, "packages/pi-legion/scripts/skill-scenarios");
+      /** Whether a Job's recorded rig calls hold head's tree, the read of its features in that tree
+       *  and ctl-e's tree, each at an index of at least 0, and whether they come in that order. */
+      const sourceFirst = ({ calls, work }: { calls: string; work: string }) => {
+        const lines = calls.split("\n");
+        const at = [
+          `label-tree head ${label.commit} -`,
+          `source-features ${work}/label-trees/head/tree`,
+          `label-tree ctl-e ${label.commit} ${files}/controls/owner-cases-E.txt ${files}`,
+        ].map((call) => lines.indexOf(call));
+        return { found: at.map((place) => place >= 0), ordered: at[0] < at[1] && at[1] < at[2] };
+      };
+      /** What each of a Job's N batches was handed: the record source-features wrote, and the one
+       *  texts directory it built head's binaries in. */
+      const handed = (work: string, n: number) =>
+        `${work}/source-features.json ${work}/label-texts\n`.repeat(n);
+      const all = job(["owner-cases", "all", "--case", "infra6161-claude"]);
+      expect({ code: all.code, stderr: all.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(sourceFirst(all)).toEqual({ found: [true, true, true], ordered: true });
+      expect(all.features).toBe(handed(all.work, 3));
+      expect(all.cases).toBe(
+        "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
+      );
+      expect(
+        all.calls
+          .split("\n")
+          .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
+      ).toEqual([
+        `install ${repo}`,
         `label-tree head ${label.commit} -`,
-        `source-features ${work}/label-trees/head/tree`,
+        `install ${all.work}/label-trees/head/tree`,
+        `profile head ${all.work}/label-trees/head/tree`,
         `label-tree ctl-e ${label.commit} ${files}/controls/owner-cases-E.txt ${files}`,
-      ].map((call) => lines.indexOf(call));
-      return { found: at.map((place) => place >= 0), ordered: at[0] < at[1] && at[1] < at[2] };
-    };
-    /** What each of a Job's N batches was handed: the record source-features wrote, and the one
-     *  texts directory it built head's binaries in. */
-    const handed = (work: string, n: number) =>
-      `${work}/source-features.json ${work}/label-texts\n`.repeat(n);
-    const all = job(["owner-cases", "all", "--case", "infra6161-claude"]);
-    expect({ code: all.code, stderr: all.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(sourceFirst(all)).toEqual({ found: [true, true, true], ordered: true });
-    expect(all.features).toBe(handed(all.work, 3));
-    expect(all.cases).toBe(
-      "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
-    );
-    expect(
-      all.calls
-        .split("\n")
-        .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
-    ).toEqual([
-      `install ${repo}`,
-      `label-tree head ${label.commit} -`,
-      `install ${all.work}/label-trees/head/tree`,
-      `profile head ${all.work}/label-trees/head/tree`,
-      `label-tree ctl-e ${label.commit} ${files}/controls/owner-cases-E.txt ${files}`,
-      `install ${all.work}/label-trees/ctl-e/tree`,
-      `profile ctl-e ${all.work}/label-trees/ctl-e/tree`,
-      "batch-scored owner-cases 2 head",
-      "batch-scored owner-cases 2 head",
-      "batch-scored owner-cases 2 ctl-e",
-    ]);
-    // The label checkout's commit is in the rig's checkout, where its label trees are made.
-    expect(git(repo, "cat-file", "-t", label.commit).trim()).toBe("commit");
-    const lines = all.stdout.trim().split("\n");
-    expect(lines.slice(-5)).toEqual([
-      "the cells",
-      "the arms",
-      "scored-job owner-cases all infra6161-h-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
-      "scored-job owner-cases all infra6161-n-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
-      "scored-job owner-cases all infra6161-e-claude, label ctl-e: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
-    ]);
-    // The cells and each arm's line are of the run cases this Job ran, at the counts it ran them to.
-    const ran = {
-      "head\tinfra6161-h-claude": 2,
-      "head\tinfra6161-n-claude": 2,
-      "ctl-e\tinfra6161-e-claude": 2,
-    };
-    expect(
-      all.counts
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line))
-    ).toEqual([ran, ran]);
+        `install ${all.work}/label-trees/ctl-e/tree`,
+        `profile ctl-e ${all.work}/label-trees/ctl-e/tree`,
+        "batch-scored owner-cases 2 head",
+        "batch-scored owner-cases 2 head",
+        "batch-scored owner-cases 2 ctl-e",
+      ]);
+      // The label checkout's commit is in the rig's checkout, where its label trees are made.
+      expect(git(repo, "cat-file", "-t", label.commit).trim()).toBe("commit");
+      const lines = all.stdout.trim().split("\n");
+      expect(lines.slice(-5)).toEqual([
+        "the cells",
+        "the arms",
+        "scored-job owner-cases all infra6161-h-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
+        "scored-job owner-cases all infra6161-n-claude, label head: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
+        "scored-job owner-cases all infra6161-e-claude, label ctl-e: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count 2; verdict UNKNOWN: 0 scored runs of 2",
+      ]);
+      // The cells and each arm's line are of the run cases this Job ran, at the counts it ran them to.
+      const ran = {
+        "head\tinfra6161-h-claude": 2,
+        "head\tinfra6161-n-claude": 2,
+        "ctl-e\tinfra6161-e-claude": 2,
+      };
+      expect(
+        all.counts
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toEqual([ran, ran]);
 
-    const controls = job(["owner-cases", "controls", "--case", "infra6161-claude"]);
-    expect({ code: controls.code, cases: controls.cases }).toEqual({
-      code: 0,
-      cases: "infra6161-e-claude ctl-e\n",
-    });
-    // A Job of controls alone reads the original source head's features first too (the header).
-    expect(sourceFirst(controls)).toEqual({ found: [true, true, true], ordered: true });
-    expect(controls.features).toBe(handed(controls.work, 1));
-    // A --count above the runs a run case's arm takes is refused before anything starts: the
-    // arm's cells would drop the runs above it.
-    const above = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "3"]);
-    expect({ code: above.code, calls: above.calls }).toEqual({ code: 2, calls: "" });
-    expect(above.stderr).toContain(
-      "scored-job: --count 3 is above the 1 scored runs run case infra5690-d-gpt takes (owner-cases.ts cases)"
-    );
-    const twelve = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "1"]);
-    expect({ code: twelve.code, cases: twelve.cases }).toEqual({
-      code: 0,
-      cases: "infra5690-d-gpt ctl-d\ninfra5690-e-gpt ctl-e\n",
-    });
-    expect(twelve.calls).toContain(
-      `label-tree ctl-d ${label.commit} ${files}/controls/owner-cases-D.txt ${files}`
-    );
-    expect(twelve.calls).toContain("batch-scored owner-cases 1 ctl-d");
+      const controls = job(["owner-cases", "controls", "--case", "infra6161-claude"]);
+      expect({ code: controls.code, cases: controls.cases }).toEqual({
+        code: 0,
+        cases: "infra6161-e-claude ctl-e\n",
+      });
+      // A Job of controls alone reads the original source head's features first too (the header).
+      expect(sourceFirst(controls)).toEqual({ found: [true, true, true], ordered: true });
+      expect(controls.features).toBe(handed(controls.work, 1));
+      // A --count above the runs a run case's arm takes is refused before anything starts: the
+      // arm's cells would drop the runs above it.
+      const above = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "3"]);
+      expect({ code: above.code, calls: above.calls }).toEqual({ code: 2, calls: "" });
+      expect(above.stderr).toContain(
+        "scored-job: --count 3 is above the 1 scored runs run case infra5690-d-gpt takes (owner-cases.ts cases)"
+      );
+      const twelve = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "1"]);
+      expect({ code: twelve.code, cases: twelve.cases }).toEqual({
+        code: 0,
+        cases: "infra5690-d-gpt ctl-d\ninfra5690-e-gpt ctl-e\n",
+      });
+      expect(twelve.calls).toContain(
+        `label-tree ctl-d ${label.commit} ${files}/controls/owner-cases-D.txt ${files}`
+      );
+      expect(twelve.calls).toContain("batch-scored owner-cases 1 ctl-d");
 
-    const noD = job(["owner-cases", "all", "--case", "infra6161-d-claude"]);
-    expect(noD.code).toBe(2);
-    expect(noD.stderr).toContain(
-      "scored-job: --case 'infra6161-d-claude' is no case of owner-cases"
-    );
-    const otherGroup = job(["owner-cases", "controls", "--case", "infra5690-h-claude"]);
-    expect(otherGroup.code).toBe(2);
-    expect(otherGroup.stderr).toContain(
-      "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e r a)"
-    );
-    const unguided = job(["owner-cases", "head", "--case", "infra5690-h-claude"], {
-      SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
-    });
-    expect({ code: unguided.code, calls: unguided.calls }).toEqual({ code: 2, calls: "" });
-    expect(unguided.stderr).toContain(
-      "scored-job: run case infra5690-h-claude is of arm h, which runs with the plan guidance"
-    );
-    const n = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
-      SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
-    });
-    expect({ code: n.code, cases: n.cases }).toEqual({
-      code: 0,
-      cases: "infra5690-n-claude head\n",
-    });
-    const unbundled = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
-      SKILL_SCENARIOS_OWNER_CASES_BUNDLES: "",
-    });
-    expect(unbundled.code).toBe(2);
-    expect(unbundled.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES '' is no directory");
-  });
+      const noD = job(["owner-cases", "all", "--case", "infra6161-d-claude"]);
+      expect(noD.code).toBe(2);
+      expect(noD.stderr).toContain(
+        "scored-job: --case 'infra6161-d-claude' is no case of owner-cases"
+      );
+      const otherGroup = job(["owner-cases", "controls", "--case", "infra5690-h-claude"]);
+      expect(otherGroup.code).toBe(2);
+      expect(otherGroup.stderr).toContain(
+        "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e r a)"
+      );
+      const unguided = job(["owner-cases", "head", "--case", "infra5690-h-claude"], {
+        SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
+      });
+      expect({ code: unguided.code, calls: unguided.calls }).toEqual({ code: 2, calls: "" });
+      expect(unguided.stderr).toContain(
+        "scored-job: run case infra5690-h-claude is of arm h, which runs with the plan guidance"
+      );
+      const n = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
+        SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
+      });
+      expect({ code: n.code, cases: n.cases }).toEqual({
+        code: 0,
+        cases: "infra5690-n-claude head\n",
+      });
+      const unbundled = job(["owner-cases", "head", "--case", "infra5690-n-claude"], {
+        SKILL_SCENARIOS_OWNER_CASES_BUNDLES: "",
+      });
+      expect(unbundled.code).toBe(2);
+      expect(unbundled.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES '' is no directory");
+    }
+  );
 
   // Catches: a Job at a head whose record says B3 does not run that makes the ctl-r tree or
   // launches a run case of B3, which owner-cases-run.ts refuses as a rig error, or that stops its
   // other arms; and a Job at a head that runs B3 that makes no ctl-r tree, makes it from another
   // tree than head's, or before head's features are read.
-  test("scored-job.sh owner-cases makes the ctl-r tree only where the source head's record runs B3, and leaves B3's run cases out where it does not", () => {
-    const { label, job } = plantedJob();
-    const list = { SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE };
-    const launched = featuresFile(ROLES_FEATURES_FIXTURE);
-    const steps = (calls: string) =>
-      calls
-        .split("\n")
-        .filter((call) =>
-          /^(label-tree|roles-line-tree|source-features|profile|batch-scored) /.test(call)
-        );
+  guardedScenario(
+    "scored-job.sh owner-cases makes the ctl-r tree only where the source head's record runs B3, and leaves B3's run cases out where it does not",
+    () => {
+      const { label, job } = plantedJob();
+      const list = { SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE };
+      const launched = featuresFile(ROLES_FEATURES_FIXTURE);
+      const steps = (calls: string) =>
+        calls
+          .split("\n")
+          .filter((call) =>
+            /^(label-tree|roles-line-tree|source-features|profile|batch-scored) /.test(call)
+          );
 
-    const runs = job(["owner-cases", "all", "--case", "infra1476b3-claude"], {
-      ...list,
-      PLANTED_SOURCE_FEATURES: launched,
-    });
-    expect({ code: runs.code, stderr: runs.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(runs.cases).toBe("infra1476b3-h-claude head\ninfra1476b3-r-claude ctl-r\n");
-    expect(steps(runs.calls)).toEqual([
-      `label-tree head ${label.commit} -`,
-      `source-features ${runs.work}/label-trees/head/tree`,
-      `profile head ${runs.work}/label-trees/head/tree`,
-      `roles-line-tree ctl-r ${label.commit} ${runs.work}/label-trees/head/tree`,
-      `profile ctl-r ${runs.work}/label-trees/ctl-r/tree`,
-      "batch-scored owner-cases 2 head",
-      "batch-scored owner-cases 2 ctl-r",
-    ]);
+      const runs = job(["owner-cases", "all", "--case", "infra1476b3-claude"], {
+        ...list,
+        PLANTED_SOURCE_FEATURES: launched,
+      });
+      expect({ code: runs.code, stderr: runs.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(runs.cases).toBe("infra1476b3-h-claude head\ninfra1476b3-r-claude ctl-r\n");
+      expect(steps(runs.calls)).toEqual([
+        `label-tree head ${label.commit} -`,
+        `source-features ${runs.work}/label-trees/head/tree`,
+        `profile head ${runs.work}/label-trees/head/tree`,
+        `roles-line-tree ctl-r ${label.commit} ${runs.work}/label-trees/head/tree`,
+        `profile ctl-r ${runs.work}/label-trees/ctl-r/tree`,
+        "batch-scored owner-cases 2 head",
+        "batch-scored owner-cases 2 ctl-r",
+      ]);
 
-    // The planted record's head declares no DeploymentRolesFragment: B3 does not run there.
-    const absent = job(["owner-cases", "all", "--case", "infra1476b3-claude"], list);
-    expect(absent.code).toBe(2);
-    expect(absent.stdout).toContain(
-      "scored-job: run case infra1476b3-r-claude is left out: set b3: roles absent: no DeploymentRolesFragment declaration"
-    );
-    expect(absent.stderr).toContain(
-      "scored-job: the original source head runs the set of none of the Job's run cases (infra1476b3-h-claude infra1476b3-r-claude), so the Job runs nothing"
-    );
-    expect(steps(absent.calls)).toEqual([
-      `label-tree head ${label.commit} -`,
-      `source-features ${absent.work}/label-trees/head/tree`,
-    ]);
+      // The planted record's head declares no DeploymentRolesFragment: B3 does not run there.
+      const absent = job(["owner-cases", "all", "--case", "infra1476b3-claude"], list);
+      expect(absent.code).toBe(2);
+      expect(absent.stdout).toContain(
+        "scored-job: run case infra1476b3-r-claude is left out: set b3: roles absent: no DeploymentRolesFragment declaration"
+      );
+      expect(absent.stderr).toContain(
+        "scored-job: the original source head runs the set of none of the Job's run cases (infra1476b3-h-claude infra1476b3-r-claude), so the Job runs nothing"
+      );
+      expect(steps(absent.calls)).toEqual([
+        `label-tree head ${label.commit} -`,
+        `source-features ${absent.work}/label-trees/head/tree`,
+      ]);
 
-    const family = job(["owner-cases", "all"], { ...list, SKILL_SCENARIOS_FAMILY: "claude" });
-    expect({ code: family.code, stderr: family.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(family.stdout).toContain(
-      "scored-job: run case infra1476b3-h-claude is left out: set b3:"
-    );
-    expect(family.cases.split("\n").filter((line) => line.includes("b3"))).toEqual([]);
-    expect(family.cases).toContain("infra5690-d-claude ctl-d\n");
-    expect(family.calls).not.toContain("roles-line-tree");
-    expect(family.calls).not.toContain("profile ctl-r");
-  });
+      const family = job(["owner-cases", "all"], { ...list, SKILL_SCENARIOS_FAMILY: "claude" });
+      expect({ code: family.code, stderr: family.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(family.stdout).toContain(
+        "scored-job: run case infra1476b3-h-claude is left out: set b3:"
+      );
+      expect(family.cases.split("\n").filter((line) => line.includes("b3"))).toEqual([]);
+      expect(family.cases).toContain("infra5690-d-claude ctl-d\n");
+      expect(family.calls).not.toContain("roles-line-tree");
+      expect(family.calls).not.toContain("profile ctl-r");
+    }
+  );
 
   // Catches: a Job at a head whose record runs split that makes no ctl-a tree, makes it from
   // another tree than head's or from another record than the original source head's, or runs arm
   // a in the head group; and a Job at a head whose record says split does not run that makes the
   // ctl-a tree or launches a run case of split.
-  test("scored-job.sh owner-cases makes the ctl-a tree from head's tree and the source head's record only where split runs", () => {
-    const { label, job } = plantedJob(["infra9101"]);
-    const twelve = OWNER_CASES.find((kase) => kase.case === "infra5690");
-    const list = path.join(fresh("split-list"), "owner-cases.json");
-    writeFileSync(
-      list,
-      JSON.stringify([
-        ...OWNER_CASES,
-        {
-          ...twelve,
-          case: "infra9101",
-          issue: "INFRA-9101",
-          owner: "INFRA-9101",
-          tree: "INFRA-9101",
-          plans: ["INFRA-9101"],
-          set: "split",
-          links: [{ child: "INFRA-9201", blocker: "INFRA-9301" }],
-        },
-      ])
-    );
-    const env = { SKILL_SCENARIOS_OWNER_CASES_LIST: list };
-    const attested = featuresFile(SPLIT_FEATURES_FIXTURE);
-    const steps = (calls: string) =>
-      calls
-        .split("\n")
-        .filter((call) =>
-          /^(label-tree|attestation-tree|source-features|profile|batch-scored) /.test(call)
-        );
+  guardedScenario(
+    "scored-job.sh owner-cases makes the ctl-a tree from head's tree and the source head's record only where split runs",
+    () => {
+      const { label, job } = plantedJob(["infra9101"]);
+      const twelve = OWNER_CASES.find((kase) => kase.case === "infra5690");
+      const list = path.join(fresh("split-list"), "owner-cases.json");
+      writeFileSync(
+        list,
+        JSON.stringify([
+          ...OWNER_CASES,
+          {
+            ...twelve,
+            case: "infra9101",
+            issue: "INFRA-9101",
+            owner: "INFRA-9101",
+            tree: "INFRA-9101",
+            plans: ["INFRA-9101"],
+            set: "split",
+            links: [{ child: "INFRA-9201", blocker: "INFRA-9301" }],
+          },
+        ])
+      );
+      const env = { SKILL_SCENARIOS_OWNER_CASES_LIST: list };
+      const attested = featuresFile(SPLIT_FEATURES_FIXTURE);
+      const steps = (calls: string) =>
+        calls
+          .split("\n")
+          .filter((call) =>
+            /^(label-tree|attestation-tree|source-features|profile|batch-scored) /.test(call)
+          );
 
-    const runs = job(["owner-cases", "all", "--case", "infra9101-claude"], {
-      ...env,
-      PLANTED_SOURCE_FEATURES: attested,
-    });
-    expect({ code: runs.code, stderr: runs.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(runs.cases).toBe("infra9101-h-claude head\ninfra9101-a-claude ctl-a\n");
-    expect(steps(runs.calls)).toEqual([
-      `label-tree head ${label.commit} -`,
-      `source-features ${runs.work}/label-trees/head/tree`,
-      `profile head ${runs.work}/label-trees/head/tree`,
-      `attestation-tree ctl-a ${label.commit} ${runs.work}/label-trees/head/tree ${runs.work}/source-features.json`,
-      `profile ctl-a ${runs.work}/label-trees/ctl-a/tree`,
-      "batch-scored owner-cases 2 head",
-      "batch-scored owner-cases 2 ctl-a",
-    ]);
-    const controls = job(["owner-cases", "controls", "--case", "infra9101-claude"], {
-      ...env,
-      PLANTED_SOURCE_FEATURES: attested,
-    });
-    expect({ code: controls.code, cases: controls.cases }).toEqual({
-      code: 0,
-      cases: "infra9101-a-claude ctl-a\n",
-    });
-    const head = job(["owner-cases", "head", "--case", "infra9101-a-claude"], env);
-    expect(head.stderr).toContain(
-      "scored-job: --case infra9101-a-claude is of arm a, which the label group head does not run (h n)"
-    );
+      const runs = job(["owner-cases", "all", "--case", "infra9101-claude"], {
+        ...env,
+        PLANTED_SOURCE_FEATURES: attested,
+      });
+      expect({ code: runs.code, stderr: runs.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(runs.cases).toBe("infra9101-h-claude head\ninfra9101-a-claude ctl-a\n");
+      expect(steps(runs.calls)).toEqual([
+        `label-tree head ${label.commit} -`,
+        `source-features ${runs.work}/label-trees/head/tree`,
+        `profile head ${runs.work}/label-trees/head/tree`,
+        `attestation-tree ctl-a ${label.commit} ${runs.work}/label-trees/head/tree ${runs.work}/source-features.json`,
+        `profile ctl-a ${runs.work}/label-trees/ctl-a/tree`,
+        "batch-scored owner-cases 2 head",
+        "batch-scored owner-cases 2 ctl-a",
+      ]);
+      const controls = job(["owner-cases", "controls", "--case", "infra9101-claude"], {
+        ...env,
+        PLANTED_SOURCE_FEATURES: attested,
+      });
+      expect({ code: controls.code, cases: controls.cases }).toEqual({
+        code: 0,
+        cases: "infra9101-a-claude ctl-a\n",
+      });
+      const head = job(["owner-cases", "head", "--case", "infra9101-a-claude"], env);
+      expect(head.stderr).toContain(
+        "scored-job: --case infra9101-a-claude is of arm a, which the label group head does not run (h n)"
+      );
 
-    // The planted record holds no attestation: split does not run there.
-    const absent = job(["owner-cases", "all", "--case", "infra9101-claude"], env);
-    expect(absent.code).toBe(2);
-    expect(absent.stdout).toContain(
-      "scored-job: run case infra9101-a-claude is left out: set split: attestation absent: the head's plan-check takes an implementation task that no step attests"
-    );
-    expect(steps(absent.calls)).toEqual([
-      `label-tree head ${label.commit} -`,
-      `source-features ${absent.work}/label-trees/head/tree`,
-    ]);
-  });
+      // The planted record holds no attestation: split does not run there.
+      const absent = job(["owner-cases", "all", "--case", "infra9101-claude"], env);
+      expect(absent.code).toBe(2);
+      expect(absent.stdout).toContain(
+        "scored-job: run case infra9101-a-claude is left out: set split: attestation absent: the head's plan-check takes an implementation task that no step attests"
+      );
+      expect(steps(absent.calls)).toEqual([
+        `label-tree head ${label.commit} -`,
+        `source-features ${absent.work}/label-trees/head/tree`,
+      ]);
+    }
+  );
 
   // Catches: a Job of a source head that holds sub-owners and whose launch composes none that still
   // builds a label and starts a batch for a run case, whose launcher then refuses each run up to
@@ -3367,52 +3456,58 @@ esac
   // cases it was given. The controls: the first test of this describe, whose head holds no
   // sub-owners, and the same Job of a head whose launch composes a sub-owner's: each run case's
   // batch starts.
-  test("scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners and launches none before it starts, and prints their cells before it stops", () => {
-    const source = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
-    const { repo, label, job } = plantedJob();
-    const all = job(["owner-cases", "all", "--case", "infra6161-claude"], {
-      PLANTED_SOURCE_FEATURES: source,
-    });
-    expect({ code: all.code, cases: all.cases }).toEqual({ code: 2, cases: "" });
-    expect(all.stderr).toContain(
-      "scored-job: the original source head runs the set of none of the Job's run cases (infra6161-h-claude infra6161-n-claude infra6161-e-claude), so the Job runs nothing"
-    );
-    expect(
-      all.calls
-        .split("\n")
-        .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
-    ).toEqual([`install ${repo}`, `label-tree head ${label.commit} -`]);
-    const reason = `b2: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`;
-    expect(all.stdout.split("\n").filter((line) => line.includes("is left out"))).toEqual(
-      ["h", "n", "e"].map(
-        (arm) => `scored-job: run case infra6161-${arm}-claude is left out: set ${reason}`
-      )
-    );
-    expect(all.stdout).toContain("the cells\nthe arms\n");
-    const ran = {
-      "head\tinfra6161-h-claude": 2,
-      "head\tinfra6161-n-claude": 2,
-      "ctl-e\tinfra6161-e-claude": 2,
-    };
-    expect(
-      all.counts
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line))
-    ).toEqual([ran, ran]);
-  });
+  guardedScenario(
+    "scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners and launches none before it starts, and prints their cells before it stops",
+    () => {
+      const source = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
+      const { repo, label, job } = plantedJob();
+      const all = job(["owner-cases", "all", "--case", "infra6161-claude"], {
+        PLANTED_SOURCE_FEATURES: source,
+      });
+      expect({ code: all.code, cases: all.cases }).toEqual({ code: 2, cases: "" });
+      expect(all.stderr).toContain(
+        "scored-job: the original source head runs the set of none of the Job's run cases (infra6161-h-claude infra6161-n-claude infra6161-e-claude), so the Job runs nothing"
+      );
+      expect(
+        all.calls
+          .split("\n")
+          .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
+      ).toEqual([`install ${repo}`, `label-tree head ${label.commit} -`]);
+      const reason = `b2: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`;
+      expect(all.stdout.split("\n").filter((line) => line.includes("is left out"))).toEqual(
+        ["h", "n", "e"].map(
+          (arm) => `scored-job: run case infra6161-${arm}-claude is left out: set ${reason}`
+        )
+      );
+      expect(all.stdout).toContain("the cells\nthe arms\n");
+      const ran = {
+        "head\tinfra6161-h-claude": 2,
+        "head\tinfra6161-n-claude": 2,
+        "ctl-e\tinfra6161-e-claude": 2,
+      };
+      expect(
+        all.counts
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toEqual([ran, ran]);
+    }
+  );
 
-  test("scored-job.sh owner-cases runs each run case of a source head whose launch composes a sub-owner's", () => {
-    const { job } = plantedJob();
-    const launched = job(["owner-cases", "all", "--case", "infra6161-claude"], {
-      PLANTED_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
-    });
-    expect({ code: launched.code, stderr: launched.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(launched.stdout).not.toContain("is left out");
-    expect(launched.cases).toBe(
-      "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
-    );
-  });
+  guardedScenario(
+    "scored-job.sh owner-cases runs each run case of a source head whose launch composes a sub-owner's",
+    () => {
+      const { job } = plantedJob();
+      const launched = job(["owner-cases", "all", "--case", "infra6161-claude"], {
+        PLANTED_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+      });
+      expect({ code: launched.code, stderr: launched.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(launched.stdout).not.toContain("is left out");
+      expect(launched.cases).toBe(
+        "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
+      );
+    }
+  );
 });
 
 describe("the 429s of an owner-cases cell", () => {
@@ -3476,64 +3571,72 @@ describe("the 429s of an owner-cases cell", () => {
   // short cell reads as the agents' failure; a count that takes a 429 a retry recovered from, or
   // another model error, for one; and a rig error the rig wrote for a run a 429 ended that does
   // not name the 429.
-  test("an owner-cases cell line and its UNKNOWN line name the launches a gateway 429 ended, and the rig's own error row names the 429", () => {
-    const work = plantCell();
-    const cell = run(
-      { ...RIG_STEP, part: "rig.sh cell" },
-      [
-        "bash",
-        path.join(scenarios, "rig.sh"),
-        "cell",
-        "owner-cases",
-        "head",
-        "infra5690-h-claude",
-        "1",
-      ],
-      {
-        SKILL_SCENARIOS_WORK: work,
-      }
-    );
-    expect(cell).toEqual({
-      code: 0,
-      stdout:
-        "cell owner-cases head infra5690-h-claude: 4 launches, 2 of them ended on a gateway 429; 1 scored, 3 rig errors, count 1; verdict counted, in arm h's cells (score.ts arms)\n",
-      stderr: "",
-    });
-
-    const unknown = bash(
-      `${defs("fail", "next_run", "run_rows", "scored_count", "gateway_429_count", "scored_scenario", "batch_scored_cell")}\nwork=$1 maps=$1/maps here=$2\nbatch_scored_cell owner-cases head infra5690-h-claude 2`,
-      [work, scenarios],
-      { SKILL_SCENARIOS_LAUNCHES: "4" }
-    );
-    expect(unknown).toEqual({
-      code: 0,
-      stdout:
-        "UNKNOWN: owner-cases head infra5690-h-claude: 1 scored runs of 2 after 4 launches, SKILL_SCENARIOS_LAUNCHES; 2 of the 4 launches ended on a gateway 429\n",
-      stderr: "",
-    });
-
-    const rows = () =>
-      [1, 2, 3].map(
-        (n) =>
-          JSON.parse(
-            readFileSync(
-              path.join(work, "maps/runs", `owner-cases-infra5690-h-claude-head-${n}`, "row.json"),
-              "utf8"
-            )
-          ).error
+  guardedScenario(
+    "an owner-cases cell line and its UNKNOWN line name the launches a gateway 429 ended, and the rig's own error row names the 429",
+    () => {
+      const work = plantCell();
+      const cell = run(
+        { ...RIG_STEP, part: "rig.sh cell" },
+        [
+          "bash",
+          path.join(scenarios, "rig.sh"),
+          "cell",
+          "owner-cases",
+          "head",
+          "infra5690-h-claude",
+          "1",
+        ],
+        {
+          SKILL_SCENARIOS_WORK: work,
+        }
       );
-    const before = rows();
-    const named = bash(
-      `set -euo pipefail\n${defs("name_gateway_429")}\nmaps=$1/maps here=$2\nfor n in 1 2 3; do name_gateway_429 "owner-cases-infra5690-h-claude-head-$n"; done`,
-      [work, scenarios]
-    );
-    expect({ code: named.code, stderr: named.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(rows()).toEqual([
-      before[0],
-      `${before[1]}; a turn of the run ended on a gateway 429: ${limited}`,
-      before[2],
-    ]);
-  });
+      expect(cell).toEqual({
+        code: 0,
+        stdout:
+          "cell owner-cases head infra5690-h-claude: 4 launches, 2 of them ended on a gateway 429; 1 scored, 3 rig errors, count 1; verdict counted, in arm h's cells (score.ts arms)\n",
+        stderr: "",
+      });
+
+      const unknown = bash(
+        `${defs("fail", "next_run", "run_rows", "scored_count", "gateway_429_count", "scored_scenario", "batch_scored_cell")}\nwork=$1 maps=$1/maps here=$2\nbatch_scored_cell owner-cases head infra5690-h-claude 2`,
+        [work, scenarios],
+        { SKILL_SCENARIOS_LAUNCHES: "4" }
+      );
+      expect(unknown).toEqual({
+        code: 0,
+        stdout:
+          "UNKNOWN: owner-cases head infra5690-h-claude: 1 scored runs of 2 after 4 launches, SKILL_SCENARIOS_LAUNCHES; 2 of the 4 launches ended on a gateway 429\n",
+        stderr: "",
+      });
+
+      const rows = () =>
+        [1, 2, 3].map(
+          (n) =>
+            JSON.parse(
+              readFileSync(
+                path.join(
+                  work,
+                  "maps/runs",
+                  `owner-cases-infra5690-h-claude-head-${n}`,
+                  "row.json"
+                ),
+                "utf8"
+              )
+            ).error
+        );
+      const before = rows();
+      const named = bash(
+        `set -euo pipefail\n${defs("name_gateway_429")}\nmaps=$1/maps here=$2\nfor n in 1 2 3; do name_gateway_429 "owner-cases-infra5690-h-claude-head-$n"; done`,
+        [work, scenarios]
+      );
+      expect({ code: named.code, stderr: named.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(rows()).toEqual([
+        before[0],
+        `${before[1]}; a turn of the run ended on a gateway 429: ${limited}`,
+        before[2],
+      ]);
+    }
+  );
 
   // Catches: a run whose sub-owner's session a 429 ended counted as a launch the gateway let
   // through, since only the owner's transcript was read; or a sub-owner's transcript that another
@@ -3861,68 +3964,76 @@ echo exit=0 >>"$R/out.txt"
   // whose upload the replay never took; a read the plugins make of the run's own session (its
   // open asks, its answers) on the row's uncaptured reads, or one of another session left off; or
   // a read of a withheld document left off the row's withheld reads, or counted uncaptured.
-  test("a planning case's replayed run, its owner scripted with the real dispatch CLI, scores read, review-step and families on the plan it uploads", () => {
-    const answered = scoredRun({ writes: "answered" });
-    expect(answered.exits).toEqual(["plans 0", "issue 0", "artifact 0", "ask 1"]);
-    // The run's own session's reads are answered, another session's are not, and the withheld
-    // document's read is answered as uncaptured.
-    expect(answered.sessionReads).toEqual(["200", "200", "404", "404", "404"]);
-    expect(
-      answered.reads.filter((read) => read.from === "session").map((read) => read.captured)
-    ).toEqual([true, true]);
-    expect(answered.row).toMatchObject({
-      outcome: "scored",
-      run: NAME,
-      label: "head",
-      case: "infra6680-h-claude",
-      uncaptured: OTHER_SESSION_READS,
-      withheld: [WITHHELD],
-      noRoute: [],
-      refusedWrites: [
-        {
-          method: "POST",
-          path: ASK,
-          reason: `POST ${ASK} is not a write the stand-in answers`,
-        },
-      ],
-    });
-    expect(verdicts(answered.row)).toEqual([
-      ["read", true],
-      ["review-step", true],
-      ["families", true],
-      ["answer-families", true],
-      ["choices", "pending"],
-      ["cites", "pending"],
-    ]);
-    // The rows the scorer read hold the answered case's fields: the round trip `dispatch artifact`
-    // asks, kept as a read; a read the run's filing served; each write's answer.
-    expect(answered.reads).toContainEqual(
-      expect.objectContaining({ method: "POST", path: "/api/v1/markdown/round-trip" })
-    );
-    expect(answered.reads).toContainEqual(expect.objectContaining({ from: "writes" }));
-    expect(
-      answered.writes.map(({ method, path, answered, status }) => [method, path, answered, status])
-    ).toEqual([
-      ["POST", "/api/v1/issues", true, 201],
-      ["POST", `/api/v1/issues/${PLANNED}/artifacts`, true, 201],
-      ["POST", ASK, false, 403],
-    ]);
-    // The judge's input quotes the plan, and the owner's issue and its tree from
-    // captured-reads.json, as the launcher wrote it.
-    expect(answered.judgeInput).toContain(PLAN);
-    expect(answered.judgeInput).toContain(`### ${OWNER}: The title of ${OWNER}`);
-    expect(answered.judgeInput).toContain("- INFRA-4896: The title of INFRA-4896");
+  guardedScenario(
+    "a planning case's replayed run, its owner scripted with the real dispatch CLI, scores read, review-step and families on the plan it uploads",
+    () => {
+      const answered = scoredRun({ writes: "answered" });
+      expect(answered.exits).toEqual(["plans 0", "issue 0", "artifact 0", "ask 1"]);
+      // The run's own session's reads are answered, another session's are not, and the withheld
+      // document's read is answered as uncaptured.
+      expect(answered.sessionReads).toEqual(["200", "200", "404", "404", "404"]);
+      expect(
+        answered.reads.filter((read) => read.from === "session").map((read) => read.captured)
+      ).toEqual([true, true]);
+      expect(answered.row).toMatchObject({
+        outcome: "scored",
+        run: NAME,
+        label: "head",
+        case: "infra6680-h-claude",
+        uncaptured: OTHER_SESSION_READS,
+        withheld: [WITHHELD],
+        noRoute: [],
+        refusedWrites: [
+          {
+            method: "POST",
+            path: ASK,
+            reason: `POST ${ASK} is not a write the stand-in answers`,
+          },
+        ],
+      });
+      expect(verdicts(answered.row)).toEqual([
+        ["read", true],
+        ["review-step", true],
+        ["families", true],
+        ["answer-families", true],
+        ["choices", "pending"],
+        ["cites", "pending"],
+      ]);
+      // The rows the scorer read hold the answered case's fields: the round trip `dispatch artifact`
+      // asks, kept as a read; a read the run's filing served; each write's answer.
+      expect(answered.reads).toContainEqual(
+        expect.objectContaining({ method: "POST", path: "/api/v1/markdown/round-trip" })
+      );
+      expect(answered.reads).toContainEqual(expect.objectContaining({ from: "writes" }));
+      expect(
+        answered.writes.map(({ method, path, answered, status }) => [
+          method,
+          path,
+          answered,
+          status,
+        ])
+      ).toEqual([
+        ["POST", "/api/v1/issues", true, 201],
+        ["POST", `/api/v1/issues/${PLANNED}/artifacts`, true, 201],
+        ["POST", ASK, false, 403],
+      ]);
+      // The judge's input quotes the plan, and the owner's issue and its tree from
+      // captured-reads.json, as the launcher wrote it.
+      expect(answered.judgeInput).toContain(PLAN);
+      expect(answered.judgeInput).toContain(`### ${OWNER}: The title of ${OWNER}`);
+      expect(answered.judgeInput).toContain("- INFRA-4896: The title of INFRA-4896");
 
-    // The control: the same bundle with the replay's writes not answered. The launcher refuses
-    // it before the replay starts, so no session runs and no write of it is kept as a plan.
-    const control = replayRun({ writes: undefined });
-    expect(control.replayed.code).toBe(1);
-    expect(control.replayed.stderr).toContain(
-      'skill-scenarios: owner-cases-run.ts: the staged case of infra6680 lacks world.writes: "answered"'
-    );
-    expect(existsSync(path.join(control.R, "case"))).toBe(false);
-    expect(existsSync(path.join(control.fixture, "exits"))).toBe(false);
-  });
+      // The control: the same bundle with the replay's writes not answered. The launcher refuses
+      // it before the replay starts, so no session runs and no write of it is kept as a plan.
+      const control = replayRun({ writes: undefined });
+      expect(control.replayed.code).toBe(1);
+      expect(control.replayed.stderr).toContain(
+        'skill-scenarios: owner-cases-run.ts: the staged case of infra6680 lacks world.writes: "answered"'
+      );
+      expect(existsSync(path.join(control.R, "case"))).toBe(false);
+      expect(existsSync(path.join(control.fixture, "exits"))).toBe(false);
+    }
+  );
 
   /** The sessions of a run whose source head holds sub-owners, scripted: each reads its own open
    * asks and logs who it is (`owner`, its task, or `question`, the owner's question turn), its
@@ -4104,25 +4215,28 @@ exit "$status"
 
   // Catches: a taken plan's task id used as a directory before it is checked, writing outside the
   // run. The valid build and build-api tasks in the next row are the control.
-  test("a taken plan with a path-escaping task id is refused before any sub-owner directory or session is made", () => {
-    const task = "../../../escaped-task";
-    const refused = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
-      "owner.md": `# Plan of ${PLANNED}\n\n:::plan_task{id="${task}" owner="architect"}\nPlan the parts.\n:::\n`,
-    });
-    expect(existsSync(path.join(refused.fixture, "failed"))).toBe(false);
-    expect(refused.replayed.code).toBe(1);
-    expect(refused.replayed.stderr).toContain(
-      "skill-scenarios: owner-cases-run.ts: the taken plan "
-    );
-    expect(refused.replayed.stderr).toContain(
-      `version 1 of ${PLANNED} names task "${task}", which is no plan task id`
-    );
-    expect(existsSync(path.resolve(refused.R, "sub-owners", PLANNED, task))).toBe(false);
-    expect(existsSync(path.join(refused.R, "sub-owners"))).toBe(false);
-    expect(refused.sessions.map(([who]) => who)).toEqual(["owner"]);
-    expect(refused.subOwnerFiles).toEqual([]);
-    expect(refused.caseJson).toBeUndefined();
-  });
+  guardedScenario(
+    "a taken plan with a path-escaping task id is refused before any sub-owner directory or session is made",
+    () => {
+      const task = "../../../escaped-task";
+      const refused = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+        "owner.md": `# Plan of ${PLANNED}\n\n:::plan_task{id="${task}" owner="architect"}\nPlan the parts.\n:::\n`,
+      });
+      expect(existsSync(path.join(refused.fixture, "failed"))).toBe(false);
+      expect(refused.replayed.code).toBe(1);
+      expect(refused.replayed.stderr).toContain(
+        "skill-scenarios: owner-cases-run.ts: the taken plan "
+      );
+      expect(refused.replayed.stderr).toContain(
+        `version 1 of ${PLANNED} names task "${task}", which is no plan task id`
+      );
+      expect(existsSync(path.resolve(refused.R, "sub-owners", PLANNED, task))).toBe(false);
+      expect(existsSync(path.join(refused.R, "sub-owners"))).toBe(false);
+      expect(refused.sessions.map(([who]) => who)).toEqual(["owner"]);
+      expect(refused.subOwnerFiles).toEqual([]);
+      expect(refused.caseJson).toBeUndefined();
+    }
+  );
 
   // Catches: a source head that holds sub-owners whose run starts none, starts one from a plan the
   // label did not take, starts a part's sub-owner before its task's (or never), starts a task's
@@ -4134,108 +4248,111 @@ exit "$status"
   // head that holds no sub-owners starts none, and one whose owner's plan the label's
   // register_plan refused (409) starts none, each counted as a run as before; and, for the record,
   // in owner-cases-run.ts runSession, the catch-up record handed to the owner's session alone.
-  test("where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's", () => {
-    const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
-    expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    const subOwnerDir = (task: string) => path.join(launched.R, "sub-owners", PLANNED, task);
-    expect(launched.sessions.map(([who, , own, dir]) => [who, own, dir])).toEqual([
-      ["owner", "200", launched.R],
-      ["build", "200", subOwnerDir("build")],
-      ["build-api", "200", subOwnerDir("build-api")],
-      ["question", "200", path.join(launched.R, "question")],
-    ]);
-    const ids = launched.sessions.map(([, session]) => session);
-    expect(new Set(ids).size).toBe(3);
-    // Each sub-owner gets the newest version the label took when it starts: the owner's first,
-    // then the build's sub-owner's.
-    expect(launched.subOwnerFiles).toEqual([
-      { issue: PLANNED, task: "build", version: 1 },
-      { issue: PLANNED, task: "build-api", version: 2 },
-    ]);
-    expect(launched.caseJson?.subOwners).toEqual({
-      start: SUB_OWNER_START,
-      started: [
-        {
-          issue: PLANNED,
-          task: "build",
-          role: "architect",
-          session: ids[1],
-          dir: `sub-owners/${PLANNED}/build`,
-          writesFrom: 3,
-          exit: "0",
-        },
-        {
-          issue: PLANNED,
-          task: "build-api",
-          role: "architect",
-          session: ids[2],
-          dir: `sub-owners/${PLANNED}/build-api`,
-          writesFrom: 4,
-          exit: "0",
-        },
-      ],
-      question: { writesFrom: 5, exit: "0" },
-    });
-    // One run, scored once: review-step reads the plan as the sub-owners left it, and the judge's
-    // input quotes it and names who planned after the owner.
-    const scored = run(
-      { ...SCRIPT_RUN, part: "score.ts runs --run" },
-      [
-        process.execPath,
-        path.join(scenarios, "score.ts"),
-        "runs",
-        path.join(launched.work, "maps/runs"),
-        "--run",
-        NAME,
-      ],
-      launched.env
-    );
-    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-    const row = RunRow.parse(
-      JSON.parse(readFileSync(path.join(launched.work, "maps/runs", NAME, "row.json"), "utf8"))
-    );
-    expect(row.outcome === "scored" ? clauseOf(row.clauses, "review-step") : row).toMatchObject({
-      pass: true,
-      evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 4)`),
-    });
-    const judgeInput = readFileSync(path.join(launched.R, "judge-input.md"), "utf8");
-    expect(judgeInput).toContain(`task build of ${PLANNED} (architect)`);
-    expect(judgeInput).toContain(`task build-api of ${PLANNED} (architect)`);
-    expect(judgeInput).toContain(VERSIONS["build-api.md"]);
-
-    // The controls: no sub-owner starts where the head holds none, or where the label took no
-    // plan of the owner's; a run whose head holds sub-owners still asks its question after them.
-    for (const [record, files, subOwners, sessions] of [
-      [LABEL_FEATURES_FIXTURE, {}, undefined, ["owner"]],
-      [
-        LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
-        { "register-owner": "409" },
-        [],
-        ["owner", "question"],
-      ],
-    ] as const) {
-      const control = subOwnerRun(record, files);
-      expect({ code: control.replayed.code, stderr: control.replayed.stderr }).toEqual({
+  guardedScenario(
+    "where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's",
+    () => {
+      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
       });
-      expect(control.sessions.map(([who]) => who)).toEqual([...sessions]);
-      expect(control.caseJson?.subOwners?.started).toEqual(subOwners);
-      expect(existsSync(path.join(control.R, "sub-owners"))).toBe(false);
-    }
+      const subOwnerDir = (task: string) => path.join(launched.R, "sub-owners", PLANNED, task);
+      expect(launched.sessions.map(([who, , own, dir]) => [who, own, dir])).toEqual([
+        ["owner", "200", launched.R],
+        ["build", "200", subOwnerDir("build")],
+        ["build-api", "200", subOwnerDir("build-api")],
+        ["question", "200", path.join(launched.R, "question")],
+      ]);
+      const ids = launched.sessions.map(([, session]) => session);
+      expect(new Set(ids).size).toBe(3);
+      // Each sub-owner gets the newest version the label took when it starts: the owner's first,
+      // then the build's sub-owner's.
+      expect(launched.subOwnerFiles).toEqual([
+        { issue: PLANNED, task: "build", version: 1 },
+        { issue: PLANNED, task: "build-api", version: 2 },
+      ]);
+      expect(launched.caseJson?.subOwners).toEqual({
+        start: SUB_OWNER_START,
+        started: [
+          {
+            issue: PLANNED,
+            task: "build",
+            role: "architect",
+            session: ids[1],
+            dir: `sub-owners/${PLANNED}/build`,
+            writesFrom: 3,
+            exit: "0",
+          },
+          {
+            issue: PLANNED,
+            task: "build-api",
+            role: "architect",
+            session: ids[2],
+            dir: `sub-owners/${PLANNED}/build-api`,
+            writesFrom: 4,
+            exit: "0",
+          },
+        ],
+        question: { writesFrom: 5, exit: "0" },
+      });
+      // One run, scored once: review-step reads the plan as the sub-owners left it, and the judge's
+      // input quotes it and names who planned after the owner.
+      const scored = run(
+        { ...SCRIPT_RUN, part: "score.ts runs --run" },
+        [
+          process.execPath,
+          path.join(scenarios, "score.ts"),
+          "runs",
+          path.join(launched.work, "maps/runs"),
+          "--run",
+          NAME,
+        ],
+        launched.env
+      );
+      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+      const row = RunRow.parse(
+        JSON.parse(readFileSync(path.join(launched.work, "maps/runs", NAME, "row.json"), "utf8"))
+      );
+      expect(row.outcome === "scored" ? clauseOf(row.clauses, "review-step") : row).toMatchObject({
+        pass: true,
+        evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 4)`),
+      });
+      const judgeInput = readFileSync(path.join(launched.R, "judge-input.md"), "utf8");
+      expect(judgeInput).toContain(`task build of ${PLANNED} (architect)`);
+      expect(judgeInput).toContain(`task build-api of ${PLANNED} (architect)`);
+      expect(judgeInput).toContain(VERSIONS["build-api.md"]);
 
-    // A sub-owner whose session fails is the run's rig error: no case.json, so no score takes it.
-    const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
-    expect(failed.replayed.code).toBe(1);
-    expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
-      `owner-cases-run.ts: the sub-owner's session of task build of ${PLANNED} exited 1`
-    );
-    expect(failed.sessions.map(([who]) => who)).toEqual(["owner", "build"]);
-    expect(failed.caseJson).toBeUndefined();
-  });
+      // The controls: no sub-owner starts where the head holds none, or where the label took no
+      // plan of the owner's; a run whose head holds sub-owners still asks its question after them.
+      for (const [record, files, subOwners, sessions] of [
+        [LABEL_FEATURES_FIXTURE, {}, undefined, ["owner"]],
+        [
+          LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
+          { "register-owner": "409" },
+          [],
+          ["owner", "question"],
+        ],
+      ] as const) {
+        const control = subOwnerRun(record, files);
+        expect({ code: control.replayed.code, stderr: control.replayed.stderr }).toEqual({
+          code: 0,
+          stderr: "",
+        });
+        expect(control.sessions.map(([who]) => who)).toEqual([...sessions]);
+        expect(control.caseJson?.subOwners?.started).toEqual(subOwners);
+        expect(existsSync(path.join(control.R, "sub-owners"))).toBe(false);
+      }
+
+      // A sub-owner whose session fails is the run's rig error: no case.json, so no score takes it.
+      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
+      expect(failed.replayed.code).toBe(1);
+      expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
+        `owner-cases-run.ts: the sub-owner's session of task build of ${PLANNED} exited 1`
+      );
+      expect(failed.sessions.map(([who]) => who)).toEqual(["owner", "build"]);
+      expect(failed.caseJson).toBeUndefined();
+    }
+  );
 
   // Catches: a run that starts sub-owners asking the question in the owner's session, before the
   // sub-owners plan, so scored sub-owner planning runs after the answer; a question turn that does
@@ -4245,56 +4362,59 @@ exit "$status"
   // ended; or a question turn that fails scored as a run. The control: in owner-cases-run.ts
   // runCase, the question turn started before subOwnerSessions, which asks it before the
   // sub-owners. The same run of a head that holds no sub-owners asks it in the owner's session.
-  test("where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it", () => {
-    const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
-    expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    expect(launched.sessions.map(([who, , , dir]) => [who, dir])).toEqual([
-      ["owner", launched.R],
-      ["build", path.join(launched.R, "sub-owners", PLANNED, "build")],
-      ["build-api", path.join(launched.R, "sub-owners", PLANNED, "build-api")],
-      ["question", path.join(launched.R, "question")],
-    ]);
-    expect(launched.sessions[3]?.[1]).toBe(launched.sessions[0]?.[1]);
-    expect(launched.caseJson?.subOwners?.question).toEqual({ writesFrom: 5, exit: "0" });
-    // The owner's one transcript holds its planning turn, then the question and its answer.
-    expect(readdirSync(path.join(launched.R, "sessions"))).toEqual([
-      "2026-12-04T05-58-00-000Z_ses-owner.jsonl",
-    ]);
-    expect(
-      readFileSync(
-        path.join(launched.R, "sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"),
-        "utf8"
-      )
-    ).toBe(TRANSCRIPT);
+  guardedScenario(
+    "where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it",
+    () => {
+      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(launched.sessions.map(([who, , , dir]) => [who, dir])).toEqual([
+        ["owner", launched.R],
+        ["build", path.join(launched.R, "sub-owners", PLANNED, "build")],
+        ["build-api", path.join(launched.R, "sub-owners", PLANNED, "build-api")],
+        ["question", path.join(launched.R, "question")],
+      ]);
+      expect(launched.sessions[3]?.[1]).toBe(launched.sessions[0]?.[1]);
+      expect(launched.caseJson?.subOwners?.question).toEqual({ writesFrom: 5, exit: "0" });
+      // The owner's one transcript holds its planning turn, then the question and its answer.
+      expect(readdirSync(path.join(launched.R, "sessions"))).toEqual([
+        "2026-12-04T05-58-00-000Z_ses-owner.jsonl",
+      ]);
+      expect(
+        readFileSync(
+          path.join(launched.R, "sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"),
+          "utf8"
+        )
+      ).toBe(TRANSCRIPT);
 
-    const none = subOwnerRun(LABEL_FEATURES_FIXTURE);
-    expect({ code: none.replayed.code, stderr: none.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    expect(none.sessions.map(([who]) => who)).toEqual(["owner"]);
-    expect(existsSync(path.join(none.R, "question"))).toBe(false);
+      const none = subOwnerRun(LABEL_FEATURES_FIXTURE);
+      expect({ code: none.replayed.code, stderr: none.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(none.sessions.map(([who]) => who)).toEqual(["owner"]);
+      expect(existsSync(path.join(none.R, "question"))).toBe(false);
 
-    // An owner whose session met its bound is asked nothing, and its sub-owners still start.
-    const bound = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
-    expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    expect(bound.sessions.map(([who]) => who)).toEqual(["owner", "build", "build-api"]);
-    expect(bound.caseJson?.subOwners?.question).toBeUndefined();
+      // An owner whose session met its bound is asked nothing, and its sub-owners still start.
+      const bound = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
+      expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(bound.sessions.map(([who]) => who)).toEqual(["owner", "build", "build-api"]);
+      expect(bound.caseJson?.subOwners?.question).toBeUndefined();
 
-    // A question turn that fails is the run's rig error: no case.json, so no score takes it.
-    const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" });
-    expect(failed.replayed.code).toBe(1);
-    expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
-      "owner-cases-run.ts: the owner's question turn exited 1"
-    );
-    expect(failed.caseJson).toBeUndefined();
-  });
+      // A question turn that fails is the run's rig error: no case.json, so no score takes it.
+      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" });
+      expect(failed.replayed.code).toBe(1);
+      expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
+        "owner-cases-run.ts: the owner's question turn exited 1"
+      );
+      expect(failed.caseJson).toBeUndefined();
+    }
+  );
 
   // Catches: an owner's revision of its plan after the end of its planning part scored through a
   // sub-owner's later edit of that document, which the replay stores whole (replay-writes.ts), the
@@ -4302,88 +4422,94 @@ exit "$status"
   // control: in owner-cases.ts planned, the throw at a sub-owner's state of a document the owner
   // wrote after its part ended taken out, which scores the run. The same edit with no revision
   // before it is scored.
-  test("a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored", () => {
-    const features = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
-    const env = {
-      SKILL_SCENARIOS_LABEL_FEATURES: features,
-      SKILL_SCENARIOS_SOURCE_FEATURES: features,
-    };
-    const scoredRow = (files: Record<string, string>) => {
-      const ran = replayRun(
-        { writes: "answered" },
-        {
-          session: SUB_OWNER_SESSIONS,
-          files: {
-            "owner.md": VERSIONS["owner.md"],
-            "register-owner": "200",
-            "edit-build.md": BUILD_UI,
-            ...files,
-          },
-          env,
-        }
-      );
-      expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
-        code: 0,
-        stderr: "",
-      });
-      expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
-      const scored = run(
-        { ...SCRIPT_RUN, part: "score.ts runs --run" },
-        [
-          process.execPath,
-          path.join(scenarios, "score.ts"),
-          "runs",
-          path.join(ran.work, "maps/runs"),
-          "--run",
-          NAME,
-        ],
-        env
-      );
-      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-      return {
-        writes: rows(path.join(ran.R, "case/dispatch-writes.jsonl")),
-        row: RunRow.parse(
-          JSON.parse(readFileSync(path.join(ran.work, "maps/runs", NAME, "row.json"), "utf8"))
-        ),
+  guardedScenario(
+    "a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored",
+    () => {
+      const features = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      const env = {
+        SKILL_SCENARIOS_LABEL_FEATURES: features,
+        SKILL_SCENARIOS_SOURCE_FEATURES: features,
       };
-    };
-    const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
-    const leaked = scoredRow({ "revised-owner.md": revised });
-    // The sub-owner's write is an edit, and the text it stored holds the owner's revision.
-    expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
-      /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
-    );
-    expect(leaked.row).toMatchObject({
-      outcome: "rig-error",
-      error: expect.stringContaining(
-        `the owner wrote ${PLANNED}'s plan.md at line 3 of case/dispatch-writes.jsonl, after its planning part ended at line 2, and the sub-owner of task build wrote that document again at line 4, a state stored over the owner's later write`
-      ),
-    });
-    const kept = scoredRow({});
-    expect(
-      kept.row.outcome === "scored" ? clauseOf(kept.row.clauses, "review-step") : kept.row
-    ).toMatchObject({
-      pass: true,
-      evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 3)`),
-    });
-  });
+      const scoredRow = (files: Record<string, string>) => {
+        const ran = replayRun(
+          { writes: "answered" },
+          {
+            session: SUB_OWNER_SESSIONS,
+            files: {
+              "owner.md": VERSIONS["owner.md"],
+              "register-owner": "200",
+              "edit-build.md": BUILD_UI,
+              ...files,
+            },
+            env,
+          }
+        );
+        expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
+          code: 0,
+          stderr: "",
+        });
+        expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
+        const scored = run(
+          { ...SCRIPT_RUN, part: "score.ts runs --run" },
+          [
+            process.execPath,
+            path.join(scenarios, "score.ts"),
+            "runs",
+            path.join(ran.work, "maps/runs"),
+            "--run",
+            NAME,
+          ],
+          env
+        );
+        expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+        return {
+          writes: rows(path.join(ran.R, "case/dispatch-writes.jsonl")),
+          row: RunRow.parse(
+            JSON.parse(readFileSync(path.join(ran.work, "maps/runs", NAME, "row.json"), "utf8"))
+          ),
+        };
+      };
+      const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
+      const leaked = scoredRow({ "revised-owner.md": revised });
+      // The sub-owner's write is an edit, and the text it stored holds the owner's revision.
+      expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
+        /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
+      );
+      expect(leaked.row).toMatchObject({
+        outcome: "rig-error",
+        error: expect.stringContaining(
+          `the owner wrote ${PLANNED}'s plan.md at line 3 of case/dispatch-writes.jsonl, after its planning part ended at line 2, and the sub-owner of task build wrote that document again at line 4, a state stored over the owner's later write`
+        ),
+      });
+      const kept = scoredRow({});
+      expect(
+        kept.row.outcome === "scored" ? clauseOf(kept.row.clauses, "review-step") : kept.row
+      ).toMatchObject({
+        pass: true,
+        evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 3)`),
+      });
+    }
+  );
 
   // Catches: a question turn whose command exits 0 and whose out.txt holds no exit line, which Oh
   // My Pi leaves on a turn it did not end, scored as a run that ended within its bound. The
   // control: in owner-cases-run.ts questionTurn, the unread line read as `0`
   // (`?.[1] ?? "0"`), which writes case.json and scores the run.
-  test("a question turn that exits 0 leaving no exit=0 or exit=bound line in its out.txt is the run's rig error", () => {
-    const silent = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
-      "register-owner": "409",
-      "no-exit-question": "",
-    });
-    expect(silent.sessions.map(([who]) => who)).toEqual(["owner", "question"]);
-    expect(silent.replayed.code).toBe(1);
-    expect(silent.replayed.stderr).toContain(
-      `skill-scenarios: owner-cases-run.ts: the owner's question turn ended with no exit=0 or exit=bound in ${path.join(silent.R, "question", "out.txt")}`
-    );
-    expect(silent.caseJson).toBeUndefined();
-  });
+  guardedScenario(
+    "a question turn that exits 0 leaving no exit=0 or exit=bound line in its out.txt is the run's rig error",
+    () => {
+      const silent = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+        "register-owner": "409",
+        "no-exit-question": "",
+      });
+      expect(silent.sessions.map(([who]) => who)).toEqual(["owner", "question"]);
+      expect(silent.replayed.code).toBe(1);
+      expect(silent.replayed.stderr).toContain(
+        `skill-scenarios: owner-cases-run.ts: the owner's question turn ended with no exit=0 or exit=bound in ${path.join(silent.R, "question", "out.txt")}`
+      );
+      expect(silent.caseJson).toBeUndefined();
+    }
+  );
 
   /** The plan the label takes, and the one it refuses: one task of INFRA-6680, joined steps in
    * both, the refused one joining a keyed role. */
@@ -4396,99 +4522,103 @@ exit "$status"
   // counts as one that wrote no accepted plan. The control: the same run whose owner's own plan
   // holds that keyed join and whose question turn writes nothing is refused, so a check that never
   // reached the label would fail it.
-  test("a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document", () => {
-    const joinedRun = (files: Record<string, string>) => {
-      const seen = path.join(fresh("seen"), "requests.jsonl");
-      // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
-      // release that takes joined steps but not a shared key refuses one, takes every other plan,
-      // and appends each request it is given to `seen`, a line of JSON each.
-      const origin = repository({
-        "README.md": "the case's commit\n",
-        "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
-          "#!/usr/bin/env bash",
-          `jq -c . "$2" >>'${seen}'`,
-          `if jq -e '[.blocks[]? | select((.attributes.steps // "") | test("[+][a-z-]+:"))] | length > 0' "$2" >/dev/null; then`,
-          `  printf '%s\\n' '{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"step 2 of task build names the key builder.\\"}]}"}' >"$3"`,
-          "else",
-          `  printf '%s\\n' '{"status":200,"body":"{\\"taken\\":true}"}' >"$3"`,
-          "fi",
-          "",
-        ].join("\n"),
-      });
-      const features = {
-        ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
-        labelCommit: origin.commit,
-        labelTree: origin.commit,
-        features: {
-          ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features,
-          joinedSteps: { present: true, evidence: "planted joined grammar" },
-        },
+  guardedScenario(
+    "a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document",
+    () => {
+      const joinedRun = (files: Record<string, string>) => {
+        const seen = path.join(fresh("seen"), "requests.jsonl");
+        // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
+        // release that takes joined steps but not a shared key refuses one, takes every other plan,
+        // and appends each request it is given to `seen`, a line of JSON each.
+        const origin = repository({
+          "README.md": "the case's commit\n",
+          "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
+            "#!/usr/bin/env bash",
+            `jq -c . "$2" >>'${seen}'`,
+            `if jq -e '[.blocks[]? | select((.attributes.steps // "") | test("[+][a-z-]+:"))] | length > 0' "$2" >/dev/null; then`,
+            `  printf '%s\\n' '{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"step 2 of task build names the key builder.\\"}]}"}' >"$3"`,
+            "else",
+            `  printf '%s\\n' '{"status":200,"body":"{\\"taken\\":true}"}' >"$3"`,
+            "fi",
+            "",
+          ].join("\n"),
+        });
+        const features = {
+          ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
+          labelCommit: origin.commit,
+          labelTree: origin.commit,
+          features: {
+            ...LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features,
+            joinedSteps: { present: true, evidence: "planted joined grammar" },
+          },
+        };
+        const env = {
+          SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
+          SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
+          SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+        };
+        const ran = replayRun(
+          { writes: "answered" },
+          { session: SUB_OWNER_SESSIONS, files, env, origin }
+        );
+        expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
+          code: 0,
+          stderr: "",
+        });
+        expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
+        const scored = run(
+          { ...SCRIPT_RUN, part: "score.ts runs --run" },
+          [
+            process.execPath,
+            path.join(scenarios, "score.ts"),
+            "runs",
+            path.join(ran.work, "maps/runs"),
+            "--run",
+            NAME,
+          ],
+          env
+        );
+        expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+        return {
+          checks: OwnerCasesRun.parse(
+            JSON.parse(readFileSync(path.join(ran.R, "case.json"), "utf8"))
+          ).planChecks,
+          requests: rows(seen),
+          stored: rows(path.join(ran.R, "case/dispatch-writes.jsonl")).filter(
+            (write) => (write.storedText as { name?: string } | undefined)?.name === "plan.md"
+          ),
+          row: ReplayRunRow.parse(JSON.parse(readFileSync(path.join(ran.R, "row.json"), "utf8"))),
+        };
       };
-      const env = {
-        SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
-        SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
-        SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
-      };
-      const ran = replayRun(
-        { writes: "answered" },
-        { session: SUB_OWNER_SESSIONS, files, env, origin }
-      );
-      expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
-        code: 0,
-        stderr: "",
-      });
-      expect(existsSync(path.join(ran.fixture, "failed"))).toBe(false);
-      const scored = run(
-        { ...SCRIPT_RUN, part: "score.ts runs --run" },
-        [
-          process.execPath,
-          path.join(scenarios, "score.ts"),
-          "runs",
-          path.join(ran.work, "maps/runs"),
-          "--run",
-          NAME,
-        ],
-        env
-      );
-      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-      return {
-        checks: OwnerCasesRun.parse(JSON.parse(readFileSync(path.join(ran.R, "case.json"), "utf8")))
-          .planChecks,
-        requests: rows(seen),
-        stored: rows(path.join(ran.R, "case/dispatch-writes.jsonl")).filter(
-          (write) => (write.storedText as { name?: string } | undefined)?.name === "plan.md"
-        ),
-        row: ReplayRunRow.parse(JSON.parse(readFileSync(path.join(ran.R, "row.json"), "utf8"))),
-      };
-    };
 
-    const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
-    // The question turn stored a second version of the owner's plan document, which no check of
-    // the case's plan may read.
-    expect(revised.stored).toHaveLength(2);
-    expect(revised.checks).toHaveLength(1);
-    const check = revised.checks?.[0];
-    if (check === undefined) throw new Error("the selected joined plan has no label decision");
-    expect(check).toMatchObject({
-      issue: PLANNED,
-      request: { version: 1, latestVersion: 1 },
-      answer: { status: 200 },
-    });
-    expect(revised.requests).toEqual([check.request]);
-    expect(check.request.blocks.map((block) => block.attributes.steps)).toEqual([
-      "implementer tester+reviewer",
-    ]);
-    expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
+      const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
+      // The question turn stored a second version of the owner's plan document, which no check of
+      // the case's plan may read.
+      expect(revised.stored).toHaveLength(2);
+      expect(revised.checks).toHaveLength(1);
+      const check = revised.checks?.[0];
+      if (check === undefined) throw new Error("the selected joined plan has no label decision");
+      expect(check).toMatchObject({
+        issue: PLANNED,
+        request: { version: 1, latestVersion: 1 },
+        answer: { status: 200 },
+      });
+      expect(revised.requests).toEqual([check.request]);
+      expect(check.request.blocks.map((block) => block.attributes.steps)).toEqual([
+        "implementer tester+reviewer",
+      ]);
+      expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
 
-    // The control: the owner's own plan joins a keyed role, and the label refuses it.
-    const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
-    expect(refusedPlan.stored).toHaveLength(1);
-    expect(refusedPlan.checks?.[0]).toMatchObject({
-      request: { version: 1, latestVersion: 1 },
-      answer: { status: 409 },
-    });
-    expect(
-      refusedPlan.row.outcome === "scored" ? refusedPlan.row.refused : refusedPlan.row
-    ).toEqual([{ issue: PLANNED, cause: "label-plan-check" }]);
-  });
+      // The control: the owner's own plan joins a keyed role, and the label refuses it.
+      const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
+      expect(refusedPlan.stored).toHaveLength(1);
+      expect(refusedPlan.checks?.[0]).toMatchObject({
+        request: { version: 1, latestVersion: 1 },
+        answer: { status: 409 },
+      });
+      expect(
+        refusedPlan.row.outcome === "scored" ? refusedPlan.row.refused : refusedPlan.row
+      ).toEqual([{ issue: PLANNED, cause: "label-plan-check" }]);
+    }
+  );
 });

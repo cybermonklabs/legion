@@ -708,7 +708,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 		refuse: "GET /app/hook/deliveries",
 		status: http.StatusInternalServerError,
 		call: func(ctx context.Context, client *Client) error {
-			_, err := client.Deliveries(ctx, time.Now(), nil)
+			_, err := client.DeliveryPage(ctx, "")
 			return err
 		},
 		want: "GET {base}/app/hook/deliveries?per_page=100: status 500",
@@ -725,7 +725,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 		refuse: "GET /app/hook/deliveries",
 		status: http.StatusTooManyRequests,
 		call: func(ctx context.Context, client *Client) error {
-			_, err := client.Deliveries(ctx, time.Now(), nil)
+			_, err := client.DeliveryPage(ctx, "")
 			return err
 		},
 		want: "rate-limited by GitHub (status 429), next request in 1m0s",
@@ -1349,7 +1349,7 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, "ghs_rate_7_1", "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the refused token: status %d, %v", status, err)
 		}
-		if core, graphql := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
+		if core, graphql, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
 			t.Fatalf("installation 7's own calls after a read with the refused token are core %v and GraphQL %v, want none", core, graphql)
 		}
 		fake.answerPermissions(`{"contents":"read","metadata":"read"}`)
@@ -1360,7 +1360,7 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if core, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
+		if core, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
 			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", core)
 		}
 	})

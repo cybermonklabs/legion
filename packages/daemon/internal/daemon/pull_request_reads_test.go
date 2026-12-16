@@ -317,11 +317,25 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+		seeded, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+		if err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: handoff, Summary: "implemented"})
+		step := seeded.RunningAt(phase.Implementing)[0]
+		run, found, err := records.LatestRun(ctx, tx, seeded.Key, step.Place.StepPlace(step.Task))
+		if err != nil {
+			return err
+		}
+		if !found {
+			t.Fatal("the seeded implementation step has no stored run")
+		}
+		var completed time.Time
+		if handoff != "" {
+			completed = time.Now().UTC()
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: run.Claim,
+			StepTask: step.Task, StepPlace: step.Place.Position, HandoffCommit: handoff, Summary: "implemented", CompletedAt: completed})
 	}); err != nil {
 		t.Fatalf("seed the issue: %v", err)
 	}
@@ -335,8 +349,11 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 // webhook would have carried, which records it and moves the issue on; a pull request the record
 // holds closed is applied as its reopen. It names the repository as a webhook's fact does, the
 // spelling GitHub intake hears it by when the heard set names it (heardSpelling), so the webhooks
-// that follow find the record. An issue whose implementer has not completed, or whose pull
-// request is recorded open or merged, costs no read.
+// that follow find the record. An issue whose pull request is recorded open or merged costs no
+// read. An issue whose implementer has not completed costs one list of its branch, since its task
+// has begun with no pull request recorded there (taskBranchesUnrecorded): the read records the open
+// pull request GitHub lists, and the issue stays in implementing with nobody told, since only an
+// implementing task whose implementer completed is told of a missing pull request (tellMissing).
 func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
@@ -352,7 +369,7 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 		{"the implementer completed", "handoff", "", "", phase.Testing, 1, "acme/widgets"},
 		{"the implementer completed on a pull request recorded closed", "handoff", record.PullRequestClosed, "", phase.Testing, 1, "acme/widgets"},
 		{"GitHub intake hears the repository in another spelling", "handoff", "", "Acme/Widgets", phase.Testing, 1, "Acme/Widgets"},
-		{"the implementer has not completed", "", "", "", phase.Implementing, 0, ""},
+		{"the implementer has not completed", "", "", "", phase.Implementing, 1, "acme/widgets"},
 		{"the pull request is recorded open", "handoff", record.PullRequestOpen, "", phase.Implementing, 0, ""},
 		{"the pull request is recorded merged", "handoff", record.PullRequestMerged, "", phase.Implementing, 0, ""},
 	} {
@@ -391,6 +408,17 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 			}
 			if got := headReads(t, pool, "opened-read"); got != 1 {
 				t.Fatalf("the read applied %d opened facts, want 1", got)
+			}
+			if tc.handoff == "" {
+				var told int
+				if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = 'CAPTURE-1' and kind = any($1)`,
+					[]string{string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice)}).Scan(&told); err != nil {
+					t.Fatalf("read the notices of CAPTURE-1: %v", err)
+				}
+				if applied := headReads(t, pool, "pull-request-missing"); told != 0 || applied != 0 {
+					t.Fatalf("the read queued %d notices of CAPTURE-1 and applied %d missing pull requests, want none: its implementer has not completed",
+						told, applied)
+				}
 			}
 		})
 	}

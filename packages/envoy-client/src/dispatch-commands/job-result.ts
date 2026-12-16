@@ -76,7 +76,7 @@ function airlockRefused(status: number, code: string | undefined, said: string):
  * job writes with the credential `DISPATCH_RESULTS_TOKEN` holds alone (`ownIdentityDispatch`): its
  * own GitHub Actions OIDC token, as `.github/actions/dispatch-results` gives it, or, under
  * `agent-secrets result-grant`, the proxy placeholder of its run. So it uses no host, no session,
- * no envoy.json, no AskGate and no listener, since a job has none of them, no other bearer or
+ * no envoy.json and no listener, since a job has none of them, no other bearer or
  * person's sign-in, since the result must carry the identity of the run, and makes no trade. The
  * call's own argument check runs first, as for every command, so a refused call sends
  * nothing. It prints the stored result as JSON and exits 0, or prints Dispatch's refusal as

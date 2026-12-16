@@ -612,10 +612,29 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 }
 
 // run connects, registers, waits while its plan holds it (idleRigPlan.HoldsBeforeEnvoy),
-// registers with the Envoy listener, claims the role, reports ready, and then serves the daemon's
-// frames until it is shut down: by the daemon, or by a SIGTERM, which its plan may hold
-// (holdStop).
+// registers with the Envoy listener, claims the role, serves the daemon's frames, reports ready,
+// and then serves those frames until it is shut down: by the daemon, or by a SIGTERM, which its
+// plan may hold (holdStop).
 func (p *idleRigRoleProcess) run() error {
+	// SIGTERM is taken from the start. A stop can come while this process is still in a call to
+	// the daemon that the stop's own decision holds: its first activity report, whose answer waits
+	// for that decision while the decision waits for this process to end. A SIGTERM that comes
+	// before the process serves its stop below ends it there, as it ends an agent that has not
+	// started yet; left to the binary, it did not, and the stop waited out its whole grace
+	// (worker_stop_timeout_seconds) before the launcher's kill. One that comes after is handed on.
+	stopping, serving := make(chan os.Signal, 1), make(chan struct{})
+	stopped := make(chan struct{})
+	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(stopping)
+	go func() {
+		<-stopping
+		select {
+		case <-serving:
+			close(stopped)
+		default:
+			os.Exit(0)
+		}
+	}()
 	bootToken, err := p.bootToken()
 	if err != nil {
 		return err
@@ -667,6 +686,14 @@ func (p *idleRigRoleProcess) run() error {
 	if plan.ExitBeforeReady {
 		return fmt.Errorf("the rig's role process exits before readiness")
 	}
+	// The shim reads the daemon's frames from the moment it is connected, beside whatever its agent
+	// is doing (internal/shim), so the frames are served before the ready is posted. The daemon's
+	// decision of the ready holds the ready's answer while it asks this process on the worker stream
+	// (supervise's sendPending, whose get_state goes before the task): read only after that answer,
+	// the question would wait out worker_rpc_timeout_seconds, and the task would come that much later.
+	readDone = make(chan struct{})
+	served := make(chan error, 1)
+	go func() { served <- p.serve(reading, readDone) }()
 	if err := p.ready(); err != nil {
 		return err
 	}
@@ -694,16 +721,11 @@ func (p *idleRigRoleProcess) run() error {
 		go p.refreshRegistration(plan.Topics)
 		end = p.stopRefreshing
 	}
-	stopping := make(chan os.Signal, 1)
-	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(stopping)
-	readDone = make(chan struct{})
-	served := make(chan error, 1)
-	go func() { served <- p.serve(reading, readDone) }()
+	close(serving)
 	select {
 	case err := <-served:
 		return err
-	case <-stopping:
+	case <-stopped:
 	}
 	// The plan is read at the stop, not at the start, so a test holds the stop it names and no
 	// later one. A plan that cannot be read holds nothing.
