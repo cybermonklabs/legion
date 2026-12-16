@@ -920,9 +920,16 @@ theorem mergeAttested_keeps (S : Effect → Prop) (st : Stepping) (ti : Nat) : K
 theorem waitAttestation_keeps (S : Effect → Prop) (st : Stepping) (ti : Nat) : Keeps S st (waitAttestation st ti) := by
   unfold waitAttestation; keeps_peel
 
+section
+/- The gate's stepping is covered by `mergeAttested_keeps`. Unfolding it inside `passAttested` (it asks the read before
+its loop, as doc.go:569-574 says) only makes the peel run out of time. -/
+attribute [local irreducible] Workflow.mergeAttested
+
 set_option maxHeartbeats 2000000 in
 theorem passAttested_keeps (S : Effect → Prop) (st : Stepping) (ti : Nat) : Keeps S st (passAttested st ti).2 := by
   unfold passAttested; keeps_unfold; keeps_peel
+
+end
 
 theorem recordDefect_keeps (S : Effect → Prop) (st : Stepping) (d : Defect) : Keeps S st (recordDefect st d) := by
   unfold recordDefect; keeps_peel

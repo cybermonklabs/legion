@@ -7802,6 +7802,1291 @@
       "name": "Workflow.Faults.FailedFixUncounted.today_counts_nothing",
       "module": "Cores.Workflow.Faults.FailedFixUncounted",
       "test": "TestLean_Faults_FailedFixUncounted_today_counts_nothing"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Count.view",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Count_view"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Good.keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Good_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.closeOwed",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_closeOwed"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.emit",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_emit"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.forget",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_forget"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.getD_at",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_getD_at"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.getD_id",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_getD_id"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.getD_reruns",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_getD_reruns"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.hv",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_hv"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.ids",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_ids"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.index",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_index"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.ite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_ite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.loop",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_loop"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.loop2",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_loop2"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.loopMem",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_loopMem"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.markAvail",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_markAvail"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.mk",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_mk"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.mkPut",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_mkPut"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.mono",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_mono"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.mootAgentTask",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.mootAgentWait",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_mootAgentWait"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.mootOwed",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.owe",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_owe"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.range",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_range"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.refl",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_refl"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.remember",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_remember"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.rememberHeld",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_rememberHeld"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.removeAgentWait",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_removeAgentWait"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.same",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_same"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.tellEnded",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_tellEnded"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Keeps.trans",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Keeps_trans"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.NoStart.append",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_NoStart_append"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.NoStart.loop",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_NoStart_loop"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.NoStart.nil",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_NoStart_nil"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.NoStart.single",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_NoStart_single"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.fresh",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_fresh"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.ids",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_ids"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.keepsC",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_keepsC"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.len",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_len"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.limit",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_limit"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.nodup",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_nodup"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.out",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_out"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.put",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_put"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.putCount",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_putCount"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.reset",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_reset"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.task",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_task"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Ok.write",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Ok_write"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.closeOwed",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_closeOwed"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.emit",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_emit"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.forget",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_forget"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.ite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_ite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.loop",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_loop"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.loop2",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_loop2"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.mk",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_mk"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.mkPut",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_mkPut"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.mootAgentTask",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.mootAgentWait",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_mootAgentWait"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.mootOwed",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.owe",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_owe"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.range",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_range"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.refl",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_refl"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.remember",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_remember"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.rememberHeld",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_rememberHeld"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.removeAgentWait",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_removeAgentWait"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.same",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_same"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.tellEnded",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_tellEnded"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.trans",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_trans"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Others.withEffects",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Others_withEffects"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.OthersE.ite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_OthersE_ite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.OthersE.mk",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_OthersE_mk"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.OthersE.mkPut",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_OthersE_mkPut"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.OthersE.refl",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_OthersE_refl"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.OthersE.same",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_OthersE_same"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.OthersE.trans",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_OthersE_trans"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Pre.fresh",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Pre_fresh"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Pre.keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Pre_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Pre.len",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Pre_len"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Pre.limit",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Pre_limit"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Pre.ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Pre_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.Pre.view",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_Pre_view"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.PreE.good",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_PreE_good"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.PreE.keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_PreE_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.StartOf.of_view",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_StartOf_of_view"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.StepS.refl",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_StepS_refl"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.StepS.trans",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_StepS_trans"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.TrackE.frame",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_TrackE_frame"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.TrackE.othersE",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_TrackE_othersE"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.TrackE.same",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_TrackE_same"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.TrackE.trackS",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_TrackE_trackS"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.TrackS.others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_TrackS_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.agentAvailable_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_agentAvailable_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.agentAvailable_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_agentAvailable_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.agentWaitsWithdrawn_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_agentWaitsWithdrawn_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.and_ite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_and_ite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.approveAttestation_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_approveAttestation_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.approveAttestation_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_approveAttestation_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.avail_pass",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_avail_pass"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.awaitAgent_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_awaitAgent_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.awaitAgent_tail_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_awaitAgent_tail_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.awaitChildren_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_awaitChildren_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.countRound_at",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_countRound_at"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.countRound_id",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_countRound_id"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.countRound_quiet",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_countRound_quiet"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.countRound_reruns",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_countRound_reruns"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.countRound_view",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_countRound_view"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.count_kept",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_count_kept"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.delivered_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_delivered_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.endOpenRuns_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_endOpenRuns_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.endOpenRuns_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_endOpenRuns_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.endOverRuns_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_endOverRuns_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.enterReady_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_enterReady_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.enter_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_enter_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.enter_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_enter_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.enter_put",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_enter_put"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.enter_put_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_enter_put_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.enter_put_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_enter_put_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.enter_put_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_enter_put_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.failed_mark",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_failed_mark"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.finishAttested_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_finishAttested_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.finishAttested_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_finishAttested_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.finishPass_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_finishPass_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.finishPass_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_finishPass_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.finishRounds_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_finishRounds_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.finishRounds_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_finishRounds_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.forIn_last",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_forIn_last"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.found_get",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_found_get"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.fresh_mark",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_fresh_mark"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.getD_mem",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_getD_mem"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.getD_of_mem",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_getD_of_mem"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_dite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_dite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_emit",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_emit"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_lateReview",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_lateReview"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_mergerCompleted",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_mergerCompleted"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_mk",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_mk"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_mkite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_mkite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_moveOn",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_moveOn"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_returnWork",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_returnWork"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_settleRound",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_settleRound"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.good_tellPR",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_good_tellPR"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.headFailed_not",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_headFailed_not"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.headFailed_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_headFailed_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.holdRetro_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_holdRetro_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.holdsStart_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_holdsStart_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.implementationInputs_mem",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_implementationInputs_mem"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.inputRest_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_inputRest_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.inputRest_othersE",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_inputRest_othersE"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.int64_not_le_zero",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_int64_not_le_zero"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.ite_app",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_ite_app"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.ite_app2",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_ite_app2"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.ite_app3",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_ite_app3"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.joinCarried_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_joinCarried_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.keepAttestations_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_keepAttestations_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.keepAttestations_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_keepAttestations_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.keepAttestations_othersE",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_keepAttestations_othersE"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.lastFrom_some",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_lastFrom_some"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.lastImplementation_default",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_lastImplementation_default"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.mark_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_mark_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.mem_set_or",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_mem_set_or"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.mergeAttested_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_mergeAttested_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.mergeAttested_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_mergeAttested_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.mergerCompleted_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_mergerCompleted_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.mergerCompleted_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_mergerCompleted_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.moveOn_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_moveOn_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.okInit",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_okInit"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.okOut_dite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_okOut_dite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.okOut_mk",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_okOut_mk"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.okOut_noEffects",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_okOut_noEffects"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.okOut_pair",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_okOut_pair"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.okOut_same",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_okOut_same"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.okq",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_okq"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.oweFailedFrom_eq",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_oweFailedFrom_eq"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.oweFreshFrom_eq",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_oweFreshFrom_eq"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.passAttested_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_passAttested_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.passAttested_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_passAttested_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.preE_dite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_preE_dite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.preE_emit",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_preE_emit"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.preE_keepAttestations",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_preE_keepAttestations"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.preE_mk",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_preE_mk"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.preE_mkite",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_preE_mkite"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.pre_init",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_pre_init"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.pullRequestEvent_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_pullRequestEvent_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.putTask_getD",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_putTask_getD"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.putTask_ids",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_putTask_ids"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.put_index",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_put_index"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.queueAttestationRead_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_queueAttestationRead_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.queueAttestationRead_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_queueAttestationRead_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.quietK",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_quietK"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.recordDefect_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_recordDefect_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.recordDefect_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_recordDefect_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.refuseSpent_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_refuseSpent_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.refuse_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_refuse_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rejectedAttestation_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rejectedAttestation_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rejectedAttestation_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rejectedAttestation_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rejectedAttestation_tasks",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rejectedAttestation_tasks"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rejoinAttester_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rejoinAttester_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.releaseHeldRetro_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_releaseHeldRetro_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.repeatHeadFailed_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_repeatHeadFailed_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.report_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_report_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rerunTail_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rerunTail_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rerunTells_fresh",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rerunTells_fresh"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rerunTells_quiet",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rerunTells_quiet"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.rerun_frame",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_rerun_frame"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.ret_inv",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_ret_inv"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.returnAttested_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_returnAttested_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.returnInput_eq",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_returnInput_eq"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.returnInput_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_returnInput_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.returnInputs_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_returnInputs_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.returnWork_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_returnWork_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.self_index",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_self_index"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.servesNoRun_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_servesNoRun_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.setAgentWaitFailure_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_setAgentWaitFailure_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.setAgentWaitFailure_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_setAgentWaitFailure_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.setAgentWaitFailure_tasks'",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_setAgentWaitFailure_tasks_prime"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.setAgentWaitFresh_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_setAgentWaitFresh_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.setAgentWaitFresh_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_setAgentWaitFresh_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.setChildrenWaitFresh_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_setChildrenWaitFresh_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.setChildrenWaitFresh_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_setChildrenWaitFresh_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.settleAttestations_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_settleAttestations_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.settleRound_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_settleRound_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.settleStart_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_settleStart_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.settleStep_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_settleStep_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.settle_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_settle_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.spend_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_spend_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.spend_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_spend_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.spend_tasks",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_spend_tasks"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.standing_reviewing",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_standing_reviewing"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.step_ok",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_step_ok"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tail_close",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tail_close"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.takeMerge_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_takeMerge_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.taskIndex_lt_of_mem",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_taskIndex_lt_of_mem"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.taskIndex_lt_or_nil",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_taskIndex_lt_or_nil"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.taskIndex_nodup",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_taskIndex_nodup"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellInputHead_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellInputHead_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellInputHead_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellInputHead_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellInputHead_tasks",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellInputHead_tasks"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellLateReview_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellLateReview_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellLateReview_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellLateReview_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellPullRequestAtAnotherHead_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellPullRequestAtAnotherHead_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellPullRequestAtAnotherHead_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellPullRequestAtAnotherHead_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellStuckMergeState_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellStuckMergeState_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.tellStuckMergeState_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_tellStuckMergeState_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.trackE_init",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_trackE_init"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.trackS_init",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_trackS_init"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.val_done",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_val_done"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.val_yield",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_val_yield"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.waitAgent_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_waitAgent_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.waitAttestation_keeps",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_waitAttestation_keeps"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.waitAttestation_others",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_waitAttestation_others"
+    },
+    {
+      "name": "Workflow.Rows.RerunFrame.waitAttestation_othersE",
+      "module": "Cores.Workflow.Rows.RerunFrame",
+      "test": "TestLean_Rows_RerunFrame_waitAttestation_othersE"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRerunFrame.copy_control",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "test": "TestLean_Faults_ReviewRerunFrame_copy_control"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRerunFrame.copy_keeps",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "test": "TestLean_Faults_ReviewRerunFrame_copy_keeps"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRerunFrame.copy_resets",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "test": "TestLean_Faults_ReviewRerunFrame_copy_resets"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRerunFrame.dropsReruns_control",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "test": "TestLean_Faults_ReviewRerunFrame_dropsReruns_control"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRerunFrame.dropsReruns_keeps",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "test": "TestLean_Faults_ReviewRerunFrame_dropsReruns_keeps"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRerunFrame.freshNext_control",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "test": "TestLean_Faults_ReviewRerunFrame_freshNext_control"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRerunFrame.freshNext_resets",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "test": "TestLean_Faults_ReviewRerunFrame_freshNext_resets"
     }
   ],
   "faults": [
@@ -9521,6 +10806,26 @@
       "test": "TestLean_Faults_FailedFixCountsAll_refutes",
       "valid": "Workflow.Rows.FailedFix.non_fix_uncounted",
       "valid_test": "TestLean_Rows_FailedFix_non_fix_uncounted"
+    },
+    {
+      "id": "mr-review-rerun-frame-fresh-next",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "refutes": "Workflow.Rows.RerunFrame.rerun_frame",
+      "witness": "Workflow.Faults.ReviewRerunFrame.not_frame_freshNext",
+      "test": "TestLean_Faults_ReviewRerunFrame_not_frame_freshNext",
+      "valid": "Workflow.Faults.ReviewRerunFrame.freshNext_control",
+      "valid_test": "TestLean_Faults_ReviewRerunFrame_freshNext_control"
+    },
+    {
+      "id": "mr-review-rerun-frame-drops-reruns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewRerunFrame",
+      "refutes": "Workflow.Rows.RerunFrame.rerun_frame",
+      "witness": "Workflow.Faults.ReviewRerunFrame.not_frame_dropsReruns",
+      "test": "TestLean_Faults_ReviewRerunFrame_not_frame_dropsReruns",
+      "valid": "Workflow.Faults.ReviewRerunFrame.dropsReruns_control",
+      "valid_test": "TestLean_Faults_ReviewRerunFrame_dropsReruns_control"
     }
   ]
 }
