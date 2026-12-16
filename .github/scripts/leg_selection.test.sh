@@ -30,13 +30,14 @@ MADE = []
 
 class Manifest:
     """A directory holding ci-targets/selection.json, as `gh run download <run> -p ci-targets`
-    puts it, with the fields given; a field given as ... is left out."""
+    puts it, with the fields given; a field given as ... is left out. run_id and run_attempt are
+    strings, as targets.py writes them from the environment."""
 
     def __init__(self, **fields):
         self.tmp = tempfile.TemporaryDirectory()
         MADE.append(self.tmp)
         self.dir = Path(self.tmp.name)
-        selection = {"run_id": 7, "run_attempt": 1, "complete": True, **fields}
+        selection = {"run_id": "7", "run_attempt": "1", "complete": True, **fields}
         selection = {key: value for key, value in selection.items() if value is not ...}
         (self.dir / "ci-targets").mkdir()
         (self.dir / "ci-targets" / "selection.json").write_text(json.dumps(selection))
@@ -80,6 +81,14 @@ class Started(unittest.TestCase):
         self.assertIn("run 7's selection predates the `started` key", older)
         self.assertIn("test-arm64 started", older)
 
+    def test_every_label_of_a_leg_needs_a_test_result(self):
+        leg = leg_selection.Leg("test-arm64", "1", ["//a:t", "//a:u"])
+        self.assertEqual(leg.unreported({"//a:t", "//a:u"}), [])
+        self.assertEqual(leg.unreported({"@@//a:t"}), ["//a:u"], "a result under the main repository's @@ is the label's")
+        self.assertIn("bazel-bep-test-arm64-1's ordinary/bep.json holds no test result for 1 label(s) of its part: //a:u",
+                      leg.unreported_why({"//a:t"}))
+        self.assertIsNone(leg.unreported_why({"//a:t", "//a:u", "//a:extra"}))
+
 
 class Refusals(unittest.TestCase):
     def refuses(self, manifest, want, run_id=7):
@@ -94,7 +103,7 @@ class Refusals(unittest.TestCase):
 
     def test_each_manifest_that_does_not_say_which_legs_the_run_started(self):
         for name, fields, want in (
-            ("another run", {"run_id": 8, "started": ["test-arm64"], "legs": ALL}, "names run 8, not run 7"),
+            ("another run", {"run_id": "8", "started": ["test-arm64"], "legs": ALL}, "names run 8, not run 7"),
             ("incomplete", {"complete": False, "started": ["test-arm64"], "legs": ALL},
              "does not say its selection is complete"),
             ("no legs", {"started": ["test-arm64"], "legs": ...}, "holds no legs.<job>.<leg>"),

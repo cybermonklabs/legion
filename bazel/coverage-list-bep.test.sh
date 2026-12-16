@@ -117,16 +117,19 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
-# selected <dir> [<unstarted job>:<leg>]...: the ci-targets/selection.json of run 1, as the
-# targets job writes it: each bazel-bep-* directory <dir> holds is a leg of a started job, with a
-# target where it holds ordinary/bep.json and none where it does not; each argument adds an empty
-# leg of a job that did not start. Unless STARTED is set, which names the started jobs instead.
+# selected <dir> [<unstarted job>:<leg>]...: the ci-targets/selection.json of run 1, in the shape
+# the targets job writes it (run_id and run_attempt strings, every test job with a leg): each
+# bazel-bep-* directory <dir> holds is a leg of a started job, its labels the test results its
+# ordinary/bep.json holds (none where it holds no such file); each argument adds an empty leg of a
+# job that did not start, and a test job with no leg gets one. Unless STARTED is set, which names
+# the started jobs instead.
 selected() {
   local dir=$1 legs='{}' name job labels started=${STARTED-}
   shift
   for name in "$dir"/bazel-bep-*; do
     job=${name##*/bazel-bep-} labels='[]'
-    [[ -f $name/ordinary/bep.json ]] && labels='["//held:by-the-leg"]'
+    [[ -f $name/ordinary/bep.json ]] &&
+      labels=$(jq -c -s '[.[] | select(.id.testResult) | .id.testResult.label] | unique' "$name/ordinary/bep.json")
     legs=$(jq -c --arg job "${job%-*}" --arg leg "${job##*-}" --argjson labels "$labels" \
       '.[$job][$leg] = {labels: $labels}' <<<"$legs")
     [[ -n ${STARTED+set} ]] || started+=" ${job%-*}"
@@ -136,7 +139,9 @@ selected() {
   done
   mkdir -p "$dir/ci-targets"
   jq -n --argjson legs "$legs" --arg started "$started" \
-    '{run_id: 1, run_attempt: 1, complete: true, legs: $legs,
+    '{run_id: "1", run_attempt: "1", complete: true,
+      legs: ({"test-arm64": {"1": {labels: []}}, "test-x86_64": {"1": {labels: []}},
+              "test-browser": {"1": {labels: []}}} + $legs),
       started: ($started | split(" ") | map(select(. != "")) | unique)}' > "$dir/ci-targets/selection.json"
 }
 
@@ -346,6 +351,20 @@ check "a leg of no test with no empty-part record exits 2, named" \
 printf '%064d\n' 0 > "$work/bep-empty/bazel-bep-test-x86_64-1/empty-part"
 from_bep "$work/bep-empty" 1 empty-recorded
 check "with that leg's empty-part record, the list is complete and exits 0" "$(is "$status" 0)"
+
+echo "case: every label of a started leg has a test result in its ordinary/bep.json, or the list is refused"
+mkdir -p "$work/bep-unreported"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-unreported/"
+selected "$work/bep-unreported"
+manifest="$work/bep-unreported/ci-targets/selection.json"
+jq '.legs["test-x86_64"]["1"].labels += ["//never/reported:x_test"]' "$manifest" > "$manifest.tmp" && mv "$manifest.tmp" "$manifest"
+# The Go ledger keeps a copy of the file elsewhere in the artifact; it is no evidence of the run.
+mkdir -p "$work/bep-unreported/bazel-bep-test-x86_64-1/ordinary/go-test-events/bazel/test-x86_64-1"
+printf '{"id":{"testResult":{"label":"//never/reported:x_test"}},"testResult":{}}\n' \
+  > "$work/bep-unreported/bazel-bep-test-x86_64-1/ordinary/go-test-events/bazel/test-x86_64-1/bep.json"
+from_bep "$work/bep-unreported" 1 unreported
+check "exits 2 naming the leg and the label, read from ordinary/bep.json alone" \
+  "$(is "$status:$(contains "$(cat "$work/err")" "UNKNOWN: bazel-bep-test-x86_64-1's ordinary/bep.json holds no test result for 1 label(s) of its part: //never/reported:x_test")" 2:true)"
 
 echo "case: an artifact of a leg the run did not start, another run's manifest, and no --run are refused"
 mkdir -p "$work/bep-foreign"

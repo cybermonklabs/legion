@@ -100,10 +100,10 @@ manifest, which says which legs that run's route started (.github/scripts/leg_se
 each started leg's bazel-bep-<job>-<leg> artifact, its ordinary/bep.json and, where the leg ran
 the daily fresh pair, its fresh/bep.json, its job read against the units (a job id holds dashes)
 and its unit the job's one unit. The manifest must name the run `--run` names. Every started leg
-owes its artifact and, in it, its ordinary invocation or the empty-part record of a leg that ran
-no test; a leg short of either, and an artifact of a leg the run did not start, are refused as
-UNKNOWN rather than left out, since a failed upload fails no test-arm64 or test-x86_64 leg and
-the list would be partial. Its testResult events are the targets the leg ran; its canonical
+owes its artifact and, in it, its ordinary invocation, with a test result for each label of its
+part, or the empty-part record of a leg that ran no test; a leg short of any of these, and an
+artifact of a leg the run did not start, are refused as UNKNOWN rather than left out, since the
+list would be partial. Its testResult events are the targets the leg ran; its canonical
 command line, which holds the build settings each --config expands to
 (`--@@rules_go+//go/config:race=true`), says the tags and race those Go targets ran under, with
 each target's own gotags and race. The tests each target holds are read from the head's graph, as
@@ -1405,10 +1405,10 @@ def from_graph(checkout, units_file):
 
 
 def bep_legs(directory, units, started):
-    """((job, unit, leg), bep.json) of each run of each leg the run started, which `started` gives
-    as leg_selection.Leg: ordinary/bep.json, and fresh/bep.json where the leg ran the daily fresh
-    pair. The job is read against the units, since a job's id holds dashes, and the unit is the
-    job's one unit.
+    """((job, unit, leg), bep.json, the leg_selection.Leg, its run) of each run of each leg the run
+    started, which `started` gives: ordinary/bep.json, and fresh/bep.json where the leg ran the
+    daily fresh pair, each by its exact path. The job is read against the units, since a job's id
+    holds dashes, and the unit is the job's one unit.
 
     A started leg is owed its artifact and, in it, what leg_selection says it owes: the invocation
     of its ordinary run, or, for a leg that ran no test, that leg's own empty-part record. Either
@@ -1439,7 +1439,7 @@ def bep_legs(directory, units, started):
         for run in ("ordinary", "fresh"):
             bep = path / run / "bep.json"
             if bep.is_file():
-                yield (job, unit, int(leg.number)), bep
+                yield (job, unit, int(leg.number)), bep, leg, run
 
 
 def read_bep(path):
@@ -1471,7 +1471,14 @@ def from_bep(directory, run_id, checkout, units_file):
         raise Failed(f"UNKNOWN: {error}") from error
     if older:
         print(f"coverage-list: {older}", file=sys.stderr)
-    legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units, started)]
+    legs = []
+    for where, bep, leg, run in bep_legs(directory, units, started):
+        options, ran = read_bep(bep)
+        # Every label of a started leg's part has a result in its ordinary run's file, or the
+        # list would leave it out (leg_selection.Leg.unreported).
+        if run == "ordinary" and (why := leg.unreported_why(ran)):
+            raise Failed(f"UNKNOWN: {why}")
+        legs.append((where, options, ran))
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})

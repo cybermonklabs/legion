@@ -75,10 +75,12 @@ func executed(t bep.TestResult) bool {
 }
 
 // readRun reads the build-event stream of each leg the run started (startedLegs) and rejects
-// incomplete streams. A started leg is owed its artifact and, in it, its ordinary invocation, or,
-// where it ran no test, its empty-part record; either missing makes the samples partial, so the
-// run is refused rather than measured. Where the run's manifest predates `started`, the reason
-// it read it as it did goes to warn.
+// incomplete streams. A started leg is owed its artifact and, in it, its ordinary invocation at
+// ordinary/bep.json, read by that exact path and never through a copy elsewhere in the artifact,
+// with a test result for each label of its part; where it ran no test, its empty-part record. Any
+// of these missing makes the samples partial, so the run is refused rather than measured, naming
+// what is missing. Where the run's manifest predates `started`, the reason it read it as it did
+// goes to warn.
 func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
@@ -92,12 +94,17 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	if older != "" {
 		fmt.Fprintf(warn, "test-times: %s\n", older)
 	}
-	var streams []string
-	for _, leg := range legs {
+	type stream struct {
+		path string
+		leg  *leg
+	}
+	var streams []stream
+	for i := range legs {
+		leg := &legs[i]
 		if stat, err := os.Stat(filepath.Join(dir, leg.artifact)); err != nil || !stat.IsDir() {
 			return nil, fmt.Errorf("run %s: UNKNOWN: its selection says its route started %s, and the run holds no such artifact, so its samples would be partial", id, leg.artifact)
 		}
-		if leg.empty {
+		if len(leg.labels) == 0 {
 			if _, err := os.Stat(filepath.Join(dir, leg.artifact, "empty-part")); err != nil {
 				return nil, fmt.Errorf("run %s: UNKNOWN: %s ran no test and holds no empty-part record, so its samples would be partial", id, leg.artifact)
 			}
@@ -105,19 +112,20 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 		}
 		ordinary := filepath.Join(dir, leg.artifact, "ordinary", "bep.json")
 		if _, err := os.Stat(ordinary); err != nil {
-			return nil, fmt.Errorf("run %s: UNKNOWN: %s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown and its samples would be partial", id, leg.artifact, leg.labels)
+			return nil, fmt.Errorf("run %s: UNKNOWN: %s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown and its samples would be partial", id, leg.artifact, len(leg.labels))
 		}
-		streams = append(streams, ordinary)
+		streams = append(streams, stream{path: ordinary, leg: leg})
 		fresh := filepath.Join(dir, leg.artifact, "fresh", "bep.json")
 		if _, err := os.Stat(fresh); err == nil {
-			streams = append(streams, fresh)
+			streams = append(streams, stream{path: fresh})
 		}
 	}
 	if len(streams) == 0 {
 		return nil, fmt.Errorf("run %s: no bep.json under %s", id, dir)
 	}
 	r := &runRead{info: info, samples: map[string]*sample{}, reached: map[string]bool{}}
-	for _, path := range streams {
+	for _, entry := range streams {
+		path := entry.path
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return nil, err
@@ -131,9 +139,11 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 		if err != nil {
 			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
 		}
+		results := map[string]bool{}
 		shards := map[string]map[int32]float64{}
 		for _, t := range stream.TestResults {
 			r.reached[t.ID.Label] = true
+			results[strings.TrimPrefix(t.ID.Label, "@@")] = true
 			if !executed(t) {
 				continue
 			}
@@ -141,6 +151,12 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 				shards[t.ID.Label] = map[int32]float64{}
 			}
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
+		}
+		if entry.leg != nil {
+			if missing := entry.leg.unreported(results); len(missing) > 0 {
+				return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
+					id, entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
+			}
 		}
 		for label, byShard := range shards {
 			var total float64
@@ -158,11 +174,23 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	return r, nil
 }
 
-// leg is one leg the run started: the artifact it owes and how many targets its part holds.
+// leg is one leg the run started: the artifact it owes and the labels of its part.
 type leg struct {
 	artifact string
-	labels   int
-	empty    bool
+	labels   []string
+}
+
+// unreported is the labels of the leg's part that results, the labels its ordinary build-event
+// file holds a test result of, does not hold, each read without the main repository's `@@`.
+func (l leg) unreported(results map[string]bool) []string {
+	var missing []string
+	for _, label := range l.labels {
+		if !results[strings.TrimPrefix(label, "@@")] {
+			missing = append(missing, label)
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 // startedLegs is every leg the run started, and the one line to print where it had to read an
@@ -223,7 +251,7 @@ func startedLegs(dir, id string) ([]leg, string, error) {
 			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json says its route started %s, for which it holds no leg", id, job)
 		}
 		for number, entry := range byLeg {
-			legs = append(legs, leg{artifact: "bazel-bep-" + job + "-" + number, labels: len(entry.Labels), empty: len(entry.Labels) == 0})
+			legs = append(legs, leg{artifact: "bazel-bep-" + job + "-" + number, labels: entry.Labels})
 		}
 	}
 	slices.SortFunc(legs, func(a, b leg) int { return strings.Compare(a.artifact, b.artifact) })

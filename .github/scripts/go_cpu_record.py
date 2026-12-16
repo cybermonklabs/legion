@@ -204,8 +204,8 @@ is there, and UNKNOWN where it is not. Which legs the run started is the selecti
 ci-targets artifact, read through .github/scripts/leg_selection.py: the legs of the jobs its
 `started` names, each owed its artifact and, in it, its ordinary invocation where its part holds
 targets or its empty-part record where it holds none, so a started leg short of either is UNKNOWN,
-the sample partial and never complete, since a failed upload fails no test-arm64 or test-x86_64
-leg; a manifest that cannot be read, names another run or is not complete is UNKNOWN as a whole,
+the sample partial and never complete, since a run can lack one leg's artifact and hold every
+other's (a cancelled leg, a failed upload); a manifest that cannot be read, names another run or is not complete is UNKNOWN as a whole,
 and one from before `started` is read through the jobs that kept an artifact, with a warning. It
 prints a row for each such run of each leg (its Go targets, executed and reused results, events files and lines
 that are no event) after the jobs' table, and exits 1 naming each UNKNOWN. Such a run need not

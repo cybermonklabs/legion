@@ -2667,10 +2667,12 @@ jq -cn '{total_count: 2, jobs: [range(1; 3) as $leg | {id: (94100 + $leg), name:
   started_at: "2026-12-15T05:00:00Z", completed_at: "2026-12-15T05:10:00Z",
   steps: [{name: "Keep this leg\u0027s evidence", conclusion: "success"}]}]}' > "$graph_go/jobs-94001-all-p1.json"
 # The targets job's manifest, as .github/scripts/ci-targets/targets.py writes it into ci-targets:
-# the run, complete, the test jobs its route started, and every leg of every test job with its part.
+# run_id and run_attempt strings, the test jobs its route started (a named test-arm64 dispatch),
+# and every leg of every test job with its part.
 mkdir -p "$graph_go/artifacts/ci-targets"
-jq -n '{run_id: 94001, run_attempt: 1, complete: true, started: ["test-arm64"],
-  legs: {"test-arm64": {"1": {labels: ["//pkg:plain_test"]}, "2": {labels: []}}}}' \
+jq -n '{run_id: "94001", run_attempt: "1", route: "named", complete: true, started: ["test-arm64"],
+  legs: {"test-arm64": {"1": {labels: ["//pkg:plain_test"]}, "2": {labels: []}},
+         "test-x86_64": {"1": {labels: []}}, "test-browser": {"1": {labels: []}}}}' \
   > "$graph_go/artifacts/ci-targets/selection.json"
 # go_ledger <go-test-events dir> <label>=<kind>=<executed|reused>[=go]...: one invocation's ledger,
 # test-arm64-1, as ci-leg.sh writes it: the labels as targets.txt, those marked go as go-targets.txt
@@ -2769,9 +2771,10 @@ for missing in ledger go-targets record artifacts; do
 done
 
 echo "case G4: the run's selection is the inventory of its legs, and a sample short of it is partial"
-# A failed upload fails no test-arm64 or test-x86_64 leg (continue-on-error), so the run holds every
-# other leg's artifact: only the manifest every leg validates, ci-targets' selection.json, names the
-# missing one. Its contract is tested once, in leg_selection.test.sh; these hold coverage's wiring.
+# A run can lack one leg's artifact and hold every other's (a cancelled leg, a failed upload): only
+# the manifest every leg validates, ci-targets' selection.json, names the missing one. G1's manifest
+# is a named test-arm64 dispatch's, whose test-x86_64 and test-browser legs did not start and owe
+# nothing. The contract is tested once, in leg_selection.test.sh; these hold coverage's wiring.
 graph_variant="$work/graph-go-leg-missing"
 cp -R "$graph_go" "$graph_variant"
 rm -r -- "$graph_variant/artifacts/bazel-bep-test-arm64-2"
@@ -2783,14 +2786,6 @@ check "and prints that leg's row as UNKNOWN" \
   "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-2 run verdict)" $'-\t'"UNKNOWN: $leg_missing")"
 check "leg 1 is still read" \
   "$(is "$(pick 'coverage: test legs of run 94001' run=ordinary artifact verdict)" $'bazel-bep-test-arm64-1\tread: 2 executed, 1 reused')"
-# A named dispatch starts one test job, and the release route test-x86_64 alone; the producer still
-# writes an empty leg for each of the others, and those owe no artifact.
-graph_variant="$work/graph-go-unstarted-jobs"
-cp -R "$graph_go" "$graph_variant"
-jq '.legs["test-x86_64"] = {"1": {labels: []}} | .legs["test-browser"] = {"1": {labels: []}}' \
-  "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
-read_with "$graph_variant" coverage --run 94001 --root "$module"
-check "the empty legs of jobs the route did not start owe no artifact, and coverage exits 0" "$(is "$status|$err" "0|")"
 # A leg whose part holds targets owes their invocation; an empty-part record does not stand for it.
 graph_variant="$work/graph-go-leg-owes"
 cp -R "$graph_go" "$graph_variant"

@@ -3,9 +3,16 @@
 Every reader of a run's test-leg evidence (`.github/scripts/go_cpu_record.py coverage`,
 `bazel/coverage-list.py --from-bep` and `tools/bazelci/cmd/test-times`, which holds the same
 contract in Go) asks this module which legs the run started and what each of them owes, rather
-than reading the artifacts it happens to hold or a job's display name. A failed evidence upload
-fails no test-arm64 or test-x86_64 leg (.github/ci-notes/ci-job-test-arm64.md#the-evidence-upload),
-so a run can hold every leg's artifact but one and say nothing of the one it lacks.
+than reading the artifacts it happens to hold or a job's display name. A run can lack one leg's
+evidence and hold every other leg's: a leg that was cancelled, whose upload failed, or whose
+ordinary run wrote no build-event file (a non-empty part that fails by name, .github/scripts/
+ci-leg.sh, still uploads its other files), and nothing in the others' artifacts says so.
+
+What a started leg owes is its artifact, and in it its ordinary run's build-event file at
+ordinary/bep.json, read by that exact path and never through a copy elsewhere in the artifact,
+with a test result for each label of its part; a leg of no test owes its empty-part record
+instead. A label with no result is named, the sample partial, as the browser rows already are
+(.github/scripts/ci-ok-browser-rows.sh).
 
 The manifest is .github/scripts/ci-targets/targets.py's: run_id, complete, started (the test jobs
 the run's route starts) and legs.<job>.<leg>, each leg with its `labels`. Every job keeps a
@@ -37,7 +44,7 @@ class Unreadable(Exception):
 
 
 class Leg:
-    """A leg the run started: the artifact it owes, and whether it ran any test."""
+    """A leg the run started: the artifact it owes, and the labels of its part."""
 
     def __init__(self, job, number, labels):
         self.job, self.number, self.labels = job, number, labels
@@ -54,6 +61,27 @@ class Leg:
             return EMPTY_PART, f"{self.artifact} ran no test and holds no {EMPTY_PART} record"
         return "/".join(ORDINARY_BEP), (f"{self.artifact} ran {len(self.labels)} target(s) and holds no "
                                         f"{'/'.join(ORDINARY_BEP)}, so what it ran is unknown")
+
+    def unreported(self, results):
+        """The labels of the leg's part that `results`, the labels its ordinary build-event file
+        holds a test result of, does not hold, sorted; a label is read without the main
+        repository's `@@` (canonical_label), as the manifest names it."""
+        held = {canonical_label(label) for label in results}
+        return sorted(label for label in self.labels if canonical_label(label) not in held)
+
+    def unreported_why(self, results):
+        """The UNKNOWN reason for the labels `unreported` names, or None where it names none."""
+        missing = self.unreported(results)
+        if not missing:
+            return None
+        shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        return (f"{self.artifact}'s ordinary/bep.json holds no test result for {len(missing)} label(s) of its "
+                f"part: {shown}, so the sample is partial")
+
+
+def canonical_label(label):
+    """`label` without the main repository's `@@` (`@@//pkg:t` is `//pkg:t`)."""
+    return label[2:] if label.startswith("@@//") else label
 
 
 def read_selection(directory, run_id):
