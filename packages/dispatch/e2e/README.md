@@ -1371,7 +1371,9 @@ Chromium and WebKit would report themselves offline: Chromium is set online per 
 DevTools network conditions, and WebKit through the group targets' `GIO_USE_NETWORK_MONITOR=base`.
 Chromium keeps those conditions per DevTools session and puts them back into each new document,
 so a session a row opens itself (`context.newCDPSession`, to set fonts or slow the CPU) is held to
-the declaration as it opens, and detaching one sends the declaration to the sessions left.
+the declaration as it opens; detaching one, or closing a tab a page opened, sends the declaration
+to the pages left; and conditions a row sends through its own session (a throttle) go to every
+session of the page until all-zero ones or a declaration end them.
 
 A row whose outcome turns on the state declares it: `declareOnline(context, online)`, or
 `context.setOffline(offline)`, which the fixture takes as the same declaration. The chunk-recovery
