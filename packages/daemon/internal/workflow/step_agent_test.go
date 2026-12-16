@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // stepOfWalk gives the identity of the agent at each place of a walk (plan.Agent.ID, stepAgentOf),
@@ -274,26 +275,22 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 
 // seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does.
 // It parses words with plan.ParseSteps, including joins, and stores their Together metadata through planSteps.
-// Its one task a, which the version gives waiting, moves to run at place, so the issue reads the step
-// at that place, and each step a join runs together with it, as its running steps; the open run of
-// each names that step's worker, and standAsRows writes the issue's standing.
+// Its one task a runs at place, so the issue reads the step at that place, and each step a join
+// runs together with it, as its running steps; the open run of each names that step's worker, and
+// standAsRows writes the issue's standing.
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
 	parsed, err := plan.ParseSteps(strings.Join(words, " "))
 	if err != nil {
 		t.Fatalf("parse the running plan's steps: %v", err)
 	}
 	steps := planSteps(plan.BuiltinRoles(), key, generation, "a", parsed)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, task.Task),
-			record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.TaskRunning)
+		return recordtest.PutPlan(t.Context(), tx, record.NewStore(), v, []record.PlanTask{task}, steps)
 	})
 	for at := place; at <= len(steps) && (at == place || steps[at-1].Together); at++ {
 		role := claim.Role(steps[at-1].Role)
