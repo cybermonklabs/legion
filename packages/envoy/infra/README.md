@@ -2023,7 +2023,10 @@ reopens each closed issue of such a project with an open issue below it
 (`packages/envoy/cmd/dispatch/README.md`, the repair's bullet). List a project only once each
 Legion daemon that writes to it runs the engine that reads the rule, and add one with no process
 of the earlier setting serving beside the new one ([The pods](#the-pods)). Dispatch refuses to
-start with a key that no project has. Empty, nothing is rendered, so a deployment that leaves it
+start with a key that no project has, and an entry that is no project key - one with spaces
+around it or a comma inside it among them - is refused at `pulumi preview`, naming the input and
+the entry, so a typo never reaches a deployment whose old pod the apply has already removed.
+Empty, nothing is rendered, so a deployment that leaves it
 empty renders the pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting
 ignores it, as it ignores every variable its settings table
 (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Changing it replaces the

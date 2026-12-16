@@ -136,7 +136,7 @@ Closed issues keep their original parent and history.
 Move, Take out and New epic skip selected closed issues and report how many were skipped; New epic requires at least one open selection.
 Move and Merge put no open issue under a closed epic.
 When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
-The question lists each change it makes. **Cancel** changes nothing.
+The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
 An open epic takes open issues at any status, so the table asks nothing then, and New epic never asks.
 **Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
 Naming and renaming an epic happen in a dialog in the page, like creating an issue.

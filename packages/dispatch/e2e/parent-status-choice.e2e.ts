@@ -141,14 +141,17 @@ async function expectQuestion(
   return answers;
 }
 
-// R24 (INFRA-4731, k40; narrowed by INFRA-3570): only a close can break Dispatch's rule, a closed
-// issue having no open issue below it, so a close over an open child asks first, on the issue page
-// and on the board, and every other status write goes unasked. On the issues table, a move under an
-// open epic goes unasked, and a move under a done epic asks to reopen it first. The e2e server
-// lists no project in DISPATCH_PARENT_STATUS_RULE_PROJECTS (run-server.sh), which is the case D8
-// makes the page ask in: the dry run answers as the rule would whatever the setting, so every close
-// below would land unasked if the page did not ask.
-// SLOW(>=2s): eighteen seeded issues, two issue pages, the board with two whole-card drags and the
+// R24 (k40), as the parent-status rule now reads it: only a close can break Dispatch's rule, a
+// closed issue having no open issue below it, so a close over an open child asks first, on the
+// issue page and on the board, and every other status write goes unasked. On the issues table, a
+// move under an open epic goes unasked, and a move under a done epic asks to reopen it first,
+// listing each closed issue above the epic that the reopen moves too. Here that is none: the e2e
+// server lists no project in DISPATCH_PARENT_STATUS_RULE_PROJECTS (run-server.sh), and a reopen
+// moves only the closed issues of a listed project, so the closed issue above the epic stays done
+// and the question names the epic alone. Listing none is also the case D8 makes the page ask in:
+// the dry run judges a close as the rule would whatever the setting, so every close below would
+// land unasked if the page did not ask.
+// SLOW(>=2s): nineteen seeded issues, two issue pages, the board with two whole-card drags and the
 // issues table, and six questions, each with the page's dry runs and the row's own.
 test("parent-status-choice: a parent's close asks which way its open issues go, and nothing else asks", async ({
   browser,
@@ -178,6 +181,7 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     project: "CORE",
     title: "Epic that closes once it is picked",
   });
+  const roadmap = await createIssue({ project: "CORE", title: "Roadmap the epic moves under" });
   await Promise.all([
     patchIssue(shelved.key, { status: "backlog" }),
     patchIssue(child.key, { status: "backlog" }),
@@ -185,6 +189,7 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     patchIssue(epic.key, { status: "backlog" }),
     patchIssue(stray.key, { status: "todo" }),
     patchIssue(closing.key, { status: "backlog" }),
+    patchIssue(roadmap.key, { status: "in_progress" }),
   ]);
   const seeded = await standing();
   // The seed is what each step below is about, read back from Dispatch.
@@ -198,6 +203,7 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     [epic.key]: { parent: null, status: "backlog" },
     [stray.key]: { parent: null, status: "todo" },
     [closing.key]: { parent: null, status: "backlog" },
+    [roadmap.key]: { parent: null, status: "in_progress" },
   });
 
   const context = await asUser(browser, "alice");
@@ -374,8 +380,9 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     expect(epicPosts).toEqual([]);
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
-    // Move to epic of `stray` to `closing`, which closes once it is picked: the table asks to
-    // reopen `closing` first, and lists that change as the dry run of the reopen answers it.
+    // Move to epic of `stray` to `closing`, which moves under `roadmap` once it is picked, and
+    // closes, and `roadmap` with it: the table asks to reopen `closing` first, and lists that
+    // change as the dry run of the reopen answers it.
     const closingPosts = watchWrites(
       page,
       "POST",
@@ -386,7 +393,10 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     const straySelect = page.getByRole("checkbox", { name: `Select ${stray.key}`, exact: true });
     await straySelect.check();
     await pickFromList(epicPick, closing.title);
+    // A closed issue takes no new parent, so `closing` moves before it closes.
+    await patchIssue(closing.key, { parent: roadmap.key });
     await patchIssue(closing.key, { status: "done" });
+    await patchIssue(roadmap.key, { status: "done" });
     // The live update of the close reaches the table, whose list of epics offers it no more.
     await epicPick.click();
     await expect(page.getByRole("option", { name: closing.title })).toHaveCount(0);
@@ -396,8 +406,10 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     const reopenChanges = reopening.getByRole("list", { name: "Changes" }).getByRole("listitem");
     const dryRun = await changeIssueStatus(closing.key, { dry_run: true, status: "in_progress" });
     const changed = dryRun.changed ?? [];
+    // CORE is no listed project, so the reopen moves no issue above `closing`: `roadmap` is in
+    // no entry.
     expect(changed.map(entryLine)).toEqual([
-      entryLine({ key: closing.key, parent: null, status: "in_progress" }),
+      entryLine({ key: closing.key, parent: roadmap.key, status: "in_progress" }),
     ]);
     // The one change is the epic's own, so its line names the epic's title, which the seed holds.
     const changeLines = [`${closing.key} “${closing.title}” moves to ${statusText("in_progress")}`];
@@ -406,15 +418,17 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     expect(strayPatches).toEqual([]);
 
     // Confirmed: the reopen is a plain status change to In progress, and `closing` is in progress
-    // with `stray` under it. A Cancel leaves no epic staged, and the closed epic cannot be picked
-    // again, so the unit rows of `IssuesTable.test.tsx` hold that a Cancel writes nothing.
+    // with `stray` under it, and `roadmap` still done above it. A Cancel leaves no epic staged,
+    // and the closed epic cannot be picked again, so the unit rows of `IssuesTable.test.tsx` hold
+    // that a Cancel writes nothing.
     await reopening.getByRole("button", { name: "Reopen it too", exact: true }).click();
     await expect(reopening).toBeHidden();
     await expect
-      .poll(() => standing([stray.key, closing.key]))
+      .poll(() => standing([stray.key, closing.key, roadmap.key]))
       .toEqual({
         [stray.key]: { parent: closing.key, status: "todo" },
-        [closing.key]: { parent: null, status: "in_progress" },
+        [closing.key]: { parent: roadmap.key, status: "in_progress" },
+        [roadmap.key]: { parent: null, status: "done" },
       });
     expect(madeChanges(closingPosts)).toEqual([{ status: "in_progress" }]);
   } finally {

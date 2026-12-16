@@ -398,9 +398,8 @@ describe("every close of the page sends the rule's dry run first", () => {
     }
   });
 
-  // INFRA-3135: Close is held (`heldPress`), never disabled, while the rule's question checks the
-  // move: the pressed button keeps the keyboard focus, and a second press, by key or pointer,
-  // sends nothing.
+  // Close is held (`heldPress`), never disabled, while the rule's question checks the move: the
+  // pressed button keeps the keyboard focus, and a second press, by key or pointer, sends nothing.
   test("the header's Close issue, held while its question checks, keeps the focus and sends nothing more", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
@@ -526,7 +525,7 @@ describe("every close of the page sends the rule's dry run first", () => {
       await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
       const trigger = screen.getByRole("button", { name: pickNamed("Move to epic") });
       // The selection bar's Move to epic is the shared single pick, which names each epic by its
-      // title, and Move commits the pick (INFRA-3135's R3).
+      // title, and Move commits the pick.
       await pick(user, "Move to epic", "Platform");
       listIssues.mockResolvedValue([
         moving,
@@ -557,7 +556,7 @@ describe("every other status write of the page sends its write with no dry run",
     const cleanup = renderHeader(issue);
     try {
       // An open issue's Status offers no Done, so the move is to Backlog: a parent with an open
-      // child takes it. The Status is the shared single pick (INFRA-3135's R3).
+      // child takes it. The Status is the shared single pick.
       await screen.findByRole("button", { name: pickNamed("Status") });
       await pick(user, "Status", "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");

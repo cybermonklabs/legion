@@ -24,7 +24,6 @@ import { issueProject } from "../../lib/issue-key";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
 import {
-  cardHasOpenChild,
   dryRunStatusChange,
   isParentStatusConflict,
 } from "../issue/parent-status/useParentStatusMove";
@@ -493,13 +492,16 @@ export function useIssueTableActions({
       ]
         .filter((sentence) => sentence !== undefined)
         .join(" "),
-      // A dry run's entries carry no issue: the epic is the answer's own, and a parent above it
-      // is named as the listing holds it, or by its key alone.
+      // A dry run's entries carry no issue: the epic is the answer's own, and each closed issue
+      // above it that the reopen moves comes after it, which the reader may never have seen, so
+      // its line says it stands above the epic. It is named as the page holds it, or by its key
+      // alone.
       changes: (answer.changed ?? []).map((entry) => {
-        const known =
-          entry.key === key ? title : issues.find((issue) => issue.key === entry.key)?.title;
+        const moves = `moves to ${statusText(entry.status)}`;
+        if (entry.key === key) return `${key} “${title}” ${moves}`;
+        const known = issues.find((issue) => issue.key === entry.key)?.title;
         const issue = known === undefined ? entry.key : `${entry.key} “${known}”`;
-        return `${issue} moves to ${statusText(entry.status)}`;
+        return `${issue}, above ${key}, ${moves}`;
       }),
       confirmLabel: "Reopen it too",
     };
@@ -779,19 +781,21 @@ export function useIssueTableActions({
   };
   /**
    * Refuses the close of a merge's source `source` while an issue the merge does not move is open
-   * under it: the table reads its own project alone, and a child can be in another project.
-   * `current` is the listing read just before the close. Its row of the source counts the source's
-   * children in every project (`progress.children`), so only where that row shows one not done
-   * does the page send the dry run of the source's close. Dispatch answers that dry run as the
-   * rule would, whether or not the source's project keeps the rule, and its
-   * `409 PARENT_STATUS_CONFLICT` names each open issue below the source that holds the close: the
-   * refusal names each one with its project. A dry run that is not answered
-   * refuses the close too. Either refusal comes before the merge's reason, with nothing written.
-   * Its one caller is `closeMerge`, before its first write.
+   * below it: the table reads its own project alone, and a child, or an issue below a closed
+   * child, can be in another project. `current` is the listing read just before the close. Its
+   * row of the source counts the source's children in every project (`progress.children`), but
+   * not the issues below them, so a row that shows every child done cannot tell whether an open
+   * issue stands below a closed one. So wherever that row counts a child, done or not, the page
+   * sends the dry run of the source's close; only a source with no child, which nothing below can
+   * hold, closes with no dry run. Dispatch answers that dry run as the rule would, whether or not
+   * the source's project keeps the rule, and its `409 PARENT_STATUS_CONFLICT` names each open
+   * issue below the source that holds the close: the refusal names each one with its project. A
+   * dry run that is not answered refuses the close too. Either refusal comes before the merge's
+   * reason, with nothing written. Its one caller is `closeMerge`, before its first write.
    */
   const refuseHeldClose = async (source: string, current: readonly IssueSummary[]) => {
     const row = current.find((issue) => issue.key === source);
-    if (row === undefined || !cardHasOpenChild(row)) return;
+    if (row === undefined || (row.progress.children?.total ?? 0) === 0) return;
     try {
       await dryRunStatusChange(client, source, { status: "done" });
     } catch (error) {

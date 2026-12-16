@@ -6216,6 +6216,71 @@ test.each([
   }
 );
 
+// The reopen of a done epic moves each closed issue above it, in a project that
+// `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists, to In progress in the same write, and its dry run
+// lists each one after the epic's own entry, the nearest first. The table offers only an epic with
+// no parent, so an epic with closed issues above it is one moved under another issue and closed
+// since the reader picked it. The question names each issue above it as above the epic, which the
+// reader may never have seen: by its title where the page holds the issue (CORE-8, which every
+// issue lists here), and by its key alone where it does not (ROOT-1, which the page has not read:
+// as the listing holds CORE-8, it has no parent).
+test("Move to epic into an epic moved under a closed issue and closed since it was picked names each closed issue above it as above the epic in its question to reopen it", async () => {
+  const user = userEvent.setup();
+  const sent = answerEpicWrites([]);
+  const epic = { ...epicIssue("CORE-9", "Platform", "done"), parent: "CORE-8" };
+  const changed = [
+    { key: "CORE-9", parent: "CORE-8", previous_last_seq: 2, status: "in_progress" },
+    { key: "CORE-8", parent: "ROOT-1", previous_last_seq: 2, status: "in_progress" },
+    { key: "ROOT-1", parent: null, previous_last_seq: 2, status: "in_progress" },
+  ];
+  answerStatusChanges().mockImplementation(async (key, input) => {
+    sent.push(["status-change", key, input]);
+    if (input.dry_run) return { changed, issue: epic };
+    const moved: Issue = { ...epic, closed_at: null, status: "in_progress" };
+    return {
+      changed: changed.map((entry) => ({
+        ...entry,
+        issue: {
+          ...savedIssue(entry.key),
+          closed_at: null,
+          parent: entry.parent,
+          status: entry.status,
+        },
+      })),
+      issue: moved,
+    };
+  });
+  const rows = [
+    issue("CORE-1"),
+    issue("CORE-8", { status: "in_progress", title: "Roadmap" }),
+    issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
+  ];
+  const { client } = table(rows, "?nofilter=1");
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+  await pick(user, "Move to epic", "Platform");
+  rewrite(rows, "CORE-8", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+  rewrite(rows, "CORE-9", { parent: "CORE-8" });
+  await closeOncePicked(user, client, rows, "CORE-9", "Platform");
+  await user.click(screen.getByRole("button", { name: "Move" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
+  expect(
+    within(within(dialog).getByRole("list", { name: "Changes" }))
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+  ).toEqual([
+    "CORE-9 “Platform” moves to In progress",
+    "CORE-8 “Roadmap”, above CORE-9, moves to In progress",
+    "ROOT-1, above CORE-9, moves to In progress",
+  ]);
+  await user.click(within(dialog).getByRole("button", { name: "Reopen it too" }));
+  await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic");
+  expect(sent).toEqual([
+    ["status-change", "CORE-9", reopenDryRun],
+    ["status-change", "CORE-9", reopen],
+    ["PATCH", "CORE-1", { parent: "CORE-9" }],
+  ]);
+});
+
 test("Move to epic's question to reopen an epic closed since it was picked, cancelled, writes nothing", async () => {
   const user = userEvent.setup();
   const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "done")]);
@@ -6875,6 +6940,56 @@ test("a merge whose source holds an open child in another project names the chil
   expect(sent.slice(before)).toEqual([
     ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
+  ]);
+});
+
+// A merge's source can hold a closed child, in a project this table does not list, with an open
+// issue below that child, which the merge does not move. The source's row counts its children
+// alone, so once the merge has moved the source's open issues the row shows every child done, and
+// cannot show the open issue below the closed one. The page sends the dry run of the close whenever
+// the row counts a child, and Dispatch's dry run names that open issue, below the source: the merge
+// names it with its project, and posts no reason and closes nothing.
+test("a merge whose source holds a closed child over an open issue in another project names that issue with its project, and posts no reason and closes nothing", async () => {
+  const user = userEvent.setup();
+  const rows = mergeRows("in_progress");
+  // CORE-1 has two children: CORE-3, open, which the table lists and the merge moves, and ACME-4,
+  // done, which it does not list. ACME-6 is open under ACME-4.
+  rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
+  const sent = answerOnRows(rows);
+  // Dispatch's refusal of CORE-1's close, its dry run's and the write's: ACME-6 is open below it.
+  const conflict = fixtureRefusal("conflict");
+  const below = new ApiError(409, {
+    changed: [],
+    code: conflict.code,
+    error: conflict.message,
+    issues: [{ key: "ACME-6", relation: "descendant", status: "todo", title: "Open grandchild" }],
+  });
+  answerStatusChanges().mockImplementation(async (key, input) => {
+    sent.push(["status-change", key, input]);
+    throw below;
+  });
+  answerIssuePatches().mockImplementation(async (key, input) => {
+    sent.push(["PATCH", key, input]);
+    if (key === "CORE-1") throw below;
+    rewrite(rows, key, input.parent === undefined ? {} : { parent: input.parent });
+    // CORE-3's move leaves CORE-1 one child, ACME-4, which is done.
+    if (key === "CORE-3")
+      rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 1 } } });
+    return savedIssue(key);
+  });
+  table(rows, "?group=epic");
+  await mergeInto(user, "CORE-1", "Target");
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+      name: "Merge",
+    })
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "The source epic CORE-1 remains open: ACME-6 “Open grandchild” (project ACME) still needs to move."
+  );
+  expect(sent).toEqual([
+    ["PATCH", "CORE-3", { parent: "CORE-2" }],
+    ["status-change", "CORE-1", sourceDoneDryRun],
   ]);
 });
 

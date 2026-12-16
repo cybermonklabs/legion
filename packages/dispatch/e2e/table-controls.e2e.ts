@@ -6615,10 +6615,17 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
 /** Opens the Board's Icebox and Done in full, which Dispatch remembers for the login: a card a row
  *  closes is drawn in Done then, where a folded column draws only its count. */
 async function showDoneInFull(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: /^(Show|Hide) Icebox & Done$/ })).toBeVisible();
   const show = page.getByRole("button", { name: "Show Icebox & Done" });
-  if (await show.isVisible()) await show.click();
-  await expect(page.getByRole("button", { name: "Hide Icebox & Done" })).toBeVisible();
+  const hide = page.getByRole("button", { name: "Hide Icebox & Done" });
+  if (
+    (await settledState("the Board's Icebox & Done", [
+      ["shown", hide],
+      ["folded", show],
+    ])) === "folded"
+  ) {
+    await show.click();
+  }
+  await expect(hide).toBeVisible();
 }
 
 // INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-25 04:59Z: a click of
@@ -6635,8 +6642,8 @@ async function showDoneInFull(page: Page): Promise<void> {
 // there. The move's focus effect counts any focus on the body, once the card it moved has left
 // the page, as where the press left it (features/project/IssueBoard.tsx:521), so it cannot tell
 // the reader's own click from the card's going. Firefox kept the focus on the card at the click
-// the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks. Since INFRA-3570
-// the rule's dry run checks a close alone, so the move the row holds is a parent's close.
+// the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks. Now that the
+// rule's dry run checks a close alone, the move the row holds is a parent's close.
 // Its engines: the clause of the `webkit` project that names the rows INFRA-3135's round-26
 // tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): two projects of three issues on the Board, and two keyboard moves with held dry runs.

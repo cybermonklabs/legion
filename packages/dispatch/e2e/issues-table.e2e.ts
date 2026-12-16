@@ -404,9 +404,9 @@ test("selection actions move, remove and create an epic, whose name can then cha
   }
 });
 
-// R24 (INFRA-4731; narrowed by INFRA-3570): an open epic takes an open issue at any status, so New
-// epic over an issue in progress asks nothing: it makes the epic, in Triage, and moves the issue
-// under it.
+// R24, as the parent-status rule now reads it: an open epic takes an open issue at any status, so
+// New epic over an issue in progress asks nothing: it makes the epic, in Triage, and moves the
+// issue under it.
 test("New epic over an issue in progress asks nothing, and leaves the new epic in Triage with the issue under it", async ({
   browser,
 }) => {

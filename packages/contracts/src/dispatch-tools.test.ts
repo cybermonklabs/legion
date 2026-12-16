@@ -1517,7 +1517,7 @@ describe("dispatchToolSpecs", () => {
   // Dispatch keeps one parent-status rule, a closed issue has no open issue below it, in the
   // projects its deployment lists, and refuses include_parent with 400 STATUS_CHANGE_INPUT: a
   // status change that reopens an issue moves the closed issues above it itself, and no rule asks
-  // a parent to be in work while a child is (INFRA-3570). So the tool takes the two options that
+  // a parent to be in work while a child is. So the tool takes the two options that
   // answer the issues under the issue, states that rule, and refuses include_parent as a field it
   // does not know.
   test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
