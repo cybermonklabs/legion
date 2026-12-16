@@ -392,9 +392,10 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 // answers its person not held only until a deadline that has passed is 503 BROKER_UNAVAILABLE
 // (refuseLapsedBrokerToken), and served again once the broker answers a later deadline.
 //
-// A listener with none of the broker variables set reads that header as it read every
-// Authorization header it did not know before this credential existed: the open listener serves
-// the request, and a listener that requires a bearer answers it the same 401 it always did.
+// A listener with none of the broker variables set reads that header, from a peer outside
+// ENVOY_TRUSTED_PROXY_RANGES, as it read every Authorization header it did not know before this
+// credential existed: the open listener serves the request, and a listener that requires a bearer
+// answers it the same 401 it always did.
 // That is what keeps the no-bearer listeners the GCP VMs and the clustered hub run serving the
 // clients that hold a broker route of their own. A VM's listener is on loopback, and the clustered
 // hub's tailnet-only listener (a tailnet.listener with no clientNamespaces) serves off loopback
@@ -405,12 +406,15 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 // open listener counts such a request as none_broker_token rather than none, so the gate on the
 // open /v1 sees which of its callers already present a broker token it does not verify.
 //
-// Configuring it opens nothing and closes nothing. A request presenting no token is judged
-// exactly as it was before this credential existed — the open listener still serves it, the Host
-// and Content-Type fences still apply, and validateListenerAPIAuth still refuses a non-loopback
-// listener with no bearer and no ENVOY_API_ALLOW_UNAUTHENTICATED — because a broker token is a
-// credential a caller may hold rather than one this listener can require: every client of /v1
-// that holds none would be locked out by a setting whose purpose is to tell callers apart.
+// Configuring it opens nothing and closes nothing for a peer outside ENVOY_TRUSTED_PROXY_RANGES.
+// Such a request presenting no token is judged exactly as it was before this credential existed —
+// the open listener still serves it, the Host and Content-Type fences still apply, and
+// validateListenerAPIAuth still refuses a non-loopback listener with no bearer and no
+// ENVOY_API_ALLOW_UNAUTHENTICATED — because a broker token is a credential a caller may hold
+// rather than one this listener can require: every client of /v1 that holds none would be locked
+// out by a setting whose purpose is to tell callers apart. From a trusted proxy the broker token
+// is required, since that peer is a load balancer rather than one caller
+// (refuseProxiedWithoutBrokerToken).
 //
 // An auth without its logger, or with Google identities that carry no verifier, is a programming
 // error, refused here at construction rather than at the first request that would reach either:
@@ -478,9 +482,9 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			}
 		}
 		if auth.brokers != nil && presented {
-			// An edge listener gives a body-less request its proof back on a 503
-			// (proofReleasingWriter), so the one retry Google's load balancer sends of it is not
-			// refused as a replay. No other listener has that balancer in front of it.
+			// An edge listener, and any listener behind a load balancer that retries, gives a
+			// body-less request its proof back on a 503 (proofReleasingWriter), so the one retry
+			// Google's load balancer sends of it is not refused as a replay.
 			var spend *proofSpend
 			if r.ContentLength == 0 && len(auth.edgeProjects) > 0 {
 				spend = &proofSpend{}
@@ -604,17 +608,36 @@ const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTE
 // direct callers with no credential, or on a token they share, would serve that whole network as
 // well; behind it the broker token, bound to one session's key, is the one credential that says
 // which session is calling. It counts the refusal in envoy_listener_proxy_refusals_total by route
-// and logs one line naming the forwarded caller and the Authorization scheme presented, never the
-// token, so a reading of who still calls without one names each caller this would refuse.
+// and logs one line naming the forwarded caller and the class of what it presented, so a reading
+// of who still calls without a broker token names each caller this would refuse.
 func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
 	a.proxyRefusals.Inc([2]string{"path", path})
-	scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	a.logger.Warn("listener: request through a trusted proxy without a broker token",
 		slog.String("caller", callerPeer(r)),
 		slog.String("path", path),
-		slog.String("scheme", scheme),
+		slog.String("presented", presentedClass(r)),
 		slog.String("remote", r.RemoteAddr))
 	writeJSONError(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
+}
+
+// presentedClass names what a request's Authorization header holds, in a fixed vocabulary, for a
+// refusal's log line: none, bearer, dpop, or other. It reads no text of the header into the line,
+// because a header of one word is a credential rather than a scheme, and a scheme taken from the
+// header would write that credential to the log.
+func presentedClass(r *http.Request) string {
+	authorization := r.Header.Get("Authorization")
+	scheme, rest, split := strings.Cut(authorization, " ")
+	switch {
+	case strings.TrimSpace(authorization) == "":
+		return "none"
+	case !split || strings.TrimSpace(rest) == "":
+		return "other"
+	case strings.EqualFold(scheme, "bearer"):
+		return "bearer"
+	case strings.EqualFold(scheme, "dpop"):
+		return "dpop"
+	}
+	return "other"
 }
 
 // newProxyRefusals registers envoy_listener_proxy_refusals_total, the requests from a trusted proxy

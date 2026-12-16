@@ -379,7 +379,8 @@ func TestATrustedProxysForwardedAddressIsTheRecordedCaller(t *testing.T) {
 // credential, and one with the shared Envoy bearer, is refused 401 and counted by route in
 // envoy_listener_proxy_refusals_total. The same requests from a peer that is no trusted proxy, as
 // through the tailnet door, are served as before, and so are the health paths through the proxy,
-// which take no credential.
+// which take no credential. Each refusal's line names the class of what the request presented, and
+// no part of its Authorization header: a header of one word is a credential, not a scheme.
 func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	t.Parallel()
 	const shared = "shared-envoy-bearer"
@@ -387,10 +388,11 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	broker := edgeLBBroker(t, caller)
 	met := metrics.New()
 	refusals := newProxyRefusals(met)
+	logs := &logtest.Buffer{}
 	auth := func(token string) http.Handler {
 		return apiAuth(listenerAPIAuth{token: token, brokers: listenerBrokerTokens(t, broker), trustedProxies: []netip.Prefix{trustedProxyRange},
 			proxyRefusals: refusals, route: func(r *http.Request) string { return r.URL.Path },
-			logger: logging.NewWithWriter("test-machine", io.Discard)}, noContent)
+			logger: logging.NewWithWriter("test-machine", logs)}, noContent)
 	}
 	open, bearer := auth(""), auth(shared)
 	const proxy, direct = "10.129.0.7:40001", "192.0.2.10:40002"
@@ -413,6 +415,7 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 		}
 		return presentation.through(peer)
 	}
+	const spaceless, tabbed = "token-written-with-no-scheme", "token-after-a-tab"
 	for _, row := range []struct {
 		what    string
 		handler http.Handler
@@ -421,6 +424,8 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	}{
 		{"no credential through the proxy", open, plain(proxy, "/v1/sessions", ""), http.StatusUnauthorized},
 		{"the shared Envoy bearer through the proxy", bearer, plain(proxy, "/v1/sessions", "Bearer "+shared), http.StatusUnauthorized},
+		{"a credential of one word through the proxy", open, plain(proxy, "/v1/sessions", spaceless), http.StatusUnauthorized},
+		{"a credential after a tab through the proxy", open, plain(proxy, "/v1/sessions", "Bearer\t"+tabbed), http.StatusUnauthorized},
 		{"a broker token through the proxy, on the open listener", open, signed(proxy), http.StatusNoContent},
 		{"a broker token through the proxy, beside the shared bearer", bearer, signed(proxy), http.StatusNoContent},
 		{"no credential from a peer that is no trusted proxy", open, plain(direct, "/v1/sessions", ""), http.StatusNoContent},
@@ -433,9 +438,19 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 			t.Errorf("%s: status %d, want %d: %s", row.what, recorder.Code, row.want, recorder.Body.String())
 		}
 	}
+	for _, credential := range []string{shared, spaceless, tabbed} {
+		if strings.Contains(logs.String(), credential) {
+			t.Errorf("the refusal log repeats a credential it refused:\n%s", logs.String())
+		}
+	}
+	for _, want := range []string{`"presented":"none"`, `"presented":"bearer"`, `"presented":"other"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("no refusal line carries %s:\n%s", want, logs.String())
+		}
+	}
 	scrape := httptest.NewRecorder()
 	met.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `envoy_listener_proxy_refusals_total{path="/v1/sessions"} 2`; !strings.Contains(scrape.Body.String(), want) {
+	if want := `envoy_listener_proxy_refusals_total{path="/v1/sessions"} 4`; !strings.Contains(scrape.Body.String(), want) {
 		t.Errorf("the refusals counted are not %s:\n%s", want, scrape.Body.String())
 	}
 }
