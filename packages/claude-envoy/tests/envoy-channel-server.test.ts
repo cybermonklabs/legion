@@ -349,8 +349,11 @@ function listenerSend(
  * server and token, and its working directory holds no checkout's file, rather than the
  * process-wide DISPATCH_URL the next harness would point at its own server. A refusal from a closed
  * relay can outlive `stop()`, whose shutdown waits for it at most SHUTDOWN_SETTLE_MS, and it reads
- * Dispatch's settings when it is sent (`postDispatchReply`): through that variable it would reach
- * the next harness's Dispatch, which a process that ended could never do.
+ * Dispatch's settings when it is sent (`postDispatchReply`). So `stop()` also empties the handle
+ * of the settings file that the channel holds: a handle that names no file turns Dispatch off,
+ * whatever DISPATCH_URL and DISPATCH_TOKEN say (`sessionDispatchSettings`). A later row may set
+ * those variables, which outrank any envoy.json, and this harness's envoy.json is gone once its
+ * row ends. Like a process that ended, a stopped harness reaches no Dispatch.
  */
 async function paneSendHarness(
   options: {
@@ -519,6 +522,8 @@ async function paneSendHarness(
         try {
           await channel.shutdown()
         } finally {
+          // The channel reads this object at each Dispatch call, so it is ended in place.
+          Object.assign(configFile, { path: null, error: "the harness stopped" })
           server.stop(true)
           firstWrite.resolve()
           secondWrite.resolve()
