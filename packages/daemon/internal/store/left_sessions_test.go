@@ -173,9 +173,9 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			{"PutClaimAndDelivery of a confirmed task in the same session", delivered(holderClaim(supervise.StateWorking, "ses-3"), task("delivery-1")), ""},
 			{"PutClaimAndDelivery of a fresh session written with its task", delivered(forgotten(holderClaim(supervise.StateQueued, "ses-3")), task("delivery-1")), "ses-3"},
 			{"PutClaim of the registration over it", put(holderClaim(supervise.StateRegistered, "ses-4")), ""},
-			{"RetireDelivery of a retirement that keeps the session", retired(holderClaim(supervise.StateQueued, "ses-4"), "delivery-1"), ""},
+			{"RetireDelivery of a retirement that keeps the session", retired(holderClaim(supervise.StateRetired, "ses-4"), "delivery-1"), ""},
 			{"PutClaimAndDelivery of a second task in the same session", delivered(holderClaim(supervise.StateWorking, "ses-4"), task("delivery-2")), ""},
-			{"RetireDelivery of a retirement written with a fresh session", retired(forgotten(holderClaim(supervise.StateQueued, "ses-4")), "delivery-2"), "ses-4"},
+			{"RetireDelivery of a retirement written with a fresh session", retired(forgotten(holderClaim(supervise.StateRetired, "ses-4")), "delivery-2"), "ses-4"},
 			{"PutClaim of the registration over the retirement", put(holderClaim(supervise.StateRegistered, "ses-5")), ""},
 			// An operator's release writes the claim through putClaim like any write, so one that
 			// moved the session would leave it behind too.

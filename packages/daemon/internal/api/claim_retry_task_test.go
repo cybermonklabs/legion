@@ -158,7 +158,7 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(token).State; got != supervise.StateQueued {
+	if got := h.stored(token).State; got != supervise.StateRetired {
 		t.Fatalf("the stopped %s is %s, want retired", seed.retried, got)
 	}
 	return h, facts, token
@@ -355,7 +355,7 @@ func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, clai
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 			t.Fatalf("stop %s = %d, want 200; body %s", token, recorder.Code, recorder.Body)
 		}
-		if got := h.stored(token).State; got != supervise.StateQueued {
+		if got := h.stored(token).State; got != supervise.StateRetired {
 			t.Fatalf("the stopped %s is %s, want retired", token, got)
 		}
 		return token

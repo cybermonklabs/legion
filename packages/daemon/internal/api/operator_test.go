@@ -311,8 +311,8 @@ func TestStopDrivesTheClaimsMachine(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.State != string(supervise.StateQueued) {
-		t.Fatalf("stop answered state %s, want %s", got.State, supervise.StateQueued)
+	if got.State != string(supervise.StateRetired) {
+		t.Fatalf("stop answered state %s, want %s", got.State, supervise.StateRetired)
 	}
 	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != workerToken {
 		t.Fatalf("after the stop the runtime released %+v, want %s alone", releases, workerToken)
@@ -713,7 +713,7 @@ func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.T
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(token); got.State != supervise.StateQueued {
+	if got := h.stored(token); got.State != supervise.StateRetired {
 		t.Fatalf("the stopped worker is %s, want retired", got.State)
 	}
 	return h, token
@@ -735,7 +735,7 @@ func TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.Token != workerToken || got.State != string(supervise.StateQueued) {
+	if got.Token != workerToken || got.State != string(supervise.StateRetired) {
 		t.Errorf("retry answered %+v, want the worker as it is until the phase's start runs", got)
 	}
 	applied := facts.recorded()
@@ -896,7 +896,7 @@ func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 			}
 			var got OperatorClaim
 			decodeInto(t, recorder, &got)
-			if got.State != string(supervise.StateQueued) {
+			if got.State != string(supervise.StateRetired) {
 				t.Fatalf("close answered state %s, want retired", got.State)
 			}
 			if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != architectToken {
@@ -1037,12 +1037,12 @@ func TestTheOperatorsCloseStopsEveryClaimOfTheTree(t *testing.T) {
 		t.Fatalf("released %v, want the root first and then the tree's two workers", released)
 	}
 	for _, token := range []claim.Token{architectToken, "legion-legion-legion-209-implementer", "legion-legion-legion-210-tester"} {
-		if state := h.stored(token).State; state != supervise.StateQueued {
+		if state := h.stored(token).State; state != supervise.StateRetired {
 			t.Errorf("%s is %s after its tree closed, want retired", token, state)
 		}
 	}
 	for _, token := range []claim.Token{"legion-legion-legion-300-architect", "legion-legion-legion-301-implementer"} {
-		if state := h.stored(token).State; state == supervise.StateQueued {
+		if state := h.stored(token).State; state == supervise.StateRetired {
 			t.Errorf("%s, of another tree, was retired by this tree's close", token)
 		}
 	}
@@ -1078,11 +1078,11 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 			t.Errorf("the refusal %s does not say %q", recorder.Body, want)
 		}
 	}
-	if state := h.stored(architectToken).State; state != supervise.StateQueued {
+	if state := h.stored(architectToken).State; state != supervise.StateRetired {
 		t.Errorf("the root is %s, want it closed", state)
 	}
 	for _, worker := range workers {
-		if state := h.stored(worker).State; state == supervise.StateQueued {
+		if state := h.stored(worker).State; state == supervise.StateRetired {
 			t.Errorf("%s retired although its stop failed", worker)
 		}
 		h.runtime.FailReleaseOf(worker, nil)
@@ -1092,7 +1092,7 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 		t.Fatalf("the second close = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
 	for _, worker := range workers {
-		if state := h.stored(worker).State; state != supervise.StateQueued {
+		if state := h.stored(worker).State; state != supervise.StateRetired {
 			t.Errorf("%s is %s after the second close, want retired", worker, state)
 		}
 	}
@@ -1128,7 +1128,7 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), string(worker)) {
 		t.Fatalf("close with the worker's retirement refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
 	}
-	if state := h.stored(worker).State; state == supervise.StateQueued {
+	if state := h.stored(worker).State; state == supervise.StateRetired {
 		t.Fatalf("the store holds %s retired though it refused that write", worker)
 	}
 
@@ -1136,7 +1136,7 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the close asked again = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if state := h.stored(worker).State; state != supervise.StateQueued {
+	if state := h.stored(worker).State; state != supervise.StateRetired {
 		t.Fatalf("after the close asked again the store holds %s %s, want retired: the tree's cleanup waits on it", worker, state)
 	}
 }
@@ -1164,7 +1164,7 @@ func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
 			t.Errorf("the refusal %s does not say %q", recorder.Body, want)
 		}
 	}
-	if state := h.stored(architectToken).State; state != supervise.StateQueued {
+	if state := h.stored(architectToken).State; state != supervise.StateRetired {
 		t.Errorf("the root is %s, want it closed", state)
 	}
 }
@@ -1213,14 +1213,14 @@ func TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing(t *testing.T) {
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(implementer)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", recorder.Code, recorder.Body)
 	}
-	if state := h.stored(implementer).State; state != supervise.StateQueued {
+	if state := h.stored(implementer).State; state != supervise.StateRetired {
 		t.Fatalf("the stopped implementer is %s, want retired", state)
 	}
 
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(implementer)+"/close", nil),
 		http.StatusConflict, "close refused: legion-legion-legion-209-implementer is not its tree's root claim; stop it instead")
 
-	if state := h.stored("legion-legion-legion-210-tester").State; state == supervise.StateQueued {
+	if state := h.stored("legion-legion-legion-210-tester").State; state == supervise.StateRetired {
 		t.Error("the tree's tester was retired by a close of a retired worker's claim")
 	}
 	if state := h.stored(architectToken).State; state != supervise.StateLaunching {

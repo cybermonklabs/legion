@@ -90,7 +90,7 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 			Session: "ses_implementer_20", GivenEntry: 4},
 		{Token: realToken("LEGION-30", claim.RoleTester), Issue: "LEGION-30", Role: claim.RoleTester, State: supervise.StateQueued,
 			Session: "ses_tester_30", GivenEntry: 2},
-		{Token: realToken("LEGION-40", claim.RoleReviewer), Issue: "LEGION-40", Role: claim.RoleReviewer, State: supervise.StateQueued,
+		{Token: realToken("LEGION-40", claim.RoleReviewer), Issue: "LEGION-40", Role: claim.RoleReviewer, State: supervise.StateRetired,
 			Session: "ses_reviewer_40", GivenEntry: 1},
 		{Token: realToken("LEGION-60", claim.RoleImplementer), Issue: "LEGION-60", Role: claim.RoleImplementer, State: supervise.StateQueued,
 			Session: "ses_implementer_60", GivenEntry: 5},

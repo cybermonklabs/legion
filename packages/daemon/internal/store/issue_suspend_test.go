@@ -63,8 +63,8 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		// owns nothing any of them still needs — its disk went with the pod, and the issue's next
 		// launch writes the role Secrets again.
 		{name: "a failed claim does not hold the close", state: supervise.StateFailed, wantAct: true},
-		{name: "every claim retired", state: supervise.StateQueued, wantAct: true},
-		{name: "a close of a run a newer start superseded", state: supervise.StateQueued, start: 11},
+		{name: "every claim retired", state: supervise.StateRetired, wantAct: true},
+		{name: "a close of a run a newer start superseded", state: supervise.StateRetired, start: 11},
 		// A member closed under a lingering root keeps a status the workflow runs in, so the run is
 		// over by the root's lingering alone and the restart fence is the last thing between the
 		// close and the member's Sandbox: a queued start row the outbox will decline must not hold

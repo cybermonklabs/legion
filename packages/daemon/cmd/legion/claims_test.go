@@ -163,7 +163,7 @@ func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise
 }
 
 func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervise.Claim, error) {
-	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateQueued }), nil
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateRetired }), nil
 }
 
 func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {

@@ -53,7 +53,7 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 				}, nil); recorder.Code != http.StatusNoContent {
 					h.t.Fatalf("exit %s = %d; body %s", holder, recorder.Code, recorder.Body)
 				}
-				h.wantRecords(holder, supervise.StateQueued, "ses_holder")
+				h.wantRecords(holder, supervise.StateRetired, "ses_holder")
 			},
 		},
 		{

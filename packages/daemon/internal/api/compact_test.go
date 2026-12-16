@@ -410,7 +410,7 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop the controller = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if state := h.stored(token).State; state != supervise.StateQueued {
+	if state := h.stored(token).State; state != supervise.StateRetired {
 		t.Fatalf("the stopped controller is %s, want it retired: the state the keeper's own retry starts again", state)
 	}
 

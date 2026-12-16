@@ -159,7 +159,7 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		if holder := holdOne(ctx, t, store, project, first, sessionHold("ses_retired")); holder != first {
 			t.Fatalf("the claim holding its session answers %q", holder)
 		}
-		retired.State, retired.Locator, retired.CapabilityHash = supervise.StateQueued, nil, nil
+		retired.State, retired.Locator, retired.CapabilityHash = supervise.StateRetired, nil, nil
 		if err := store.PutClaim(ctx, retired); err != nil {
 			t.Fatalf("write the retirement: %v", err)
 		}

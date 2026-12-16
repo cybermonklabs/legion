@@ -67,7 +67,7 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 		}},
 		claimWithoutLocator("legion-legion-legion-207-tester", supervise.StateQueued, 36),
 		claimWithoutLocator("legion-legion-legion-207-reviewer", supervise.StateFailed, 38),
-		claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateQueued, 41),
+		claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateRetired, 41),
 	}
 
 	reported, carried := lowestServed(t, stateFrom(t, populatedState(t), "192.0.2.1:41000", claims))
@@ -94,7 +94,7 @@ func TestTheStateReportsNoLowestContractWhereNoClaimHoldsAProcess(t *testing.T) 
 		{name: "every claim stopped", claims: []supervise.Claim{
 			claimWithoutLocator("legion-legion-legion-207-tester", supervise.StateQueued, 36),
 			claimWithoutLocator("legion-legion-legion-207-reviewer", supervise.StateFailed, 38),
-			claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateQueued, 41),
+			claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateRetired, 41),
 		}},
 		{name: "a running claim recording no contract", claims: []supervise.Claim{
 			claimInPod("legion-legion-legion-208-planner", statePodUID, 0),

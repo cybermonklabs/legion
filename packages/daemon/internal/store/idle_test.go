@@ -623,7 +623,7 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 			{name: "no claim", unclaimed: true},
 			{name: "a claim whose session the daemon ended", state: supervise.StateQueued},
 			{name: "a failed claim", state: supervise.StateFailed},
-			{name: "a retired claim", state: supervise.StateQueued},
+			{name: "a retired claim", state: supervise.StateRetired},
 		} {
 			t.Run(message.kind+" to a role with "+tc.name, func(t *testing.T) {
 				st := migratedStore(t)
