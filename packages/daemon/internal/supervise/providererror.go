@@ -83,7 +83,7 @@ func promptRetryDelay(attempt int) time.Duration {
 //
 // The decision is made here, from this prompt's own result and nothing else
 // (dispatch://INFRA-956/comment/4fa88c00-3313-4008-8eea-d7f95a04e24d): the status the provider
-// answered, or Oh My Pi's class of the failure, either holds the issue (classifyProviderError) or
+// answered, or Oh My Pi's class of the failure, either fails the claim (classifyProviderError) or
 // the task goes to the same session again on the ladder. Oh My Pi's Retryable flag is logged and
 // read by nothing: the status and the class decide.
 //
@@ -179,9 +179,9 @@ type providerErrorTurn struct {
 // that ran before a clean turn whose report has arrived (t.beforeCleanTurn), the warning line,
 // then t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for
 // both kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure
-// under the word that classification gives, which holds the issue for its architect. It answers
-// the cause, and whether it failed the claim; what a turn whose error can clear does next is its
-// caller's.
+// under the word that classification gives; the workflow decides how to handle that failure. It
+// answers the cause, and whether it failed the claim; what a turn whose error can clear does next
+// is its caller's.
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
 	if !t.beforeCleanTurn {
@@ -221,8 +221,8 @@ func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
 
 // providerErrorClass is one provider error as classifyProviderError decides it: cause, the words
 // that name what ended the turn, and fails, the word the claim fails under for an error that
-// cannot clear, so that the workflow holds the issue for its architect and the ladder sends
-// nothing again, and "" for one that can.
+// cannot clear, so that the claim fails, the workflow decides how to handle that failure, and the
+// ladder sends nothing again, and "" for one that can.
 type providerErrorClass struct {
 	cause string
 	fails FailureCause

@@ -101,7 +101,8 @@ func (b Budgets) OneAttemptLeft(l Limits) Budgets {
 // what ended a claim, stored on the claim (Claim.FailureCause, Claim.PendingCause), and served as
 // `failure.cause` and `pendingCause`. Many prompt outcomes share prompt_retires_exhausted.
 // Other outcome-derived causes come from failureCause. The provider classifier reads the refusal
-// code separately to identify a policy hold (classifyProviderError).
+// code separately (classifyProviderError): it tells a refusal that clears, `cyber_policy` among
+// them, from a failure that ends the claim.
 type FailureCause string
 
 const (

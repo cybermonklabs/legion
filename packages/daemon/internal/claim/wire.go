@@ -233,7 +233,7 @@ func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
 // the daemon's (TurnOutcomeRequest.Unprompted) and that the provider refused with a status that
 // cannot clear, a 4xx other than 401, 403, 408 and 429, and that the producer did not class as
 // OpenAI's cyber-policy refusal (TurnOutcomeRequest.Code). It fails the claim at once, as such
-// a prompt's result does; the workflow decides what the failure holds. A refusal with that class
+// a prompt's result does; the workflow decides how to handle the failure. A refusal with that class
 // fails nothing, whatever its status; a daemon before this one failed the claim for it under cause
 // cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
 // run to the launch failure limit. This is where the rule is stated, with its TypeScript mirror

@@ -816,7 +816,7 @@ round ends at its bound whether or not a turn of that role succeeds.
 that is none of 401, 403, 408 and 429, and that does not carry the code `cyber_policy` (below). A
 malformed request is the case it exists for. The claim fails with `why` reading `a provider error
 that cannot clear ended this claim's turn: <cause>`, where the cause names that status, and the
-workflow decides what that failure holds, as for any failed claim. The claim's own
+workflow decides how to handle that failure, as for any failed claim. The claim's own
 record carries that failure under the cause word `provider_error`, with the same sentence as its
 `detail`.
 
@@ -872,7 +872,7 @@ plugin's turn-outcome report, which carries the HTTP status the provider answere
 `unprompted`. The same rule holds: a status that cannot clear, on a report with no code
 `cyber_policy`, fails the claim at once, with `why` reading `a provider error that cannot clear
 ended a turn this claim's agent ran with no prompt of the daemon's: <cause>`, under the cause word
-`provider_error`, and so ends the plugin's reminders; the workflow decides what that failure holds.
+`provider_error`, and so ends the plugin's reminders; the workflow decides how to handle it.
 Any other refusal fails nothing, a report with the code `cyber_policy` whatever its status among
 them, and one whose report carries no status and no code, and logs `supervise: a turn that
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
