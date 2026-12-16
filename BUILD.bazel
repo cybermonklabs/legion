@@ -34,7 +34,6 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
-# gazelle:exclude scripts/check-comment-citations.go
 #
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.
@@ -217,6 +216,7 @@ filegroup(
         "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
+        "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
         "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
@@ -367,10 +367,7 @@ exports_files(
     [
         ".gitattributes",
     ],
-    visibility = [
-        "//scripts:__pkg__",
-        "//tools/quality/internal/census:__pkg__",
-    ],
+    visibility = ["//tools/quality/internal/census:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -480,15 +477,15 @@ filegroup(
         ".github/ci-images.yaml",
         ".github/ci-tools.yaml",
         ".github/docker/browser.Dockerfile",
-        "//.github/actions/setup-bazel:all_files",
-        "//.github/actions/setup-bun:all_files",
+        "//.github/actions/setup-bazel:non_build_files",
+        "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
     name = "github_pgvector_textsearch",
@@ -498,13 +495,25 @@ filegroup(
     ],
 )
 
-# No test builds the images of .github/ci-images.yaml's `built:` rows (.github/docker/browser.Dockerfile
-# and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile). .github/workflows/ci-image-build.yaml,
-# which .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job runs the
-# image at the digest its row pins, and //.github/scripts:check_ci_images_package (rule 10 of
-# .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the label of the
-# image at that digest. A build here would download from apt, PGDG and GitHub on every merge group,
-# and no job would run what it built.
+# The tar-build image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_tar_build",
+    srcs = glob([".github/tar-build/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# No test builds the images of .github/ci-images.yaml's `built:` rows
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
+# .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job, and the
+# worker image's tar stage, runs the image at the digest its row pins, and
+# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
+# a tree whose recipe hash differs from the label of the image at that digest. A build here would
+# download from apt, PGDG, Alpine and GitHub on every merge group, and no job would run what it
+# built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
@@ -596,7 +605,9 @@ filegroup(
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/go/testdata/cover:all_files",
+        "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/nats:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
         "//bazel/seaweedfs:all_files",
@@ -940,8 +951,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/files/filestest:all_files",
         "//packages/envoy/internal/dispatch/githubapi:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest:all_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:all_files",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest:all_files",
         "//packages/envoy/internal/dispatch/githubauthority:all_files",
         "//packages/envoy/internal/dispatch/githuboauth:all_files",
         "//packages/envoy/internal/dispatch/githubreads:all_files",
@@ -1023,6 +1034,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/texttrees:all_files",
         "//packages/envoy/internal/dispatch/textversions:all_files",
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
+        "//packages/envoy/internal/dispatch/toolspec:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
@@ -1088,6 +1100,8 @@ filegroup(
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
+        "//packages/envoy/internal/testnats/cmd/natsimage:all_files",
+        "//packages/envoy/internal/testnats/cmd/natsimage/helper:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
@@ -1137,7 +1151,6 @@ filegroup(
         "//packages/envoy/testcheckout:all_files",
         "//packages/envoy/testexec:all_files",
         "//packages/envoy/testnatscallout:all_files",
-        "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
@@ -1249,6 +1262,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

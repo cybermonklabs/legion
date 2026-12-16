@@ -497,8 +497,6 @@ export interface ToolCallEventResult {
   readonly input?: Record<string, unknown>;
   /** Bound on the tool's execution. The host pauses this clock during a human approval. */
   readonly deadlineMs?: number;
-  /** Text the host hands the agent as context once the call runs (AskGate's warn mode). */
-  readonly additionalContext?: string;
 }
 
 /**
@@ -522,7 +520,7 @@ export interface ToolExecutionStartEvent {
   readonly args: unknown;
 }
 
-/** A tool's execution ended, whatever its result; AskGate abandons a gate still waiting on it. */
+/** A tool's execution ended, whatever its result; the stall watch closes the call's record by it. */
 export interface ToolExecutionEndEvent {
   readonly toolCallId: string;
 }
