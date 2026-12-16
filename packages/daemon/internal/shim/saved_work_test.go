@@ -1,14 +1,18 @@
 package shim_test
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -284,6 +288,41 @@ func TestAPanesShimRemovesItsSessionsPushedCopiesWhenItsAgentEnds(t *testing.T) 
 	if body, err := os.ReadFile(filepath.Join(task, "unpushed.txt")); err != nil || string(body) != "work no push carried\n" {
 		t.Fatalf("the session's copy %s of task d holds unpushed.txt as %q, %v after its agent ended; want it kept with its edit", task, body, err)
 	}
+}
+
+// A pane's shim holds its agent session's lease while its agent runs, so the removal of the
+// generation before of the same agent, which runs at that generation's end, keeps the copies this
+// session makes or uses: a removal while the agent runs removes nothing, and says why.
+func TestAPanesShimKeepsItsCopiesFromARemovalWhileItsAgentRuns(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	own := pod.taskCopy(t, "legion/INFRA-1")
+	sh, daemon := pod.launch(t, func(cfg *shim.Config) { cfg.RemoveOwnCopies = true })
+	p := daemon.accept(t)
+	p.open(t)
+
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jj, err := exec.LookPath("jj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": git, "jj": jj})
+	var logged []string
+	removed, err := workspace.RemoveSessionCopies(context.Background(), run, pod.issue, "INFRA-1", claim.Agent(pod.user), func(line string) { logged = append(logged, line) })
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("a removal while the agent runs removed %q (%v), want nothing: the shim holds its session's lease", removed, err)
+	}
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("the session's copy %s after a removal while its agent runs: %v, want it kept", own, err)
+	}
+	if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "holds the lease") }) {
+		t.Fatalf("the removal logged %q, want a line saying a later session holds the lease", logged)
+	}
+	p.send(t, shimwire.Shutdown{})
+	sh.wait(t)
 }
 
 // A pane's shim whose LEGION_WORKSPACE is no issue's workspace, or one whose directory is not
