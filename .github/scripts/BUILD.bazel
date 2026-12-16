@@ -2,6 +2,7 @@ load(":families/browser.bzl", "browser_targets")
 load(":families/ci_run.bzl", "ci_run_targets")
 load(":families/github.bzl", "github_targets")
 load(":families/images.bzl", "images_targets")
+load(":families/models.bzl", "models_targets")
 load(":families/release.bzl", "release_targets")
 load(":families/tree_checks.bzl", "tree_checks_targets")
 load(":families/workflow_checks.bzl", "workflow_checks_targets")
@@ -27,6 +28,8 @@ ci_run_targets()
 github_targets()
 
 images_targets()
+
+models_targets()
 
 release_targets()
 

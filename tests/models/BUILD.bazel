@@ -17,6 +17,7 @@ filegroup(
     srcs = [
         ":all_files",
         "//tests/models/fixture:all_files",
+        "//tests/models/plan-workflow:all_files",
     ],
     visibility = ["//visibility:public"],
 )

@@ -1,0 +1,652 @@
+[TLC] Compiling to TLA+ (via Apalache)...
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /scratch/legion-models-vnwp2p5s/tree-rc93tok3/tests/models/plan-workflow/_apalache-out/server/2026-11-30T17-59-09_17301227386061714425
+# APALACHE version: 0.62.4 | build: 7954daf                       I@17:59:10.007
+Starting checker server on port 8822...                           I@17:59:10.012
+The Apalache server is running on port 8822. Press Ctrl-C to stop.
+Nov 30, 2026 5:59:12 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@17:59:14.352
+[TLC] Running TLC model checker...
+
+TLC2 Version 2026.11.30.175918
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 32 and seed 8932412647653114742 with 4 workers on 4 cores with 12288MB heap and 64MB offheap memory [pid: 21088] (Linux 4.19.0-gvisor amd64, Eclipse Adoptium 21.0.13.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /scratch/quint-tlc-D5y3zl/deep.tla
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/Integers.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/Sequences.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/FiniteSets.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/TLC.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/Apalache.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/Variants.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/_TLCTrace.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/Naturals.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /scratch/quint-tlc-D5y3zl/tlc-17097393275176564248/TLCExt.tla (jar:file:/scratch/legion-models-tools/quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module deep
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module deep
+Starting... (2026-11-30 17:59:19)
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Computed 8 initial states...
+Computed 16 initial states...
+Computed 32 initial states...
+Finished computing initial states: 45 states generated, with 38 of them distinct at 2026-11-30 17:59:19.
+Error: Invariant q_inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ deep_wf_viol = {}
+/\ deep_wf_state = [ merges |-> (0 :> 0),
+  pos |-> (0 :> -1),
+  defects |-> 0,
+  head |-> (0 :> {}),
+  phase |-> (0 :> [Wait |-> [tag |-> "UNIT"]]),
+  base |-> (0 :> {}),
+  info |->
+      [ name |-> "stale",
+        text |-> "approved",
+        bounds |->
+            [ k |-> 1,
+              ciFails |-> 0,
+              ciTasks |-> {},
+              cleanups |-> 0,
+              mergeRefusals |-> 0,
+              stops |-> 0,
+              versions |-> 0,
+              defects |-> 0 ],
+        reduce |-> FALSE,
+        twins |-> {},
+        drop |-> "",
+        tasks |-> {0},
+        steps |-> {0, 1},
+        parent |-> (0 :> -1),
+        sub |-> {},
+        needs |-> (0 :> {}),
+        added |-> {},
+        taskOf |-> (0 :> 0 @@ 1 :> 0),
+        roleOf |->
+            ( 0 :> [Test |-> [tag |-> "UNIT"]] @@
+              1 :> [Impl |-> [tag |-> "UNIT"]] ),
+        assignedOf |-> (0 :> 1 @@ 1 :> 2),
+        posOf |-> (0 :> 0 @@ 1 :> 1),
+        stepsOf |-> (0 :> {0, 1}),
+        implOf |-> (0 :> {1}),
+        positionsOf |-> (0 :> {0, 1}),
+        ngroups |-> (0 :> 2),
+        groupAt |->
+            ( <<0, -1>> :> {} @@
+              <<0, 0>> :> {0} @@
+              <<0, 1>> :> {1} @@
+              <<0, 2>> :> {} ),
+        targetsOf |-> (0 :> {0} @@ 1 :> {}),
+        attesters |-> (0 :> {0}),
+        attestedBy |-> (0 :> {0}),
+        attesting |-> {0},
+        parts |-> (0 :> {}),
+        subtree |-> (0 :> {0}),
+        upstream |-> (0 :> {}),
+        downstream |-> (0 :> {}),
+        tracked |-> (0 :> {}),
+        addBranch |-> (0 :> {0}),
+        initial |-> {0},
+        mergesBy |-> {0},
+        implTasks |-> {0},
+        firstImpl |-> (0 :> 1),
+        lastImpl |-> (0 :> 1),
+        defaultShape |-> {},
+        freshAgent |-> 3 ],
+  startHead |-> (0 :> {}),
+  sst |->
+      (0 :> [Idle |-> [tag |-> "UNIT"]] @@ 1 :> [Idle |-> [tag |-> "UNIT"]]),
+  rep |->
+      ( 0 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] @@
+        1 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] ),
+  writes |-> (0 :> 0 @@ 1 :> 0),
+  nfail |-> (0 :> 0 @@ 1 :> 0),
+  passes |-> {},
+  mainSet |-> {},
+  retros |-> (0 :> 0),
+  notices |-> {},
+  offers |-> (0 :> {}),
+  waitOn |-> (0 :> {}),
+  early |-> (0 :> {}),
+  ci |-> (0 :> "none"),
+  fix |->
+      (0 :> [st |-> "none", from |-> {}, gotRep |-> FALSE, pushed |-> FALSE]),
+  fixedAt |-> {},
+  left |->
+      [ ciFails |-> (0 :> 0),
+        cleanups |-> (0 :> 0 @@ 1 :> 0),
+        mergeRefusals |-> (0 :> 0),
+        stops |-> 0,
+        versions |-> 0,
+        defects |-> 0 ],
+  closed |-> FALSE,
+  subst |-> (0 :> -1 @@ 1 :> -1),
+  probe |-> (0 :> {}),
+  present |-> {0},
+  repairing |-> {},
+  announce |-> {},
+  paused |-> {},
+  restarted |-> {},
+  tookHead |-> FALSE,
+  joinedReturn |-> FALSE,
+  nextChanged |-> FALSE,
+  sent |-> (0 :> [known |-> FALSE, head |-> {}]),
+  toTell |-> (0 :> [known |-> FALSE, head |-> {}]),
+  probeBack |->
+      ( 0 :>
+            [ pos |-> -1,
+              phase |-> [Wait |-> [tag |-> "UNIT"]],
+              base |-> {},
+              readOnly |-> {} ] ),
+  measured |-> <<0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 1, 36, 0, 0, 0, 1>> ]
+
+State 2: <deep_wf_step line 6787, col 3 to line 6829, col 56 of module deep>
+/\ deep_wf_viol = {}
+/\ deep_wf_state = [ merges |-> (0 :> 0),
+  pos |-> (0 :> 0),
+  defects |-> 0,
+  head |-> (0 :> {}),
+  phase |-> (0 :> [Run |-> [tag |-> "UNIT"]]),
+  base |-> (0 :> {}),
+  info |->
+      [ name |-> "stale",
+        text |-> "approved",
+        bounds |->
+            [ k |-> 1,
+              ciFails |-> 0,
+              ciTasks |-> {},
+              cleanups |-> 0,
+              mergeRefusals |-> 0,
+              stops |-> 0,
+              versions |-> 0,
+              defects |-> 0 ],
+        reduce |-> FALSE,
+        twins |-> {},
+        drop |-> "",
+        tasks |-> {0},
+        steps |-> {0, 1},
+        parent |-> (0 :> -1),
+        sub |-> {},
+        needs |-> (0 :> {}),
+        added |-> {},
+        taskOf |-> (0 :> 0 @@ 1 :> 0),
+        roleOf |->
+            ( 0 :> [Test |-> [tag |-> "UNIT"]] @@
+              1 :> [Impl |-> [tag |-> "UNIT"]] ),
+        assignedOf |-> (0 :> 1 @@ 1 :> 2),
+        posOf |-> (0 :> 0 @@ 1 :> 1),
+        stepsOf |-> (0 :> {0, 1}),
+        implOf |-> (0 :> {1}),
+        positionsOf |-> (0 :> {0, 1}),
+        ngroups |-> (0 :> 2),
+        groupAt |->
+            ( <<0, -1>> :> {} @@
+              <<0, 0>> :> {0} @@
+              <<0, 1>> :> {1} @@
+              <<0, 2>> :> {} ),
+        targetsOf |-> (0 :> {0} @@ 1 :> {}),
+        attesters |-> (0 :> {0}),
+        attestedBy |-> (0 :> {0}),
+        attesting |-> {0},
+        parts |-> (0 :> {}),
+        subtree |-> (0 :> {0}),
+        upstream |-> (0 :> {}),
+        downstream |-> (0 :> {}),
+        tracked |-> (0 :> {}),
+        addBranch |-> (0 :> {0}),
+        initial |-> {0},
+        mergesBy |-> {0},
+        implTasks |-> {0},
+        firstImpl |-> (0 :> 1),
+        lastImpl |-> (0 :> 1),
+        defaultShape |-> {},
+        freshAgent |-> 3 ],
+  startHead |-> (0 :> {}),
+  sst |->
+      (0 :> [Ready |-> [tag |-> "UNIT"]] @@ 1 :> [Idle |-> [tag |-> "UNIT"]]),
+  rep |->
+      ( 0 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] @@
+        1 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] ),
+  writes |-> (0 :> 0 @@ 1 :> 0),
+  nfail |-> (0 :> 0 @@ 1 :> 0),
+  passes |-> {},
+  mainSet |-> {},
+  retros |-> (0 :> 0),
+  notices |-> {},
+  offers |-> (0 :> {}),
+  waitOn |-> (0 :> {}),
+  early |-> (0 :> {}),
+  ci |-> (0 :> "none"),
+  fix |->
+      (0 :> [st |-> "none", from |-> {}, gotRep |-> FALSE, pushed |-> FALSE]),
+  fixedAt |-> {},
+  left |->
+      [ ciFails |-> (0 :> 0),
+        cleanups |-> (0 :> 0 @@ 1 :> 0),
+        mergeRefusals |-> (0 :> 0),
+        stops |-> 0,
+        versions |-> 0,
+        defects |-> 0 ],
+  closed |-> FALSE,
+  subst |-> (0 :> -1 @@ 1 :> -1),
+  probe |-> (0 :> {}),
+  present |-> {0},
+  repairing |-> {},
+  announce |-> {},
+  paused |-> {},
+  restarted |-> {},
+  tookHead |-> FALSE,
+  joinedReturn |-> FALSE,
+  nextChanged |-> FALSE,
+  sent |-> (0 :> [known |-> FALSE, head |-> {}]),
+  toTell |-> (0 :> [known |-> FALSE, head |-> {}]),
+  probeBack |->
+      ( 0 :>
+            [ pos |-> -1,
+              phase |-> [Wait |-> [tag |-> "UNIT"]],
+              base |-> {},
+              readOnly |-> {} ] ),
+  measured |-> <<0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 1, 21, 0, 0, 0, 1>> ]
+
+State 3: <deep_wf_step line 6787, col 3 to line 6829, col 56 of module deep>
+/\ deep_wf_viol = {}
+/\ deep_wf_state = [ merges |-> (0 :> 0),
+  pos |-> (0 :> 0),
+  defects |-> 0,
+  head |-> (0 :> {}),
+  phase |-> (0 :> [Run |-> [tag |-> "UNIT"]]),
+  base |-> (0 :> {}),
+  info |->
+      [ name |-> "stale",
+        text |-> "approved",
+        bounds |->
+            [ k |-> 1,
+              ciFails |-> 0,
+              ciTasks |-> {},
+              cleanups |-> 0,
+              mergeRefusals |-> 0,
+              stops |-> 0,
+              versions |-> 0,
+              defects |-> 0 ],
+        reduce |-> FALSE,
+        twins |-> {},
+        drop |-> "",
+        tasks |-> {0},
+        steps |-> {0, 1},
+        parent |-> (0 :> -1),
+        sub |-> {},
+        needs |-> (0 :> {}),
+        added |-> {},
+        taskOf |-> (0 :> 0 @@ 1 :> 0),
+        roleOf |->
+            ( 0 :> [Test |-> [tag |-> "UNIT"]] @@
+              1 :> [Impl |-> [tag |-> "UNIT"]] ),
+        assignedOf |-> (0 :> 1 @@ 1 :> 2),
+        posOf |-> (0 :> 0 @@ 1 :> 1),
+        stepsOf |-> (0 :> {0, 1}),
+        implOf |-> (0 :> {1}),
+        positionsOf |-> (0 :> {0, 1}),
+        ngroups |-> (0 :> 2),
+        groupAt |->
+            ( <<0, -1>> :> {} @@
+              <<0, 0>> :> {0} @@
+              <<0, 1>> :> {1} @@
+              <<0, 2>> :> {} ),
+        targetsOf |-> (0 :> {0} @@ 1 :> {}),
+        attesters |-> (0 :> {0}),
+        attestedBy |-> (0 :> {0}),
+        attesting |-> {0},
+        parts |-> (0 :> {}),
+        subtree |-> (0 :> {0}),
+        upstream |-> (0 :> {}),
+        downstream |-> (0 :> {}),
+        tracked |-> (0 :> {}),
+        addBranch |-> (0 :> {0}),
+        initial |-> {0},
+        mergesBy |-> {0},
+        implTasks |-> {0},
+        firstImpl |-> (0 :> 1),
+        lastImpl |-> (0 :> 1),
+        defaultShape |-> {},
+        freshAgent |-> 3 ],
+  startHead |-> (0 :> {}),
+  sst |->
+      (0 :> [Active |-> [tag |-> "UNIT"]] @@ 1 :> [Idle |-> [tag |-> "UNIT"]]),
+  rep |->
+      ( 0 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] @@
+        1 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] ),
+  writes |-> (0 :> 0 @@ 1 :> 0),
+  nfail |-> (0 :> 0 @@ 1 :> 0),
+  passes |-> {},
+  mainSet |-> {},
+  retros |-> (0 :> 0),
+  notices |-> {},
+  offers |-> (0 :> {}),
+  waitOn |-> (0 :> {}),
+  early |-> (0 :> {}),
+  ci |-> (0 :> "none"),
+  fix |->
+      (0 :> [st |-> "none", from |-> {}, gotRep |-> FALSE, pushed |-> FALSE]),
+  fixedAt |-> {},
+  left |->
+      [ ciFails |-> (0 :> 0),
+        cleanups |-> (0 :> 0 @@ 1 :> 0),
+        mergeRefusals |-> (0 :> 0),
+        stops |-> 0,
+        versions |-> 0,
+        defects |-> 0 ],
+  closed |-> FALSE,
+  subst |-> (0 :> -1 @@ 1 :> -1),
+  probe |-> (0 :> {}),
+  present |-> {0},
+  repairing |-> {},
+  announce |-> {},
+  paused |-> {},
+  restarted |-> {},
+  tookHead |-> FALSE,
+  joinedReturn |-> FALSE,
+  nextChanged |-> FALSE,
+  sent |-> (0 :> [known |-> FALSE, head |-> {}]),
+  toTell |-> (0 :> [known |-> FALSE, head |-> {}]),
+  probeBack |->
+      ( 0 :>
+            [ pos |-> -1,
+              phase |-> [Wait |-> [tag |-> "UNIT"]],
+              base |-> {},
+              readOnly |-> {} ] ),
+  measured |-> <<0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 1, 20, 0, 0, 0, 1>> ]
+
+State 4: <deep_wf_step line 6787, col 3 to line 6829, col 56 of module deep>
+/\ deep_wf_viol = {}
+/\ deep_wf_state = [ merges |-> (0 :> 0),
+  pos |-> (0 :> 0),
+  defects |-> 0,
+  head |-> (0 :> {}),
+  phase |-> (0 :> [Run |-> [tag |-> "UNIT"]]),
+  base |-> (0 :> {}),
+  info |->
+      [ name |-> "stale",
+        text |-> "approved",
+        bounds |->
+            [ k |-> 1,
+              ciFails |-> 0,
+              ciTasks |-> {},
+              cleanups |-> 0,
+              mergeRefusals |-> 0,
+              stops |-> 0,
+              versions |-> 0,
+              defects |-> 0 ],
+        reduce |-> FALSE,
+        twins |-> {},
+        drop |-> "",
+        tasks |-> {0},
+        steps |-> {0, 1},
+        parent |-> (0 :> -1),
+        sub |-> {},
+        needs |-> (0 :> {}),
+        added |-> {},
+        taskOf |-> (0 :> 0 @@ 1 :> 0),
+        roleOf |->
+            ( 0 :> [Test |-> [tag |-> "UNIT"]] @@
+              1 :> [Impl |-> [tag |-> "UNIT"]] ),
+        assignedOf |-> (0 :> 1 @@ 1 :> 2),
+        posOf |-> (0 :> 0 @@ 1 :> 1),
+        stepsOf |-> (0 :> {0, 1}),
+        implOf |-> (0 :> {1}),
+        positionsOf |-> (0 :> {0, 1}),
+        ngroups |-> (0 :> 2),
+        groupAt |->
+            ( <<0, -1>> :> {} @@
+              <<0, 0>> :> {0} @@
+              <<0, 1>> :> {1} @@
+              <<0, 2>> :> {} ),
+        targetsOf |-> (0 :> {0} @@ 1 :> {}),
+        attesters |-> (0 :> {0}),
+        attestedBy |-> (0 :> {0}),
+        attesting |-> {0},
+        parts |-> (0 :> {}),
+        subtree |-> (0 :> {0}),
+        upstream |-> (0 :> {}),
+        downstream |-> (0 :> {}),
+        tracked |-> (0 :> {}),
+        addBranch |-> (0 :> {0}),
+        initial |-> {0},
+        mergesBy |-> {0},
+        implTasks |-> {0},
+        firstImpl |-> (0 :> 1),
+        lastImpl |-> (0 :> 1),
+        defaultShape |-> {},
+        freshAgent |-> 3 ],
+  startHead |-> (0 :> {}),
+  sst |->
+      ( 0 :> [Reported |-> [tag |-> "UNIT"]] @@
+        1 :> [Idle |-> [tag |-> "UNIT"]] ),
+  rep |->
+      ( 0 :>
+            [ ok |-> FALSE,
+              failed |-> {0},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] @@
+        1 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] ),
+  writes |-> (0 :> 0 @@ 1 :> 0),
+  nfail |-> (0 :> 1 @@ 1 :> 0),
+  passes |-> {},
+  mainSet |-> {},
+  retros |-> (0 :> 0),
+  notices |-> {},
+  offers |-> (0 :> {}),
+  waitOn |-> (0 :> {}),
+  early |-> (0 :> {}),
+  ci |-> (0 :> "none"),
+  fix |->
+      (0 :> [st |-> "none", from |-> {}, gotRep |-> FALSE, pushed |-> FALSE]),
+  fixedAt |-> {},
+  left |->
+      [ ciFails |-> (0 :> 0),
+        cleanups |-> (0 :> 0 @@ 1 :> 0),
+        mergeRefusals |-> (0 :> 0),
+        stops |-> 0,
+        versions |-> 0,
+        defects |-> 0 ],
+  closed |-> FALSE,
+  subst |-> (0 :> -1 @@ 1 :> -1),
+  probe |-> (0 :> {}),
+  present |-> {0},
+  repairing |-> {},
+  announce |-> {},
+  paused |-> {},
+  restarted |-> {},
+  tookHead |-> FALSE,
+  joinedReturn |-> FALSE,
+  nextChanged |-> FALSE,
+  sent |-> (0 :> [known |-> FALSE, head |-> {}]),
+  toTell |-> (0 :> [known |-> FALSE, head |-> {}]),
+  probeBack |->
+      ( 0 :>
+            [ pos |-> -1,
+              phase |-> [Wait |-> [tag |-> "UNIT"]],
+              base |-> {},
+              readOnly |-> {} ] ),
+  measured |-> <<0, 0, 0, 0, 0, 1, 3, 0, 0, 36, 0, 1, 19, 0, 0, 0, 1>> ]
+
+State 5: <deep_wf_step line 6787, col 3 to line 6829, col 56 of module deep>
+/\ deep_wf_viol = {"onlyAllowedStarts"}
+/\ deep_wf_state = [ merges |-> (0 :> 0),
+  pos |-> (0 :> 1),
+  defects |-> 0,
+  head |-> (0 :> {}),
+  phase |-> (0 :> [Run |-> [tag |-> "UNIT"]]),
+  base |-> (0 :> {}),
+  info |->
+      [ name |-> "stale",
+        text |-> "approved",
+        bounds |->
+            [ k |-> 1,
+              ciFails |-> 0,
+              ciTasks |-> {},
+              cleanups |-> 0,
+              mergeRefusals |-> 0,
+              stops |-> 0,
+              versions |-> 0,
+              defects |-> 0 ],
+        reduce |-> FALSE,
+        twins |-> {},
+        drop |-> "",
+        tasks |-> {0},
+        steps |-> {0, 1},
+        parent |-> (0 :> -1),
+        sub |-> {},
+        needs |-> (0 :> {}),
+        added |-> {},
+        taskOf |-> (0 :> 0 @@ 1 :> 0),
+        roleOf |->
+            ( 0 :> [Test |-> [tag |-> "UNIT"]] @@
+              1 :> [Impl |-> [tag |-> "UNIT"]] ),
+        assignedOf |-> (0 :> 1 @@ 1 :> 2),
+        posOf |-> (0 :> 0 @@ 1 :> 1),
+        stepsOf |-> (0 :> {0, 1}),
+        implOf |-> (0 :> {1}),
+        positionsOf |-> (0 :> {0, 1}),
+        ngroups |-> (0 :> 2),
+        groupAt |->
+            ( <<0, -1>> :> {} @@
+              <<0, 0>> :> {0} @@
+              <<0, 1>> :> {1} @@
+              <<0, 2>> :> {} ),
+        targetsOf |-> (0 :> {0} @@ 1 :> {}),
+        attesters |-> (0 :> {0}),
+        attestedBy |-> (0 :> {0}),
+        attesting |-> {0},
+        parts |-> (0 :> {}),
+        subtree |-> (0 :> {0}),
+        upstream |-> (0 :> {}),
+        downstream |-> (0 :> {}),
+        tracked |-> (0 :> {}),
+        addBranch |-> (0 :> {0}),
+        initial |-> {0},
+        mergesBy |-> {0},
+        implTasks |-> {0},
+        firstImpl |-> (0 :> 1),
+        lastImpl |-> (0 :> 1),
+        defaultShape |-> {},
+        freshAgent |-> 3 ],
+  startHead |-> (0 :> {}),
+  sst |->
+      ( 0 :> [Reported |-> [tag |-> "UNIT"]] @@
+        1 :> [Ready |-> [tag |-> "UNIT"]] ),
+  rep |->
+      ( 0 :>
+            [ ok |-> FALSE,
+              failed |-> {0},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] @@
+        1 :>
+            [ ok |-> FALSE,
+              failed |-> {},
+              ret |-> -1,
+              rd |-> {},
+              toFix |-> FALSE ] ),
+  writes |-> (0 :> 0 @@ 1 :> 0),
+  nfail |-> (0 :> 1 @@ 1 :> 0),
+  passes |-> {},
+  mainSet |-> {},
+  retros |-> (0 :> 0),
+  notices |-> {},
+  offers |-> (0 :> {}),
+  waitOn |-> (0 :> {}),
+  early |-> (0 :> {}),
+  ci |-> (0 :> "none"),
+  fix |->
+      (0 :> [st |-> "none", from |-> {}, gotRep |-> FALSE, pushed |-> FALSE]),
+  fixedAt |-> {},
+  left |->
+      [ ciFails |-> (0 :> 0),
+        cleanups |-> (0 :> 0 @@ 1 :> 0),
+        mergeRefusals |-> (0 :> 0),
+        stops |-> 0,
+        versions |-> 0,
+        defects |-> 0 ],
+  closed |-> FALSE,
+  subst |-> (0 :> -1 @@ 1 :> -1),
+  probe |-> (0 :> {}),
+  present |-> {0},
+  repairing |-> {0},
+  announce |-> {0},
+  paused |-> {},
+  restarted |-> {},
+  tookHead |-> FALSE,
+  joinedReturn |-> FALSE,
+  nextChanged |-> FALSE,
+  sent |-> (0 :> [known |-> FALSE, head |-> {}]),
+  toTell |-> (0 :> [known |-> FALSE, head |-> {}]),
+  probeBack |->
+      ( 0 :>
+            [ pos |-> -1,
+              phase |-> [Wait |-> [tag |-> "UNIT"]],
+              base |-> {},
+              readOnly |-> {} ] ),
+  measured |-> <<0, 0, 0, 0, 0, 1, 0, 1, 0, 36, 0, 1, 5, 0, 1, 0, 1>> ]
+
+2814 states generated, 619 distinct states found, 206 states left on queue.
+The depth of the complete state graph search is 7.
+Finished in 02s at (2026-11-30 17:59:21)
+Trace exploration spec path: /scratch/quint-tlc-D5y3zl/deep_TTrace_1796061558.tla
+
+[violation] Found an issue (2873ms).
+error: found a counterexample

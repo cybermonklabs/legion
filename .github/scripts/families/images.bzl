@@ -162,7 +162,7 @@ def images_targets():
     )
 
     # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
-    # trees.
+    # trees, with the patched compile's patch, lockfile and checksums, which its refusal cases read.
     harness_test(
         name = "check_ci_tools_test",
         src = "check-ci-tools.test.sh",
@@ -172,6 +172,9 @@ def images_targets():
             "repo-paths.sh",
             "test-lib.sh",
             "//.github/actions/install-model-tools:install.sh",
+            "//.github/actions/install-model-tools:patched-files.sha256",
+            "//.github/actions/install-model-tools:quint-0.35.0-compact-export.patch",
+            "//.github/actions/install-model-tools:quint-0.35.0-package-lock.json",
         ],
     )
 

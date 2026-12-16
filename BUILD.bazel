@@ -1167,6 +1167,7 @@ filegroup(
         "//skills:all_files",
         "//tests/models:all_files",
         "//tests/models/fixture:all_files",
+        "//tests/models/plan-workflow:all_files",
         "//tools:all_files",
         "//tools/bazelci/bep:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
