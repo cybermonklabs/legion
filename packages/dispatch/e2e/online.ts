@@ -12,8 +12,8 @@
  *  back. So a row whose outcome turns on it ran online on a machine with a network and offline in
  *  the sandbox, and a row asserting "no reload" passed offline for the wrong reason.
  *
- *  **What sets it, per engine** (measured in a loopback-only namespace and on a host, probe run
- *  49821150980):
+ *  **What sets it, per engine** (measured in a loopback-only namespace and on a host, probe runs
+ *  49821150980 and 49840295826):
  *  - Chromium: DevTools network conditions with any nonzero condition are the only per-page switch
  *    that flips `navigator.onLine` both ways there. Playwright's own `setOffline(false)` sends
  *    the all-zero conditions, which hand the state back to the interfaces (offline), and
@@ -46,13 +46,16 @@ import {
 
 export * from "@playwright/test";
 
-/** DevTools network conditions that turn Chromium online and change nothing else: a condition must
- *  be nonzero to hold, and 1 TB/s throttles no request. */
+/** DevTools network conditions that turn Chromium online and change nothing a row can see: a
+ *  condition must be nonzero to hold, and 1 ms of latency left page loads, a 4 MB fetch and a 1 MB
+ *  upload as fast as none (probe run 49840295826). A throughput is no such condition: at 1e12 B/s
+ *  every HTTP request hung, on a host as in the sandbox, while 1e8 and 1e9 slowed a 4 MB fetch
+ *  two to three times. */
 const chromiumOnline = {
   offline: false,
-  latency: 0,
-  downloadThroughput: 1e12,
-  uploadThroughput: 1e12,
+  latency: 1,
+  downloadThroughput: -1,
+  uploadThroughput: -1,
 };
 
 /** What a context declares, and how it holds Chromium to it. */
