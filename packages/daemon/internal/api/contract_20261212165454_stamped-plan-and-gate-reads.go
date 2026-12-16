@@ -8,6 +8,13 @@ package api
 // document read returns the existing plan-document refusal. Neither records a new plan.
 // The existing running-task read happens after recording: its failure still returns
 // RECORD_UNAVAILABLE with the plan already taken.
+// Where the plan in force is one only earlier owners gave, which the workflow passes over, and the
+// version given is a later version of its document, register_plan reads that plan's version and
+// its held task text on a best-effort basis. Where that read works, the give compares tasks as
+// above. Where the plan document read, its parse or a held task text's read fails, the fact holds
+// no version and the give is taken rather than answered the plan-document refusal; a tree that no
+// longer passes the plan over before the fact refuses the give as a changed plan in force, as
+// before.
 //
 // Gate requirements and ancestor-view reads parse each selected stored version using the renderer
 // stamp fetched beside its Markdown. Omitted and null stamps select the base grammar.

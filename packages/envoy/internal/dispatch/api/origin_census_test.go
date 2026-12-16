@@ -677,10 +677,9 @@ func requireNewGrammarFinding(t *testing.T, baseline, findings []string, want st
 	}
 }
 
-// grammarRequestRule is the architect's rule for a text the server writes some of and a request can
-// write too.
+// grammarRequestRule is the rule for a text the server writes some of and a request can write too.
 const grammarRequestRule = "InputText is the origin wherever a request can write the text, even where the " +
-	"server writes some of it; ServerText is only for text no request can write (the architect's rule)"
+	"server writes some of it; ServerText is only for text no request can write"
 
 // grammarConstraintText is why each text of a constraint a constraint route reads is request input.
 const grammarConstraintText = "A constraint's text is what writeConstraint took from the request, its line " +
@@ -742,7 +741,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"server.serveArtifactVersion": {
 			"pmdoc.RenderedText(markdown, math)": "A stored version's markdown, read in the grammar its stamp names; with " +
 				"blocks, this build's own render of the version, whose stamp the answer rebuilds from that render " +
-				"(docs.VersionBlocks), so the text reads in the new render's grammar (the architect's ruling).",
+				"(docs.VersionBlocks), so the text reads in the new render's grammar.",
 		},
 	},
 	"internal/dispatch/api/ask_answer_parts.go": {
@@ -754,8 +753,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"pmdoc.FlatText(read.text)": "A copy the ask's current answer cannot split - a pin or an excerpt of an earlier " +
 				"answer's part, a part of an answer since replaced, any copy a reader with no sources reads, and every " +
 				"copy whose answers or label renderings could not be read - reads whole, as a cut, as the flat text its " +
-				"labels are copies of, the answerer's words included, since no piece of it can be told apart (the " +
-				"architect's ruling).",
+				"labels are copies of, the answerer's words included, since no piece of it can be told apart.",
 		},
 		"answerPartRun.parse": {
 			`pmdoc.InputText("")`: "A comparison, not a text: a run read in the input grammar - the answerer's words, or a " +
@@ -767,9 +765,9 @@ var grammarCensus = map[string]map[string]map[string]string{
 			"labelRead(piece.Text, true, labels, piece.Label)": "A whole chosen label in an answer part draws as the " +
 				"answer's chosen label draws on the ask card: from the rendering its answer stored, in the grammar " +
 				"that snapshot records, else as the flat text of the option it is a copy of; block is true, since only " +
-				"a block ask has an answer part to copy (the architect's ruling).",
+				"a block ask has an answer part to copy.",
 			"pmdoc.InputText(piece.Text)": "The answerer's own words in an answer part are what the answering request " +
-				"sent, request input (the architect's ruling). A run takes its first piece's origin and joins only the " +
+				"sent, request input. A run takes its first piece's origin and joins only the " +
 				"pieces that read in that one grammar.",
 			"pmdoc.FlatText(piece.Text)": "A chosen label the copy's cut stops inside reads as the flat text of the option " +
 				"label it is a head of, since no rendering draws a head of a label; a whole label reads as labelRead says. " +
@@ -780,7 +778,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"matched in its runs, each piece's origin chosen in answerPartRuns as a read draws it.",
 			"pmdoc.FlatText(text)": "A reply's quote in an answer part the ask's current answer cannot split, or whose " +
 				"answer or label renderings could not be read (logged), is matched in the part parsed whole as its flat " +
-				"text, the answerer's words included, as resolveAnswerParts draws it (the architect's ruling).",
+				"text, the answerer's words included, as resolveAnswerParts draws it.",
 			"flat.RenderingRead()": "A parse, not a registration: the quote is matched in the part parsed as its flat text " +
 				"reads back.",
 		},
@@ -1307,11 +1305,11 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"scanSearchPage": {
 			"unstampedText(headlineText, blockAsk)": "A non-document hit's one read: a block ask's hit text joins its flat " +
 				"question, option labels and descriptions and chosen labels with the answer's own words, and its one read " +
-				"is FlatText, the grammar of most of it (the architect's ruling); every other non-document hit is request " +
+				"is FlatText, the grammar of most of it; every other non-document hit is request " +
 				"input.",
 			"pmdoc.InputText(headlineText)": "A non-document hit's snippet is cut in the input grammar: request input, " +
 				"and a block ask's hit, whose answer's words read in that grammar, so a snippet drawn from its pieces " +
-				"cuts none of their formulas (the architect's ruling).",
+				"cuts none of their formulas.",
 			"pmdoc.StoredText(headlineText, stamp)": "A document hit's text is a stored version's markdown, read and cut by " +
 				"that version's stamp.",
 		},
