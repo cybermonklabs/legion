@@ -2471,47 +2471,59 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       "the document, after the pages of A parked the rows typed on the lost edit"
     ).not.toContain(typed.trim());
 
+    // The older build's page over the document, first with this tree's server answering it, as
+    // during the roll (spec c-pages: a browser against an F0 server, with that build's page), then
+    // with its own, the rollback. Each time its writable restore and its read-only prune delete
+    // none of the rows the pages of A parked.
     // The control of the restore: the parked rows in the older build's own key, which its page's
-    // writable admission drops as rows that park.
+    // writable admission drops as rows that park. The control of the prune: the stored tab's rows
+    // in that key, which the document now holds, so its page admitted read-only - the issue is
+    // closed - deletes them.
     const restoredCopies = olderBuildCopies(document.id, parked, controlClients[0]);
-    await seedRows(restoring, restoredCopies);
-    await restoring.close();
-    await pinContext(context, "b", "b");
-    const older = await context.newPage();
-    await older.goto(document.path);
-    await expect(documentEditor(older)).toContainText(stored.trim());
-    // The older page says it dropped rows that could not be applied: the control's copies.
-    await expect(connectedDot(older)).toContainText("connected");
-    await expect
-      .poll(() => missingRows(older, document.id, restoredCopies), {
-        message: `${builds.b}'s page restored the document and dropped the parked rows in its key`,
-      })
-      .toHaveLength(restoredCopies.length);
-    await rowsStay(
-      older,
-      document.id,
-      parked,
-      `the rows ${builds.a}'s page parked, after ${builds.b}'s page restored the document`
-    );
-
-    // The control of the prune: the stored tab's rows in the older build's own key, which the
-    // document now holds, so its page admitted read-only - the issue is closed - deletes them.
-    await changeIssueStatus(issue, { status: "done" }, { process: "a" });
     const prunedCopies = olderBuildCopies(document.id, storedTab.rows, controlClients[1]);
-    await seedRows(older, prunedCopies);
-    await older.reload();
-    await expect(documentEditor(older)).toContainText(stored.trim());
-    await expect
-      .poll(() => missingRows(older, document.id, prunedCopies), {
-        message: `${builds.b}'s page admitted read-only pruned the rows in its key that change nothing`,
-      })
-      .toHaveLength(prunedCopies.length);
-    await rowsStay(
-      older,
-      document.id,
-      parked,
-      `the rows ${builds.a}'s page parked, after ${builds.b}'s page was admitted read-only`
-    );
+    let seeding = restoring;
+    let older = restoring;
+    for (const api of ["a", "b"] as const) {
+      const against = `${builds.b}'s page against ${builds[api]}'s server`;
+      // Open again for the writable admission, after the pass before closed it.
+      if (api === "b") await changeIssueStatus(issue, { status: "backlog" }, { process: "a" });
+      await seedRows(seeding, restoredCopies);
+      await seeding.close();
+      await pinContext(context, "b", api);
+      older = await context.newPage();
+      await older.goto(document.path);
+      await expect(documentEditor(older)).toContainText(stored.trim());
+      // The older page says it dropped rows that could not be applied: the control's copies.
+      await expect(connectedDot(older)).toContainText("connected");
+      await expect
+        .poll(() => missingRows(older, document.id, restoredCopies), {
+          message: `${against} restored the document and dropped the parked rows in its key`,
+        })
+        .toHaveLength(restoredCopies.length);
+      await rowsStay(
+        older,
+        document.id,
+        parked,
+        `the rows ${builds.a}'s page parked, after ${against} restored the document`
+      );
+
+      await changeIssueStatus(issue, { status: "done" }, { process: "a" });
+      await seedRows(older, prunedCopies);
+      await older.reload();
+      await expect(documentEditor(older)).toContainText(stored.trim());
+      await expect
+        .poll(() => missingRows(older, document.id, prunedCopies), {
+          message: `${against}, admitted read-only, pruned the rows in its key that change nothing`,
+        })
+        .toHaveLength(prunedCopies.length);
+      await rowsStay(
+        older,
+        document.id,
+        parked,
+        `the rows ${builds.a}'s page parked, after ${against} was admitted read-only`
+      );
+      seeding = older;
+    }
 
     await pinContext(context, "a", "a");
     const panel = await openKeptEditsFromInbox(older, document.id);
