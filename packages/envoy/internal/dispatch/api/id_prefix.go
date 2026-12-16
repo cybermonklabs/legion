@@ -179,11 +179,14 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, or none at all
-// where none is set, the value then left as written for the handler to answer for.
+// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, in message
+// where the route declares words of its own (idRoute.NotFoundMessage) and else in the words that
+// name the prefix, or none at all where none is set, the value then left as written for the
+// handler to answer for.
 type prefixNotFound struct {
-	code apicode.Code
-	none bool
+	code    apicode.Code
+	message string
+	none    bool
 }
 
 // resolvePathValue rewrites the path value `name`, written as the prefix of an id of kind, to
@@ -212,11 +215,9 @@ func (s *server) resolvePathValue(
 		if notFound.none {
 			return true
 		}
-		message := fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
-		// The by-id text read's 404 says, whatever wrote it, that the browser's saved edits are
-		// kept (textNotFound).
-		if notFound.code == apicode.ArtifactTextNotFound {
-			message = textNotFoundMessage
+		message := notFound.message
+		if message == "" {
+			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
 		writeError(w, r, notFound.code, message)
 		return false
@@ -284,7 +285,7 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}
-	return prefixNotFound{code: entry.NotFound}
+	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
 // documentRefKey is the ref_key of the document id names, the address refs.Scope holds a
