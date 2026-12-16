@@ -338,8 +338,8 @@ func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.issues[key] = held
 }
 
-// sequence gives key, which the board holds, the board rank and the sequence of its newest event
-// that its reads answer from then on, as Dispatch's board moves them with each event of the issue.
+// sequence gives key, which the board holds, the board rank and a board sequence, which its reads
+// take into the issue's one sequence (lastSeq) from then on: the newest of it and every other.
 func (b *liveDispatch) sequence(key, rank string, seq int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -961,8 +961,9 @@ func (b *liveDispatch) lastSeq(key string) int64 {
 // the board retains key's history or its status writes, and the fed log (logAfter), where it feeds
 // key's. A log reader, such as the settling of the daemon's own writes (intake.SettleOwnWrites),
 // then finds the event at the sequence the issue's read answers. An issue whose log the board
-// serves neither way answers the empty log, as before. It answers the event the retained log kept,
-// the zero event where it keeps none. The caller holds the lock.
+// serves neither way keeps no event of it: a log a test seeded (logEvents, serveLog) stays as
+// seeded, and every other answers the empty log, so its row may run past its log. It answers the
+// event the retained log kept, the zero event where it keeps none. The caller holds the lock.
 func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() map[string]any) liveDispatchEvent {
 	issue := b.issues[key]
 	issue.listedSeq = b.lastSeq(key) + 1
@@ -989,6 +990,24 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 		b.putEvent(key, id, raw)
 	}
 	return kept
+}
+
+// storeAtNext stores an event a test makes of key, which the board feeds (feed), at the issue's next
+// sequence, as Dispatch numbers each event of an issue after the one before it, whoever wrote it:
+// build makes the event at seq and answers its id and its body, and the issue's fed log runs to
+// seq from then on. A test's event numbered by hand could take the sequence a daemon write already
+// appended (appendEvent), and the log would then hold two events at one sequence. It answers seq.
+func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, json.RawMessage)) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, fed := b.fed[key]; !fed {
+		b.t.Fatalf("store the next event of %s, whose log the board does not feed", key)
+	}
+	seq := b.lastSeq(key) + 1
+	id, raw := build(seq)
+	b.putEvent(key, id, raw)
+	b.fed[key] = seq
+	return seq
 }
 
 // boardRank is the issue's board rank and sequence as the board answers them: U at sequence 1
@@ -1248,15 +1267,16 @@ func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 
 // record takes a message the daemon posted on write.Issue: the board keeps it among the daemon's
 // writes (writes) and, where it holds the issue, moves the issue past the message's event, as
-// Dispatch appends a comment.created at the issue's next sequence (appendEvent). The fence the
+// Dispatch appends a message.created at the issue's next sequence (appendEvent). The fence the
 // daemon posts on a status write that has not settled (intake.FenceOwnWrite) clears that write's
 // reading only so.
 func (b *liveDispatch) record(write liveDispatchWrite, w http.ResponseWriter) {
 	b.mu.Lock()
 	b.posted = append(b.posted, write)
 	if _, held := b.issues[write.Issue]; held {
-		b.appendEvent(write.Issue, "comment.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
-			func() map[string]any { return map[string]any{"body": write.Body} })
+		id := fmt.Sprintf("message-%s-%d", write.Issue, len(b.posted))
+		b.appendEvent(write.Issue, "message.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
+			func() map[string]any { return map[string]any{"id": id, "body": write.Body} })
 	}
 	b.mu.Unlock()
 	_, _ = io.WriteString(w, `{}`)
@@ -1340,7 +1360,10 @@ func (b *liveDispatch) storeEvent(key string, id int64, event json.RawMessage) {
 	b.putEvent(key, id, event)
 }
 
-// putEvent is storeEvent, with b.mu held.
+// putEvent is storeEvent, with b.mu held. On an issue whose log the board feeds (feed), it refuses
+// an event at a sequence another stored event of the issue already holds, as Dispatch numbers each
+// event of an issue once: a test that numbers its own event by hand where the daemon's write took
+// that sequence (appendEvent) fails here, not in a catch-up that refuses the page later.
 func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 	if b.events == nil {
 		b.events = map[string]map[int64]json.RawMessage{}
@@ -1348,7 +1371,26 @@ func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 	if b.events[key] == nil {
 		b.events[key] = map[int64]json.RawMessage{}
 	}
+	if _, fed := b.fed[key]; fed {
+		seq := liveEventSeq(b.t, key, event)
+		for held, stored := range b.events[key] {
+			if held != id && liveEventSeq(b.t, key, stored) == seq {
+				b.t.Errorf("the fed log of %s would hold events %d and %d at sequence %d: Dispatch numbers each event of an issue once", key, held, id, seq)
+			}
+		}
+	}
 	b.events[key][id] = event
+}
+
+// liveEventSeq is the sequence a stored event of key carries.
+func liveEventSeq(t testing.TB, key string, event json.RawMessage) int64 {
+	var header struct {
+		Seq int64 `json:"seq"`
+	}
+	if err := json.Unmarshal(event, &header); err != nil {
+		t.Errorf("decode a stored event of %s: %v", key, err)
+	}
+	return header.Seq
 }
 
 // liveEventIDs is the first id storeNext gives an event: above every sequence an issue of a test
@@ -1600,14 +1642,8 @@ func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWr
 	}
 	var log []sequenced
 	for _, event := range b.events[key] {
-		var header struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(event, &header); err != nil {
-			b.t.Errorf("decode a stored event of %s: %v", key, err)
-		}
-		if header.Seq > after {
-			log = append(log, sequenced{header.Seq, event})
+		if seq := liveEventSeq(b.t, key, event); seq > after {
+			log = append(log, sequenced{seq, event})
 		}
 	}
 	b.mu.Unlock()

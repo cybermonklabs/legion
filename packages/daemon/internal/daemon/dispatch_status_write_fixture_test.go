@@ -85,13 +85,14 @@ func (b *liveDispatch) serveVerification(w http.ResponseWriter, req *http.Reques
 	return true
 }
 
-// retainCue appends a non-issue event, such as a result or comment, and advances the issue's listed
-// sequence without changing its status. The proof can publish that same retained envelope.
+// retainCue appends a non-issue event, such as a result or comment, at the sequence after the
+// issue's newest (lastSeq) without changing its status. The proof can publish that same retained
+// envelope.
 func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	issue := b.issues[key]
-	issue.listedSeq = max(issue.listedSeq, 1) + 1
+	issue.listedSeq = b.lastSeq(key) + 1
 	b.issues[key] = issue
 	return b.keepEvent(key, issue.listedSeq, kind, map[string]string{"kind": "user", "id": "operator"}, payload)
 }
@@ -139,7 +140,7 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	b.mu.Lock()
 	issue := b.issues[key]
 	retain := marked || b.retainedWrites[key]
-	if retain && write.ExpectedSequence != max(issue.listedSeq, 1) {
+	if retain && write.ExpectedSequence != b.lastSeq(key) {
 		b.mu.Unlock()
 		answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed after the status request's reading")
 		return
