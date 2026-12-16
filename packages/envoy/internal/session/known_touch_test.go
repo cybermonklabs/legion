@@ -130,7 +130,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
+	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -191,7 +191,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
+	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -199,7 +199,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	// write, under the sweep's context, which names no deadline, waits the handle's default
 	// timeout, which on this held client is the time left to the test's give-up
 	// (bus.WithJetStreamDefaultTimeout, set by bustest.Held) and not nats.go's five seconds.
-	raw, err := bus.OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bus.KnownSessionBucket)
+	raw, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

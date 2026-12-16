@@ -191,10 +191,12 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	// whole question, and a handful of records would be filled whether it waits or not.
 	const records = 2000
 	const topic = "notifications.team.late-open"
-	// The filling store opens through openKnownOn, as the late-open row's does (known_test.go),
-	// and its writes and cache wait run under the test's deadline: on this raw connection a write
-	// with no deadline would wait bus.RequestTimeout's 10 s on the wall clock for its leader read.
-	filling := openKnownOn(t, conn, time.Now)
+	// The filling store opens on a held client of the same user (bustest.HeldClient with the seed),
+	// a fixture's so it creates the bucket, as the late-open row's does (known_test.go): its open, its
+	// writes and its cache wait run to the test's give-up on a clock nothing moves. The store under
+	// test opens on the raw connection below, whose refused requests are the row's subject, and
+	// keeps the one fixed bound knownOverGrant names (known_test.go).
+	filling := openKnownOn(t, bustest.Fixture(bustest.HeldClient(t, grant.URL, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()), time.Now)
 	for index := range records {
 		id := fmt.Sprintf("ses_late_open_%04d", index)
 		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {

@@ -126,8 +126,9 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 		opened := known.Opened()
 		return opened, opened
 	})
-	// The calls below run under the test's deadline. Those after the delete answer from the store's
-	// state, which a deadline does not change.
+	// The calls below run under the test's deadline. Those after the delete still send requests (a
+	// leader read, then a read of the stream's state that tells the bucket is gone), which the
+	// server answers at once, so the deadline does not change what they answer.
 	ctx := testwait.Context(t)
 	admission, err := known.AdmitRegistration(ctx, "ses_before_delete", "principal-a")
 	if err != nil {

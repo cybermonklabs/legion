@@ -456,7 +456,12 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 // cluster that refuses this listener - a grant rolled back, or a bucket deleted under its
 // watcher - and succeeds again once it is back. The raw NATS connection leaves failed requests
 // unanswered, so the store uses the test's waits instead of the normal 1 s to five-minute
-// backoff for unanswered requests. Extra options belong to the calling test.
+// backoff for unanswered requests. That connection stays raw on purpose: a held or answered client
+// waits an unanswered request to the test's give-up, which a move these rows expect to fail must not
+// do. So the store's open keeps one fixed bound of the wall clock, its serving handle's STREAM.INFO
+// at bus.RequestTimeout's 10 s (no option of the store's reaches it); the open runs with the grant in
+// place, so only a server too slow to answer that request in 10 s fails it. Extra options belong to
+// the calling test.
 func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -738,13 +743,12 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The records the late open is to answer once the store is repaired.
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	// The filling store opens as the timed-out-scan row's does (openKnownOn). The grant is in place
-	// while it opens and writes.
-	filling := openKnownOn(t, conn, time.Now)
-	// Each write runs under the test's deadline (testwait.Context). Without one, only its leader
-	// read would keep a fixed limit: on this raw connection, which no bus client owns, that read
-	// waits bus.RequestTimeout's 10 s on the wall clock. Its publishes wait this store's serve wait,
-	// which the open above sets to the give-up.
+	// The filling store opens on a held client of the same user (bustest.HeldClient with the seed),
+	// a fixture's so it creates the bucket, so its open and its writes wait to the test's give-up on a
+	// clock nothing moves; the grant is in place while it opens and writes. The store under test
+	// opens on the raw connection below, whose refusals are the row's subject, and keeps the one
+	// fixed bound knownOverGrant names.
+	filling := openKnownOn(t, bustest.Fixture(bustest.HeldClient(t, grant.URL, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()), time.Now)
 	for _, id := range held {
 		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
