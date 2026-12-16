@@ -17,9 +17,11 @@ import (
 )
 
 // EventsRunner is the workflow core's runner (Runner) as the engine's handlers and settle reach
-// it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
+// it: an apply in the transaction they hold open (corerun.Runner.ApplyIn), and the state an apply
+// loads, read and never written (corerun.Runner.StateIn), which a judgement before the apply reads.
 type EventsRunner interface {
 	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	StateIn(ctx context.Context, tx pgx.Tx, subject string, e composed.WorkflowEvent) (composed.WorkflowState, error)
 }
 
 // Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each
@@ -137,14 +139,19 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 }
 
 // JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
-// names none, on the state the record holds in tx, read and never written
+// names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
+// its kept effects among it (corerun.Runner.StateIn), and never written
 // (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
 // task it accepts.
 func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
-	s, err := e.core.Load(ctx, tx, issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task), corerun.Kept[workflow.Effect]{})
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {
 		return nil, "", fmt.Errorf("judge the sign-off of %s: %w", issue, err)
 	}
+	if len(state.Issues) != 1 {
+		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
+	}
+	s := state.Issues[0]
 	refusal, accepted := workflow.SignOffJudgement(s, task)
 	if refusal != nil {
 		return refusalOf(*refusal), "", nil
