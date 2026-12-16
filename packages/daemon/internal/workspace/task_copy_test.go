@@ -459,6 +459,39 @@ func TestCopyDirIsTheSessionsOwnBesideTheIssuesWorkspace(t *testing.T) {
 	}
 }
 
+// An agent named for a word the copy layout reserves, removing or lock, has no working copy, since
+// its copy's name would read as another copy's removal aside or lock. A shared copy an earlier
+// release made of a task whose slug is agent, <key>.agent at its first give and <key>.agent.2 at
+// its second, is still found as that task's copy: the part after the marker names no agent.
+func TestCopyNamesOfReservedAgentsAndOfAnEarlierReleasesSharedCopyOfSlugAgent(t *testing.T) {
+	t.Parallel()
+	issue, err := Location(filepath.Join(t.TempDir(), "state"), ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []claim.Agent{"removing", "lock"} {
+		if got, err := CopyDir(issue.Dir, "legion/WIDGETS-42.d", agent); err == nil {
+			t.Errorf("CopyDir of the agent %q = %q, want a refusal: the layout reserves the word", agent, got)
+		}
+	}
+	for _, name := range []string{"widgets-42.agent", "widgets-42.agent.2"} {
+		if err := os.MkdirAll(filepath.Join(filepath.Dir(issue.Dir), name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copies, err := TaskCopies(issue)
+	if err != nil {
+		t.Fatalf("TaskCopies: %v", err)
+	}
+	var found []string
+	for _, copy := range copies {
+		found = append(found, filepath.Base(copy.Dir)+" "+copy.Bookmark)
+	}
+	if want := []string{"widgets-42.agent legion/WIDGETS-42.agent", "widgets-42.agent.2 legion/WIDGETS-42.agent.2"}; !slices.Equal(found, want) {
+		t.Fatalf("TaskCopies = %q, want the earlier release's shared copies of slug agent, %q", found, want)
+	}
+}
+
 // The working copies of an issue's tasks are the ones beside the issue's own (TaskCopies), and
 // Remove takes one of them whole and nothing of the issue's or another task's: of an issue with
 // the working copies of legion/WIDGETS-42.b and legion/WIDGETS-42.c.2 beside its own, and the

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // SavedRefPrefix is where on origin a backlog pause saves an issue's unpushed work: one branch per
@@ -37,10 +39,10 @@ func SavedRef(issue, copy string) string {
 
 // preSessionCopyName is the name the release before gave the shared copy of the branch a session's
 // copy named name works, <key> or <key>.<part>, and whether name is a session's copy: the name less
-// its last agentCopyMarker and agent (copyLocation).
+// its last agentCopyMarker and an agent that can have copies (copyAgent, copyNamed).
 func preSessionCopyName(name string) (string, bool) {
 	cut := strings.LastIndex(name, agentCopyMarker)
-	if cut <= 0 || cut+len(agentCopyMarker) == len(name) {
+	if cut <= 0 || !copyAgent(claim.Agent(name[cut+len(agentCopyMarker):])) {
 		return "", false
 	}
 	return name[:cut], true

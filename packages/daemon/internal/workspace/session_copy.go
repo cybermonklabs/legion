@@ -58,7 +58,7 @@ func CopyDir(issueWorkspace, branch string, agent claim.Agent) (string, error) {
 // copy that starts at its branch and nowhere else (Workspace.TaskCopy): the issue's provisioning
 // made the issue's own branch in the clone, and the daemon makes a task's on GitHub at its start.
 func copyLocation(issue Workspace, branch string, agent claim.Agent) (Workspace, error) {
-	if !claim.IsRole(claim.Role(agent)) || strings.Contains(string(agent), ".") {
+	if !copyAgent(agent) {
 		return Workspace{}, fmt.Errorf("%q names no agent session of an issue, so it has no working copy", agent)
 	}
 	if branch == "" {
@@ -76,16 +76,26 @@ func copyLocation(issue Workspace, branch string, agent claim.Agent) (Workspace,
 	return located, nil
 }
 
+// copyAgent is whether agent can have working copies: a name of the role grammar (claim.IsRole),
+// which holds no dot, and none of the words the copy layout reserves, removing and lock, as the
+// task slugs reserve them (claim.TaskBranch), whose copy's name would read as another copy's
+// removal aside (removingSuffix) or lock (taskCopyLockSuffix).
+func copyAgent(agent claim.Agent) bool {
+	return claim.IsRole(claim.Role(agent)) && !strings.Contains(string(agent), ".") && agent != "removing" && agent != "lock"
+}
+
 // copyNamed is the working copy beside issue whose directory's name is name, and whether name is
 // one: an agent session's copy of the issue's own branch or of a task's (copyLocation), or the
 // shared copy of a task's branch an earlier release made (taskLocation), each with the removal
-// aside a Remove cut short left (removingSuffix) read as the copy itself. issue's own directory
-// is no copy of it.
+// aside a Remove cut short left (removingSuffix) read as the copy itself. A name whose part after
+// its last agentCopyMarker names no agent (copyAgent) is read as a shared copy: an earlier
+// release's copy of a task whose slug is agent, at a later give, <key>.agent.2. issue's own
+// directory is no copy of it.
 func copyNamed(issue Workspace, name string) (Workspace, bool) {
 	name = strings.TrimSuffix(name, removingSuffix)
 	key := filepath.Base(issue.Dir)
 	base, agent := name, ""
-	if cut := strings.LastIndex(name, agentCopyMarker); cut >= 0 {
+	if cut := strings.LastIndex(name, agentCopyMarker); cut >= 0 && copyAgent(claim.Agent(name[cut+len(agentCopyMarker):])) {
 		base, agent = name[:cut], name[cut+len(agentCopyMarker):]
 	}
 	branch := issue.Bookmark
