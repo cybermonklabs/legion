@@ -558,6 +558,57 @@ func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 	}
 }
 
+// A Send answered transcript_unread that the read after a UserPromptSubmit hook's removal of its
+// line refused (decideLate) is settled: its client posts that the session never took it, and its
+// person may send it again. A restart from the journal that refusal left hands it to no Claude
+// Code, though the capture's witness that no model response came after its handover, and a
+// restored transcript without it, would replay it (C1), as a restart hands over no Send given up
+// at its third refusal. The control's journal lacks the refusal record, as a crash before that
+// record was durable leaves it, and the restart replays the Send. A head whose restart reads only a
+// give-up's refusals as final hands the refused Send over once more.
+func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMore(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		refusal bool
+	}{
+		{name: "the drop's records", refusal: true},
+		{name: "control: no refusal record"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			b := lateOwedBridge(t)
+			b.wrote = map[string]struct{}{dispatchUUID: {}}
+			// What a read keeps of the transcript's removal row before it decides the owed Sends
+			// (reconciled), and the end of that read, which finds no row of the Send.
+			b.leftQueue(dispatchUUID, dropByHook)
+			b.decideLate()
+			settleJournal(t, b)
+			var seed []JournalRecord
+			for _, record := range b.journal.Records() {
+				if record.Kind == JournalRefused && !row.refusal {
+					continue
+				}
+				record.Seq, record.At = 0, time.Time{}
+				seed = append(seed, record)
+			}
+			if refused := slices.ContainsFunc(seed, func(r JournalRecord) bool { return r.Kind == JournalRefused && r.Drop == droppedByHook }); refused != row.refusal {
+				t.Fatalf("the restart's journal holds the hook's refusal %t, want %t: %+v", refused, row.refusal, seed)
+			}
+			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
+			if !row.refusal {
+				within(t, r, "the control's restart to hand the Send over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+				return
+			}
+			within(t, r, "the restart to decide the refused Send", func() bool {
+				return r.writes(dispatchUUID) != 0 || strings.Contains(r.log.String(), "the restart hands attempt "+dispatchUUID+" over no more")
+			})
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the restart handed the refused Send over %d times:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+			}
+		})
+	}
+}
+
 // A Send answered transcript_unread that Claude Code dropped unrun at the cancel of a stop with no
 // outcome yet waits for that outcome: its withdrawal is recorded provisional, with no refusal, so
 // its client gets no refused line. The stop then has no result by its bound and does not take, so
