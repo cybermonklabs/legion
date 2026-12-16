@@ -704,7 +704,7 @@ func admitsWriting(issueOpen bool, fleet schemaFleet, page schemaPage, documentS
 // state records a close later than read began, which recordIssueLocked keeps over read. It records
 // nothing. Its caller holds state.mu.
 func (state *roomState) issueOpenLocked(read issueRead) bool {
-	return read.open && !(read.at.Before(state.closedRead) && state.closed)
+	return read.open && (!read.at.Before(state.closedRead) || !state.closed)
 }
 
 // authorizeSchemaVersion is ygo's OnTokenAuthContext: the answer to the Hocuspocus token a

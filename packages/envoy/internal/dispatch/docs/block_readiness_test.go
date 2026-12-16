@@ -266,7 +266,7 @@ func TestBlockReadinessAnswersARetiredDocumentAsTheSocketsRefusal(t *testing.T) 
 	if err == nil || response == nil {
 		t.Fatalf("retired socket: response=%v err=%v, want a refusal", response, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	if err != nil || response.StatusCode != http.StatusConflict || !strings.Contains(string(body), "DOCUMENT_RETIRED") {
 		t.Fatalf("retired socket = %d %q (%v), want 409 DOCUMENT_RETIRED", response.StatusCode, body, err)
