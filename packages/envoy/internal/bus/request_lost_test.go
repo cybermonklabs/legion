@@ -244,13 +244,20 @@ func TestAKeyValueReadLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 		return err
 	})
 
-	// The read made again on the connection that came back is answered: it is one send the row
-	// needs answered, so it goes under the shared wait (GetWithin), not the handle's ten seconds.
-	again := testwait.Context(t)
-	entry, answered, err := BoundedOn(again, kv, func() (nats.KeyValueEntry, error) { return kv.GetWithin(again, key) })
-	if err != nil || !answered || string(entry.Value()) != "row" {
-		t.Fatalf("the read again after the reconnect = %v, answered %t; want the row", err, answered)
-	}
+	// The read made again on the connection that came back is the drop's read, the legacy handle's
+	// Get, so the control reads the same object the row lost. The handle keeps its context's ten
+	// seconds per send, and the row needs an answer: a read nobody answered within them is asked
+	// again through the same handle, under the shared wait, and any answer is judged at once.
+	testwait.Until(t, "an answered read of the key again after the reconnect, through the handle the drop's read used (the last read is its error)", func() (error, bool) {
+		entry, answered, err := BoundedOn(testwait.Context(t), kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		if unanswered(err) {
+			return err, false
+		}
+		if err != nil || !answered || string(entry.Value()) != "row" {
+			t.Fatalf("the read again after the reconnect = %v, answered %t; want the row", err, answered)
+		}
+		return nil, true
+	})
 }
 
 // heldReconnectLine is a log handler that discards every record but the client's

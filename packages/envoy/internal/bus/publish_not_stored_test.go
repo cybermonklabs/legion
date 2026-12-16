@@ -14,10 +14,12 @@ import (
 )
 
 // acknowledgedAtTheGiveUp is the acknowledgement clock (WithPublishAcknowledgementClock) of a
-// client whose stored publishes and window sends the row needs answered: each waits for the
-// stream's answer until the test's give-up (testwait.GiveUpAt), not the bus's 5 s
-// (publishAcknowledgementTimeout, publishBound), which a loaded runner can pass with nothing wrong.
-// Under -timeout 0, whose waits have no end, it waits past the run (testwait.PastTheRun).
+// client whose window sends the row needs answered: each window send's wait for the stream's
+// acknowledgement ends at the test's give-up (testwait.GiveUpAt), not at the bus's 5 s
+// (publishAcknowledgementTimeout), which a loaded runner can pass with nothing wrong. It lifts that
+// wait alone: a stored publish (Client.Publish) arms its own bound on the client's clock before it
+// reaches this one, and the earlier deadline stands. Under -timeout 0, whose waits have no end, the
+// window sends wait past the run (testwait.PastTheRun).
 type acknowledgedAtTheGiveUp struct{ end time.Time }
 
 func acknowledgementsAtTheGiveUp(t *testing.T) acknowledgedAtTheGiveUp {

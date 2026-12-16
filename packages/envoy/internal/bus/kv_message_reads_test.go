@@ -277,12 +277,16 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 //
 // The caller's 1 s deadline also bounds the first write, the one the live value refuses, whose send
 // ends noStreamMargin before that deadline (writtenWithin). An attempt whose marker read began at or
-// after the caller's deadline less noStreamMargin says nothing of the read this row is about: its
-// first write may have run into that end, and the read's context may rightly have ended. The row
-// makes such an attempt again under the shared wait (testwait.Until), each with a deadline of its
-// own. Which attempts those are is read from the caller's own deadline and the moment the read
-// began, never from the context the Create handed the read: a read begun earlier is judged below,
-// and one handed a context already ended while the caller's window was still open fails the row.
+// after the caller's deadline less noStreamMargin cannot be judged on whether that read's context
+// had ended: its first write may have run into that end, and the read's context may rightly have
+// ended. Which attempts those are is read from the caller's own deadline and the moment the read
+// began, never from the context the Create handed the read. Such an attempt is still judged on
+// everything else: the context the Create handed its read must end no later than the caller's
+// deadline, and its answer must be the live value's refusal or the end of the first write's window
+// (context.DeadlineExceeded); any other context or answer fails the row. Only then is it made
+// again, under the shared wait (testwait.Until), each attempt with a deadline of its own. A read
+// begun earlier is judged in full, and one handed a context already ended while the caller's
+// window was still open fails the row.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	// Not parallel: an attempt counts only when its marker read starts before the caller's 1 s
 	// deadline less noStreamMargin.
@@ -290,13 +294,26 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)
 	var (
-		caller, given context.Context
-		n             int
-		err           error
-		readEnded     bool
-		readBegan     time.Time
-		open          time.Time
+		given     context.Context
+		n         int
+		err       error
+		readEnded bool
+		readBegan time.Time
+		callerEnd time.Time
+		open      time.Time
 	)
+	// requireReadContext fails the row when the marker read was sent with no context, or with one
+	// that ends after the caller's deadline.
+	requireReadContext := func(attempt string) {
+		t.Helper()
+		if given == nil {
+			t.Fatalf("%s: the bound Create's marker read was sent with no context, so it runs on its own RequestTimeout past the caller's deadline", attempt)
+		}
+		if readEnd, ok := given.Deadline(); !ok || readEnd.After(callerEnd) {
+			t.Fatalf("%s: the marker read's context ends at %v (has deadline %t), after the caller's %v", attempt, readEnd, ok, callerEnd)
+		}
+	}
+	refused := func(err error) bool { return errors.Is(err, nats.ErrKeyExists) && IsCASConflict(err) }
 	testwait.Until(t, "an attempt whose marker read began before its caller's 1 s deadline less noStreamMargin (the last read is that attempt's marker reads, how far before that moment the last began, and its answer)", func() (string, bool) {
 		before, _ := gets.read()
 		// No shared wait: the caller's 1 s deadline ends the held marker read, the row's subject.
@@ -304,12 +321,18 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 		defer cancel()
 		_, err = kv.CreateWithin(attempt, key, []byte("again"))
 		after, last := gets.read()
-		caller, given, n = attempt, last, after-before
+		given, n = last, after-before
 		readEnded, readBegan = gets.lastRead()
-		callerEnd, _ := attempt.Deadline()
+		callerEnd, _ = attempt.Deadline()
 		open = callerEnd.Add(-noStreamMargin)
-		unjudgeable := n == 1 && !readBegan.Before(open)
-		return fmt.Sprintf("%d marker reads, the last begun %s before the caller's deadline less noStreamMargin, answer %v", n, open.Sub(readBegan), err), !unjudgeable
+		late := n == 1 && !readBegan.Before(open)
+		if late {
+			requireReadContext("an attempt whose marker read began late")
+			if !refused(err) && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("an attempt whose marker read began %s after the caller's deadline less noStreamMargin answered %v, want the live value's refusal (nats.ErrKeyExists) or the end of its first write's window (context.DeadlineExceeded)", readBegan.Sub(open), err)
+			}
+		}
+		return fmt.Sprintf("%d marker reads, the last begun %s before the caller's deadline less noStreamMargin, answer %v", n, open.Sub(readBegan), err), !late
 	})
 	if n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)
@@ -317,14 +340,8 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	if readEnded {
 		t.Fatalf("the bound Create's marker read began over a context already ended, %s before the caller's deadline less noStreamMargin: the read was cut while its caller still waited", open.Sub(readBegan))
 	}
-	if given == nil {
-		t.Fatal("the bound Create's marker read was sent with no context, so it runs on its own RequestTimeout past the caller's deadline")
-	}
-	callerEnd, _ := caller.Deadline()
-	if readEnd, ok := given.Deadline(); !ok || readEnd.After(callerEnd) {
-		t.Fatalf("the marker read's context ends at %v (has deadline %t), after the caller's %v", readEnd, ok, callerEnd)
-	}
-	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
+	requireReadContext("the judged attempt")
+	if !refused(err) {
 		t.Fatalf("a bound Create over a live value whose marker read was held = %v, want nats.ErrKeyExists", err)
 	}
 }

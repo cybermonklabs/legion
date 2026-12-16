@@ -3,7 +3,6 @@ package bus
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,65 +30,51 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// The row's puts and its update, delete and purge need answers, so they go through a context
-	// that waits to the test's give-up. A Create that lost reads the key back to tell a deleted key
-	// from one that is there, and under the hold that read can reach a copy only over a frozen
-	// route: a short wait ends it, and the Create answers its conflict all the same. So the Create
-	// alone goes through a context with that short wait (createKV). The same wait bounds the
-	// handle's lookup and the Create's first write, which carries the conflict the row asserts:
-	// each is made again while nobody answered it within the wait, under the shared wait.
+	// Each write is judged on the first answer the row gets for it: the row makes no write again,
+	// so a wrong write that landed with its answer lost fails the row and is never hidden behind a
+	// later write's conflict. Every write goes through a context that waits to the test's give-up,
+	// with no short wait, so that first answer is the server's. A Create that lost reads the key back
+	// to tell a deleted key from one that is there, and a direct get goes to whichever copy the
+	// server picks, a remote one over a route the hold freezes. So this bucket's stream takes no
+	// direct gets, as TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict's does:
+	// the read is the stream leader's message get, answered by member 0 under the hold, and the
+	// write path, which is all this row is about, is the same.
 	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the bucket: %v", err)
 	}
+	info, err := bucketJS.StreamInfo("KV_" + bucket)
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	undirected := info.Config
+	undirected.AllowDirect = false
+	testnats.UpdateStream(t, bucketJS, undirected)
+	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	legacy, err := bucketJS.KeyValue(bucket)
 	if err != nil {
-		t.Fatalf("open the bucket: %v", err)
+		t.Fatalf("open the bucket with no direct gets: %v", err)
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
-	// No shared wait: the Create's read-back under the hold reaches a copy only over a frozen route, and this short wait ends it.
-	shortJS, err := conn.JetStream(nats.MaxWait(500 * time.Millisecond))
-	if err != nil {
-		t.Fatalf("open JetStream with a short wait: %v", err)
-	}
-	var shortLegacy nats.KeyValue
-	testwait.Until(t, "an answered lookup of the bucket through the short-wait context (the last read is its error)", func() (error, bool) {
-		looked, err := shortJS.KeyValue(bucket)
-		if unanswered(err) {
-			return err, false
-		}
-		if err != nil {
-			t.Fatalf("open the bucket with a short wait: %v", err)
-		}
-		shortLegacy = looked
-		return nil, true
-	})
-	createKV := NewKeyValue(shortLegacy, opened.WatchHandle(), opened.Streams())
 	for _, row := range []struct {
 		name  string
 		key   string
-		write func(t *testing.T, key string, revision uint64) error
+		write func(key string, revision uint64) error
 		// keyExists is what errors.Is(err, nats.ErrKeyExists) answers of the write's error.
 		keyExists bool
 	}{
-		{"a create of the key", "create", func(t *testing.T, key string, _ uint64) error {
-			// A Create whose first write nobody answered within the short wait answers that
-			// timeout and stores nothing, since the key holds a value: it is made again, and any
-			// answer is the row's.
-			return testwait.Until(t, "the Create's first write to be answered within the short wait (the last read is its error)", func() (error, bool) {
-				_, err := createKV.Create(key, []byte("x"))
-				return err, !unanswered(err)
-			})
+		{"a create of the key", "create", func(key string, _ uint64) error {
+			_, err := kv.Create(key, []byte("x"))
+			return err
 		}, true},
-		{"an update at the key's revision", "update", func(_ *testing.T, key string, revision uint64) error {
+		{"an update at the key's revision", "update", func(key string, revision uint64) error {
 			_, err := kv.Update(key, []byte("x"), revision)
 			return err
 		}, true},
-		{"a delete at the key's revision", "delete", func(_ *testing.T, key string, revision uint64) error {
+		{"a delete at the key's revision", "delete", func(key string, revision uint64) error {
 			return kv.Delete(key, nats.LastRevision(revision))
 		}, false},
-		{"a purge at the key's revision", "purge", func(_ *testing.T, key string, revision uint64) error {
+		{"a purge at the key's revision", "purge", func(key string, revision uint64) error {
 			return kv.Purge(key, nats.LastRevision(revision))
 		}, false},
 	} {
@@ -99,7 +84,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 				t.Fatalf("put %s: %v", row.key, err)
 			}
 			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
-			err = row.write(t, row.key, revision)
+			err = row.write(row.key, revision)
 			release()
 			if !errors.Is(err, replicatedConflict) {
 				t.Fatalf("the write = %v, want the replicated stream's wrong last sequence, 10164", err)
