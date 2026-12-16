@@ -1,6 +1,7 @@
 package leancopy_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -139,6 +140,123 @@ func TestRerunFreshAgreesWithLean(t *testing.T) {
 			}
 			if d == nil {
 				t.Fatal("the planted control agrees with the copy")
+			}
+		})
+	}
+}
+
+// rerunReleaseState is rerunBusyState with b working the agent under a claim of its own, its run of
+// entry 1 under way: b's pass ends that run and frees the agent a's start waits for.
+func rerunReleaseState() workflow.State {
+	s := rerunBusyState()
+	drafter := workflow.LineStep{Phase: workflow.StepPhase, Role: "drafter", Claim: "LEG-7/drafter", Agent: "worker",
+		Type: workflow.TypePlanning}
+	s.Tasks[1].Line = []workflow.LineStep{drafter}
+	s.Runs = append(s.Runs, workflow.Run{Task: "b", Place: 1, Role: "drafter", Claim: "LEG-7/drafter", Entry: 1, Given: true})
+	s.RunningAgents = []workflow.AgentOccupant{{Task: "b", Agent: "worker", ClaimAgent: "LEG-7/drafter"}}
+	return s
+}
+
+// freshReleaseDropped is a core whose agent_available makes the start of a fresh agent wait not
+// fresh: the start loses the mark where Go's agentAvailable marks it (oweFresh) and the copy's
+// marks it (oweFreshFrom).
+func freshReleaseDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if e.Kind != workflow.EventAgentAvailable {
+		return next, effects
+	}
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectOweTask && effects[i].Owe.FromAgentWait {
+			effects[i].Owe.Fresh = false
+		}
+	}
+	return next, effects
+}
+
+// childrenWaitFreshDropped is a core whose wait on open children forgets that the start it holds is
+// fresh, though its await_children says so.
+func childrenWaitFreshDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	next.ChildrenWait.Fresh = false
+	return next, effects
+}
+
+// A fresh start past the step that marks it (design row 4 of INFRA-3570): its wait for a busy agent,
+// released once the other task's run ends, where agent_available makes the owe_task (Go's oweFresh,
+// the copy's oweFreshFrom, the one place the two could mark the start differently); and its hold on
+// the issue's open children. Each case checks that Go's answer takes the path it names, compares it
+// with the copy, and plants a control on that path alone, which the comparison must catch there.
+func TestAFreshStartPastItsWaitAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	fails := rerunOutlinerReport("fail", workflow.VerdictFail, "retry")
+	bPasses := workflow.NewReport(201, workflow.Report{Key: "b-pass", Claim: "LEG-7/drafter", Role: "drafter", Task: "b",
+		Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Verdict: workflow.VerdictPass, Summary: "done"})
+	children := rerunPlanState([]workflow.LineStep{rerunOutlinerStep(), rerunImplementerStep()}, 1, 2)
+	children.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	freshAtTheLimit := func(t *testing.T, s workflow.State, effects []workflow.Effect, kind workflow.EffectKind) {
+		t.Helper()
+		a, _ := genTask(s.Tasks, "a")
+		fresh, stale := genStarts(effects, "a")
+		i := slices.IndexFunc(effects, func(f workflow.Effect) bool { return f.Kind == kind && f.Owe.Task == "a" })
+		if a.Reruns != 2 || fresh != 1 || stale != 0 || i < 0 || !effects[i].Owe.Fresh ||
+			genNoticesOf(effects, "a", workflow.NoticeRerunFresh, "LEG-7/architect") != 1 {
+			t.Fatalf("a's fail: Reruns %d, starts %d fresh and %d not, effects %v: want Reruns 2, one fresh %s and the owner told",
+				a.Reruns, fresh, stale, kinds(effects), kind)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		start   workflow.State
+		events  []workflow.Event
+		check   func(t *testing.T, states []workflow.State, effects [][]workflow.Effect)
+		control func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
+		event   int
+		field   string
+	}{
+		{name: "a fresh agent wait released once the other task's run ends", start: rerunReleaseState(),
+			events: []workflow.Event{fails, bPasses, workflow.NewAgentAvailable(202, 3)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				freshAtTheLimit(t, states[0], effects[0], workflow.EffectAwaitAgent)
+				if w := states[0].AgentWaiters; len(w) != 1 || w[0].Task != "a" || !w[0].Start.Fresh {
+					t.Fatalf("agent waiters after a's fail = %+v: want a's alone, its start fresh", w)
+				}
+				if b, _ := genTask(states[1].Tasks, "b"); b.State != workflow.TaskDone || len(states[1].RunningAgents) != 0 {
+					t.Fatalf("b's pass: b %s, running agents %+v: want b done and the agent free", b.State, states[1].RunningAgents)
+				}
+				wantKinds(t, "agent_available", effects[2], workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen)
+				o := effects[2][1].Owe
+				if !isStartedClose(effects[2][0]) || o.Task != "a" || !o.FromAgentWait || !o.Fresh || len(states[2].AgentWaiters) != 0 {
+					t.Fatalf("agent_available: %+v, waiters %+v: want a's wait started, its owe_task from it and fresh",
+						effects[2], states[2].AgentWaiters)
+				}
+			},
+			control: freshReleaseDropped, event: 2, field: "effects[1].Owe.Fresh"},
+		{name: "a fresh start held on open children", start: children, events: []workflow.Event{fails},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				freshAtTheLimit(t, states[0], effects[0], workflow.EffectAwaitChildren)
+				if a, _ := genTask(states[0].Tasks, "a"); a.State != workflow.TaskAwaitingChildren ||
+					states[0].ChildrenWait.Owner != "a" || !states[0].ChildrenWait.Fresh {
+					t.Fatalf("a %s, children wait %+v: want a awaiting its children, the wait a's and fresh", a.State,
+						states[0].ChildrenWait)
+				}
+			},
+			control: childrenWaitFreshDropped, event: 0, field: "State.ChildrenWait.Fresh"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			states, effects := goAnswers(c.start, c.events)
+			c.check(t, states, effects)
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil); err != nil || d != nil {
+				t.Fatalf("Go and the copy disagree: %v %v", d, err)
+			}
+			d, err := compareWithLean(leancopy.Copy, goCore{c.control, workflow.Recorded}, c.start, c.events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d == nil || d.event != c.event || d.field != c.field {
+				t.Fatalf("the planted control: %v; want it to disagree at events[%d] on %s", d, c.event, c.field)
 			}
 		})
 	}
