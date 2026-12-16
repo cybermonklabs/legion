@@ -201,7 +201,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	if owner == nil {
 		return call()
 	}
-	early := earlyWatchOf(owner, j.conn)
+	early := earlyWatch{}
 	life := followedLife(j.conn)
 	value, _, err := boundedBeside(ctx, owner.log, early, func() connWatch {
 		owner.besideWatchBeginsForTest()
@@ -211,11 +211,8 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 			return connWatch{}
 		}
 		watch, _ := watchOwnedConnection(j.conn)
-		if watch.conn == j.conn {
-			watch.epoch = early.epoch
-			if life != nil {
-				watch.life = life
-			}
+		if watch.conn == j.conn && life != nil {
+			watch.life = life
 		}
 		return watch
 	}, call)
