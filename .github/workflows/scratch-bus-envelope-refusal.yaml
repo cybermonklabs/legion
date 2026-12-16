@@ -24,15 +24,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The loads of run 49801544164 that reproduced the failure (quota 1) and that came within a
+        # second of the 5 s bound without passing it (quota 2); the before and after runs take this
+        # same matrix.
         include:
-          - { mode: nice, level: 3, count: 4, copy: 1 }
-          - { mode: nice, level: 3, count: 4, copy: 2 }
-          - { mode: quota, level: 4, count: 6, copy: 1 }
+          - { mode: quota, level: 1, count: 2, copy: 1 }
+          - { mode: quota, level: 1, count: 2, copy: 2 }
+          - { mode: quota, level: 1, count: 2, copy: 3 }
+          - { mode: quota, level: 1, count: 2, copy: 4 }
           - { mode: quota, level: 2, count: 4, copy: 1 }
           - { mode: quota, level: 2, count: 4, copy: 2 }
-          - { mode: quota, level: 1, count: 2, copy: 1 }
-          - { mode: memory, level: 256M, count: 4, copy: 1 }
-          - { mode: memory, level: 128M, count: 4, copy: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +53,8 @@ jobs:
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       - name: Apply the timing patch
-        run: git apply .github/scratch/bus-envelope-ack-timing.patch && git diff --stat
+        # -C1: the fix rewrites a line in the context of the patch's first hunk.
+        run: git apply -C1 .github/scratch/bus-envelope-ack-timing.patch && git diff --stat
       - name: Build the bus package's race test binary
         run: go test -race -c -o "$RUNNER_TEMP/bus.test" ./internal/bus/
         working-directory: packages/envoy
@@ -72,6 +74,9 @@ jobs:
           cg=/sys/fs/cgroup/busflake
           echo "+cpu +memory" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null
           sudo mkdir -p "$cg"
+          # The shell moves first, so the busy loops it starts share the test's cgroup: cgroup v2 splits
+          # CPU between sibling cgroups by weight, and nice only orders processes within one.
+          echo $$ | sudo tee "$cg/cgroup.procs" >/dev/null
           hogs=()
           prefix=()
           case "$MODE" in
@@ -86,7 +91,6 @@ jobs:
             quota) echo "$(( LEVEL * 1000 )) 100000" | sudo tee "$cg/cpu.max" ;;
             memory) echo "$LEVEL" | sudo tee "$cg/memory.high" ;;
           esac
-          echo $$ | sudo tee "$cg/cgroup.procs" >/dev/null
           echo "this shell's cgroup: $(cat /proc/self/cgroup); cpu.max $(cat "$cg/cpu.max"); memory.high $(cat "$cg/memory.high")"
           start=$(date -u +%s)
           "${prefix[@]}" "$RUNNER_TEMP/bus.test" -test.run "^${name}\$" -test.count="$COUNT" -test.timeout=100m -test.v >"$log" 2>&1
