@@ -1,0 +1,126 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"testing"
+)
+
+// generationBoundsVersion is the version of the migration this file tests, which replaces the
+// generation check 20261207052831_step_runs writes on step_starts, so every database applies it
+// after that one.
+const generationBoundsVersion = 20261215102522
+
+// generationBoundsRelease names the release whose way back the migration's header carries, as a
+// failure to read that block names it.
+const generationBoundsRelease = "the release that bounds the generation of a run and of a plan"
+
+// 20261215102522 bounds the generation of a run and of a plan. A run belongs to a generation the
+// issue was admitted at, which is 1 or more, so step_starts refuses generation 0
+// (step_starts_generation_check). A plan an owner gives before the daemon records its issue is
+// written at generation 0 and waits there for the issue's first step, so issue_plans, plan_tasks
+// and plan_steps take 0 and refuse only a negative generation (their *_generation_check). Each
+// refusal is the named check's (SQLSTATE 23514). The controls: a run at generation 1 is taken, and a
+// plan at generation 0 (the plan given before its issue is recorded) and at generation 1 are taken,
+// which holds each refusal to the generation and not to another column. For plan_tasks and
+// plan_steps, which reference a parent at their own generation, the row's own check is evaluated
+// before the foreign key's after-trigger, so a negative insert is refused by the generation check
+// and not by the missing parent.
+func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	exec := func(sql string) error { _, err := store.Pool().Exec(ctx, sql); return err }
+
+	t.Run("a run", func(t *testing.T) {
+		const run = `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+			values ('LEGION-1', %d, 'a', 'step', 1, %d, 'legion-legion-legion-1-implementer', 'open', 0, 'legion/LEGION-1', 'implementer')`
+		if err := exec(fmt.Sprintf(run, 0, 1)); !refusedBy(err, "23514", "step_starts_generation_check") {
+			t.Fatalf("a run at generation 0 = %v, want step_starts_generation_check to refuse it (23514)", err)
+		}
+		if err := exec(fmt.Sprintf(run, 1, 2)); err != nil {
+			t.Fatalf("control: a run at generation 1 = %v, want it taken", err)
+		}
+	})
+
+	// A plan at each generation, its version, a task and a step, as register_plan writes it.
+	plan := func(generation int) []string {
+		return []string{
+			fmt.Sprintf(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ('LEGION-2', %d, 1, 'owner', 'doc', 'legion-legion-legion-2-architect', now())`, generation),
+			fmt.Sprintf(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+				values ('LEGION-2', %d, 'a', 1, 'Build it.', 'waiting')`, generation),
+			fmt.Sprintf(`insert into plan_steps (issue, generation, task, position, role, type)
+				values ('LEGION-2', %d, 'a', 1, 'implementer', 'implementation')`, generation),
+		}
+	}
+	for _, generation := range []int{0, 1} {
+		for _, statement := range plan(generation) {
+			if err := exec(statement); err != nil {
+				t.Fatalf("control: a plan row at generation %d = %v, want it taken: %s", generation, err, statement)
+			}
+		}
+	}
+	for i, check := range []string{"issue_plans_generation_check", "plan_tasks_generation_check", "plan_steps_generation_check"} {
+		t.Run(check, func(t *testing.T) {
+			if err := exec(plan(-1)[i]); !refusedBy(err, "23514", check) {
+				t.Fatalf("a plan row at generation -1 = %v, want %s to refuse it (23514)", err, check)
+			}
+		})
+	}
+}
+
+// The way back of 20261215102522, the last paragraph of its header (migrations.WayBack), leaves the
+// store the release before runs: step_starts holds that release's check (generation >= 0) again,
+// so it takes a run of generation 0, and the plan tables hold no generation check, so they take a
+// negative generation. Run twice, as a second rollback before any roll forward runs it, it runs
+// with no error and changes nothing. The roll forward applies the migration again over the rows the
+// release before wrote, its run of generation 0 among them, which NOT VALID leaves unread: the
+// schema is the one the migration first made, and step_starts refuses a run of generation 0 again.
+//
+// The faults it catches are a header whose way back is not its last paragraph, which runs the
+// header's prose as SQL; a way back that drops a check its first run already dropped (no `if
+// exists`), which aborts the second run; and one that leaves this release's checks standing, under
+// which the release before's run of generation 0 is refused.
+func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	shape := schemaShape(t, store)
+	exec := func(sql string) error { _, err := store.Pool().Exec(ctx, sql); return err }
+	const run = `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+		values ('LEGION-1', 0, 'a', 'step', 1, %d, 'legion-legion-legion-1-implementer', 'ended', 0, 'legion/LEGION-1', 'implementer')`
+	const checks = `select conrelid::regclass::text || ' ' || pg_get_constraintdef(oid) from pg_constraint
+		where connamespace = current_schema()::regnamespace
+		and conname in ('step_starts_generation_check', 'issue_plans_generation_check', 'plan_tasks_generation_check', 'plan_steps_generation_check')
+		order by conname`
+
+	for pass := 1; pass <= 2; pass++ {
+		execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
+		if got, want := rowsAsText(t, store, checks), []string{"step_starts CHECK ((generation >= 0))"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the generation checks after way back run %d = %q, want the release before's %q alone", pass, got, want)
+		}
+		if got := timesRecorded(t, store, generationBoundsVersion); got != 0 {
+			t.Fatalf("the version rows of the migration after way back run %d = %d, want none", pass, got)
+		}
+	}
+	if err := exec(fmt.Sprintf(run, 1)); err != nil {
+		t.Fatalf("the release before's run at generation 0 after the way back = %v, want it taken", err)
+	}
+	if err := exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-2', -1, 1, 'owner', 'doc', 'legion-legion-legion-2-architect', now())`); err != nil {
+		t.Fatalf("a plan at generation -1 after the way back = %v, want it taken: the release before checks no plan's generation", err)
+	}
+
+	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want this one, over the rows the release before wrote", applied, err)
+	}
+	if got := schemaShape(t, store); !reflect.DeepEqual(got, shape) {
+		extra, missing := shapeDiff(got, shape)
+		t.Fatalf("the schema after the roll forward differs: extra %q; missing %q", extra, missing)
+	}
+	if err := exec(fmt.Sprintf(run, 2)); !refusedBy(err, "23514", "step_starts_generation_check") {
+		t.Fatalf("a run at generation 0 after the roll forward = %v, want step_starts_generation_check to refuse it (23514)", err)
+	}
+}

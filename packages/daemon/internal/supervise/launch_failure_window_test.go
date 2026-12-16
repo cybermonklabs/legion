@@ -33,7 +33,7 @@ const failureLimit = 20
 func windowLimits(d *Deps) { d.Limits.LaunchFailures = failureLimit }
 
 // windowHarnessOf is a harness over c, which the store holds, whose launch budget runs out at
-// failureLimit, paced at the shipped rate where paced is set.
+// failureLimit, paced at the rate these tests chose (wakeRate) where paced is set.
 func windowHarnessOf(t *testing.T, c Claim, paced bool) *harness {
 	t.Helper()
 	h := newBareHarness(t)

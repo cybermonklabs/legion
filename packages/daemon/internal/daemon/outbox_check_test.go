@@ -1255,7 +1255,10 @@ func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	facts := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", handlers: []intake.Handler{facts}, log: quietLogger()}
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger())
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, dispatchProject: "LEGION",
+		handlers: []intake.Handler{facts}, log: quietLogger()}
+	w.wireCore()
 	if err := w.booted(context.Background(), 7); err != nil {
 		t.Fatalf("booted = %v", err)
 	}

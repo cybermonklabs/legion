@@ -113,7 +113,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			Reason: "the retro missed a finding"}, engine)
 		r.wantPhase(key, phase.Retro, "the merger's move back")
 		if enterAgain {
-			applyFact(r.t, r.pool, "api", "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key,
+			applyCompletion(r.t, r.pool, "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key,
 				Role: claim.RoleImplementer, Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "retro done again", Commit: "sha-" + key}, engine)
 			r.wantPhase(key, phase.Merging, "the unsigned re-entry into merging")
 		}
@@ -370,7 +370,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 					t.Fatalf("boot relaunches refused: %v", refused)
 				}
 				launch := &bootRelaunch{token: token, m: m, release: releaseQueued}
-				s.placeRelaunches([]*bootRelaunch{launch})
+				s.placeRelaunches(t.Context(), []*bootRelaunch{launch})
 				err = m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Place: launch.place, Unfinished: true})
 				if boot.fails && err == nil {
 					t.Fatal("the boot's relaunch of the marked merger succeeded, want its admission to fail")

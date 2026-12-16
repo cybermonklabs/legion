@@ -237,16 +237,13 @@ func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing
 
 // heldPhasePrompt holds a phase task's send past its wait under the handoff and lets the
 // compaction end, so the task's prompt is held and the wait for its turn is armed. It answers the
-// harness, the gated connection, the delivery id the send carried, and whether another claim of
-// the issue is in a turn (Deps.IssueInTurn), false until the test sets it.
-func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
+// harness, the gated connection and the delivery id the send carried.
+func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string) {
 	t.Helper()
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
-	otherInTurn := new(bool)
-	h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) { return testerToken, *otherInTurn }
 	h.restart()
 	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
 		RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7},
@@ -258,18 +255,17 @@ func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
 	}
 	h.m.Wait()
 	h.wantCalls("AdoptWorkingCopy", 1)
-	return h, gated, sent, otherInTurn
+	return h, gated, sent
 }
 
 // A phase task's held prompt reached Oh My Pi, which is in its pre-turn work (streaming) when the
-// wait for its turn runs out, while another claim of the issue is in a turn. noTurn asks the agent
-// before any adoption hold, so the claim is recorded working for that prompt's turn with the
-// prompt still outstanding, nothing is adopted or prompted again, and the onTurnTimer row allows
-// StateWorking. The prompt's own agent_start confirms the task and its result settles it.
+// wait for its turn runs out. noTurn asks the agent, so the claim is recorded working for that
+// prompt's turn with the prompt still outstanding, nothing is adopted or prompted again, and the
+// onTurnTimer row allows StateWorking. The prompt's own agent_start confirms the task and its
+// result settles it.
 func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t *testing.T) {
-	h, gated, sent, otherInTurn := heldPhasePrompt(t)
+	h, gated, sent := heldPhasePrompt(t)
 
-	*otherInTurn = true
 	gated.SetStreaming(true)
 	h.advance(2 * testRPC)
 
@@ -286,9 +282,6 @@ func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t 
 	}
 	if lines := h.logs.lines("for an earlier prompt of this phase task"); len(lines) != 1 {
 		t.Fatalf("earlier-prompt turn lines = %v, want one", lines)
-	}
-	if lines := h.logs.lines("a claim of this issue is in a turn"); len(lines) != 0 {
-		t.Fatalf("hold lines = %v, want none: the agent is asked before any adoption hold", lines)
 	}
 	if got := h.outstanding(); !slices.Equal(got, []string{sent}) {
 		t.Fatalf("outstanding after noTurn = %v, want held prompt %s kept", got, sent)
@@ -318,59 +311,6 @@ func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t 
 	h.wantCalls("AdoptWorkingCopy", 1)
 	if prompts := gated.Prompts(); len(prompts) != 1 {
 		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
-	}
-}
-
-// A phase task's held prompt never reached Oh My Pi: the agent is in no turn when the wait for
-// its turn runs out, and another claim of the issue is in one, so the retry is held (noTurn,
-// adoptionHeld). A turn of the agent's own that starts during the hold, as an Envoy message
-// starts one, confirms nothing. When the hold ends the task goes again under its id, charged
-// nothing, and its own turn confirms it. Kept outstanding through the hold, the held prompt made
-// that unrelated turn the task's: the task was confirmed, its retry refused as confirmed, and no
-// result for it ever came.
-func TestAnUnrelatedTurnWhileAHeldPhasePromptsRetryIsHeldConfirmsNothing(t *testing.T) {
-	h, gated, sent, otherInTurn := heldPhasePrompt(t)
-	before := h.claim().Budgets
-
-	*otherInTurn = true
-	h.advance(2 * testRPC)
-	h.wantState(StateReady)
-	if got := h.claim().Budgets; got != before {
-		t.Fatalf("budgets after the held prompt's wait ran out = %+v, want %+v: charged nothing", got, before)
-	}
-
-	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.claim().Pending; p == nil || p.ID != sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after an unrelated turn started during the hold the claim holds %+v, want %s unconfirmed", p, sent)
-	}
-	if got := h.outstanding(); len(got) != 0 {
-		t.Fatalf("outstanding during the hold = %v, want none: the held prompt never arrived", got)
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if prompts := gated.Prompts(); len(prompts) != 1 {
-		t.Fatalf("prompts while another claim is in a turn = %+v, want only the first send", prompts)
-	}
-
-	gated.FailPrompt(nil)
-	*otherInTurn = false
-	h.must(IssueTurnEnded{Claim: testToken})
-	prompts := gated.Prompts()
-	if len(prompts) != 2 || prompts[1].DeliveryID != sent {
-		t.Fatalf("prompts = %+v, want the task again under %s", prompts, sent)
-	}
-	h.wantCalls("AdoptWorkingCopy", 2)
-	if got := h.claim().Budgets; got != before {
-		t.Fatalf("budgets after the retry = %+v, want %+v: charged nothing", got, before)
-	}
-	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after its own turn started the claim holds %+v, want %s confirmed", p, sent)
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true})
-	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 }
 

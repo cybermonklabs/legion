@@ -60,7 +60,7 @@ type pauseHarness struct {
 }
 
 // pauseCapable is a configuration that can hold a pause: runtime: kubernetes with the idle release
-// on and a wake pacing of 8 a minute, as every production project runs (pause.Unavailable).
+// on (pause.Unavailable). Its wake pacing of 8 a minute is the rate these tests chose.
 func pauseCapable() config.Config {
 	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
 		WorkerWakesPerMinute: 8}
@@ -590,12 +590,12 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	// A daemon that cannot hold a pause answers PAUSE_UNAVAILABLE naming its setting, at both
-	// doors, and one with no workflow, which has no pause service, answers it naming why.
+	// doors, and one with no workflow, which has no pause service, answers it naming why. A daemon
+	// with no wake pacing (`worker_wakes_per_minute: 0`) holds a pause: it answers both the pause
+	// and the resume with 200.
 	t.Run("a daemon that cannot hold a pause says which setting", func(t *testing.T) {
 		offIdle := pauseCapable()
 		offIdle.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
-		offPacing := pauseCapable()
-		offPacing.WorkerWakesPerMinute = 0
 		for _, tc := range []struct {
 			name    string
 			cfg     config.Config
@@ -603,7 +603,6 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"runtime: tmux", config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerWakesPerMinute: 8}, pause.SettingTmux},
 			{"idle_minutes: 0", offIdle, pause.SettingIdleReleaseOff},
-			{"worker_wakes_per_minute: 0", offPacing, pause.SettingWakePacingOff},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h := newPauseHarness(t, tc.cfg)
@@ -621,6 +620,20 @@ func TestPauseRoutes(t *testing.T) {
 				}
 			})
 		}
+		t.Run("worker_wakes_per_minute: 0 holds a pause", func(t *testing.T) {
+			unpaced := pauseCapable()
+			unpaced.WorkerWakesPerMinute = 0
+			h := newPauseHarness(t, unpaced)
+			began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "an outage"}, bearer))
+			var resumed ProjectResumeResponse
+			decodeInto(t, h.pauseOK(operatorResumeRoute, nil, bearer), &resumed)
+			if resumed.Pause.ID != began.ID || resumed.Pause.EndedAt == nil {
+				t.Fatalf("the resume answered %+v, want pause %d ended", resumed.Pause, began.ID)
+			}
+			if n := h.pauseCount(); n != 1 {
+				t.Fatalf("a daemon with no pacing recorded %d pauses, want 1", n)
+			}
+		})
 		t.Run("no workflow", func(t *testing.T) {
 			h := newPauseHarness(t, pauseCapable())
 			h.serveWith(nil)

@@ -52,9 +52,9 @@ func requesterOf(ctx context.Context) claim.Token {
 	return held.claim
 }
 
-// apply applies fact under source and eventID through the handlers (intake.ApplyFact), each of
-// before first, in the fact's own transaction. It is the package's one call of intake.ApplyFact,
-// so every fact a route applies passes it.
+// apply applies fact under source and eventID through the handlers (intake.ApplyFact), ahead first
+// where a route names one, in the fact's own transaction. It is the package's one call of
+// intake.ApplyFact, so every fact a route applies passes it.
 //
 // An agent's answer and its request reach the daemon apart, and the record of a step names the
 // model of the answer the agent's machine has handled (workflow's endStep), so a fact of an
@@ -66,7 +66,7 @@ func requesterOf(ctx context.Context) claim.Token {
 // fact that names no one issue (intake.IssueOf). A request no claim's grant made has no requester
 // and waits for nothing. A read of the record that fails waits, as a run named would: the wait
 // costs at most its bound, and the fact applies either way.
-func (s *server) apply(ctx context.Context, source, eventID string, fact intake.Fact, before ...intake.Handler) (intake.Result, error) {
+func (s *server) apply(ctx context.Context, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
 	if token := requesterOf(ctx); token != "" && s.awaitStream != nil && s.pool != nil {
 		var runs bool
 		err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -85,5 +85,45 @@ func (s *server) apply(ctx context.Context, source, eventID string, fact intake.
 			s.awaitStream(ctx, token)
 		}
 	}
-	return intake.ApplyFact(ctx, s.pool, source, eventID, fact, append(before, s.handlers...)...)
+	if len(ahead) == 0 {
+		return intake.ApplyFact(ctx, s.pool, source, eventID, fact, s.handlers...)
+	}
+	return intake.ApplyFact(ctx, s.pool, source, eventID, fact, ahead[0], &handlerChain{handlers: s.handlers})
+}
+
+// handlerChain applies the server's handlers as one handler (intake.ApplyHandlers), so a handler a
+// route names runs ahead of them in a list of two that no append builds: the daemon's walk of what
+// each handler reads (textcheck/claimwalk) follows a slice literal and a struct field, and no
+// append. It carries every hook intake.ApplyFact gives a handler to the handlers it holds, in their
+// order, so each runs as it does when they apply alone: it is their Reader (ReadFact, before the
+// fact's transaction: the workflow's read of an agent's calls among them) and their Settler
+// (intake.OpenSettlers).
+type handlerChain struct {
+	handlers []intake.Handler
+	settle   func(context.Context, pgx.Tx) error
+}
+
+func (c *handlerChain) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	return intake.ApplyHandlers(ctx, tx, fact, c.handlers)
+}
+
+func (c *handlerChain) OpenFact(ctx context.Context) context.Context {
+	ctx, c.settle = intake.OpenSettlers(ctx, c.handlers...)
+	return ctx
+}
+
+func (c *handlerChain) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	if c.settle == nil {
+		return nil
+	}
+	return c.settle(ctx, tx)
+}
+
+func (c *handlerChain) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	for _, handler := range c.handlers {
+		if reader, ok := handler.(intake.Reader); ok {
+			ctx = reader.ReadFact(ctx, pool, fact)
+		}
+	}
+	return ctx
 }

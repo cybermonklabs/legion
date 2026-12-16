@@ -129,7 +129,8 @@ func ownerStepsTitle(t *testing.T, place int) string {
 	return ""
 }
 
-// registerArchitects registers each tree's architect after boot.
+// registerArchitects registers each tree's architect, whose launch the boot relaunched
+// (seedAdmitted), and moves the walk's steps to the first issue.
 func (r *ownerStepsRig) registerArchitects() {
 	r.t.Helper()
 	for _, issue := range r.issues {

@@ -824,6 +824,10 @@
       "needs": "a Linux host, such as a credential-free builds Job, with go, awk, python3, git and jj 0.38 or later. It needs a loopback PostgreSQL with pgvector whose role may create databases (LEGION_TEST_PG_DSN). The driver makes Dispatch's database there. Its broker is the run's own nats-server, from LEGION_E2E_NATS_BIN or the pinned one installed with go install. It builds envoy-dispatch, envoy-listener and its e2e driver from the checkout unless CHECK_STATES_DISPATCH_BIN, CHECK_STATES_LISTENER_BIN and CHECK_STATES_DRIVER name binaries built from it. CHECK_STATES_EVIDENCE_DIR keeps its evidence. The daemon runs over the fake runtime and launches no agent. GitHub is the driver's own stand-in, and nothing reaches github.com or a deployed Dispatch. The driver's deadline is 30 minutes"
     },
     {
+      "script": "wake-pacing-plugin.sh",
+      "needs": "a clean prior-contract plugin checkout at f7705423a455c87742034d80b5b62f0f02a56b96 (LEGION_E2E_OLD_PLUGIN_ROOT, or RT_SECOND_ROOT), dependencies installed separately in both trees, the pinned real Oh My Pi (LEGION_OMP_PATH), loopback test PostgreSQL (LEGION_TEST_PG_DSN), Go, git, jj, jq, Bun, tar, awk, python3 and an existing TMPDIR; its pre-change control overlays the new driver and entry script onto the main commit that the tested head last merged while retaining the same old plugin source; it runs real workers on scripted model endpoints without credentials, outside an issue pod"
+    },
+    {
       "script": "mode-switch.sh",
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules; every pane runs on the driver's stand-in, no model reader runs, and its two controls build the driver from a scratch copy of the checkout with one mutation; each run captures texts for the person or agent who runs the check to inspect"
     },

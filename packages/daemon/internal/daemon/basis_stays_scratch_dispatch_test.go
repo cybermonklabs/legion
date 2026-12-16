@@ -747,11 +747,18 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 // configuration (engineConfig), as the record writes the rig makes of an issue's phase are applied
 // in close_scratch_dispatch_test.go (mergeClosesTheIssue): the one way the rig reaches a fact no
 // act on Dispatch or the daemon's API makes here, such as a phase completion of a role it runs no
-// agent for. It answers what the engine answered.
+// agent for, which applies as the completion route applies one (complete). It answers what the
+// handlers answered.
 func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact) intake.Result {
 	r.t.Helper()
 	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
-	result, err := intake.ApplyFact(r.t.Context(), r.pool, source, id, fact, engine)
+	var result intake.Result
+	var err error
+	if completion, ok := fact.(intake.HandoffComplete); ok {
+		result, err = complete(r.t, r.t.Context(), r.pool, id, completion, engine)
+	} else {
+		result, err = intake.ApplyFact(r.t.Context(), r.pool, source, id, fact, engine)
+	}
 	if err != nil {
 		r.t.Fatalf("apply %s: %v", id, err)
 	}

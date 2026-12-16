@@ -521,7 +521,6 @@ func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string 
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
 			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	claims := retriedClaims{store: st, machines: map[claim.Token]*supervise.Machine{}}
 	generation := h.issue(t).Generation
@@ -755,41 +754,6 @@ func heldParentReaders() []heldParentReader {
 				var observed string
 				err := tx.QueryRow(ctx, `select coalesce(observed_step_role, '') from issues where key = $1`, key).Scan(&observed)
 				return observed, err
-			})
-		}},
-		{"workflow leftItsPhase and pastReportOf of each role's completion, the latter of each phase it can report", func(t *testing.T, h heldParent) any {
-			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				s, err := h.r.engine.mergingScope(ctx, tx, issue)
-				if err != nil {
-					return nil, err
-				}
-				w := s.walk
-				var answers []string
-				for _, role := range roles {
-					token := claim.Token(treeRoleToken(t, key, role))
-					row, err := h.r.engine.phaseRowOn(ctx, tx, issue, w, role)
-					if err != nil {
-						return nil, err
-					}
-					entry, err := h.r.engine.entryRunOn(ctx, tx, issue, w, role)
-					if err != nil {
-						return nil, err
-					}
-					left, err := h.r.engine.leftItsPhase(ctx, tx, s, row, entry, role, token)
-					if err != nil {
-						return nil, err
-					}
-					answer := fmt.Sprintf("%s left %t, past report of", role, left)
-					for _, reported := range []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging} {
-						past, err := h.r.engine.pastReportOf(ctx, tx, s, row, entry, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
-						if err != nil {
-							return nil, err
-						}
-						answer += fmt.Sprintf(" %s %d", reported, past)
-					}
-					answers = append(answers, answer)
-				}
-				return answers, nil
 			})
 		}},
 		{"workflow restartPhase and retryOrEscalate: the refusal of the operator's restart of each role and of the architect's retry", func(t *testing.T, h heldParent) any {

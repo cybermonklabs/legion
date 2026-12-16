@@ -1,0 +1,259 @@
+import Cores.Workflow.ProofsBase
+
+namespace Workflow.C5Frames
+
+/-- The state's tasks have distinct ids: the workflow State's input contract. `plan.FromBlocks` refuses
+one id on two task blocks (`packages/daemon/internal/plan/blocks.go`, `FromBlocks`; `plan_test.go`, "two
+tasks, one id"); `plan_tasks` is keyed by `(issue, generation, task)` (migration
+`20261117034837_issue_plans.up.sql`); the runner loads one generation's tasks
+(`corerun/workflowcore/generation_test.go`, `TestLoadOnlyIncludesTasksOfTheCurrentGeneration`). -/
+def DistinctTasks (s : State) : Prop := (s.tasks.map (·.id)).Nodup
+
+/-- The input rule that a task, a role and an entry above 0 name one run of the issue: entries are per role and
+never repeat on an issue across generations. LEGION mints a role's entry one above the highest of its runs and of
+`Entries` (`step.go:475`); the runner loads `Entries` as each worker role's highest entry over its runs of every
+generation (`corerun/workflowcore/doc.go:46-47` on `infra-3570/co-b` `234f0bda`); and
+`TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft` (`entries_test.go:20`) checks it. A run's end therefore
+withdraws, by its task, role and entry, the obligation of that run alone (`Workflow.RunEnded`). -/
+def RunEntryNamesRun (s : State) : Prop :=
+  ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
+    r₁.entry = r₂.entry → r₁ = r₂
+
+/-- A task's identity and line come from the input, unless its line is empty. -/
+def Linked (s : State) (t : Task) : Prop :=
+  t.line = [] ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
+
+def LinesFrom (s : State) (tasks : List Task) : Prop :=
+  ∀ t ∈ tasks, Linked s t
+
+theorem lines_refl (s : State) : LinesFrom s s.tasks := by
+  intro t ht
+  exact Or.inr ⟨t, ht, rfl, rfl⟩
+
+theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
+    Linked s (tasks.getD i default) := by
+  by_cases hi : i < tasks.length
+  · simpa [List.getD_eq_getElem?_getD, hi] using h tasks[i] (List.getElem_mem hi)
+  · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+    exact Or.inl rfl
+
+theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
+    (h : LinesFrom s tasks) (ht : Linked s t) : LinesFrom s (putTask tasks i t) := by
+  intro x hx
+  simp only [putTask] at hx
+  rcases List.mem_or_eq_of_mem_set hx with hx | rfl
+  · exact h x hx
+  · exact ht
+
+theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
+    (hid : u.id = t.id) (hline : u.line = t.line) : Linked s u := by
+  rcases h with h | ⟨original, hm, hi, hl⟩
+  · exact Or.inl (hline.trans h)
+  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm⟩
+
+theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
+    (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
+    Linked s (forIn xs t (fun a t => pure (ForInStep.yield (f a t))) : Id Task) := by
+  induction xs generalizing t with
+  | nil => exact h
+  | cons a xs ih =>
+    rw [List.forIn_cons]
+    exact ih (f a t) (hf a t h)
+
+theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
+    (hm : (stepAt t place).1.phase = Merging) :
+    ∃ original ∈ s.tasks, original.id = t.id ∧
+      (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
+  rcases h with hl | ⟨original, ho, hi, hl⟩
+  · unfold stepAt at hm
+    split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
+  · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
+    exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
+
+theorem countRound_fields (s : State) (t : Task) (pr : PullRequest) (place : Int64) :
+    (countRound s t pr place).1.id = t.id ∧ (countRound s t pr place).1.line = t.line := by
+  unfold countRound
+  dsimp only
+  repeat' split
+  all_goals simp only [Id.run_bind, Id.run_pure, true_and]
+
+theorem linked_countRound {s : State} {t : Task} (h : Linked s t)
+    (state : State) (pr : PullRequest) (place : Int64) : Linked s (countRound state t pr place).1 := by
+  exact linked_of_fields h (countRound_fields state t pr place).1 (countRound_fields state t pr place).2
+
+def DirectReportPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  task = source.id ∧
+    (place = source.«at» + 1 ∨ place = if r.returnTo == 0 then returnTarget source else r.returnTo)
+
+def reportEvidence (s : State) (r : Report) : List Attestation :=
+  if Case.current s r && s.attests then
+    ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r
+      (Case.current s r) (Case.late s r)).1).foldl putAttestation s.evidence
+  else s.evidence
+
+def ExistingFailedAttestedPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  let entry := (entryRun s.runs source.id source.«at» (stepAt source source.«at»).1.role).1.entry
+  task ∈ failedInputs { s with evidence := reportEvidence s r } source source.«at» entry ∧
+    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+
+def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  let inputs := attestedInputs s source source.«at»
+  s.attests = true ∧ implements source = false ∧ inputs.length = 1 ∧ task = inputs.headD "" ∧
+    decisionHeld (Case.row s r).decision = true ∧
+    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+
+def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
+  let selected := taskIndex s.tasks p.task
+  let source := s.tasks.getD selected.1 default
+  p.own = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+
+def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
+  s.attests = true ∧ s.lingers = false ∧
+    ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
+      target.wait = WaitAttestation ∧ place = target.«at» + 1
+
+/-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
+
+/-- A taken report moves its own task on (rule 17), returns it to the report's `returnTo` or, where
+that is 0 or a review round is rejected, to its return target, or, where that is 0 too, to the place it stands at
+again (`returnPlace`, `Step.lean`). -/
+def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  task = source.id ∧
+    (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source ∨ place = source.«at»)
+
+/-- A failed attestation returns an input to its last implementation. -/
+def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
+  s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
+
+/-- An agent-available fact or a start's work point starts a held start at its place. -/
+def StartEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ w.task = task ∧ w.place = place
+
+/-- An `AwaitAgent` hands over the start `o` it was about to make, of `o`'s task at `o`'s place, where that
+task runs there (`doc.go`: "AwaitAgent at time t takes AgentStart where its Task runs at its Place"). -/
+def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
+  task = o.task ∧ place = o.place ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning
+
+/-- A `Settle` releases a task held for its children where it stands: at its retro or, on a line whose retro is
+beside the merge, at its merge (`doc.go`, "A Settle at time t"). The place is one where an input task of that id
+has its retro, or its merge on a line with no retro step. -/
+def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
+    (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
+
+/-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
+report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
+event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
+`Settle`'s moves of the tasks waiting for attestation and its releases of held tasks. -/
+def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  e.kind = EventReport ∧ Taken s e.report ∧
+      (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
+        WaitingAttestationPlaceCandidate s task place) ∨
+    e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
+    (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
+    e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place)
+
+/-! ## The task of an id -/
+
+theorem taskIndex_loop (id : String) : ∀ (l : List Task) (k : Nat),
+    (Id.run (forIn l ((none : Option (Nat × Bool)), k) fun t (p : Option (Nat × Bool) × Nat) =>
+      if (t.id == id) = true then pure (ForInStep.done (some (p.2, true), p.2))
+      else pure (ForInStep.yield (none, p.2 + 1)))).1 =
+      (l.findIdx? (fun t => t.id == id)).map (fun j => (j + k, true))
+  | [], k => rfl
+  | a :: l, k => by
+    simp only [List.forIn_cons]
+    by_cases ha : (a.id == id) = true
+    · simp [ha, List.findIdx?_cons]
+    · have := taskIndex_loop id l (k + 1)
+      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this ⊢
+      simp only [List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
+      refine this.trans ?_
+      congr 1
+      funext j
+      simp only [Function.comp, Nat.add_assoc, Nat.add_comm 1 k]
+
+theorem taskIndex_eq (l : List Task) (id : String) :
+    taskIndex l id = match l.findIdx? (fun t => t.id == id) with
+      | some j => (j, true)
+      | none => (0, false) := by
+  have h := taskIndex_loop id l 0
+  unfold taskIndex
+  simp only [Id.run_bind] at h ⊢
+  rw [h]
+  cases l.findIdx? (fun t => t.id == id) <;> rfl
+
+/-- The task `taskIndex` finds is a task of the list with that id. -/
+theorem taskIndex_found {l : List Task} {id : String} (h : (taskIndex l id).2 = true) :
+    (taskIndex l id).1 < l.length ∧ l.getD (taskIndex l id).1 default ∈ l ∧
+      (l.getD (taskIndex l id).1 default).id = id := by
+  rw [taskIndex_eq] at h ⊢
+  rcases hf : l.findIdx? (fun t => t.id == id) with _ | j
+  · simp [hf] at h
+  · obtain ⟨hj, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
+    simp only [hf, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
+    exact ⟨hj, List.getElem_mem hj, by simpa using hp⟩
+
+/-- Where `taskIndex` finds none, no task of the list has that id. -/
+theorem taskIndex_absent {l : List Task} {id : String} (h : (taskIndex l id).2 = false) :
+    ∀ t ∈ l, t.id ≠ id := by
+  rw [taskIndex_eq] at h
+  rcases hf : l.findIdx? (fun t => t.id == id) with _ | j
+  · intro t ht hid
+    have := List.findIdx?_eq_none_iff.mp hf t ht
+    simp [hid] at this
+  · simp [hf] at h
+
+theorem taskIndex_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
+    taskIndex l id = taskIndex l' id := by
+  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
+    intro m
+    rw [List.findIdx?_map]
+    rfl
+  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
+
+theorem set_getD_self {α : Type} [Inhabited α] : ∀ (l : List α) (i : Nat), l.set i (l.getD i default) = l
+  | [], _ => rfl
+  | a :: l, 0 => by simp
+  | a :: l, i + 1 => by
+    simp only [List.set_cons_succ, List.getD_cons_succ]
+    rw [set_getD_self l i]
+
+theorem map_id_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).id = x.id) :
+    (l.set i x).map (·.id) = l.map (·.id) := by
+  rw [List.map_set]
+  conv => rhs; rw [← set_getD_self l i, List.map_set]
+  rw [h]
+
+theorem getD_set_self {α : Type} [Inhabited α] {l : List α} {i : Nat} {x : α} (h : i < l.length) :
+    (l.set i x).getD i default = x := by
+  simp [List.getD_eq_getElem?_getD, h]
+
+/-- With distinct ids, the task of an id is the one at its own place. -/
+theorem taskIndex_nodup {l : List Task} (hN : (l.map (·.id)).Nodup) {n : Nat} (hn : n < l.length) :
+    taskIndex l (l.getD n default).id = (n, true) := by
+  rw [taskIndex_eq]
+  have hf : l.findIdx? (fun t => t.id == (l.getD n default).id) = some n := by
+    rw [List.findIdx?_eq_some_iff_getElem]
+    refine ⟨hn, by simp [List.getD_eq_getElem?_getD, hn], fun j hj hc => ?_⟩
+    have hj' : j < l.length := by omega
+    have he : (l.map (·.id))[j]'(by simpa using hj') = (l.map (·.id))[n]'(by simpa using hn) := by
+      simp only [List.getElem_map]
+      simpa [List.getD_eq_getElem?_getD, hn] using hc
+    have := (List.Nodup.getElem_inj hN).mp he
+    omega
+  rw [hf]
+
+/-- The task at `j` of a list with distinct ids, found again by its id after the list's ids are kept. -/
+theorem reload {l l' : List Task} {j : Nat} (hN : (l.map (·.id)).Nodup) (hj : j < l.length)
+    (hids : l'.map (·.id) = l.map (·.id)) :
+    taskIndex l' (l.getD j default).id = (j, true) := by
+  rw [taskIndex_ids hids]
+  exact taskIndex_nodup hN hj
+
+end Workflow.C5Frames

@@ -1,0 +1,208 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	project := brokerTestProject
+	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Outage"}); got.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	body := map[string]any{"action": "join", "item": 1, "effect": 1, "kind": "start", "subject": project + "-1/task", "episode": 1, "last_error": "launch refused"}
+	path := "/api/v2/projects/" + project + "/legion-outages"
+	for _, tc := range []struct {
+		name   string
+		answer ciphertoken.Introspection
+	}{
+		{"non-daemon", liveNamedToken(caller.jkt)},
+		{"other-project daemon", func() ciphertoken.Introspection {
+			v := liveDaemonToken(caller.jkt)
+			v.Session = "legion-daemon:OTHER"
+			v.Projects = []string{"OTHER"}
+			return v
+		}()},
+		{"daemon session on a person-scoped token", func() ciphertoken.Introspection {
+			v := liveDaemonToken(caller.jkt)
+			v.ProjectScope, v.Projects = ciphertoken.ProjectScopePerson, nil
+			return v
+		}()},
+		{"no legion status", func() ciphertoken.Introspection {
+			v := liveDaemonToken(caller.jkt)
+			v.Scope = "dispatch.write"
+			return v
+		}()},
+	} {
+		rig.broker.Says(tc.name, tc.answer)
+		got := rig.serve(caller.presenting(t, http.MethodPost, path, tc.name, body))
+		if got.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d %s, want 403", tc.name, got.Code, got.Body.String())
+		}
+	}
+	if got := countRows(t, rig.database, "select count(*) from issues"); got != 0 {
+		t.Fatalf("unauthorized writes created %d issues", got)
+	}
+	rig.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	got := rig.serve(caller.presenting(t, http.MethodPost, path, "daemon", body))
+	if got.Code != http.StatusOK {
+		t.Fatalf("proven project daemon: %d %s, want 200", got.Code, got.Body.String())
+	}
+}
+
+// outageRig is a project whose proven daemon writes its outages, each request under its own key.
+type outageRig struct {
+	*brokerTokenRig
+	caller *brokerCaller
+	path   string
+}
+
+func newOutageRig(t *testing.T) *outageRig {
+	t.Helper()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	rig.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	return &outageRig{brokerTokenRig: rig, caller: caller, path: "/api/v2/projects/" + brokerTestProject + "/legion-outages"}
+}
+
+func (r *outageRig) send(t *testing.T, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := r.caller.presenting(t, http.MethodPost, r.path, "daemon", body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	return r.serve(request)
+}
+
+func outageJoin(item, effect int64, subject, lastError string) map[string]any {
+	return map[string]any{"action": "join", "item": item, "effect": effect, "kind": "step", "subject": subject, "episode": effect, "last_error": lastError}
+}
+
+// A join opens one issue, assigned to the project's default and holding the error as a comment;
+// another obligation adds a comment; a repeat of an effect adds nothing; a changed body under the
+// same effect is refused; the end closes the issue through the issue writer once.
+func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	first := r.send(t, "o-1", outageJoin(1, 11, "A/x", "launch refused: no pod"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	opened := decodeBody[legionOutageRecord](t, first)
+	var assignee, status string
+	if err := r.database.Pool.QueryRow(context.Background(), `select coalesce(assignee,''), status from issues where key=$1`, opened.Issue).Scan(&assignee, &status); err != nil {
+		t.Fatal(err)
+	}
+	var want string
+	if err := r.database.Pool.QueryRow(context.Background(), `select default_assignee from projects where key=$1`, brokerTestProject).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	if assignee != want || status == "done" {
+		t.Fatalf("opened issue assignee %q status %q, want the project default %q and open", assignee, status, want)
+	}
+	if second := r.send(t, "o-2", outageJoin(1, 12, "B/y", "no start error is recorded")); second.Code != http.StatusOK || decodeBody[legionOutageRecord](t, second).Issue != opened.Issue {
+		t.Fatalf("second join: %d %s", second.Code, second.Body.String())
+	}
+	if repeat := r.send(t, "o-1b", outageJoin(1, 11, "A/x", "launch refused: no pod")); repeat.Code != http.StatusOK {
+		t.Fatalf("repeated effect under a new key: %d %s", repeat.Code, repeat.Body.String())
+	}
+	if changed := r.send(t, "o-1c", outageJoin(1, 11, "A/x", "a different error")); changed.Code < 400 || changed.Code >= 500 {
+		t.Fatalf("changed body under the same effect: %d %s, want a refusal", changed.Code, changed.Body.String())
+	}
+	if got := countRows(t, r.database, "select count(*) from comments where issue_key=$1", opened.Issue); got != 2 {
+		t.Fatalf("comments on the outage = %d, want 2 (one per obligation)", got)
+	}
+	if got := countRows(t, r.database, "select count(*) from comments where issue_key=$1 and body like '%launch refused: no pod%'", opened.Issue); got != 1 {
+		t.Fatalf("comments holding the first error = %d, want 1", got)
+	}
+	end := map[string]any{"action": "end", "item": 1, "effect": 13}
+	if closed := r.send(t, "o-end", end); closed.Code != http.StatusOK {
+		t.Fatalf("end: %d %s", closed.Code, closed.Body.String())
+	}
+	if again := r.send(t, "o-end-2", end); again.Code != http.StatusOK {
+		t.Fatalf("repeated end: %d %s", again.Code, again.Body.String())
+	}
+	if err := r.database.Pool.QueryRow(context.Background(), `select status from issues where key=$1`, opened.Issue).Scan(&status); err != nil || status != "done" {
+		t.Fatalf("outage issue status %q (%v), want done", status, err)
+	}
+	if got := countRows(t, r.database, "select count(*) from events where issue_key=$1 and type='issue.closed'", opened.Issue); got != 1 {
+		t.Fatalf("status-change events = %d, want exactly one close through the issue writer", got)
+	}
+	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
+		t.Fatalf("issues = %d, want one outage issue", got)
+	}
+}
+
+// Two concurrent opens of different items in one project leave one open outage issue: the other is
+// refused and writes nothing, to be retried after the open one ends.
+func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	answers := make([]*httptest.ResponseRecorder, 2)
+	var group sync.WaitGroup
+	for i := range answers {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			answers[i] = r.send(t, "open-"+string(rune('a'+i)), outageJoin(int64(i+1), int64(20+i), "T/"+string(rune('a'+i)), "refused"))
+		}()
+	}
+	group.Wait()
+	ok := 0
+	for _, a := range answers {
+		if a.Code == http.StatusOK {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("concurrent opens answered %d and %d, want exactly one success", answers[0].Code, answers[1].Code)
+	}
+	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
+		t.Fatalf("issues after concurrent opens = %d, want one", got)
+	}
+	if got := countRows(t, r.database, "select count(*) from core_outage_items where project=$1 and not ended", brokerTestProject); got != 1 {
+		t.Fatalf("open outage items = %d, want one", got)
+	}
+}
+
+// A join whose answer is lost after commit is recovered under its key with the same issue, and
+// opens no second issue.
+func TestLegionOutageRecoversALostAnswer(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	ctx := context.Background()
+	if _, err := r.database.Pool.Exec(ctx, `create function lose_outage_answer() returns trigger language plpgsql as $$
+		begin raise exception 'the test loses the answer'; end $$;
+		create trigger lose_outage_answer before update on request_keys
+		for each row when (new.idempotency_key = 'lost-outage' and new.status is not null)
+		execute function lose_outage_answer()`); err != nil {
+		t.Fatal(err)
+	}
+	body := outageJoin(1, 31, "L/x", "launch refused")
+	first := r.send(t, "lost-outage", body)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	opened := decodeBody[legionOutageRecord](t, first)
+	if _, err := r.database.Pool.Exec(ctx, `drop trigger lose_outage_answer on request_keys;
+		update request_keys set leased_at = now() - interval '1 hour' where idempotency_key = 'lost-outage'`); err != nil {
+		t.Fatal(err)
+	}
+	again := r.send(t, "lost-outage", body)
+	if again.Code != http.StatusOK || decodeBody[legionOutageRecord](t, again).Issue != opened.Issue {
+		t.Fatalf("recovered join: %d %s, want issue %s", again.Code, again.Body.String(), opened.Issue)
+	}
+	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
+		t.Fatalf("issues after the recovered join = %d, want one", got)
+	}
+}

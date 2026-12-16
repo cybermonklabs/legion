@@ -71,7 +71,6 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
 			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 1,
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	handle := func(m *supervise.Machine, ev supervise.Event) error {
 		t.Helper()

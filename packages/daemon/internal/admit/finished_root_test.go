@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -172,7 +170,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 // (workflow.ResumePhase): the merger merges, so a carried merging child's merger is started again
 // to merge. A child carried in reviewing keeps the commit its reviewer's newest recorded review
 // read (record.PhaseRow.ReviewedHead) on the reviewer's carried row, since readmit's carry returns
-// before the generation's clear, and the promoted reviewer's task names it.
+// before the generation's clear.
 func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -240,8 +238,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					reviewedClaim = run.Claim
 					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer,
 						Claim: reviewedClaim, StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(), ReviewedHead: tc.reviewed,
-						Decision: &record.ReviewDecision{State: "changes_requested", Head: tc.reviewed,
-							Body: fmt.Sprintf("Changes needed.\n\n<!-- legion: {\"session\":\"carried-review-session\",\"phase\":\"review\",\"head\":%q,\"entry\":\"1\"} -->", tc.reviewed)}}))
+						Decision: &record.ReviewDecision{State: "changes_requested", Head: tc.reviewed, Body: "Changes needed."}}))
 					at = fixedNow
 					_, err = records.StartRun(context.Background(), tx, run.Ref.Task(), run.Ref.Place().TaskPlace(),
 						record.RunStart{Claim: reviewedClaim, StartedAt: at, Entry: record.RunEntry{Entry: 2, Task: "Review the change."},
@@ -340,16 +337,8 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				}
 			}
 			if tc.reviewed != "" {
-				row := phaseRow(t, pool, child, claim.RoleReviewer)
-				if got := row.Reviews[reviewedClaim]; got != (record.ReviewRead{Head: tc.reviewed, Entry: 1}) {
-					t.Errorf("the carried review history = %+v, want %s's reviewed commit %s at its original entry 1", row.Reviews, reviewedClaim, tc.reviewed)
-				}
-				if row.ReviewedHead != tc.reviewed {
+				if row := phaseRow(t, pool, child, claim.RoleReviewer); row.ReviewedHead != tc.reviewed {
 					t.Errorf("the carried reviewer's row reads the reviewed commit %q, want %s: the carry keeps the phase rows", row.ReviewedHead, tc.reviewed)
-				}
-				starts := roleStarts(t, pool, child, claim.RoleReviewer)
-				if want := " " + reviewround.CommitLabel + ": " + tc.reviewed + "."; len(starts) != 1 || !strings.Contains(starts[0].Task, want) {
-					t.Fatalf("the promoted reviewer's starts = %+v, want one whose task names %q", starts, want)
 				}
 			}
 		})

@@ -217,7 +217,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 			r.t.Fatalf("mark the run of %s as one of the line before the retro beside the merge: %d rows, %v", key, tag.RowsAffected(), err)
 		}
 	}
-	applyFact(r.t, r.pool, "api", "implemented-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+	applyCompletion(r.t, r.pool, "implemented-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
 		Role: claim.RoleImplementer, Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "implemented",
 		Commit: head, HandoffRecord: "implement-" + key, HandoffVersion: 1}, engine)
 	r.wantPhase(key, phase.Accepting, "the implementer's completion")
@@ -243,7 +243,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
 		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
 		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
-	applyFact(r.t, r.pool, "api", "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
 		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
 		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
 	if oldLine {
@@ -273,7 +273,7 @@ func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
 // completeRetro applies the implementer's completion of key's retro at commit.
 func (r *priorityWakeRig) completeRetro(key, commit string, engine *workflow.Engine) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "api", "retro-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+	applyCompletion(r.t, r.pool, "retro-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
 		Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "retro done", Commit: commit}, engine)
 }
 
@@ -765,7 +765,7 @@ func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *te
 				Reason: "the retro missed a finding"}, engine)
 			r.wantPhase(key, phase.Retro, "the merger's move back")
 			if tc.enterAgain {
-				applyFact(t, r.pool, "api", "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+				applyCompletion(t, r.pool, "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
 					Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "retro done again", Commit: "sha-" + key}, engine)
 				r.wantPhase(key, phase.Merging, "the retro's end again")
 			}
@@ -811,7 +811,7 @@ func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *te
 			engine := r.engine()
 			retroEnds := func(id string) {
 				t.Helper()
-				applyFact(t, r.pool, "api", id, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+				applyCompletion(t, r.pool, id, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
 					Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "retro done: " + id, Commit: "sha-" + key}, engine)
 				r.wantPhase(key, phase.Merging, "the retro's end "+id)
 			}

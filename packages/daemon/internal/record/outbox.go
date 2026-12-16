@@ -51,6 +51,9 @@ const (
 	OutboxKindCheckBound       OutboxKind = "check_bound"
 	OutboxKindWaitDue          OutboxKind = "wait_due"
 	OutboxKindRoleMessage      OutboxKind = "role_message"
+	// OutboxKindCoreOutage opens or closes the project's one outage issue on Dispatch for a
+	// composed-core outage obligation (CoreOutage, outbox_core_outage.go).
+	OutboxKindCoreOutage OutboxKind = "core_outage"
 	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
 	// other tasks once the pull request of the task that merges has merged, and that of a task a
 	// later version of the plan removed (TaskPullRequestsClose).
@@ -142,7 +145,7 @@ const (
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
 	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): the review round
 	// cap's prompt, or an attestation message to a task's agent (workflow's tellInputHead,
-	// clarifyAttestationFailure and deliverLateAttestationReport), which the outbox publishes with
+	// clarifyAttestationFailure, and the workflow core's late_review), which the outbox publishes with
 	// keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
@@ -231,7 +234,7 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
@@ -520,6 +523,25 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+const (
+	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
+	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+)
+
+// ObligationRef identifies the exact work obligation a carried notice acknowledges.
+type ObligationRef struct {
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+	Episode int64  `json:"episode"`
+}
+
+func (ref *ObligationRef) validate() error {
+	if ref != nil && (strings.TrimSpace(ref.Kind) == "" || strings.TrimSpace(ref.Subject) == "" || ref.Episode <= 0) {
+		return fmt.Errorf("an obligation requires its kind, subject and positive episode")
+	}
+	return nil
+}
+
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
 // worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
@@ -528,13 +550,14 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim   claim.Token `json:"claim,omitempty"`
-	Phase   phase.Phase `json:"phase,omitempty"`
-	Summary string      `json:"summary,omitempty"`
-	Verdict string      `json:"verdict,omitempty"`
-	Version int         `json:"version,omitempty"`
-	Reason  string      `json:"reason,omitempty"`
-	Topic   string      `json:"topic,omitempty"`
+	Claim      claim.Token    `json:"claim,omitempty"`
+	Phase      phase.Phase    `json:"phase,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Verdict    string         `json:"verdict,omitempty"`
+	Version    int            `json:"version,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Topic      string         `json:"topic,omitempty"`
+	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -571,8 +594,8 @@ type Notice struct {
 	// PacedAt is the moment the daemon's wake pacing let out a catch-up it held to its turn: the
 	// catch-up the outbox writes in place of a launch when a start row finds an architect already
 	// running (the outbox's start, workflow's claimReady). Reading that catch-up is a wake of the
-	// architect, and what the organization's per-minute cap counts is the context it reads, so the
-	// row waits its turn in the pacing's second queue as a launch does.
+	// architect, and the pacing bounds every wake the daemon causes, so the row waits its turn in
+	// the pacing's second queue as a launch does.
 	// It is CatchUpHeldAt while the row waits there, the let-out's moment once the pacer has let
 	// the row out (ReleaseHeldCatchUp), and the zero value on every other notice.
 	//
@@ -1617,6 +1640,19 @@ type SuperviseRequest struct {
 	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
 	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
+	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
+	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
+	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
+	// start the core owes no task of. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of store migration 20261214120540_core_runner takes
+	// the key off every supervise row.
+	OwedEffect int64 `json:"owedEffect,omitempty"`
+	// Obligation is the exact open episode carried by this owed start. A legacy start has none;
+	// it must not be reconstructed from the claim's later task or phase.
+	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// ObligationGeneration is the original issue generation recorded when this episode opened.
+	// It is not the claim's launch fence, which can refer to a different generation.
+	ObligationGeneration uint64 `json:"obligationGeneration,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -3437,7 +3473,7 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
 // the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
 // release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
-// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
+// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (the workflow core's
 // mergedForwardRefusal), which tells a held role that completes to wait for the landed message
 // rather than to complete at the head pr stands at.
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
@@ -4123,6 +4159,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindCoreOutage:
+		value := CoreOutage{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	default:
 		return nil, fmt.Errorf("decode outbox row %d: unknown kind %q", row.ID, row.Kind)
 	}
@@ -4189,6 +4231,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case CoreOutage:
+		return value.validate()
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
@@ -4262,11 +4306,20 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
 	case Notice:
+		if err := value.Obligation.validate(); err != nil {
+			return err
+		}
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
+		if value.Kind == CoreObligationOwnerNotice {
+			project, ok := value.Claim.Project()
+			_, _, valid := value.Claim.Cut()
+			if !ok || !valid || !claim.KeyOfProject(project, issue) || value.Obligation == nil {
+				return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+			}
+		} else if value.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", value.Kind)
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -4321,8 +4374,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case ControllerNotice:
+		if err := value.Obligation.validate(); err != nil {
+			return err
+		}
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if value.Kind == CoreObligationControllerNotice && value.Obligation == nil {
+			return fmt.Errorf("a core obligation controller notice requires its obligation")
 		}
 		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
 			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
@@ -4387,6 +4446,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
+		}
+		if value.Obligation != nil {
+			if err := value.Obligation.validate(); err != nil {
+				return err
+			}
+			if value.Op != "start" || value.ObligationGeneration == 0 || value.ObligationGeneration > maxInt64 || value.OwedEffect != value.Obligation.Episode {
+				return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
+			}
+		} else if value.ObligationGeneration != 0 {
+			return fmt.Errorf("an obligation generation requires its original obligation")
 		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
@@ -4912,11 +4981,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // work to a claim behind it, or the phase's task again to a claim level with it (workflow's
 // repairSilence, workerSilentDid).
 //
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
-// Workflow's workerBackgroundStalled writes it when a worker waits on its own background
-// work. Daemon's adoptionBackgroundStalled writes it when a phase task waits to adopt. In
-// the adoption case Role names the waiting role and Reason names the holding claim. The
-// notice does not release either hold.
+// `worker-background-stalled` tells the issue's architect that a worker's own report of
+// background work has stood past `worker_background_hours` (workflow's workerBackgroundStalled).
+// It prompts nobody.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -5122,6 +5189,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
+	CoreObligationOwnerNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 
@@ -5350,33 +5418,34 @@ const (
 // (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
 // stopped short of the step that would free its stuck call (StallStoppedNotice).
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
-	TriageNotice:              ClassWake,
-	SlotFreeNotice:            ClassWake,
-	TodoNotice:                ClassWake,
-	TickNotice:                ClassWake,
-	ParkedDecisionNotice:      ClassWake,
-	ProjectPausedNotice:       ClassWake,
-	ProjectResumedNotice:      ClassWake,
-	TreeStalledNotice:         ClassWake,
-	PodWaitHeldNotice:         ClassWake,
-	ArchitectStalledNotice:    ClassWake,
-	IntakeGaveUpNotice:        ClassWake,
-	"worker-died":             ClassWake,
-	WorkspaceKeptNotice:       ClassWake,
-	WorkspaceTakenNotice:      ClassWake,
-	WorkspaceNoReaderNotice:   ClassWake,
-	UpdateStalledNotice:       ClassWake,
-	MemoryGuardKillNotice:     ClassWake,
-	ProviderErrorsNotice:      ClassWake,
-	ClosedCheckFailedNotice:   ClassWake,
-	MergeUnreadNotice:         ClassWake,
-	"next-change-count":       ClassWake,
-	"held":                    ClassEscalation,
-	ArchitectEscalationNotice: ClassEscalation,
-	ClaimWriteRefusedNotice:   ClassAlert,
-	"session-store-fault":     ClassAlert,
-	"worker-stalled":          ClassAlert,
-	StallStoppedNotice:        ClassAlert,
+	TriageNotice:                   ClassWake,
+	SlotFreeNotice:                 ClassWake,
+	TodoNotice:                     ClassWake,
+	TickNotice:                     ClassWake,
+	ParkedDecisionNotice:           ClassWake,
+	ProjectPausedNotice:            ClassWake,
+	ProjectResumedNotice:           ClassWake,
+	TreeStalledNotice:              ClassWake,
+	PodWaitHeldNotice:              ClassWake,
+	ArchitectStalledNotice:         ClassWake,
+	IntakeGaveUpNotice:             ClassWake,
+	CoreObligationControllerNotice: ClassWake,
+	"worker-died":                  ClassWake,
+	WorkspaceKeptNotice:            ClassWake,
+	WorkspaceTakenNotice:           ClassWake,
+	WorkspaceNoReaderNotice:        ClassWake,
+	UpdateStalledNotice:            ClassWake,
+	MemoryGuardKillNotice:          ClassWake,
+	ProviderErrorsNotice:           ClassWake,
+	ClosedCheckFailedNotice:        ClassWake,
+	MergeUnreadNotice:              ClassWake,
+	"next-change-count":            ClassWake,
+	"held":                         ClassEscalation,
+	ArchitectEscalationNotice:      ClassEscalation,
+	ClaimWriteRefusedNotice:        ClassAlert,
+	"session-store-fault":          ClassAlert,
+	"worker-stalled":               ClassAlert,
+	StallStoppedNotice:             ClassAlert,
 }
 
 // ControllerNoticeClass is kind's class, and false for a kind no row of controllerNoticeClasses

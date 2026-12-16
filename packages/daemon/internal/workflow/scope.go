@@ -86,13 +86,6 @@ func (s TaskScope) workPhase() phase.Phase {
 	return s.walk.workPhase(s.issue)
 }
 
-// stepIsOf says whether the step s's task stands at is role's to report on, where the phase alone
-// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
-// role of a running step there (RunsAt) works it. At every other phase it answers true.
-func (s TaskScope) stepIsOf(role claim.Role) bool {
-	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
-}
-
 // reviewerRunsAt says whether the reviewer's step of this task runs at p. At a join, the task's
 // own plan row determines whether the reviewer has reported or waits; this does not depend on the
 // aggregate issue phase. Outside a join, the task's running-step rows determine the answer.

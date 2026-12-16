@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -9,20 +10,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// applyRankedFact applies a committed fact as the daemon does and then settles every admission
-// among handlers as the daemon's timer and rank reader would (settleAdmission): the pass the fact
-// owes runs (intake.OwedPass), and the separate reads of the rank it asks for answer. So an
-// assertion of what the fact admitted holds the owed pass to what the fact's own pass decided. A
+// applyRankedFact applies a committed fact as the daemon does (asTheDaemon) and then settles every
+// admission among handlers as the daemon's timer and rank reader would (settleAdmission): the pass
+// the fact owes runs (intake.OwedPass), and the separate reads of the rank it asks for answer. So
+// an assertion of what the fact admitted holds the owed pass to what the fact's own pass decided. A
 // test that pins that a fact runs no pass applies it with applyUnsettled instead.
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
-	result, err := intake.ApplyFact(ctx, pool, source, id, fact, handlers...)
+	applied, through := asTheDaemon(t, ctx, pool, id, fact, handlers)
+	result, err := intake.ApplyFact(ctx, pool, source, id, applied, through...)
 	if err == nil && !store.CommitScoped(ctx) {
 		for _, h := range handlers {
 			if a, ok := h.(*Admission); ok {
@@ -33,13 +38,88 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 	return result, err
 }
 
-// applyUnsettled applies a committed fact as the daemon does and settles nothing after it: no
-// owed pass runs and no rank read answers, so a test reads what the fact's own transaction did.
+// applyUnsettled applies a committed fact as the daemon does (asTheDaemon) and settles nothing
+// after it: no owed pass runs and no rank read answers, so a test reads what the fact's own
+// transaction did.
 func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...); err != nil {
+	applied, through := asTheDaemon(t, context.Background(), pool, id, fact, handlers)
+	if _, err := intake.ApplyFact(context.Background(), pool, source, id, applied, through...); err != nil {
 		t.Fatalf("apply %s/%s: %v", source, id, err)
 	}
+}
+
+// asTheDaemon is fact and handlers as the daemon applies fact under id. A phase worker's completion
+// applies as the completion route applies one: the fact as the route builds it (routeFact), first
+// through the workflow core's runner over the engine among handlers, on that engine's clock
+// (workflowcore.Completion), which decides what the completion advances, then through handlers,
+// admission's reaction to that move among them. Any other fact, and a completion handlers hold no
+// engine for, applies as it is given.
+func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
+	t.Helper()
+	completion, ok := fact.(intake.HandoffComplete)
+	if !ok {
+		return fact, handlers
+	}
+	for _, h := range handlers {
+		if engine, ok := h.(*workflow.Engine); ok {
+			built, err := routeFact(ctx, pool, completion)
+			if err != nil {
+				t.Fatalf("build completion %s as the route does: %v", id, err)
+			}
+			runner := workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
+			return built, append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
+		}
+	}
+	return fact, handlers
+}
+
+// routeFact is fact as the completion route builds it from the claim that completes (api's
+// completionStanding): on an issue with a plan, a fact that names no task is of the task of the
+// claim's run at the issue's generation, else of the task that merges; the claim serves the run
+// whose generation the fact names (Serving); OwnClaim says whether it is the role's own claim of
+// the issue; and a fact that names the handoff record the route wrote carries the report the
+// record holds, as one JSON object.
+func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComplete) (intake.HandoffComplete, error) {
+	if fact.Task == "" {
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return err
+			}
+			stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil || stored == nil {
+				return err
+			}
+			run, ran, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
+			if err != nil {
+				return err
+			}
+			id := run.Ref.Task().String()
+			if !ran {
+				id, _ = stored.MergingTask()
+			}
+			if task, ok := stored.TaskOf(id); ok {
+				fact.Task = task.Task
+			}
+			return nil
+		}); err != nil {
+			return fact, fmt.Errorf("read the task of completion of %s: %w", fact.Issue, err)
+		}
+	}
+	if fact.Serving == 0 {
+		fact.Serving = fact.Generation
+	}
+	if project, ok := fact.Claim.Project(); ok {
+		own, err := claim.NewToken(project, fact.Issue, fact.Role)
+		fact.OwnClaim = err == nil && own == fact.Claim
+	}
+	if fact.HandoffRecord != "" && fact.Report == "" {
+		report, _ := json.Marshal(map[string]string{"record": fact.HandoffRecord})
+		fact.Report = string(report)
+	}
+	return fact, nil
 }
 
 // settleAdmission runs what a owes once a fact has committed, as the daemon runs it with no other

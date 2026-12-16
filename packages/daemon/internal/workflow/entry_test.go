@@ -58,7 +58,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, pool, "fact", eventID, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, pool, "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
@@ -521,22 +521,29 @@ func entryRunOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.Run {
 	return entryOf(t, pool, entryIssue, role)
 }
 
-// entryRow is role's phases row on the issue.
+// entryRow is role's phases row on the issue. A role's rows are kept by place, and a completion is
+// recorded on the row of the step its run ran, so the row read is the one whose completion is the
+// latest, and the role's first row where none holds a completion.
 func entryRow(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
+	found := false
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		rows, err := record.NewStore().Phases(t.Context(), tx, entryIssue)
 		if err != nil {
 			return err
 		}
 		for _, held := range rows {
-			if held.Role == role {
-				row = held
-				return nil
+			if held.Role != role {
+				continue
+			}
+			if !found || (held.Completed() && (!row.Completed() || held.CompletedAt.After(row.CompletedAt))) {
+				row, found = held, true
 			}
 		}
-		t.Fatalf("the issue holds no %s phases row", role)
+		if !found {
+			t.Fatalf("the issue holds no %s phases row", role)
+		}
 		return nil
 	})
 	return row

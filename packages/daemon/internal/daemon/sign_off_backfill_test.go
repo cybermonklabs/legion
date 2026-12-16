@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -96,7 +97,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		return key
 	}
 	retroEnds := func(key, id string, handlers ...intake.Handler) (intake.Result, error) {
-		return intake.ApplyFact(ctx, r.pool, "api", id, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+		return complete(t, ctx, r.pool, id, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
 			Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "retro done: " + id, Commit: "sha-" + key}, handlers...)
 	}
 	intoMerging := func(key, id string) record.SuperviseRequest {
@@ -143,8 +144,17 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		sentBack(key)
 	}
 	// Unwind the run-owned schema first, newest first, as a rollback to the release before the
-	// sign-off migration does: the legacy reviewer runs' way back deletes its version row alone, and
-	// the step-run way back copies run entries back onto the phases rows the backfill reads.
+	// sign-off migration does: the sign-off moment's way back drops the column it adds to the
+	// sign-offs the step runs keep, the legacy reviewer runs' way back deletes its version row
+	// alone, and the step-run way back copies run entries back onto the phases rows the backfill
+	// reads.
+	signOffTimeWayBack, err := migrations.WayBack(signOffTimeMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, signOffTimeWayBack); err != nil {
+		t.Fatalf("the sign-off moment's way back: %v", err)
+	}
 	legacyWayBack, err := migrations.WayBack(legacyReviewerRunsMigration)
 	if err != nil {
 		t.Fatal(err)
@@ -174,8 +184,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 3 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade and the legacy reviewer runs", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 4 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs and the sign-off moment", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {
@@ -223,7 +233,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.MarkSignedOff(ctx, tx, storedTaskID(t, tx, r.records, signed, 1, "default"),
-			record.TaskPlace{Kind: "step", Position: 5})
+			record.TaskPlace{Kind: "step", Position: 5}, time.Now().UTC())
 	}); err != nil {
 		t.Fatalf("record a sign-off of %s: %v", signed, err)
 	}

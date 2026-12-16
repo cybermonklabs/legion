@@ -391,7 +391,7 @@ type Issue struct {
 	ChildrenWait *ChildrenWait
 	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
+	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission, or the next change a request started, started this
 	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
@@ -1002,7 +1002,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
 //     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
 //     that task's merge for its close (workflow's enterVerifying and derivedStanding). Its readers
-//     read that task's standing: the merger's completion owed in verifying (workflow's
+//     read that task's standing: the merger's completion owed in verifying (the workflow core's
 //     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
 //     merge (workflow's pullRequestOpened).
 //
@@ -1212,7 +1212,7 @@ type ChildrenWait struct {
 // leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
 // it, owner and all. A wait written where i holds none is a move into it, so it begins there:
 // ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
-// workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its row
+// workflow core's leftItsPhase); beside this, only the store's read writes that mark, the one its row
 // holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt as
 // it stands. It reads no phase of i.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
@@ -1410,7 +1410,7 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // name no agent; StepRunClaim supplies their role claim. A reader that goes from
 // a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
 // the claim it runs on. Busy-agent readers check both the logical agent and the actual claim —
-// workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
+// workflow's agentBusyFor and agentBusyIn, the workflow core's agent waits, and the agent waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
 // OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
@@ -1434,6 +1434,10 @@ type RunningStep struct {
 	Agent       claim.Agent
 	RunsAsAgent claim.Agent
 	Held        bool
+	// AgentWaitEffect is positive where the workflow core owns this step's wait for its agent
+	// (pods.RunningRow.AgentWaitEffect); the legacy hand-on skips such a step but keeps it as a
+	// FIFO blocker. Zero for a legacy wait or a step that waits for nothing.
+	AgentWaitEffect int64
 }
 
 // RunningOf is the running steps of an issue standing where stands says (Issue.Running) from the
@@ -1519,7 +1523,7 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 // it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	place := TaskPlace{Kind: row.Kind, Position: row.Position}
-	step := RunningStep{Task: row.Task, Place: place, At: place}
+	step := RunningStep{Task: row.Task, Place: place, At: place, AgentWaitEffect: row.AgentWaitEffect}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro
@@ -1910,7 +1914,7 @@ type PhaseRow struct {
 	// every later one. Only the reviewer's row holds it, beside the row of a role of the deployment
 	// or of the plan whose step is of the type review: a deployment role's row holds the commit its
 	// step's newest run read, and a plan role's row holds its agent's newest review whose commit is
-	// spelled as a head (workflow's recordStepReview). A person's review does not move it, since
+	// spelled as a head (the workflow core's reviewedHead). A person's review does not move it, since
 	// the reviewer did not read that commit; neither does a review-App review the daemon did not
 	// submit for the reviewer's claim, or a review that decides nothing. On a plan run it is the
 	// entering agent's newest head on this task, not another agent's head or a head from another task
@@ -2444,7 +2448,7 @@ type PullRequest struct {
 	// conflict or a transition at the head it names sends nothing (an ask made at the task's
 	// implementation step (MergeForward.Own) covers that step only); the merge_forward row's
 	// executor in internal/daemon, which finishes undelivered once the record's ask no longer names
-	// the row's head; Engine.handoff, which refuses a completion at MergeForward.Head once the
+	// the row's head; the workflow core's report (mergedForwardRefusal), which refuses a completion at MergeForward.Head once the
 	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
 	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
 	// head as the head to merge as MergedHeadApproval says.
@@ -4812,9 +4816,10 @@ type Store interface {
 	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
 	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
 	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
-	// MarkSignedOff records the obligation of task's acceptance place without creating a run.
-	// Its generation comes from the stored task. The next start of the place clears it.
-	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) error
+	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with
+	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
+	// keeps. Its generation comes from the stored task. The next start of the place clears it.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
 	// TakeSignOff consumes task's acceptance obligation in the move's transaction.
 	// It answers what the place held of task's generation, clearing an older obligation too.
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
@@ -5466,6 +5471,9 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
+	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
+	ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the

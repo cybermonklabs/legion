@@ -62,9 +62,10 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 //     starts the merger (restart).
 //   - the merger's claim is suspended by `released`: every other claim has a starter of its own.
 //     A claim the daemon or its exit suspended gets booted's resume, and an operator's suspension
-//     holds for the operator. The owners' read answers no live claim, which the boot relaunches
-//     onto this daemon's plugin and whose ready gives it its phase's task (readyWorkerTask), and
-//     no failed claim, which waits for the architect.
+//     holds for the operator. The owners' read answers no live claim, which runs on its process
+//     and whose relaunch's ready gives it its phase's task (readyWorkerTask); at a new plugin
+//     contract an idle one is relaunched by its next task, not by the boot. Nor does it answer a
+//     failed claim, which waits for the architect.
 //   - the record of the pull request of its task that merges is open: the pull request the merger's
 //     run names (runPullRequestRow), and where the merger has no run, the row the record ranks
 //     (record.Store.MergePullRequestRow): the merger merges an open pull request, and the architect

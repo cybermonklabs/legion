@@ -37,8 +37,10 @@ import (
 // no phase does: the checker of the issue at step.
 func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	const project = "LEGION"
+	// Each issue stands at generation 1, the generation admission records an issue at, and so does
+	// each run (step_starts_generation_check refuses a run of generation 0).
 	issue := func(key string, p phase.Phase, status string) record.Issue {
-		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: status,
+		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Generation: 1, Status: status,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key}
 	}
 	atStep := issue("LEGION-70", phase.Step, "in_progress")
@@ -67,20 +69,21 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 			"LEGION-70": {{Issue: "LEGION-70", Role: "checker", Claim: realToken("LEGION-70", "checker")}},
 		},
 		runs: storedRuns(t,
-			startedRun{key: "LEGION-20", task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
+			startedRun{key: "LEGION-20", generation: 1, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
 				token: realToken("LEGION-20", claim.RolePlanner), entry: 1, ended: true},
-			startedRun{key: "LEGION-20", task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
+			startedRun{key: "LEGION-20", generation: 1, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
 				token: realToken("LEGION-20", claim.RoleImplementer), entry: 4},
-			startedRun{key: "LEGION-30", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
+			startedRun{key: "LEGION-30", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
 				token: realToken("LEGION-30", claim.RoleTester), entry: 3},
-			startedRun{key: "LEGION-40", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, place: 2,
+			startedRun{key: "LEGION-40", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, place: 2,
 				token: realToken("LEGION-40", claim.RoleReviewer), entry: 2},
-			startedRun{key: "LEGION-50", task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
+			startedRun{key: "LEGION-50", generation: 1, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
 				token: realToken("LEGION-50", claim.RolePlanner), entry: 1},
 			// A hold keeps the run of the step it holds open.
-			startedRun{key: "LEGION-60", task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
+			startedRun{key: "LEGION-60", generation: 1, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
 				token: realToken("LEGION-60", claim.RoleImplementer), entry: 5},
-			startedRun{key: "LEGION-70", task: "a", line: []claim.Role{"checker"}, place: 1, token: realToken("LEGION-70", "checker"), entry: 2},
+			startedRun{key: "LEGION-70", generation: 1, task: "a", line: []claim.Role{"checker"}, place: 1, token: realToken("LEGION-70", "checker"),
+				entry: 2},
 		),
 	}
 	claims := []supervise.Claim{

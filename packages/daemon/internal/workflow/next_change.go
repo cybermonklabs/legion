@@ -862,24 +862,6 @@ func (e *Engine) joinReasons(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		issue.NextChange, issue.Key, bulleted(reasonLines(reasons)))})
 }
 
-// mergerCompleted is the merger's completion of the generation that merged, landing while its
-// issue waits in verifying (leftItsPhase took it): the record no longer owes it
-// (Issue.MergerCompletionOwed), so the merger reports no defect any more (mayReportDefect), and
-// the close is judged again, since a next change waits for this completion (changeDue).
-func (e *Engine) mergerCompleted(ctx context.Context, tx pgx.Tx, key string) error {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !issue.MergerCompletionOwed {
-		return err
-	}
-	issue.MergerCompletionOwed = false
-	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: the merger's completion of the merged generation landed in verifying", "issue", issue.Key,
-		"generation", issue.Generation)
-	return e.judgeClose(ctx, tx, *issue)
-}
-
 // nextChangeStartAt is where the working copy of a start of issue's next change starts
 // (record.StartAt): the issue's branch, legion/<KEY>, the base the merge it starts from merged
 // into (Issue.NextChangeStart, branchStartOf), or its recorded default branch where that merge

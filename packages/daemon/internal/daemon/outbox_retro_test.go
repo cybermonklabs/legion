@@ -106,7 +106,6 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:       24,
-		RefreshGate:          supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	r := &retroOutboxRig{t: t, ctx: ctx, pool: pool, records: records, st: st, sup: sup, rt: rt, facts: &outboxFactHandler{}}
@@ -1003,7 +1002,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 
 	// The planner completes planning: the run's first transition, into implementing, starts the
 	// implementer, which takes its implementing task and begins its turn.
-	applyFact(t, pool, "api", "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner,
+	applyCompletion(t, pool, "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner,
 		Claim: planner, HandoffRecord: "plan-1", HandoffVersion: 1}, engine)
 	run("the transition's effects")
 	machine, started := sup.Machine(implementer)

@@ -1194,3 +1194,31 @@ func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T)
 	}
 	l.loggedTheRunPastItsLease(t)
 }
+
+func TestCoreObligationNoticeKeepsItsOriginalOwner(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	parent := root
+	issue := record.Issue{Key: child, Tree: root, Parent: &parent}
+	tree := map[string]record.Issue{root: {Key: root, Tree: root}, child: issue}
+	original, err := claim.NewToken("legion", child, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := claim.NewToken("legion", root, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := func(token claim.Token) bool { return token == current }
+	ordinary, err := noticeArchitect("legion", tree, issue, record.Notice{Kind: "phase-finished"}, runs)
+	if err != nil || ordinary != current {
+		t.Fatalf("ordinary notice owner = %q, %v, want %q", ordinary, err, current)
+	}
+	bound, err := noticeArchitect("legion", tree, issue, record.Notice{
+		Kind: record.CoreObligationOwnerNotice, Claim: original,
+		Obligation: &record.ObligationRef{Kind: "notice", Subject: child + "/a", Episode: 7},
+	}, runs)
+	if err != nil || bound != original {
+		t.Fatalf("obligation notice owner = %q, %v, want original %q", bound, err, original)
+	}
+}

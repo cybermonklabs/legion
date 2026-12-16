@@ -102,6 +102,24 @@ func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) (
 // WaitEndCause reads whether run still owns its open phase and declaring session.
 // A same-session relaunch, release or update round changes none of these terms.
 func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
+	if cause, err := StepEndCause(ctx, records, tx, issue, run); cause != "" || err != nil {
+		return cause, err
+	}
+	session, _, err := records.ClaimSession(ctx, tx, run.Claim)
+	if err != nil {
+		return "", err
+	}
+	if run.Wait != nil && session != run.Wait.Session {
+		return "fresh session", nil
+	}
+	return "", nil
+}
+
+// StepEndCause reads whether run still owns its open phase: why the step it runs no longer wants
+// its claim's agent, or "" where it still does. It is WaitEndCause's rule but the declaring
+// session, and the daemon's question of whether a claim owes work reads it too
+// (internal/daemon's owesWork).
+func StepEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if run.Mark != RunOpen {
 		return "run ended", nil
 	}
@@ -140,13 +158,6 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
 	if row.Completed() {
 		return "completed", nil
-	}
-	session, _, err := records.ClaimSession(ctx, tx, run.Claim)
-	if err != nil {
-		return "", err
-	}
-	if run.Wait != nil && session != run.Wait.Session {
-		return "fresh session", nil
 	}
 	return "", nil
 }

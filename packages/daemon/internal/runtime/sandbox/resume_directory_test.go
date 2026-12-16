@@ -70,9 +70,11 @@ func resumedFromFile(spec runtime.SpawnSpec) runtime.SpawnSpec {
 // task-branch-adoption entry, records no maker, or records what is no number, is refused with
 // runtime.ErrResumeDirectoryUnknown, by the file and by the id alike, for the tester and reviewer:
 // the refusal names the pod, nothing of the pod is written, and
-// no start reaches the launcher, so neither the flag nor a resume without it is sent. A regression
-// that resumed without the flag would run the session in its saved directory; one that sent the
-// flag would stop an Oh My Pi that lacks it.
+// no start reaches the launcher, so neither the flag nor a resume without it is sent. Each such pod
+// is below the floor, which stands above the task-branch entry, and a launch keeps it until its
+// update round replaces it (the round's opening waits on its limits and a project's pause), so a
+// resume reaches it in that window. A regression that resumed without the flag would run the
+// session in its saved directory; one that sent the flag would stop an Oh My Pi that lacks it.
 func TestAnOhMyPiResumeIntoAPodThatCannotShowResumeInCWDStartsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -85,7 +87,7 @@ func TestAnOhMyPiResumeIntoAPodThatCannotShowResumeInCWDStartsNothing(t *testing
 		{"recording no maker, by the file", "", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, workerToken},
 		{"recording no maker, by the id", "", byIDSpec, workerToken},
 		{"a record that is no number, by the file", "not-a-number", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, workerToken},
-		{"a reviewer in a pod at the floor and below the task-branch entry", strconv.Itoa(resumeInCWDContracts.Floor), func(t *testing.T) runtime.SpawnSpec {
+		{"a reviewer in a pod below the task-branch entry", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), func(t *testing.T) runtime.SpawnSpec {
 			return resumedFromFile(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 		}, otherToken},
 	} {
@@ -117,11 +119,12 @@ func TestAnOhMyPiResumeIntoAPodThatCannotShowResumeInCWDStartsNothing(t *testing
 }
 
 // A kept pod that shows its Oh My Pi takes --resume-in-cwd is resumed with the flag after the
-// session it names: a pod recorded at or above the task-branch entry on another image, including
-// one alive at rollout below this daemon's contract, and a pod recorded below it on the configured
-// image, which this daemon's probe held to the flag. A Claude Code resume into a pod that cannot
-// show it is never refused, and its command carries no Oh My Pi flag. A regression that refused
-// these would drop the conversation of a role whose pod could resume it.
+// session it names: a pod recorded at the floor, the oldest the daemon keeps past its update round,
+// and pods recorded at or above the task-branch entry on another image, including one alive at
+// rollout below this daemon's contract, and a pod recorded below it on the configured image, which
+// this daemon's probe held to the flag. A Claude Code resume into a pod that cannot show it is
+// never refused, and its command carries no Oh My Pi flag. A regression that refused these would
+// drop the conversation of a role whose pod could resume it.
 func TestAResumeIntoAPodThatShowsResumeInCWDOrOfClaudeCodeStarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -131,6 +134,7 @@ func TestAResumeIntoAPodThatShowsResumeInCWDOrOfClaudeCodeStarts(t *testing.T) {
 	}{
 		{"recorded at the task-branch entry, on another image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD), nextImage, func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
 		{"recorded above the task-branch entry, below this release, on another image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD + 1), nextImage, func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
+		{"recorded at the floor, on another image", strconv.Itoa(resumeInCWDContracts.Floor), nextImage, func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
 		{"recorded below the task-branch entry, on the configured image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), "", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
 		{"a Claude Code resume below the task-branch entry, on another image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), nextImage, claudeResumeSpec, false},
 	} {

@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "leanlink",
+    srcs = [
+        "lake.go",
+        "link.go",
+        "module.go",
+        "stub.go",
+    ],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/leanlink",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "leanlink_test",
+    srcs = ["lake_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":leanlink"],
+)

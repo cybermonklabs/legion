@@ -88,7 +88,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			code: "MISSING_FIELD", text: "commit is required"},
 		{name: "a report", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA, Report: `{"note":"checked"}`},
 			status: http.StatusBadRequest, code: "HANDOFF_REPORT_UNEXPECTED",
-			text: "phase step of LEGION-208 ends with no handoff this role writes, and this completion carries a report: complete again without report; nothing was recorded"},
+			text: "the checker's completion of phase step of LEGION-208 carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
 			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"},
@@ -113,8 +113,8 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 
 			if tc.status != http.StatusOK {
 				assertFailureText(t, answer, tc.status, tc.code, tc.text)
-				if got := facts.recorded(); len(got) != 0 {
-					t.Fatalf("a refused completion recorded %#v, want nothing", got)
+				if got := recordedCompletions(t, h, tc.role); got != 0 {
+					t.Fatalf("a refused completion left %d %s completions recorded, want none", got, tc.role)
 				}
 				return
 			}
@@ -165,8 +165,8 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 			if want := "step 2 of task \"a\" of LEGION-208 is the checker's, not this claim's critic"; !strings.Contains(message, want) {
 				t.Fatalf("the refusal = %q, want it to say %q", message, want)
 			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("the refused completion recorded %#v, want nothing", got)
+			if got := recordedCompletions(t, h, tc.role); got != 0 {
+				t.Fatalf("the refused completion left %d %s completions recorded, want none", got, tc.role)
 			}
 		})
 	}
@@ -178,7 +178,7 @@ func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) 
 	const key = "LEGION-208"
 	for _, kind := range []plan.Type{plan.TypeTesting, plan.TypeReview, plan.TypeImplementation} {
 		t.Run(string(kind), func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			h, _, facts := newEntryHarness(t)
 			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: "owner"}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
@@ -228,8 +228,8 @@ func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) 
 				req.GrantID = worker.grant(t)
 				refused(t, h.complete(req), tc.status, tc.code)
 			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("refused custom completions recorded %#v, want nothing", got)
+			if got := recordedCompletions(t, h, claim.RoleImplementer); got != 0 {
+				t.Fatalf("refused custom completions left %d recorded under the implementer claim's key, want none", got)
 			}
 
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "checked", Commit: headSHA, Verdict: "pass"}))

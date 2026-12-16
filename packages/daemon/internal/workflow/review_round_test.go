@@ -239,7 +239,7 @@ func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, 
 	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 		t.Fatalf("take the commit off the reviewer's row: %v", err)
 	}
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
@@ -380,7 +380,7 @@ func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	pool, engine, apply := reviewRoundOne(t)
 	apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, engine, 2)
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
 		t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", got, headOne)
 	}
@@ -614,7 +614,7 @@ func TestAWokenReviewersReviewOfTheEntryItServesMovesTheCommit(t *testing.T) {
 			pool, engine, apply := reviewRoundOne(t)
 			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-			backToReviewing(t, apply, 2)
+			backToReviewing(t, pool, engine, 2)
 			outboxRan(t, pool)
 			releasesTheReviewer(t, pool, engine)
 			wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headTwo, pods.WakeChecks)

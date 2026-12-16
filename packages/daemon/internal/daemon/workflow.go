@@ -32,6 +32,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -71,6 +76,12 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
+	// worker's completion advances and is told each delivery of a task it owed.
+	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
+	// startFailures retries observations that could not be stored while leaving the launch free
+	// to continue; the store checks the original live episode again on every attempt.
+	startFailures *startFailureQueue
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
@@ -104,6 +115,9 @@ type workflowRuntime struct {
 	// stop.
 	bootRecord int64
 	bootStore  *store.Store
+	// bootStarted is when this boot started (recordBoot), the source time of the restart the boot
+	// tells the workflow core (restartCore); the zero time where no boot was recorded.
+	bootStarted time.Time
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which
 	// the daemon hands on to the runtime it builds and to the API's routes (run, serve): both
@@ -251,6 +265,14 @@ type workflowRuntime struct {
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
 	// so it waits out its own period rather than the daemon's minute.
 	entrySweep time.Duration
+	// coreRearm asks the core's timer to read the next due time again (rearmCore,
+	// wakeAtCorePoints); openWorkflow makes it, and nil, in a runtime a test builds by hand, is no
+	// timer.
+	coreRearm chan struct{}
+	// coreBooted is closed once this boot's fact is applied (openCoreTimer), which lets the core's
+	// timer arm; nil, in a runtime a test builds by hand, holds the timer back for nothing.
+	coreBooted     chan struct{}
+	coreBootedOnce sync.Once
 	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
 	// block rule, Admission.Apply), the next moment that block can change with no write, to the
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
@@ -962,6 +984,18 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.recordStore = record.NewStore()
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
 	w.pool = st.Pool()
+	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
+		if identity.Project != w.dispatchProject {
+			return false, fmt.Errorf("the start failure names project %s, not this daemon's project", identity.Project)
+		}
+		var written bool
+		err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			written, err = w.records.RecordLiveStartFailure(ctx, tx, token, identity, launch, text)
+			return err
+		})
+		return written, err
+	}, time.Second)
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
@@ -996,6 +1030,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, clock, log)
+	w.wireCore()
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -1105,7 +1140,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 	if err != nil {
 		return err
 	}
-	w.bootRecord, w.bootStore = id, st
+	w.bootRecord, w.bootStore, w.bootStarted = id, st, startedAt
 	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
@@ -3064,16 +3099,6 @@ func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string,
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
 // such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, "", payloads)
-}
-
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
-}
-
-func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
@@ -3085,25 +3110,17 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 		}
 		rows = append(rows, row)
 	}
-	written := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if eventID != "" {
-			fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
-			if err != nil || !fresh {
-				return err
-			}
-		}
 		for _, row := range rows {
 			if err := w.records.Enqueue(ctx, tx, row); err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
 		}
-		written = true
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	return written, nil
+	return true, nil
 }
 
 // sweptFact is one fact a sweep of supervision read and the id it is applied under. It is held
@@ -3166,6 +3183,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.owedDelivered = w.owedTaskDelivered
 	return runner
 }
 
@@ -3457,9 +3475,17 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
 // the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
-// retries reads again.
+// retries reads again. Before the fact the workflow core is told of the restart (restartCore) and
+// swept (sweepCore), which fires each deadline and obligation point that fell due while the daemon
+// was down.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
+	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
+	_, eventID := w.bootFact(bootID)
+	if err := w.restartCore(ctx, eventID); err != nil {
+		return fmt.Errorf("restart the workflow core of %s: %w", w.dispatchProject, err)
+	}
+	w.sweepCore(ctx)
+	return w.applyBoot(ctx, fact)
 }
 
 // applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
@@ -3498,13 +3524,170 @@ func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBoote
 			}
 		}
 	}
+	w.openCoreTimer()
 	return nil
+}
+
+// openCoreTimer lets the core's timer arm (wakeAtCorePoints) once this boot's fact is applied, after
+// the boot sweep delivered what fell due while the daemon was down. A runtime with no timer, a test's,
+// has nothing to open.
+func (w *workflowRuntime) openCoreTimer() {
+	if w.coreBooted != nil {
+		w.coreBootedOnce.Do(func() { close(w.coreBooted) })
+	}
 }
 
 // bootFact is the source and the event id the fact of boot bootID is applied under (booted), the
 // fact the engine's merges wait for from recordBoot on.
 func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
+}
+
+// applyCore applies e to the workflow core's state of issue under key, under the fact lock every
+// writer of the workflow's tables takes: the core's apply settles the engine's fact.
+func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e coreworkflow.Event) error {
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowCoreEvent(issue, e))
+		return err
+	})
+}
+
+// owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
+// (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
+// it. at is the event's source time, which the core's runner stores beside its runner time.
+func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
+	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(workflowcore.TimeOf(at), id))
+}
+
+// restartCore tells the workflow core's state of each issue the runner holds, which are this
+// project's (wireCore), that the runner started again, under key, the boot's, at the boot's start
+// (bootStarted), the restart's source time. The restart changes no state, so an issue whose apply
+// fails is logged and holds up neither the other issues nor the boot.
+func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
+	subjects, err := w.runner.Subjects(ctx)
+	if err != nil {
+		return err
+	}
+	started := workflowcore.TimeOf(w.bootStarted)
+	for _, issue := range subjects {
+		if err := w.applyCore(ctx, issue, key, coreworkflow.NewRestart(started)); err != nil {
+			w.log.Error("apply the workflow core's restart to an issue", "issue", issue, "error", err)
+		}
+	}
+	return nil
+}
+
+// wireCore gives the runtime the workflow core as the daemon runs it: the adapter over the runtime's
+// records and engine, the core timer's channels (coreRearm, coreBooted), the core's runner on the
+// daemon's clock, the engine's, owning the issues of this daemon's project alone (ownsCoreSubject)
+// and re-arming the timer after each apply (rearmCore), and the engine's door to that runner
+// (UseCoreEvents). openWorkflow wires it once the engine stands, and so does every runtime a test
+// builds by hand that boots, sweeps or delivers an owed start: the core is never absent where the
+// daemon has one.
+func (w *workflowRuntime) wireCore() {
+	adapter := workflowcore.New(w.records, w.engine)
+	w.coreRearm, w.coreBooted = make(chan struct{}, 1), make(chan struct{})
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine).Owning(w.ownsCoreSubject).OnApplied(w.rearmCore)
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
+}
+
+// ownsCoreSubject says whether subject, a subject of the workflow core's runner, is an issue of this
+// daemon's project (claim.KeyOfProject). Every project's daemon on the database shares the runner's
+// tables, and each restarts and sweeps only its own issues: the core loads an issue from the
+// daemon's records, which hold no other project's.
+func (w *workflowRuntime) ownsCoreSubject(subject string) bool {
+	return claim.KeyOfProject(w.dispatchProject, subject)
+}
+
+// sweepCore delivers what is due of this project's issues in the workflow core's runner
+// (corerun.Runner.Sweep, wireCore): its kept deadlines and the work, controller and outage points
+// of its obligations, which fire nowhere else. The boot sweeps after its restart (booted), the
+// entry sweep's tick sweeps every period after (tickEntrySweep), and the core's timer sweeps at each
+// due time between (wakeAtCorePoints), which each sweep re-arms. A sweep that fails is logged, and
+// holds up neither the boot nor the tick: what it did not deliver stays kept, and the next sweep
+// delivers it.
+func (w *workflowRuntime) sweepCore(ctx context.Context) {
+	if _, err := w.runner.Sweep(ctx); err != nil && ctx.Err() == nil {
+		w.log.Warn("sweep the workflow core's due deadlines and obligation points failed", "error", err)
+	}
+	w.rearmCore()
+}
+
+// rearmCore asks the core's timer to read the next due time again (wakeAtCorePoints): after each
+// apply of the core's runner commits (wireCore's OnApplied) and after each sweep. It never
+// blocks, and in a runtime with no timer it does nothing.
+func (w *workflowRuntime) rearmCore() {
+	select {
+	case w.coreRearm <- struct{}{}:
+	default:
+	}
+}
+
+// coreTimerRetry is the least wait the core's timer takes after a timer's sweep that delivered
+// nothing, by failing or finding nothing due: the runner's allowance (coredaemon.DefaultLimits'
+// Runner, r). A point due and not deliverable is retried at that pace, not in a loop.
+const coreTimerRetry = 10 * time.Second
+
+// coreTimerRunner is what wakeAtCorePoints asks of the workflow core's runner. A test substitutes
+// one whose next due time it sets.
+type coreTimerRunner interface {
+	NextDue(ctx context.Context) (time.Duration, bool, error)
+	Sweep(ctx context.Context) (int, error)
+}
+
+// wakeAtCorePoints holds the daemon's one timer for the workflow core until ctx ends, armed for the
+// earliest kept deadline or obligation point of this project's issues (corerun.Runner.NextDue), so
+// each is delivered at its due time and not up to a tick late: the composed step's deadline_met
+// assumes a point is delivered within the runner's allowance r, ten seconds, and the outage point
+// falls r before the deadline. It reads the next due time again at each re-arm (rearmCore): after
+// each apply commits, which can keep an earlier one, and after each sweep, the boot's included. At
+// the due time it sweeps. The entry sweep's tick still sweeps every period, as the fallback. It arms
+// first once this boot's fact is applied (openCoreTimer): what fell due while the daemon was down is
+// the boot sweep's to deliver, before that fact (booted).
+func (w *workflowRuntime) wakeAtCorePoints(ctx context.Context) {
+	w.wakeAtCorePointsOf(ctx, w.runner)
+}
+
+func (w *workflowRuntime) wakeAtCorePointsOf(ctx context.Context, runner coreTimerRunner) {
+	if w.coreBooted != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.coreBooted:
+		}
+	}
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var floor time.Duration
+	for {
+		timer.Stop()
+		if next, ok, err := runner.NextDue(ctx); err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("read the workflow core's next due time failed; the entry sweep's tick sweeps it", "error", err)
+			}
+		} else if ok {
+			timer.Reset(max(next, floor))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.coreRearm:
+			floor = 0
+		case <-timer.C:
+			delivered, err := runner.Sweep(ctx)
+			if err != nil && ctx.Err() == nil {
+				w.log.Warn("sweep the workflow core's due deadlines and obligation points failed", "error", err)
+			}
+			floor = 0
+			if err != nil || delivered == 0 {
+				floor = coreTimerRetry
+			}
+		}
+	}
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left
@@ -3779,6 +3962,12 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(store.ForConcurrentWorker(running))
 		return nil
 	})
+	if w.startFailures != nil {
+		group.Go(func() error {
+			w.startFailures.run(store.ForConcurrentWorker(running))
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.pollHoldRelease(store.ForConcurrentWorker(running))
 		return nil
@@ -3797,6 +3986,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.tickEntrySweep(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.wakeAtCorePoints(store.ForConcurrentWorker(running))
 		return nil
 	})
 	if w.rates != nil {
@@ -4163,6 +4356,11 @@ func entrySweepPeriod(override time.Duration) time.Duration {
 // record.OwedNews owes and no queued row will reconcile (queueOwedDesignNews): the backstop for
 // news no fact queued a row for, which queues nothing while the project is paused, as the gate of
 // the entry sweep's fact answers no then. A failed pass is logged, and the next tick tries again.
+//
+// The same tick sweeps the workflow core (sweepCore), so each deadline and obligation point that
+// falls due while the daemon runs fires within a period of it: entrySweepInterval's minute is
+// within the smallest work limit of the composed step (coredaemon.DefaultLimits, the deliver
+// limit's two minutes). A failed sweep is logged, and the next tick sweeps again.
 func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 	ticker := time.NewTicker(entrySweepPeriod(w.entrySweep))
 	defer ticker.Stop()
@@ -4175,6 +4373,7 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 			if err := w.queueOwedDesignNews(ctx); err != nil {
 				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
 			}
+			w.sweepCore(ctx)
 		}
 	}
 }

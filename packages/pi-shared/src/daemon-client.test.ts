@@ -763,7 +763,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
     ],
-    // The architect's assign_review (entry 20261213110235, review-assignment): the pull request
+    // The architect's assign_review (entry 20261214173029, review-assignment): the pull request
     // and head the reviewer of an issue of its tree reviews. The daemon answers the empty object.
     [
       "reviewAssign",

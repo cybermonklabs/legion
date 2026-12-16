@@ -472,7 +472,7 @@ An ordinary dispatch fails as a head, base or measurement run, its reason naming
 A head run is the pull request's own run, whose event fields name `pull_request.number` and whose commit has the head's tree, or a selected dispatch of the head itself.
 A base or measurement run is a selected dispatch of that commit.
 A merge-group run, an every-job dispatch and any other event fail.
-An every-job dispatch is ci.yaml's own: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which runs its job alone.
+An every-job dispatch is ci.yaml's own: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous`, `formal-models-deep` or `lean-cores-depth` dispatch, which runs its job alone.
 The provider reads the ref from the event fields for this rule only.
 A proof also compares the event fields' event with the live run's and requires a run of `.github/workflows/ci.yaml`.
 

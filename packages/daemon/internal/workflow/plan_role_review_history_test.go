@@ -86,7 +86,7 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 						token = claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
 					}
 					id := fmt.Sprintf("tester-%d-%d", version, i)
-					mustTake(t, "tester pass", applyFacts(t, pool, engine)(id, intake.HandoffComplete{
+					mustTake(t, "tester pass", complete(t, pool, engine, id, intake.HandoffComplete{
 						Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token,
 						Verdict: "pass", Commit: commit, Entry: tester.Entry, HandoffRecord: id, HandoffVersion: 1,
 					}))
@@ -310,7 +310,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		})
 		completion := reviewerCompletesAt(headOne)
 		completion.Claim, completion.Entry = first.Claim, first.Entry.Entry
-		mustTake(t, "the recorded review handoff", apply("complete-unknown", completion))
+		mustTake(t, "the recorded review handoff", complete(t, pool, engine, "complete-unknown", completion))
 		completed := reviewerRow(t, pool)
 		if completed.CompletedAt.IsZero() || completed.HandoffRecord != "review-1" || completed.HandoffVersion != 1 ||
 			len(completed.Reviews) != 0 || completed.ReviewedHead != stepCommitX {

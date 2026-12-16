@@ -133,11 +133,19 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 				DefaultBranch: "main", Title: "child", Phase: phase.Retro, Status: "retro", Generation: 1, Rank: "B"}, phase.Retro)
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: tc.base,
 				HeadSHA: "head", State: record.PullRequestOpen})
-			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+			project, err := claim.ProjectToken("ACME")
+			if err != nil {
+				t.Fatal(err)
+			}
+			implementer, err := claim.NewToken(project, child, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: implementer})
 
 			retro := intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
-				Claim: "implementer-claim", Summary: "retro done", Commit: "head"}
-			if result, err := intake.ApplyFact(t.Context(), pool, "api", "retro", retro, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				Claim: implementer, Summary: "retro done", Commit: "head"}
+			if result, err := intake.ApplyFact(t.Context(), pool, "api", "retro", retro, completion(pool, engine, "retro"), engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact retro = %+v, %v", result.Refusal, err)
 			}
 			if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
@@ -219,7 +227,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			engine := New(record.NewStore(), cfg, nil)
 			apply := func(source, id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), pool, source, id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), pool, source, id, fact, completion(pool, engine, id), engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}

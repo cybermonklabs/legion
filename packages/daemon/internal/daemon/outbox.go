@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -138,6 +139,10 @@ type outbox struct {
 	// alerts receives every controller notice of an alert kind, including when no topic is set.
 	// A missing topic fails delivery instead of sending an alert to the controller.
 	alerts *alertline.Route
+	// owedDelivered tells the workflow core that the task one of its effects owed reached its claim
+	// at at, the moment the outbox saw it delivered (now), which is the event's source time
+	// (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand, tells nothing.
+	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -1305,6 +1310,27 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 		kind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish
 }
 
+// coreOutage carries a composed-core outage obligation to the project's one outage issue through
+// Dispatch's dedicated route, under the key of the effect that raised it, so a retry replays or
+// recovers Dispatch's first answer and never opens a second issue. Any error leaves the row to be
+// retried: an end before its join, a second item while one is open, or a Dispatch older than the
+// route (or a test's Dispatch that is not an OutageWriter) waits rather than being spent.
+func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error {
+	writer, ok := r.dispatch.(dispatch.OutageWriter)
+	if !ok {
+		return wait.Errorf("the outage of %s waits for a Dispatch client that writes outages", outage.Project)
+	}
+	if outage.Action == "end" {
+		return writer.OutageEnd(ctx, outage.Project, outage.Item, outage.Effect)
+	}
+	_, err := writer.OutageJoin(ctx, dispatch.OutageJoin{
+		Project: outage.Project, Item: outage.Item, Effect: outage.Effect,
+		Kind: outage.Obligation.Kind, Subject: outage.Obligation.Subject, Episode: outage.Obligation.Episode,
+		LastError: outage.LastError,
+	})
+	return err
+}
+
 // run is the executor of row's kind.
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	payload, err := record.DecodeOutboxPayload(row)
@@ -1322,6 +1348,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
+	case record.CoreOutage:
+		return r.coreOutage(ctx, value)
 	case record.SuperviseRequest:
 		if err := r.supervise(ctx, row, value); err != nil {
 			return err
@@ -2729,7 +2757,9 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // the row's own issue (noticeArchitect; QueueCatchUp writes the row on that issue), spelled as a
 // machine's own lines spell a claim, since this logger is the runner's and carries no claim of its
 // own — where a machine's logger carries one already, which is why the field is this caller's to
-// add.
+// add. The row after it is the one the pacing held: the row itself, or for a copy a re-hold
+// queued, the row it copies (record.Notice.ResendOf), which is the row a restart's restore line
+// names (catchUpPacing.restore).
 //
 // The line is written on the attempt that publishes, and so once for the row: a row that waits
 // behind an earlier notice of the same architect (errNoticeWaits, wait.Until), finds its role
@@ -2756,9 +2786,9 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // openSupervision), the rate and the burst alone. The queue is the pacer's second, which every
 // catch-up waits in (catchUpPacing, dispatch://INFRA-5682 R2), and the turns are the ones its
 // let-out recorded on the notice (record.Notice.PacedTurns), which a re-held copy keeps. A
-// catch-up carries no message, so the line never says it came late for one. A test that builds
-// the runner by hand over a supervisor with no pace reads the pacing off, which is that line's
-// own reading of it.
+// catch-up carries no message, so the line never says it came late for one. With no pacer, a
+// catch-up left held by an earlier daemon is made due at once; its line is unpaced and names
+// no queue or wait, as a machine's wake that no pacing could hold does.
 //
 // A catch-up that waited in the queue names what a machine's paced launch names of its wait
 // (supervise.WakeWait): the due time its join was given, the wakes that
@@ -2768,14 +2798,19 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
+	paced := pace.Pacer != nil
 	var waitedFor time.Duration
-	if notice.PacedTurns > 0 {
-		waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+	var let wakepace.Let
+	var wait supervise.WakeWait
+	if paced {
+		if notice.PacedTurns > 0 {
+			waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+		}
+		let = wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}
+		wait = supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
 	}
-	fields := append([]any{"claim", string(architect)},
-		supervise.WakeRanFields(supervise.WakeCatchUp, true, waitedFor,
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}, "", false, pace.Rate, pace.Burst,
-			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
+	fields := append([]any{"claim", string(architect), "row", cmp.Or(notice.ResendOf, row.ID)},
+		supervise.WakeRanFields(supervise.WakeCatchUp, paced, waitedFor, let, "", false, pace.Rate, pace.Burst, wait)...)
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 
@@ -3345,7 +3380,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // one for the review round cap to each agent of the task (workflow's capAgents), for the head of an
 // input task to an implementation task that reads it (workflow's tellInputHead), and for a rejected
 // review to its reviewer or to the implementation tasks it failed (workflow's
-// clarifyAttestationFailure and deliverLateAttestationReport). Each asks that agent for work or
+// clarifyAttestationFailure, and the workflow core's late review report). Each asks that agent for work or
 // tells it what its work reads, so it must reach the agent: it publishes with keep and names no
 // source session, through the flow every kept role message takes (publishKeptToRole, which says
 // what each answer does to the row). A role whose pod an idle release took is woken, and the
@@ -4458,6 +4493,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The work this start brings its claim back for: the phase and run it was queued for, and
 		// the agent of its step (supervise.StartWork).
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		if payload.Obligation != nil {
+			work.Obligation = supervise.StartObligation{
+				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
+				Kind: payload.Obligation.Kind, Subject: payload.Obligation.Subject, Episode: payload.Obligation.Episode,
+			}
+		}
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
 		// its process stops where its session is another agent's, so the steps of one key, one
 		// claim, can follow one another across agents. The start then waits for that suspension to
@@ -4853,6 +4894,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("deliver to claim %s: %w", token, err)
 			}
 			gave = true
+		}
+		// The core waits for the task it owed until the claim has it: given here, held already for
+		// this row's entry, or taken by the declared wait the claim resumes. A claim that holds an
+		// earlier entry's task has not been given this one.
+		if payload.OwedEffect != 0 && r.owedDelivered != nil && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
+			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.now()); err != nil {
+				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
+			}
 		}
 		// A start that finds an architect running is a return of its issue while its session
 		// lived on: a tree's re-admission for a root's architect; for a child's own, the tree's

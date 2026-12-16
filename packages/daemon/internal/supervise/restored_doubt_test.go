@@ -1140,9 +1140,9 @@ func wantNeverRetiredUnsent(h *harness, doubt string, before int) {
 //     the controller's since refreshPlugin holds a worker's relaunch for its turn's end
 //     (holdStaleRelaunch), and from staleRegistration, row "replaceNow: a stale re-registration",
 //     the recorded session registering again in the turn on an older contract (reregister), whose
-//     task the next stale-plugin pass brings to the relaunched process once the turn is over,
-//     since the daemon sends a stale claim nothing (staleRefusesClaim), while register's call
-//     answers a process still coming up, in no turn; for the stall backstop
+//     task, once the turn is over, raises the claim's relaunch and goes to the relaunched process
+//     (sendPending, StaleTask), while register's call answers a process still coming up, in no
+//     turn; for the stall backstop
 //     (backstopStalledTurn), row "replaceNow: the stall backstop"; for a controller turn open past
 //     its bound (endTurnPastBound, sessionrun.go), row "replaceNow: a controller turn past its
 //     bound".
@@ -1302,8 +1302,9 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			})
 			return h, doubt
 		}, after: func(h *harness) {
-			// The stale-plugin pass relaunches the idle claim onto the daemon's plugin, and the
-			// relaunched process comes up ready on the daemon's contract (refreshPlugin, relaunched).
+			// A post the turn's end crossed relaunches the idle claim onto the daemon's plugin, as
+			// the turn-end relaunch would, and the relaunched process comes up ready on the
+			// daemon's contract (refreshPlugin, relaunched).
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 			h.relaunched()
 		}},

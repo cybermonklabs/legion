@@ -82,12 +82,12 @@ func storedMergerClaim(t *testing.T, pool *store.Pool) (uint64, supervise.ClaimS
 	return launch, state
 }
 
-// retroCompletes is the implementer's completion of LEGION-208's retro at owedAskHead, applied
-// through the engine as the daemon applies a fact, which moves the issue into merging. It fails
-// the test unless the completion was taken and the issue stands in merging after it.
+// retroCompletes is the implementer's completion of LEGION-208's retro at owedAskHead, applied as
+// the completion route applies one (complete), which moves the issue into merging. It fails the
+// test unless the completion was taken and the issue stands in merging after it.
 func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "retro-LEGION-208", intake.HandoffComplete{Generation: 1,
+	result, err := complete(t, context.Background(), pool, "retro-LEGION-208", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 		Summary: "retro done", Commit: owedAskHead}, engine)
 	if err != nil || result.Refusal != nil {

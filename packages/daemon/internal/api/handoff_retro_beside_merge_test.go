@@ -79,13 +79,14 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // while the merger's failed claim holds the issue from merging, and its report is taken there in the
 // same way, with no commit. A report that carries a handoff report, as a plugin of the release
 // before attaches there (it reads the implementer held from merging as in implementing), is refused
-// HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro goes on, too, once the pull request's merge, applied
-// through the workflow, stands the issue in verifying to wait for its close, and its report is
-// taken there in the same way, with no commit, or with the commit a plugin of the release before
-// attaches there (it reads the implementer in verifying as in its retro, as in merging), which is
-// recorded nowhere, and the issue stays in verifying. Each case is an issue of its own. The report
-// of a retro after a close, whose issue is done, is still refused RETRO_COMMIT_UNEXPECTED for a
-// commit, with nothing applied and the retro left open.
+// HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro
+// goes on, too, once the pull request's merge, applied through the workflow, stands the issue in
+// verifying to wait for its close, and its report is taken there in the same way, with no commit,
+// or with the commit a plugin of the release before attaches there (it reads the implementer in
+// verifying as in its retro, as in merging), which is recorded nowhere, and the issue stays in
+// verifying. Each case is an issue of its own. The report of a retro after a close, whose issue is
+// done, is still refused RETRO_COMMIT_UNEXPECTED for a commit, with nothing applied and the retro
+// left open.
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"

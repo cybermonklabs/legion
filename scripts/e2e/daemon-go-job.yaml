@@ -118,6 +118,16 @@ spec:
                 git apply /scratch/change.patch
               fi
               printf '%s' "$CONFIG" | base64 -d > /scratch/run.json
+              # CI's daemon-go database is the official image's initdb under LANG=en_US.utf8: glibc's
+              # en_US.utf8, which compares the letters first and punctuation only on a tie, so "fixture" sorts before
+              # "fix-ui". This image holds no en_US.utf8 glibc locale, and legion-testpg's initdb
+              # takes ICU's plain en-US, which sorts "fix-ui" first, as byte order does. So the
+              # cluster is made here, with legion-testpg's initdb options but ICU's en-US with
+              # punctuation shifted (u-ka-shifted), which orders such text as CI's database does;
+              # the runner's `legion-testpg ensure` starts the cluster it finds.
+              mkdir -p /scratch/testpg
+              "$(pg_config --bindir)/initdb" --pgdata /scratch/testpg/data --username "$(id -un)" --auth-local=trust \
+                --auth-host=trust --encoding=UTF8 --locale-provider=icu --icu-locale=en-US-u-ka-shifted --no-sync
               bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
           resources:
             requests:

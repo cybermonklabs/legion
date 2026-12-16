@@ -647,6 +647,16 @@ const stepRunsMigration = 20261207052831
 // after the step runs.
 const legacyReviewerRunsMigration = 20261210084214
 
+// generationBoundsMigration bounds step_starts.generation, a column the step runs add
+// (20261215102522_plan_run_generation_bounds), so it applies only after the step runs and the
+// release before holds none of it either.
+const generationBoundsMigration = 20261215102522
+
+// signOffTimeMigration adds the moment of each sign-off to step_sign_offs, a table the step runs
+// make (20261215135105_step_sign_off_time), so it applies only after the step runs and the release
+// before holds none of it either.
+const signOffTimeMigration = 20261215135105
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -670,7 +680,9 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration || migration.Version == legacyReviewerRunsMigration
+		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
+			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
+			migration.Version == signOffTimeMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

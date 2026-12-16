@@ -188,3 +188,33 @@ func TestSelectionProblemsRefuseAFullPopulationDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryJobLeavesOutEachDispatchThatRunsAJobAlone(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, ref string
+		inputs    string
+		want      bool
+	}{
+		{"an ordinary dispatch of a branch", "refs/heads/feature", `{}`, false},
+		{"an every-job dispatch of a branch", "refs/heads/feature", `{"every-job": "true"}`, true},
+		{"a dispatch of main", "refs/heads/main", `{}`, true},
+		{"a dispatch of a tag", "refs/tags/v1", `{}`, true},
+		{"a two-builds-previous dispatch of a tag", "refs/tags/v1", `{"two-builds-previous": "v0"}`, false},
+		{"a formal-models-deep dispatch of main", "refs/heads/main", `{"formal-models-deep": "true"}`, false},
+		{"a lean-cores-depth dispatch of a tag", "refs/tags/v1", `{"lean-cores-depth": "ci"}`, false},
+		{"a lean-cores-depth dispatch of a branch with every-job", "refs/heads/feature", `{"every-job": "true", "lean-cores-depth": "deep"}`, false},
+		{"an empty lean-cores-depth on main", "refs/heads/main", `{"lean-cores-depth": ""}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			content := `{"event_name": "workflow_dispatch", "ref": "` + c.ref + `", "sha": "fd24ed93ec291f44bc8955d104be76ace649fdcd", "inputs": ` + c.inputs + `}`
+			fields, err := readEventFields(writeEventFields(t, []byte(content)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fields.everyJob(); got != c.want {
+				t.Errorf("everyJob() = %v, want %v", got, c.want)
+			}
+		})
+	}
+}

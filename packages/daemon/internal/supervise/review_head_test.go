@@ -202,7 +202,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 		h.wantCalls("Resume", 0)
 		h.wantState(StateIdle)
 		recorded.fail(nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.observe(runtime.Alive)
 		h.m.Wait()
 		h.wantPrompts(2)
 	})
@@ -223,7 +223,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 		// The record moves on, and the spec builder now gives the reviewer that head.
 		recorded.set("head-3")
 		h.specs.setReviewHead("head-3")
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.observe(runtime.Alive)
 		h.m.Wait()
 		h.wantCalls("Resume", 2)
 		h.relaunched()

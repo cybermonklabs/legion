@@ -15,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -46,7 +49,7 @@ func ratedAs(fact intake.HandoffComplete, score int, reason string) bool {
 // wherever the route read the issue: in retro, past it in merging, and held from it. The workflow
 // writes it on the retro's record for the completion in retro alone: that completion moves the
 // issue on to merging (TriggerRetroCompleted), so a late one finds the implementer's retro
-// standing and is refused HANDOFF_NOT_CURRENT_PHASE (TestARatedRetroSentAgainKeepsItsFirstRating).
+// standing and is answered as the same completion (TestARatedRetroSentAgainKeepsItsFirstRating).
 func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -466,13 +469,13 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 	return payloads
 }
 
-// The retro's completion the workflow takes moves the issue on to merging (TriggerRetroCompleted)
-// and writes its rating on the retro's record. The same completion sent again from there is of
-// retro, the phase its key names, and the rating is left out of the key, as the summary is, so
-// each retry at the same commit, with another rating, the first rating and reason, another rating
-// or another reason, is that same completion and is answered HANDOFF_ALREADY_RECORDED. The retro's
-// record keeps the first rating alone: the step records stand as the first completion wrote them,
-// its reason in one of them and no retry's reason in any.
+// The retro's completion the workflow core takes moves the issue on to merging
+// (TriggerRetroCompleted) and writes its rating on the retro's record. The same completion sent
+// again from there is of retro, the phase its key names, and the rating is left out of the key, as
+// the summary is, so each retry at the same commit, with another rating, the first rating and
+// reason, another rating or another reason, is that same completion and is answered
+// HANDOFF_ALREADY_RECORDED. The retro's record keeps the first rating alone: the step records stand
+// as the first completion wrote them, its reason in one of them and no retry's reason in any.
 func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
@@ -521,38 +524,48 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 }
 
 // A plugin of the release before PlanRatingContract never sends a rating. Where the daemon serves
-// its claim — here a claim in a turn, which the stale-caller rule serves so the turn can push what
-// it holds (staleClaim) — its retro's completion is taken with no rating, and the fact carries
-// none and says the claim need not rate, which is what lets the workflow end its retro unrated.
+// its claim — a claim in a turn, which the stale-caller rule serves so the turn can push what it
+// holds, and an idle one, which it serves until its next task relaunches it (staleClaim) — its
+// retro's completion is taken with no rating, and the fact carries none and says the claim need
+// not rate, which is what lets the workflow end its retro unrated.
 func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Retro)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	grantID := implementer.grant(t)
-	h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract-1)
-	if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
-		t.Fatalf("the claim is %s in round %q at contract %d, want working in no round at %d: this case proves nothing",
-			c.State, c.UpdateRound, c.PluginContract, PlanRatingContract-1)
-	}
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+	}{{"in a turn", supervise.StateWorking}, {"idle", supervise.StateIdle}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Retro)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			grantID := implementer.grant(t)
+			if tc.state == supervise.StateIdle {
+				endTurn(t, h, implementer.token)
+			}
+			h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract-1)
+			if c := h.stored(implementer.token); c.State != tc.state || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
+				t.Fatalf("the claim is %s in round %q at contract %d, want %s in no round at %d: this case proves nothing",
+					c.State, c.UpdateRound, c.PluginContract, tc.state, PlanRatingContract-1)
+			}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}))
-	if fact := lastCompletion(t, facts); fact.PlanRating != nil || fact.MustRate || fact.Summary != "retro done" {
-		t.Fatalf("the old plugin's retro fact = %+v, want it with no rating from a claim that need not rate", fact)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}))
+			if fact := lastCompletion(t, facts); fact.PlanRating != nil || fact.MustRate || fact.Summary != "retro done" {
+				t.Fatalf("the old plugin's retro fact = %+v, want it with no rating from a claim that need not rate", fact)
+			}
+		})
 	}
 }
 
-// The control of TestAnOldPluginRetroStillCompletesWhereItIsServed: the same claim out of its turn
-// is not served at all, and its completion is refused STALE_PLUGIN_CONTRACT before any rule of the
-// rating is read.
-func TestAnOldPluginOutsideATurnIsRefusedStale(t *testing.T) {
+// The control of TestAnOldPluginRetroStillCompletesWhereItIsServed: the same old plugin's claim
+// registered and not yet ready is not served at all, and its completion is refused
+// STALE_PLUGIN_CONTRACT before any rule of the rating is read.
+func TestAnOldPluginRegisteredAndNotYetReadyIsRefusedStale(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	implementer := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	grantID := implementer.grant(t)
-	endTurn(t, h, implementer.token)
 	h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract-1)
-	if c := h.stored(implementer.token); c.State == supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
-		t.Fatalf("the claim is %s in round %q at contract %d, want out of its turn in no round at %d: this case proves nothing",
+	if c := h.stored(implementer.token); c.State != supervise.StateRegistered || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
+		t.Fatalf("the claim is %s in round %q at contract %d, want registered in no round at %d: this case proves nothing",
 			c.State, c.UpdateRound, c.PluginContract, PlanRatingContract-1)
 	}
 
@@ -672,26 +685,33 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 	}{Cases: cases})
 }
 
-// unholding is a handler the harness runs ahead of the workflow. For a completion of an issue it
-// names that stands held, it gives the issue back the phase it was held from inside the fact's own
-// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase; recordtest.SeedAt,
-// which releases its task there): the retry committing after the completion route read the issue
-// held and before the fact took the lock every fact applies under. So the route reads one phase
-// and the workflow another.
-type unholding map[string]bool
+// unholding is a seam the harness runs ahead of the workflow core's runner, in the fact's own
+// transaction (store.Transact joins it). For a completion of an issue it names that stands held, it
+// gives the issue back the phase it was held from, as an architect's retry of the hold leaves it
+// (workflow's retryPhase; recordtest.SeedAt, which releases its task there): the retry committing
+// after the completion route read the issue held and before the fact took the lock every fact
+// applies under. So the route reads one phase and the workflow core another.
+type unholding struct {
+	workflowcore.CompletionRunner
+	pool  store.TxPool
+	retry map[string]bool
+}
 
-func (u unholding) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	completion, ok := fact.(intake.HandoffComplete)
-	if !ok || !u[completion.Issue] {
-		return intake.Result{}, nil
+func (u unholding) Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
+	if u.retry[subject] {
+		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, subject)
+			if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+				return err
+			}
+			_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+			return err
+		}); err != nil {
+			return corerun.Result[composed.WorkflowEffect]{}, err
+		}
 	}
-	records := record.NewStore()
-	issue, err := records.Issue(ctx, tx, completion.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
-		return intake.Result{}, err
-	}
-	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
-	return intake.Result{}, err
+	return u.CompletionRunner.Apply(ctx, subject, key, e)
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
@@ -751,8 +771,10 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 	implemented := func(c liveClaim) HandoffCompleteRequest {
 		return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: c.report("implement", 1)}
 	}
-	retry := unholding{}
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, retry)
+	retry := map[string]bool{}
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) {
+		o.Completions = unholding{CompletionRunner: o.Completions, pool: o.Pool, retry: retry}
+	})
 	for i, row := range []struct {
 		name     string
 		at       phase.Phase
@@ -847,7 +869,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 // its task's next step, accepting in the default steps this issue walks), and the architect's
 // sign-off takes it on to retro, since the acceptance is the task's last step there, so the
 // reviewer's late completion of reviewing finds the issue in retro and is recorded on its own row
-// (workflow's leftItsPhase), ending nothing. From a plugin that must rate, it is not asked for a
+// (the workflow core's left-phase rule), ending nothing. From a plugin that must rate, it is not asked for a
 // rating; carrying one, it is refused PLAN_RATING_UNEXPECTED, naming reviewing, with nothing
 // recorded. The same completion without the rating is then taken on the reviewer's row, and the
 // issue stays in retro unrated.

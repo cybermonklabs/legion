@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+    The workflow core's adapter (`internal/corerun/workflowcore`) reads, writes and carries every
+    state field and effect of the merged core: the review round's, the technical read's, the tree's,
+    the attestation's, the merger's and the held implementation's facts, each through the engine's
+    own writes and reads (`internal/workflow`'s `core_doors.go`). A move the core makes into a
+    step enters it through the engine's own move (`EnterStep`: arrive and startMove), so the
+    status, the merge forward, the sign-off mark, the retro beside the merge, the news and the take
+    of a merge already made stay the engine's one implementation; the core chooses the place and
+    names the end of the run left. An owed task's start waits until its move names that end, and
+    each start names the core's effect it carries out (`record.SuperviseRequest.OwedEffect`). The
+    core numbers entries as the engine does, from the highest entry each role holds over every
+    generation. The step records a late report and the retro's rating write go through the engine,
+    as do the close judge, the merge-state read, the wait on open children, messages, kept
+    prompts, the attestation's read and join. The engine's pull request handlers apply the core's
+    `pull_request` event through `workflowcore.NewEvents`. A report is read on its claim's run of
+    any entry, as the engine read it, and an issue with no plan rows is its one task on today's
+    line. Store migration 20261214120540_core_runner's way back takes the `owedEffect` key off each
+    queued start.
+time: 2026-12-14T14:50:20Z
+custom:
+    Issue: INFRA-3570

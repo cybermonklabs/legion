@@ -476,13 +476,11 @@ func valueStripCases() map[string]valueStripCase {
 				served := waitingLineFieldsServed(t, mixed)
 				fixture := narrowingState(t)
 				for key, member := range waitingLineFieldsServed(t, whole) {
-					// The band of priorityContract follows the pod's highest contract too, and
-					// 133 is below it, so no member is served the priority that placed it.
+					// The bands of priorityContract and declaredWaitLineContract follow the pod's
+					// highest contract too, and 133 is below each, so no member is served the
+					// priority that placed it or the wait its worker declared.
 					want := maps.Clone(member)
 					delete(want, "priority")
-					// The band of declaredWaitLineContract follows the pod's highest contract as
-					// well, and 133 is below it, so no member is served the text its worker's
-					// declared wait gave.
 					delete(want, "waitingOn")
 					// This pod predates deliveryRankContract and is still served the root's board place.
 					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
@@ -1564,10 +1562,10 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	}
 }
 
-// The four exemptions staleClaim carries are the four it carried before a header existed, and a
-// caller that states a contract is exempt by none of them the less: a claim whose launch installs
-// no plugin, a claim whose update round is open, a claim stored working, and every claim of a
-// daemon that can relaunch nothing is served on the contract its registration recorded.
+// The exemptions staleClaim carries stand for a caller that states a contract as for one that
+// states none: a claim whose launch installs no plugin, a claim whose update round is open, a
+// claim stored ready, idle or working, and every claim of a daemon that can relaunch nothing is
+// served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	recorded := DaemonAPIVersion() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
@@ -1588,6 +1586,20 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 			harness: newHarness,
 			seed: func(t *testing.T, h *harness, token claim.Token) {
 				staleWith(t, h, token, func(c *supervise.Claim) { c.UpdateRound = "round-1" })
+			},
+		},
+		{
+			name:    "a claim stored ready",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateReady })
+			},
+		},
+		{
+			name:    "a claim stored idle",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateIdle })
 			},
 		},
 		{
@@ -1631,7 +1643,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 }
 
 // staleWith is the claim as makeStale left it, with one more field of the stale window set on it
-// — the open update round, or the working state a turn leaves — written to the store and the
+// — the open update round, or the ready, idle or working state — written to the store and the
 // machine rebuilt from it, as makeStale writes its own.
 func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise.Claim)) {
 	t.Helper()

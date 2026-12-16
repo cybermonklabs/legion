@@ -128,7 +128,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
 	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
-		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
+		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1, Report: `{"note":"the plan"}`})
 	r.board.show(Z, "todo")
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
@@ -973,8 +973,8 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 
 // answerIdle is sh's agent answering the daemon's next get_state as Oh My Pi answers it out of a
 // turn, not streaming, and each negotiation before it as prompt answers one. The daemon asks it
-// before it sends a phase task that adopts the issue's working copy (supervise's adoptionHeld),
-// so the pane given such a task reads the question before the prompt.
+// before it sends a phase task that adopts the issue's working copy (supervise's sendPending), so
+// the pane given such a task reads the question before the prompt.
 func (r *pauseDaemonRig) answerIdle(sh *shim) {
 	r.t.Helper()
 	frame := sh.next()

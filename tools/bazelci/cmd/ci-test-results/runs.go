@@ -257,7 +257,7 @@ func (f *eventFields) input(name string) string {
 // everyJob is ci.yaml's own every-job rule for a dispatch that runs no job alone: the every-job
 // input, or a dispatch of main or of a ref that is not a branch.
 func (f *eventFields) everyJob() bool {
-	if f.EventName != "workflow_dispatch" || f.input("two-builds-previous") != "" || f.input("formal-models-deep") == "true" {
+	if f.EventName != "workflow_dispatch" || f.input("two-builds-previous") != "" || f.input("formal-models-deep") == "true" || f.input("lean-cores-depth") != "" {
 		return false
 	}
 	return f.input("every-job") == "true" || f.ref == "refs/heads/main" || !strings.HasPrefix(f.ref, "refs/heads/")

@@ -496,7 +496,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
 
-		mustTake(t, "k's completion", applyFacts(t, pool, engine)("k-implemented", completed))
+		mustTake(t, "k's completion", complete(t, pool, engine, "k-implemented", completed))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "m", record.TaskDone, stepPlace(1))
@@ -844,8 +844,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
 
-		// Touch the issue in a settled transaction while b still holds k: handOn must see b's
-		// running step on s.issue and leave c waiting, without logging a hand-on.
+		// Touch the issue in a settled transaction while b still holds k: the core's hand-on must
+		// see b's running step and leave c waiting, without logging a hand-on.
 		logged.Reset()
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.store.DeleteHandover(ctx, tx, root.Key)

@@ -77,7 +77,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		t.Fatalf("the record of %s carries no movement before any fact: the column is not null and every row is stamped when it is written", movedIssue)
 	}
 
-	base := recorded.Add(time.Minute)
+	// A completion's moment is the workflow core's, which counts whole milliseconds (core.Time).
+	base := recorded.Add(time.Minute).Truncate(time.Millisecond)
 	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
 	assertMoved := func(what string, want time.Time) {
 		t.Helper()
@@ -107,7 +108,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// change below so that this one write is the only thing that could have marked the movement.
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"})
+		Role: claim.RoleTester, Claim: roleToken(t, movedIssue, claim.RoleTester), Generation: 1, HandoffRecord: "handoff-test"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the tester's handoff, want testing still: the fact must record a handoff and move nothing else", movedIssue, got)
 	}
@@ -141,7 +142,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// issue on to testing.
 	now = at(6)
 	applyMovement(t, pool, admission, engine, "api", "implementer-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleImplementer, Generation: 1, Commit: "c1", HandoffRecord: "handoff-implement", Summary: "written"})
+		Role: claim.RoleImplementer, Claim: roleToken(t, movedIssue, claim.RoleImplementer), Generation: 1, Commit: "c1", HandoffRecord: "handoff-implement", Summary: "written"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the implementer's completion, want testing: the completion must be the one that ends a phase", movedIssue, got)
 	}
@@ -664,22 +665,27 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 				issueKey, got.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 		}
 
-		// The control: an ordinary start of the same worker, through the same Engine.started.
+		// The control: an ordinary start of the same worker, through the same Engine.started, in a
+		// transaction opened as the daemon opens a fact's (store.Transact), whose commit scope the
+		// start's settle applies its core event in (corerun.Runner.ApplyIn).
 		started := resent.Add(time.Minute)
 		now = started
-		inTx(t, pool, func(tx pgx.Tx) {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			fact := engine.OpenFact(ctx)
 			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
 			if err != nil {
-				t.Fatalf("read the scope of %s's implementer: %v", issueKey, err)
+				return fmt.Errorf("read the scope of %s's implementer: %w", issueKey, err)
 			}
 			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
-				t.Fatalf("start the implementer of %s again: %v", issueKey, err)
+				return fmt.Errorf("start the implementer of %s again: %w", issueKey, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {
-				t.Fatalf("settle the start of %s: %v", issueKey, err)
+				return fmt.Errorf("settle the start of %s: %w", issueKey, err)
 			}
-		})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if got := movedAt(t, pool, issueKey); !got.Equal(started) {
 			t.Fatalf("after an ordinary start of %s's implementer the record says the issue last moved at %s, want %s, the moment of that start: only the resend is no movement",
 				issueKey, got.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano))
