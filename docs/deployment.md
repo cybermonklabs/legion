@@ -406,6 +406,9 @@ This lets concurrent pod cache writers finish without waiting forever on a stuck
 The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.
 Upstream work, cache invalidation and last-use updates still end with the request's context.
 Cache read or write errors do not fail the GitHub call.
+Beside the entries, `.reads` records the finished objects the pod read, which the `first` and `repeated` counts of the `legion_gh_calls` line below come from: the SHA-256 of each exact request path, and no token or answer.
+It keeps the 32,768 most recently read paths, a megabyte, and drops the least recently read first; no path expires, since a finished object never changes.
+It is written whole under the cache lock, with its own five-second deadline, and a record that is not a whole list of digests is replaced.
 
 `legion gh` refuses no REST call for the number of calls its session has made, and keeps no allowance: Legion sets no limit on an agent's GitHub calls.
 The relay and bundle-authenticated curl reads send every request upstream and count it on the call's `legion_gh_calls` line below.
@@ -471,7 +474,11 @@ It does not indicate whether GitHub charged quota.
 `rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the attempts of the guard's own visibility reads, and those of the shared check's visibility read and fork-parent lookup that a separate `legion gh` hands to the call that runs the guard.
 `charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` is always 0, since `legion gh` refuses no call for its number, and stays because readers of the line parse it; `cache_errors` counts cache failures.
 These outcome totals and the routes include both caller and guard requests.
-Each `rest_paths` value is an object of nonzero `charged` and `revalidated` counts.
+Each `rest_paths` value is an object of nonzero `charged`, `revalidated`, `first` and `repeated` counts.
+`first` and `repeated` count the answered reads, a 2xx or a 3xx, of a finished object: a job's log (`actions/jobs/{id}/logs`), a run's or an attempt's logs (`actions/runs/{id}/logs`, `actions/runs/{id}/attempts/{n}/logs`), an artifact's archive (`actions/artifacts/{id}/zip`) or a blob (`git/blobs/{sha}`).
+A read is `first` where no `legion gh` of the pod had read its exact path, and `repeated` where one had, so `repeated` counts the reads a cache kept for the pod's life would answer.
+A read the pod's record could not be checked against counts as a cache error and as neither, so where a finished object's route has more `charged` and `revalidated` than `first` and `repeated`, the rest are reads nobody can say were repeated, as is every read of a `legion gh` built before these two counts.
+An attempt's logs share the route `actions/runs/*/attempts` with the attempt's own record and its jobs, which neither count.
 Repository routes use at most four path segments after the repository, or `repo` for the repository itself.
 Routes outside a repository retain a leading `/` and at most two segments, such as `/user/repos`.
 Digit-bearing segments become `*`, and each route key is cut at 64 bytes.

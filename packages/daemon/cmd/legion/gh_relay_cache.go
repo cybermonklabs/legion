@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -39,6 +40,11 @@ const (
 	ghCacheHeaderSize    = ghCacheNonceOffset + 12
 	ghCacheVersion       = 2
 	ghCacheTagSize       = 16
+	// The record of finished objects the pod read (finishedRead): the SHA-256 of each exact path,
+	// least recently read first, beside the entries. Past the bound the least recently read path
+	// is dropped; 32,768 paths is a megabyte of digests.
+	ghCacheReadsFile  = ".reads"
+	ghCacheReadsBound = 32768
 )
 
 var errGhCachePrivate = errors.New("the gh cache is not a private regular store")
@@ -51,6 +57,7 @@ type ghRelayCache struct {
 	uid                     int
 	now                     func() time.Time
 	answerBound, totalBound int64
+	readsBound              int
 	// Tests advance the completed store's deadline only after it finds a held lock.
 	finalizeContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// load's open of an entry, ghOpenPrivate. Tests act between its answer and load's use of it.
@@ -118,7 +125,7 @@ func newGhRelayCache() *ghRelayCache {
 		dir = filepath.Join(base, "legion-gh")
 	}
 	return &ghRelayCache{dir: dir, uid: os.Getuid(), now: time.Now,
-		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, finalizeContext: context.WithTimeout,
+		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, readsBound: ghCacheReadsBound, finalizeContext: context.WithTimeout,
 		openEntry: ghOpenPrivate, pending: make(map[string]*ghCachePublication)}
 }
 
@@ -283,6 +290,103 @@ func (c *ghRelayCache) request(request *http.Request, onError func()) *ghCacheRe
 		}
 	}
 	return r
+}
+
+// ghFinishedObjects are the REST paths of objects GitHub never changes once they exist: a job's
+// log, a run's logs, an attempt's logs, an artifact's archive, and a blob, which its SHA names.
+// A second read of one in a pod is one a cache kept for the pod's life would answer.
+var ghFinishedObjects = []string{
+	"/repos/*/*/actions/jobs/*/logs",
+	"/repos/*/*/actions/runs/*/logs",
+	"/repos/*/*/actions/runs/*/attempts/*/logs",
+	"/repos/*/*/actions/artifacts/*/zip",
+	"/repos/*/*/git/blobs/*",
+}
+
+func ghFinishedObject(urlPath string) bool {
+	for _, pattern := range ghFinishedObjects {
+		if matched, _ := path.Match(pattern, urlPath); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// finishedRead keeps an answered read of a finished object in the pod's record, and answers
+// whether an earlier read of the pod had read its exact path: Repeated, or First where none had. It
+// counts and sends nothing else. A read GitHub refused or did not answer is no read, and any other
+// request answers neither. Where the record cannot be read or written, onError counts a cache
+// error and the read answers neither. Like a completed answer's store, the record's write is
+// bounded by its own deadline rather than gh's hangup.
+func (c *ghRelayCache) finishedRead(request *http.Request, status int, onError func()) ghRouteCounts {
+	if !strings.EqualFold(request.URL.Hostname(), "api.github.com") || request.Method != http.MethodGet ||
+		status < http.StatusOK || status >= http.StatusBadRequest || !ghFinishedObject(request.URL.Path) {
+		return ghRouteCounts{}
+	}
+	ctx, cancel := c.finalizeContext(context.WithoutCancel(request.Context()), ghCacheFinalizeBound)
+	defer cancel()
+	digest := sha256.Sum256([]byte(request.URL.Path))
+	var before bool
+	err := ghWithDirLock(ctx, c.dir, c.uid, func() error {
+		var err error
+		before, err = c.recordRead(digest)
+		return err
+	})
+	switch {
+	case err != nil:
+		onError()
+		return ghRouteCounts{}
+	case before:
+		return ghRouteCounts{Repeated: 1}
+	default:
+		return ghRouteCounts{First: 1}
+	}
+}
+
+// recordRead holds the directory's lock. It answers whether the record holds digest, and keeps
+// digest as the most recently read. A record that is no whole list of digests within the bound
+// is replaced by one holding digest alone, and the read is answered with an error, since nothing
+// can say whether it was read before.
+func (c *ghRelayCache) recordRead(digest [sha256.Size]byte) (bool, error) {
+	var data []byte
+	file, info, err := ghOpenPrivate(c.dir, ghCacheReadsFile, c.uid)
+	switch {
+	case err == nil:
+		size := info.Size()
+		if size%sha256.Size != 0 || size > int64(c.readsBound)*sha256.Size {
+			file.Close()
+			if err := ghReplaceFile(filepath.Join(c.dir, ghCacheReadsFile), ghCacheReadsFile+"-", digest[:]); err != nil {
+				return false, err
+			}
+			return false, errGhCachePrivate
+		}
+		data = make([]byte, size, size+sha256.Size)
+		_, err = io.ReadFull(file, data)
+		file.Close()
+		if err != nil {
+			return false, err
+		}
+	case !os.IsNotExist(err):
+		return false, err
+	}
+	found := -1
+	for at := 0; at < len(data); at += sha256.Size {
+		if bytes.Equal(data[at:at+sha256.Size], digest[:]) {
+			found = at
+			break
+		}
+	}
+	if found >= 0 && found == len(data)-sha256.Size {
+		return true, nil
+	}
+	if found >= 0 {
+		data = append(data[:found], data[found+sha256.Size:]...)
+	}
+	data = append(data, digest[:]...)
+	if over := len(data) - c.readsBound*sha256.Size; over > 0 {
+		data = data[over:]
+	}
+	return found >= 0, ghReplaceFile(filepath.Join(c.dir, ghCacheReadsFile), ghCacheReadsFile+"-", data)
 }
 
 func (r *ghCacheRead) load() *ghCacheEntry {
@@ -649,10 +753,13 @@ func (c *ghRelayCache) trim() (int64, error) {
 		for _, item := range batch {
 			name := item.Name()
 			// Only these private regular temporaries belong to ghReplaceFile's cache
-			// writes. Every writer holds .lock, so none can still be active here.
+			// writes and the record's. Every writer holds .lock, so none can still be active here.
 			suffix, temporary := strings.CutPrefix(name, ".entry-")
 			if !temporary {
 				suffix, temporary = strings.CutPrefix(name, ".size-")
+			}
+			if !temporary {
+				suffix, temporary = strings.CutPrefix(name, ghCacheReadsFile+"-")
 			}
 			if temporary && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
 				file, _, openErr := ghOpenPrivate(c.dir, name, c.uid)

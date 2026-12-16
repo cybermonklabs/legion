@@ -539,13 +539,16 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 	}
 	for cycle := range 3 {
 		// These are the files a process death leaves after creating .writing and while
-		// ghReplaceFile is writing either temporary. Even a plausible .size must be recounted.
+		// ghReplaceFile is writing a temporary, the record of finished reads' among them. Even a
+		// plausible .size must be recounted.
 		entryTemp := filepath.Join(cache.dir, ".entry-"+strconv.Itoa(cycle))
 		sizeTemp := filepath.Join(cache.dir, ".size-"+strconv.Itoa(cycle))
+		readsTemp := filepath.Join(cache.dir, ghCacheReadsFile+"-"+strconv.Itoa(cycle))
 		for path, data := range map[string][]byte{
 			filepath.Join(cache.dir, ".writing"): nil,
 			entryTemp:                            []byte(strings.Repeat("x", 32<<10)),
 			sizeTemp:                             []byte("uncommitted total"),
+			readsTemp:                            []byte(strings.Repeat("r", 64)),
 			filepath.Join(cache.dir, ".size"):    []byte("0"),
 		} {
 			if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -554,13 +557,13 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 		}
 		// Negative control: an ordinary revalidated hit neither scans nor reclaims orphans.
 		ghCacheBoundaryHit(t, cache, "/keep", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp} {
 			if _, err := os.Stat(path); err != nil {
 				t.Fatalf("a normal hit reclaimed an orphan: %v", err)
 			}
 		}
 		ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp, filepath.Join(cache.dir, ".writing")} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp, filepath.Join(cache.dir, ".writing")} {
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Errorf("interrupted write survived recovery: %s: %v", path, err)
 			}
@@ -582,7 +585,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile} {
 		if err := os.WriteFile(filepath.Join(cache.dir, name), []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -630,7 +633,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 			t.Errorf("orphan survived the writer's end: %s: %v", name, err)
 		}
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ".entry-901", ".size-902", ".entry-903"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile, ".entry-901", ".size-902", ".entry-903"} {
 		if _, err := os.Lstat(filepath.Join(cache.dir, name)); err != nil {
 			t.Errorf("recovery removed an unrelated or unsafe file: %s: %v", name, err)
 		}
