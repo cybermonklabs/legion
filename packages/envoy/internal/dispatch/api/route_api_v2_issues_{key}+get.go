@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
 		Read: readNoHistory, // The includes read issue facts, reach, design gates and sampled Legion state.
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
-			"creation order as GET /api/v2/issues/{key}/artifacts lists them; " + earlierPageCaller +
+			"creation order as GET /api/v2/issues/{key}/artifacts lists them. " + earlierPageCaller +
 			" also gets each deleted document in artifacts " + earlierPageNoMark + ", which that list leaves out. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
 			"statement on the issue's documents. It carries " + issuePriorityFields +
