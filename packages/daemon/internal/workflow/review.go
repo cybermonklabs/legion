@@ -112,11 +112,12 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // ciFailedAt raises the core's head_failed{ci} (design row 1 of INFRA-3570) for pr's task, the task
 // whose branch pr is on, once a settlement applied: where the settlement stands for pr's head
 // (CheckedHead is HeadSHA), names a failed check (Failing), and the plan's task is one a CI failure
-// raises the event for (ciFailureRaises). The key names the pull request and the head, so a failure
-// at one head applies once however many settlements of that head follow: a task the first one moved
-// is not moved again for the same head. The core judges the rest (headFailed): a head that is no
-// longer the task's own pull request's is stale there, and a task that neither runs nor waits
-// passed moves nothing.
+// raises the event for (ciFailureRaises). The event carries the failing and cancelled checks. Its
+// key names the pull request, the head and the failing checks in order, so a settlement that names
+// the same failing checks again applies nothing, and one that names a newly failing check applies
+// once: the core then grows the task's last return and tells its worker, with no second return
+// (headFailed's repeat). The core judges the rest: a head that is no longer the task's own pull
+// request's is stale there, and a task that neither runs nor waits passed moves nothing.
 func (e *Engine) ciFailedAt(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
 	if pr.Task == "" || pr.CheckedHead == "" || pr.CheckedHead != pr.HeadSHA || len(pr.Failing) == 0 {
 		return nil
@@ -129,8 +130,9 @@ func (e *Engine) ciFailedAt(ctx context.Context, tx pgx.Tx, pr record.PullReques
 	if err != nil || stored == nil || !ciFailureRaises(*stored, pr.Task) {
 		return err
 	}
-	key := fmt.Sprintf("head_failed:ci:%s#%d:%s", pr.Repo, pr.Number, pr.HeadSHA)
-	return e.coreEvents.HeadFailed(ctx, tx, issue.Key, key, pr.Task, pr.HeadSHA, coreflow.HeadFailedCI)
+	failing := slices.Sorted(slices.Values(pr.Failing))
+	key := fmt.Sprintf("head_failed:ci:%s#%d:%s:%s", pr.Repo, pr.Number, pr.HeadSHA, strings.Join(failing, ","))
+	return e.coreEvents.HeadFailed(ctx, tx, issue.Key, key, pr.Task, pr.HeadSHA, coreflow.HeadFailedCI, pr.Failing, pr.Cancelled)
 }
 
 // ciFailureRaises says whether a failed CI check at the head of task's own pull request raises the

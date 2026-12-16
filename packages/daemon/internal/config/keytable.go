@@ -432,6 +432,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.ReviewRoundCap = v }),
 		},
 		{
+			Name: "rerun_fresh_after", RequiredBy: "no",
+			Description: "How many times in a row a task's step may run again — the work sent back to the place that failed, by a failed step or a red CI settlement — before its next start begins a fresh session of the step's agent rather than resuming it, and the issue's architect is told (`rerun-fresh`); at twice that many the project's controller is told (`rerun-controller`). On a step the owner works the controller is told at the first bound instead and nothing at the second. A pass of the step, or a return to another place, starts the count again; a value below 1 is refused, so no file turns this off.",
+			Positive:    &positiveKey{Value: 5, Count: func(c *Config) *int { return &c.RerunFreshAfter }},
+		},
+		{
 			Name: "github_graphql_share", Default: "`0.5`: each query is followed by a pause as long as it took", RequiredBy: "no",
 			Description: "The share of the time this daemon's merge-state queries of one GitHub App installation may keep GitHub's GraphQL API at work: after each query the next waits (1 - share) / share of the time it took, at most 15 minutes. GitHub allows an installation 60 seconds of query processing time in 60 seconds, and every daemon that reads with the same installation spends that one allowance, so a deployment sets it near 1 divided by the number of daemons sharing the installation; a value below `0.01` (one daemon in a hundred) or above 1 is refused, and so is a value that is not a finite number.",
 			Read:        reads(readShare, func(f *fileConfig, v *float64) { f.GitHubGraphQLShare = v }),

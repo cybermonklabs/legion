@@ -96,6 +96,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
+	returns, err := record.LastReturnsOf(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	for i := range s.Tasks {
+		if last, ok := returns[s.Tasks[i].ID]; ok {
+			s.Tasks[i].LastReturn = workflow.HeadReturn{Head: last.Head, Failing: last.Failing}
+		}
+	}
 	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	if err != nil {
 		return workflow.State{}, err

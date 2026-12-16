@@ -261,6 +261,14 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
+		// The task's last head_failed return (design row 1 of INFRA-3570), which the core records at
+		// a return and grows at a repeat whose checks newly fail.
+		if task.LastReturn.Head != before.LastReturn.Head || !slices.Equal(task.LastReturn.Failing, before.LastReturn.Failing) {
+			if err := record.SetLastReturn(ctx, tx, issue.Key, issue.Generation, task.ID,
+				record.LastReturn{Head: task.LastReturn.Head, Failing: task.LastReturn.Failing}); err != nil {
+				return "", err
+			}
+		}
 		if task.PassedHead != before.PassedHead && task.PassedHead != "" {
 			if err := c.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task.ID, task.PassedHead); err != nil {
 				return "", err

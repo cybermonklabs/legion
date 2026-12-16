@@ -336,3 +336,46 @@ func TestADefectsNextChangeStartsBeforeAnyMergeOnceNoRunIsOpen(t *testing.T) {
 			key, uncarried, carried, root.Generation+1)
 	}
 }
+
+// No next change starts for an issue out of the workflow (INFRA-3570 R22, the proved ChangeGuard's
+// outOfWorkflow, which is !InWorkflow): one whose status a person or the controller parks or closes
+// with (record.OutOfWorkflow), or one that stands done. LEGION-208, with no run open, records a
+// defect through the workflow core's door (Engine.RecordDefect), which asks the start outside
+// verifying; the issue keeps its generation, no change opens, and the defect stays open and carried
+// by none. Its controls: a gate on the status alone, under which the issue that stands done with a
+// status of the workflow starts a change; and no gate at all, under which the parked issue does too.
+func TestNoNextChangeStartsForAnIssueOutOfTheWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		status string
+	}{
+		{name: "it stands done with a status of the workflow", at: phase.Done, status: "in_progress"},
+		{name: "a person parked it in backlog", at: phase.Admitted, status: "backlog"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
+				Project: "LEGION", Title: "root", Phase: tc.at, Generation: waitGeneration, Status: tc.status, DispatchStatus: tc.status,
+				Rank: "U", LastDispatchSeq: 1}, tc.at)
+			seedTreeLifecycle(t, rig.pool, waitRoot)
+			if open := openRunsNow(t, rig.pool, waitRoot); len(open) != 0 {
+				t.Fatalf("the open runs of %s = %+v, want none: only the gate can hold the change", waitRoot, open)
+			}
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
+				if err != nil {
+					return err
+				}
+				return rig.engine.RecordDefect(ctx, tx, *issue, claim.RoleTester, headOne, openRunsDefect)
+			})
+			rig.noChange(waitRoot, waitGeneration)
+			if uncarried, carried := defectCarry(t, rig.pool, waitRoot); uncarried != 1 || carried != 0 {
+				t.Fatalf("the defects of %s: %d carried by no change, newest carry %d; want the defect open and carried by none",
+					waitRoot, uncarried, carried)
+			}
+		})
+	}
+}

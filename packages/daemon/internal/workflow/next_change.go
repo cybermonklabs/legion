@@ -651,20 +651,22 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	return ended, nil
 }
 
-// startChangeIfDue is the judge's start of a next change of issue, which waits in verifying with
-// view, its close's reading, holding something: each check Dispatch now computes as a fail is
-// recorded as a reason (recordCheckReasons), and where a reason waits that no change carries, the
-// change's moment has come (changeDue) and no run of the issue is open, the change starts in place
-// (StartNextChange). Where the merger's completion is what holds the change, the checks are read
-// again when the hour after the merge falls due, so the change starts then with no other event.
+// startChangeIfDue is the judge's start of a next change of issue, in any phase it stands in, where
+// a reason waits: each check Dispatch now computes as a fail is recorded as a reason
+// (recordCheckReasons), and where a reason waits that no change carries, the change's moment has
+// come (changeDue) and no run of the issue is open, the change starts in place (StartNextChange).
+// In verifying, where the merger's completion is what holds the change, the checks are read again
+// when the hour after the merge falls due, so the change starts then with no other event.
 //
 // The change starts exactly when no run of the issue is open, and only then (INFRA-3570 R22): every
 // run the record holds open, of any generation (record.Store.OpenRuns), the run of an earlier
 // generation whose task the plan in force no longer holds among them, as the workflow core reads
 // them. No task holds the change: a task that waits on its inputs, or on a declared wait, and a
-// cancelled task have no open run. The fact's settle asks this function again when it ends a run
-// of an issue in verifying (changeAfterRunEnds), so the change starts at the end of the last open
-// run with no other event.
+// cancelled task have no open run. The fact's settle asks this function again when it ends a run of
+// the issue, in any phase (changeAfterRunEnds), and so does the record of a defect outside verifying
+// (RecordDefect), so the change starts at the end of the last open run with no other event. An
+// issue out of the workflow starts no change (InWorkflow: a status a person or the controller parks
+// or closes with, or the phase done), as the proved guard's outOfWorkflow reads it.
 //
 // In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs
 // again (D10). An issue whose change is already open is refused by StartNextChange's one guard,
@@ -672,7 +674,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || record.OutOfWorkflow(issue.Status) {
+	if err != nil || issue == nil || !InWorkflow(*issue) {
 		return false, err
 	}
 	view, err := e.closeWait(ctx, tx, *issue)

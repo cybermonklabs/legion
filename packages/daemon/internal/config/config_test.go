@@ -259,6 +259,7 @@ func defaultsFor(port int) Config {
 		WorkerSilence:        30 * time.Minute,
 		WorkerBackground:     4 * time.Hour,
 		ReviewRoundCap:       3,
+		RerunFreshAfter:      5,
 		ControllerLaunch:     ControllerLaunchOperator,
 		// The controller replacement bounds a file that names neither key runs on
 		// (dispatch://INFRA-2045 R2 and R3).

@@ -163,10 +163,11 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // reported defect's of the issue is that defect, and nothing is written; otherwise the defect is
 // recorded at the issue's generation for role at head, the stored wait that close-wait.md renders
 // names it (waitNamesDefects), and the owning architect is told (defect-reported). The next change
-// of the issue carries it (R22). That change waits for no run of the issue to be open, of any
-// generation: in verifying it starts here where its moment has come and no run is open, and
-// otherwise no sooner than the end of the last open run, whose settle judges the start again
-// (startChangeIfDue, changeAfterRunEnds, INFRA-3570).
+// of the issue carries it (R22). That change starts in any phase of an issue in the workflow once
+// no run of the issue is open, of any generation: here where its moment has come and no run is
+// open (in verifying through the judge of the close), and otherwise no sooner than the end of the
+// last open run, whose settle judges the start again (startChangeIfDue, changeAfterRunEnds,
+// INFRA-3570).
 func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
@@ -193,7 +194,7 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-		"Legion recorded defect %d of %s at head %s, the %s's failure that no return can take back: %s The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
+		"Legion recorded defect %d of %s at head %s, the %s's failure that no return can take back: %s The next change of %s carries it and starts once no run of the issue is open; withdraw it with withdraw_defect where it is no defect.",
 		id, issue.Key, head, role, strings.TrimSpace(text), issue.Key)}); err != nil {
 		return err
 	}

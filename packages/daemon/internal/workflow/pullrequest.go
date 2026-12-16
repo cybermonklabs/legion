@@ -66,6 +66,11 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err != nil {
 		return err
 	}
+	// A write that moves the head away from the head of its task's last head_failed return clears
+	// that return, so a failure at the new head returns the task again (clearLastReturnOnHeadMove).
+	if err := e.clearLastReturnOnHeadMove(ctx, tx, recorded, pr); err != nil {
+		return err
+	}
 	// A conflict notice is of one head (record.PullRequest.ConflictNotice), and a write that moves
 	// the head ends it: a head that moves away and comes back is told of its conflict afresh
 	// (tellConfirmedConflict) rather than finding the old head's delivery standing. The move is
@@ -1787,7 +1792,7 @@ func (e *Engine) mergeFailedAt(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return false, nil
 	}
 	key := fmt.Sprintf("head_failed:merge:%s#%d:%s", pr.Repo, pr.Number, fact.Head)
-	if err := e.coreEvents.HeadFailed(ctx, tx, issue.Key, key, task, fact.Head, coreflow.HeadFailedMerge); err != nil {
+	if err := e.coreEvents.HeadFailed(ctx, tx, issue.Key, key, task, fact.Head, coreflow.HeadFailedMerge, nil, nil); err != nil {
 		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the merge of a task that implements nothing failed at its head; the core decides what goes back",
