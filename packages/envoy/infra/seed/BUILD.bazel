@@ -51,11 +51,6 @@ go_test(
     deadline = 1800,  # keep
     embed = [":seed"],
     race = "on",  # keep
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/fixtureenv",

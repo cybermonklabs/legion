@@ -274,7 +274,9 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 // test rig's servers listen on loopback alone, so the address is one a relay of this test's own
 // holds on that interface, which carries the connection to the server at uri: a connect that the
 // refusal lets through still reaches the NATS the test started, and no test reaches a NATS it did
-// not start.
+// not start. On GitHub Actions a machine with no such address fails the test rather than skipping
+// it: CI runs these tests in bus_remote_reach_test, which keeps the machine's network, and a run
+// that lost it must say so.
 func remoteLookingURL(t *testing.T, uri string) string {
 	t.Helper()
 	addresses, err := net.InterfaceAddrs()
@@ -288,7 +290,11 @@ func remoteLookingURL(t *testing.T, uri string) string {
 		}
 		return startRelayProxyFrom(t, network.IP.String(), uri).url()
 	}
-	t.Skip("no non-loopback IPv4 address on this machine to reach the test server by")
+	const none = "no non-loopback IPv4 address on this machine to reach the test server by"
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatal(none)
+	}
+	t.Skip(none)
 	return ""
 }
 
