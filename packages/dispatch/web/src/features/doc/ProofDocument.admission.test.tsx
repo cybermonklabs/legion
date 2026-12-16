@@ -244,8 +244,8 @@ test("ProofDocument keeps locally saved edits when another 404 blocks admission"
 // as the issue's and the project's document addresses do (`DeletedDocumentRoute`). The editor
 // takes the input its page holds that it has not read yet, and its live document goes with it;
 // every saved edit of the document stays, whatever count of deletes it was written at, and the
-// page shows them and offers no restore.
-test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, and offers no restore", async () => {
+// page shows them and offers no restore. Input the store refused shows there as not saved.
+test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, shows refused input as not saved, and offers no restore", async () => {
   const document = { ...artifact, id: "artifact-deleted-keeps-edits" };
   for (const [client, count] of [
     [1, 0],
@@ -264,6 +264,9 @@ test("a document's deleted page saves the editor's unread input, drops its live 
     const { connections, editors, sync, view } = renderProofDocument({ document, queryClient });
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
+    const live = connections[0];
+    if (live === undefined) throw new Error("the page opened a connection");
+    live.outcome = { unsaved: [{ from: 1, runs: ["typed as it was deleted"], to: 1 }] };
     getArtifactText.mockRejectedValue(
       new ApiError(410, {
         code: "ARTIFACT_DELETED",
@@ -287,10 +290,13 @@ test("a document's deleted page saves the editor's unread input, drops its live 
 
     const page = await screen.findByTestId("deleted-document");
     // The switch removes the editor's root in the commit that draws the deleted page, before the
-    // editor's teardown, so the editor takes its unread input in that commit.
-    expect(editors[0]?.saves).toEqual([true]);
-    await waitFor(() => expect(connections[0]?.savedAsked).toBe(1));
-    expect(connections[0]?.destroyed).toBe(true);
+    // editor's teardown, so the editor takes its unread input in that commit; the teardown after
+    // it takes what is left, with the root gone.
+    expect(editors[0]?.saves).toEqual([true, false]);
+    await waitFor(() => expect(live.savedAsked).toBe(2));
+    expect(live.destroyed).toBe(true);
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed as it was deleted")).not.toBeNull();
     expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
     expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
     await waitFor(() => expect(within(page).getAllByTestId("kept-edit")).toHaveLength(4));
@@ -686,7 +692,9 @@ test.each([
       expect(editors[0]?.destroyed, "the editor waits for the save").toBe(false);
       act(() => release());
       await waitFor(() => expect(connections[0]?.destroyed).toBe(true));
-      expect(connections[0]?.savedAsked).toBe(1);
+      // The teardown has the editor take what was typed while the save waited, then closes it.
+      expect(connections[0]?.savedAsked).toBe(2);
+      expect(editors[0]?.saves).toEqual([true, true]);
       expect(editors[0]?.destroyed).toBe(true);
       await waitFor(() => expect(connections).toHaveLength(2));
     } finally {
@@ -719,6 +727,43 @@ test("ProofDocument tears down and reconnects after a refused socket whose save 
     );
   } finally {
     view.unmount();
+  }
+});
+
+// A store that refused the editor's last input - the browser's quota, say - holds none of it: the
+// page shows that input as not saved, with its text and Copy text, and keeps showing it beside the
+// fresh copy it opens after a 4410 close, which a later connection's answers do not take away.
+test("ProofDocument shows input the store refused as not saved, with Copy text, beside the fresh copy it opens after a 4410", async () => {
+  const user = userEvent.setup();
+  const copied: string[] = [];
+  const writeText = spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => {
+    copied.push(text);
+  });
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { callbacks, connections, editors, sync, view } = renderProofDocument({
+    document: { ...artifact, id: "artifact-refused-save" },
+    fake,
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.outcome = { unsaved: [{ from: 1, runs: ["typed as it closed"], to: 1 }] };
+    expect(screen.queryByRole("region", { name: "Edits not saved" })).toBeNull();
+
+    act(() => callbacks.at(-1)?.onDeletedSinceOpened());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    await act(async () => fake.sync());
+    await waitFor(() => expect(editors).toHaveLength(2));
+    const notice = screen.getByRole("region", { name: "Edits not saved" });
+    expect(within(notice).getByText("typed as it closed")).not.toBeNull();
+    await user.click(within(notice).getByRole("button", { name: "Copy text" }));
+    await waitFor(() => expect(copied).toEqual(["typed as it closed"]));
+  } finally {
+    view.unmount();
+    writeText.mockRestore();
   }
 });
 

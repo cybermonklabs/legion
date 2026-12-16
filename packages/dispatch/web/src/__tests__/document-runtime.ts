@@ -14,6 +14,7 @@ import type {
   ConnectionStatus,
   DocumentConnection,
   PendingState,
+  SaveOutcome,
 } from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
@@ -87,6 +88,8 @@ export interface FakeEditor {
 
 interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
+  /** What each `saved` answers of the store: none unsaved, unless a test says otherwise. */
+  outcome: SaveOutcome;
   /** How many times the host asked the server to admit this connection again. */
   readmitted: number;
   /** How many times the host waited for this connection's edits to be saved rows (`saved`). */
@@ -161,9 +164,11 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       readmit() {
         connection.readmitted += 1;
       },
+      outcome: { unsaved: [] },
       readmitted: 0,
       async saved() {
         connection.savedAsked += 1;
+        return connection.outcome;
       },
       savedAsked: 0,
     };

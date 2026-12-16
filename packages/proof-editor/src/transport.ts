@@ -15,7 +15,12 @@ import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
 import { openPendingEdits, type RowWriter } from "./pending-edits";
-import { type PendingState, type PendingSync, startPendingSync } from "./pending-sync";
+import {
+  type PendingState,
+  type PendingSync,
+  type SaveOutcome,
+  startPendingSync,
+} from "./pending-sync";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {
@@ -29,8 +34,19 @@ export {
   type PendingState,
   type PendingSync,
   type PendingSyncOptions,
+  type SaveOutcome,
   startPendingSync,
+  type UnsavedEntry,
 } from "./pending-sync";
+
+declare global {
+  interface Window {
+    /** A browser check sets this to hold the page's document sockets: while it is true, a socket
+     *  sends nothing, so an edit typed meanwhile is a saved row the server never received. The
+     *  page never sets it. */
+    __dispatchHoldSocketSends?: boolean;
+  }
+}
 
 /** What the connection reports of its socket: the provider's status, with its `disconnected`
  *  read as `offline`. */
@@ -52,10 +68,11 @@ export interface DocumentConnection {
   readmit(): void;
   /**
    * Settles once each edit this connection's page recorded so far, and each it records while this
-   * waits, is a saved row, or the store refused it (`PendingSync.saved`): a host about to tear its
-   * editor down waits for it (`ProofEditorConstruction.saveInputBeforeTeardown`).
+   * waits, is a saved row, or the store refused it, with what the store answered
+   * (`PendingSync.saved`): a host about to tear its editor down waits for it
+   * (`ProofEditorConstruction.saveInputBeforeTeardown`), and shows a refused edit as unsaved.
    */
-  saved(): Promise<void>;
+  saved(): Promise<SaveOutcome>;
 }
 
 export interface ConnectionCallbacks {
@@ -153,6 +170,11 @@ export function createDocumentConnection({
     }
 
     override send(data: Parameters<WebSocket["send"]>[0]): void {
+      // A held frame never reaches the socket, so the pending sync counts no frame of it written,
+      // and no acknowledgement clears a row for it.
+      if (typeof window !== "undefined" && window.__dispatchHoldSocketSends === true) {
+        return;
+      }
       super.send(data);
       if (data instanceof Uint8Array) {
         sync?.frameWritten(data);
@@ -303,7 +325,7 @@ export function createDocumentConnection({
       }
     },
     saved() {
-      return sync?.saved() ?? Promise.resolve();
+      return sync?.saved() ?? Promise.resolve({ unsaved: [] });
     },
   };
 }

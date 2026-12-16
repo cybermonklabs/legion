@@ -2,6 +2,7 @@ import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
+import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -103,6 +104,7 @@ import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
 
 /** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
@@ -193,20 +195,6 @@ function admissionBlock(error: unknown): AdmissionBlock {
     return { kind: "deleted", message };
   }
   return { kind: "failed", message };
-}
-
-/** Has `construction`'s editor take the input its page holds that it has not read yet, an open
- *  composition's text among it, and answers once that input is a saved row of `connection`: what
- *  a teardown of the editor would lose. A teardown follows either way, so it never rejects. */
-function saveUnreadInput(
-  construction: EditorConstruction,
-  connection: DocumentConnection
-): Promise<void> {
-  return construction
-    .saveInputBeforeTeardown(() => connection.saved())
-    .catch((error: unknown) => {
-      console.error("Could not save the editor's unread input before its teardown", error);
-    });
 }
 
 /** How long a socket the server refused as outside the Proof schema, or a read that found content
@@ -418,9 +406,11 @@ export function ProofDocument({
 }: ProofDocumentProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
-  // The editor effect's construction, for the close below: the editor from its construction on,
+  // The editor effect's construction, for an access change: the editor from its construction on,
   // built or still building.
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
+  // The editor effect's editing session, for the close below.
+  const sessionRef = useRef<EditingSession | undefined>(undefined);
   // The handle this document's references are drawn through, beside the ref the callbacks reach
   // it by: the titles are a render of their own, so the surface that draws them re-renders with
   // the editor it draws into.
@@ -937,19 +927,10 @@ export function ProofDocument({
 
   // A parent that draws something else in the document's place, as the deleted page on a 410 read
   // (`DeletedDocumentRoute`), removes the editor's root in that commit, and the effect below tears
-  // the editor down only after it. So the editor takes its unread input here, while its root still
-  // stands and an open composition can still end. Nothing can wait in a commit: the teardown that
-  // follows closes the store only after that input's write (`PendingSync.destroy`).
-  useLayoutEffect(
-    () => () => {
-      const construction = constructionRef.current;
-      const connection = connectionRef.current;
-      if (construction !== undefined && connection !== undefined) {
-        void saveUnreadInput(construction, connection);
-      }
-    },
-    []
-  );
+  // the editor down only after it. So the session has the editor take its unread input here, while
+  // its root still stands and an open composition can still end. Nothing can wait in a commit: the
+  // teardown that follows closes the store only after that input's write (`PendingSync.destroy`).
+  useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
 
   useEffect(() => {
     const parent = root.current;
@@ -962,9 +943,13 @@ export function ProofDocument({
     let editor: EditorHandle | undefined;
     // The editor as it is constructed, before its build draws a block, until its teardown: the
     // handle arrives only after the build's last batch, and the editor is on the screen and takes
-    // edits from its first, so the teardown and an admission reach the editor being built through
-    // this. Its `destroy` and `setAccess` are the bound handle's own.
+    // edits from its first, so an admission reaches the editor being built through this. Its
+    // `destroy` and `setAccess` are the bound handle's own.
     let construction: EditorConstruction | undefined;
+    // The document's connection and the editor drawn over it, opened and mounted through this,
+    // which closes the editor only once it has taken the input its page holds that it has not read.
+    const session = createEditingSession(artifact.id);
+    sessionRef.current = session;
     // Whether the host has this effect's editor: its view as it was constructed, or its handle.
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
@@ -1003,10 +988,9 @@ export function ProofDocument({
       currentSync = undefined;
       if (mounted && syncWaitOver) setSyncGivenUp(true);
       disposeEditorBindings?.();
-      // The construction is the editor, built or still building: destroying it tears a bound
-      // editor down and stops a build still running alike.
-      void construction?.destroy();
-      document?.destroy();
+      // The session closes the editor, built or still building - a bound editor is torn down and a
+      // build still running stops alike - and then its connection.
+      session.close();
       if (editorRef.current === tornDown) {
         editorRef.current = undefined;
       }
@@ -1128,19 +1112,15 @@ export function ProofDocument({
     // What a socket the server closed in place of any sync leaves to do: the server closes one for
     // a document outside the Proof schema (`onOutsideSchema`), and one whose page read the document
     // before a delete that has committed since (`onDeletedSinceOpened`). The editor's unread input
-    // becomes a saved row, then the editor and its connection go, and the admission reads the text
-    // again on the refusal schedule. The run of refusals ends when a socket syncs (`onSynced`), so
-    // a server that keeps closing the sockets of either kind is given up on after the same five
-    // tries.
+    // becomes a saved row, or unsaved input where the store refuses it, then the editor and its
+    // connection go, and the admission reads the text again on the refusal schedule. The run of
+    // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets of
+    // either kind is given up on after the same five tries.
     const readAfterRefusal = (sync: { synced: boolean }) => {
       if (!mounted || currentSync !== sync) {
         return;
       }
-      const saved =
-        construction !== undefined && document !== undefined
-          ? saveUnreadInput(construction, document)
-          : Promise.resolve();
-      const tornDown = saved.then(() => {
+      const tornDown = session.saveUnreadInput().then(() => {
         if (mounted && currentSync === sync) teardown();
       });
       const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
@@ -1369,6 +1349,7 @@ export function ProofDocument({
                   }
                   construction = built;
                   constructionRef.current = built;
+                  session.mount(built);
                   // An admission or a close that landed since `createEditor` was called, so the
                   // editor has the access from its first batch.
                   built.setAccess(
@@ -1400,6 +1381,7 @@ export function ProofDocument({
           });
           document = connection;
           connectionRef.current = connection;
+          session.open(connection);
         })
         .catch(reportLoadFailure);
     };
@@ -1411,6 +1393,7 @@ export function ProofDocument({
       window.clearTimeout(syncWait);
       readmitRef.current = undefined;
       teardown();
+      if (sessionRef.current === session) sessionRef.current = undefined;
     };
   }, [
     anchoredBlockId,
@@ -1505,6 +1488,7 @@ export function ProofDocument({
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      <UnsavedInput artifactId={artifact.id} />
       {removedAdmission === undefined ? null : (
         // The document is gone or deleted: no room takes what this browser kept of it, and the
         // page keeps every such row and shows it here, where the editor was.

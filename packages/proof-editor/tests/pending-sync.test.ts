@@ -1096,6 +1096,104 @@ test("saved settles once the write of each edit recorded before it or while it w
   await saving;
 });
 
+/** A store that refuses the write of each row recorded while `refusing()` holds, as a browser over
+ *  its quota does, and answers every other write as `edits` does. */
+function refusingStore(
+  refusing: () => boolean,
+  quota: unknown
+): (edits: PendingEdits) => PendingEdits {
+  return (edits) => ({
+    ...edits,
+    record(update) {
+      const row = edits.record(update);
+      return refusing()
+        ? { seq: row.seq, written: row.written.then(() => Promise.reject(quota)) }
+        : row;
+    },
+  });
+}
+
+// `saved` answers whether the store holds each edit it waited for. An edit whose write the store
+// refused - the browser's quota, say - is held by nothing but this page, so `saved` names it as
+// unsaved, with the text it inserts; an edit the store holds it does not name.
+test("saved names each edit whose write the store refused as unsaved, with the text it inserts", async () => {
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  let refusing = false;
+  const logged = quietConsoleError();
+  try {
+    const { sync, type } = await scripted(
+      artifactId(),
+      undefined,
+      refusingStore(() => refusing, quota)
+    );
+    type("stored");
+    expect((await sync.saved()).unsaved).toEqual([]);
+    refusing = true;
+    type(" refused");
+    type(" twice");
+
+    const outcome = await sync.saved();
+
+    expect(outcome.unsaved).toEqual([
+      { from: expect.any(Number), runs: [" refused twice"], to: expect.any(Number) },
+    ]);
+    expect(logged).toHaveBeenCalledWith("Could not store a pending document edit", quota);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// An edit the store refused that the server then acknowledges is held by Postgres: `saved` no
+// longer names it.
+test("saved no longer names a refused edit once the server acknowledges it", async () => {
+  const logged = quietConsoleError();
+  try {
+    const { sync, type } = await scripted(
+      artifactId(),
+      undefined,
+      refusingStore(() => true, new Error("QuotaExceededError"))
+    );
+    sync.socketOpened();
+    const refused = type("refused");
+    expect((await sync.saved()).unsaved).toHaveLength(1);
+
+    sync.frameWritten(updateFrame(refused));
+    await sync.frameReceived(syncStatusFrame(true));
+
+    expect((await sync.saved()).unsaved).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// A browser that keeps no store - a private window, a storage policy - holds each edit in this page
+// alone until the server acknowledges it, so `saved` names each edit no acknowledgement has
+// cleared, whichever frame carried it.
+test("with no store, saved names each edit the server has not acknowledged as unsaved", async () => {
+  const doc = new Y.Doc();
+  const sync = startPendingSync({
+    doc,
+    onChange() {},
+    remoteOrigin: SERVER,
+    store: Promise.resolve(undefined),
+  });
+  cleanups.push(() => sync.destroy());
+  expect((await sync.saved()).unsaved).toEqual([]);
+  sync.socketOpened();
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array) => updates.push(update));
+  typeInto(doc, "acknowledged");
+  typeInto(doc, " unsent");
+
+  sync.frameWritten(updateFrame(updates[0] ?? new Uint8Array()));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect((await sync.saved()).unsaved.map((entry) => entry.runs)).toEqual([[" unsent"]]);
+
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect((await sync.saved()).unsaved).toEqual([]);
+});
+
 // The count a report drops for a row written behind it is left to that row's own write to ask
 // for again. A write the store refuses - the browser's quota, say - is as much the end of that
 // write as a commit, and without a report of its own the toolbar keeps the count it was showing

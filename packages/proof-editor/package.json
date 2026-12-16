@@ -83,6 +83,11 @@
       "bun": "./src/transport.ts",
       "default": "./src/transport.ts"
     },
+    "./editing-session": {
+      "types": "./src/editing-session.ts",
+      "bun": "./src/editing-session.ts",
+      "default": "./src/editing-session.ts"
+    },
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
     "./task-check-outside-item": "./src/task-check-outside-item.ts",

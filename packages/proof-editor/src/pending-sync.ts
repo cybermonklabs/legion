@@ -4,7 +4,8 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import type { PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
+import { type KeptEntry, keptEntries } from "./kept-text";
+import type { KeptRow, PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
 declare global {
@@ -32,6 +33,19 @@ export interface PendingState {
   oldestAt?: number;
 }
 
+/** One run of edits a page holds and no store holds, as the view of kept rows reads its rows
+ *  (`keptEntries`): when its edits were recorded, and the text they insert and did not delete,
+ *  none where they insert no text. */
+export type UnsavedEntry = Omit<KeptEntry, "keys">;
+
+/** What the store answered of the edits a `saved` waited for. */
+export interface SaveOutcome {
+  /** Each edit of this page whose write the store refused, or that this browser keeps no store
+   *  for, and that no acknowledgement has cleared, joined into entries of consecutive edits: the
+   *  page holds the only copy of each. Empty where the store holds every such edit. */
+  unsaved: UnsavedEntry[];
+}
+
 export interface PendingSync {
   /** Starts a fresh acknowledgement sequence for a newly opened socket. */
   socketOpened(): void;
@@ -55,11 +69,11 @@ export interface PendingSync {
   synced(): Promise<void>;
   /**
    * Settles once the store has answered the write of each edit this tab recorded so far, and of
-   * each it records while this waits: a host about to tear its editor down waits for it, so that
-   * what the editor last took is a saved row (`./flush-input.ts`). A write the store refused
-   * settles it too, since nothing more of that edit can be kept.
+   * each it records while this waits, with what it answered: a host about to tear its editor down
+   * waits for it, so that what the editor last took is a saved row (`./flush-input.ts`), or is
+   * shown as unsaved where the store refused it.
    */
-  saved(): Promise<void>;
+  saved(): Promise<SaveOutcome>;
   destroy(): void;
 }
 
@@ -67,9 +81,13 @@ interface RecordedUpdate {
   ordinal: number;
   seq: number | undefined;
   update: Uint8Array;
+  /** When the edit was recorded, in milliseconds since the epoch. */
+  at: number;
   /** Settles once the store has answered this row's write: true where it holds the row, false
    *  where it refused it or this browser keeps no store. It never rejects. */
   written: Promise<boolean>;
+  /** What `written` settled with, once it has. */
+  stored?: boolean;
 }
 
 type SentFrame = { kind: "update"; update: Uint8Array } | { kind: "step2"; through: number };
@@ -166,6 +184,25 @@ function isEditorRepair(origin: unknown, transaction: Y.Transaction): boolean {
   return origin === ySyncPluginKey && !transaction.meta.has("addToHistory");
 }
 
+/** `edits`, recorded by Yjs client `clientId` and held by no store, joined as the view of kept rows
+ *  joins rows (`keptEntries`): the edits of consecutive ordinals are one entry. */
+function unsavedEntries(clientId: number, edits: readonly RecordedUpdate[]): UnsavedEntry[] {
+  const rows = edits.map(
+    (edit): KeptRow => ({
+      at: edit.at,
+      clientId,
+      deletes: undefined,
+      document: undefined,
+      key: ["", clientId, edit.ordinal],
+      login: undefined,
+      parked: false,
+      seq: edit.ordinal,
+      update: edit.update,
+    })
+  );
+  return keptEntries(rows).map(({ from, runs, to }) => ({ from, runs, to }));
+}
+
 export function startPendingSync({
   doc,
   onChange,
@@ -191,7 +228,6 @@ export function startPendingSync({
   let nextOrdinal = 0;
   let reporting: Promise<void> | undefined;
   let reportAgain = false;
-  let storageAvailable: boolean | undefined;
   const persistedSeqByOrdinal = new Map<number, number>();
   // The newest row this tab has asked the store to hold, by the `seq` the store assigned it: a
   // report whose count was asked for while this grew holds a document without that row, and is
@@ -206,12 +242,6 @@ export function startPendingSync({
       return undefined;
     })
     .then((edits) => {
-      storageAvailable = edits !== undefined;
-      if (!storageAvailable) {
-        recorded = [];
-        sent = [];
-        derived = [];
-      }
       // A row another tab of this document writes or clears changes the count this tab shows,
       // and the store reads it again for the report that follows.
       edits?.onChangedElsewhere(() => {
@@ -275,6 +305,7 @@ export function startPendingSync({
 
   const record = (update: Uint8Array, ordinal: number): RecordedUpdate => {
     const entry: RecordedUpdate = {
+      at: Date.now(),
       ordinal,
       seq: undefined,
       update,
@@ -294,10 +325,12 @@ export function startPendingSync({
       })
       .then(
         async (stored) => {
+          entry.stored = stored;
           await report();
           return stored;
         },
         async (error: unknown) => {
+          entry.stored = false;
           console.error("Could not store a pending document edit", error);
           // The report this row's write was left to give (`report`, above) is owed whether the
           // store took the row or refused it - the browser's quota, say: the count a report in
@@ -326,12 +359,7 @@ export function startPendingSync({
     _doc: Y.Doc,
     transaction: Y.Transaction
   ) => {
-    if (
-      destroyed ||
-      storageAvailable === false ||
-      origin === remoteOrigin ||
-      isEditorRepair(origin, transaction)
-    ) {
+    if (destroyed || origin === remoteOrigin || isEditorRepair(origin, transaction)) {
       return;
     }
     // An update that changes only what the editor derives is held in memory, uncounted and
@@ -361,9 +389,6 @@ export function startPendingSync({
 
   const clearUpdate = async (frame: SentFrame & { kind: "update" }): Promise<void> => {
     const edits = await ready;
-    if (edits === undefined) {
-      return;
-    }
     // A provider Update frame carries exactly the Yjs event bytes. Separate local Yjs updates
     // have distinct client-id/clock ranges, so only a retry of this same row can match these bytes.
     const held = derived.findIndex((entry) => equals(entry.update, frame.update));
@@ -381,7 +406,8 @@ export function startPendingSync({
       return;
     }
     await entry.written;
-    if (entry.seq === undefined) {
+    // A browser that keeps no store held the edit in this page alone, and has no row to clear.
+    if (edits === undefined || entry.seq === undefined) {
       return;
     }
     await edits.clear(entry.seq);
@@ -391,7 +417,7 @@ export function startPendingSync({
 
   const clearThrough = async (through: number): Promise<void> => {
     const edits = await ready;
-    if (edits === undefined || through === 0) {
+    if (through === 0) {
       return;
     }
     derived = derived.filter((entry) => entry.ordinal > through);
@@ -410,7 +436,7 @@ export function startPendingSync({
         acknowledged.push(ordinal);
       }
     }
-    if (seq > 0) {
+    if (edits !== undefined && seq > 0) {
       await edits.clearThrough(seq);
       for (const ordinal of acknowledged) {
         persistedSeqByOrdinal.delete(ordinal);
@@ -527,7 +553,7 @@ export function startPendingSync({
       }
     },
     frameWritten(frame) {
-      if (destroyed || storageAvailable === false) {
+      if (destroyed) {
         return;
       }
       try {
@@ -601,6 +627,12 @@ export function startPendingSync({
         through = nextOrdinal;
         await Promise.all(recorded.map((entry) => entry.written));
       } while (through !== nextOrdinal);
+      return {
+        unsaved: unsavedEntries(
+          doc.clientID,
+          recorded.filter((entry) => entry.stored === false)
+        ),
+      };
     },
     destroy() {
       if (destroyed) {
