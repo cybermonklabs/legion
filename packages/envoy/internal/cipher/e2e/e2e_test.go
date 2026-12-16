@@ -850,7 +850,8 @@ func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code stri
 			map[string]any{"request": signAgentSecretRequest(t, key, s.URL, "reload", name), "session_id": nil})
 		return fmt.Sprintf("%d %s", got, body), got == status && (code == "" || decode[wireError](t, body).Code == code)
 	})
-	s.reloads.AwaitArmedWhere(t, "the reload to arm its bound and then the next tick, and to hold the tick alone", func(pending []time.Time) bool {
+	what := fmt.Sprintf("the reload to arm its bound and then the next tick (the reload clock's arm count at %d or more, from %d before the move), and to hold the tick alone", armed+2, armed)
+	s.reloads.AwaitArmedWhere(t, what, func(pending []time.Time) bool {
 		return s.reloads.Arms() >= armed+2 && len(pending) == 1
 	})
 }
