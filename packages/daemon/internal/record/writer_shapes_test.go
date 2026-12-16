@@ -216,9 +216,11 @@ func TestMoveTaskRefusesARunningTaskAtNoAct(t *testing.T) {
 }
 
 // startPlan is version version of the plan of planIssue at generation 1 with tasks a, b and c, each
-// waiting, c needing a, and b and c each with an implementer's step and a reviewer's.
+// waiting, a needing nothing and c needing a, and b and c each with an implementer's step and a
+// reviewer's.
 func startPlan(version int) (PlanVersion, []PlanTask, []PlanStep) {
 	v, tasks, steps := ownersPlan(planIssue, 1, version, planOwner, planGivenAt)
+	tasks[0].Needs = nil
 	for _, task := range []string{"b", "c"} {
 		steps = append(steps,
 			PlanStep{Issue: planIssue, Generation: 1, Task: task, Position: 1, Role: planStepOne, Type: "implementation"},
