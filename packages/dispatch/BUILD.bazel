@@ -121,9 +121,14 @@ _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
 ]
 
+# The lane's budget, by the rule of e2e/__tests__/bounded-subprocess.ts's bounds (at least three
+# times the largest reading): the lane read 529.1 s and 342.7 s in its two test-arm64 legs of
+# 2026-12-16 (jobs 153313494678 and 153271400618), so 1 587 s, and it must also hold one leg of the
+# outside agent's acceptance hung to its 540 s `tailnetLeg` bound, about 1 070 s. `long` (900 s)
+# holds neither; `eternal` (4 200 s) holds both. The module's header holds the same reading.
 bun_test(
     name = "bun_test_harness_cached",
-    timeout = "long",
+    timeout = "eternal",
     srcs = glob(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS,

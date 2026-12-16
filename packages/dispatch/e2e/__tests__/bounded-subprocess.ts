@@ -80,27 +80,29 @@
  *   s, and under the `short` bound rows of these runs were killed at 60 s in four whole-file runs.
  *   Three times 175.0 s, rounded up to the minute, is 540 s. A run that stops before any probe, at
  *   an input it refuses, stays under `short`.
- * - `tailnetLeg`, against 115.7 s: the slowest of 288 runs of
+ * - `tailnetLeg`, against 169.3 s: the slowest of 432 runs of
  *   `e2e/acceptance/outside-agent-tailnet.sh` against the stand-ins of
- *   `outside-agent-tailnet-stand-ins.ts`, in two measurements of 36 runs each of the owner-rows
+ *   `outside-agent-tailnet-stand-ins.ts`, in three measurements of 36 runs each of the owner-rows
  *   row of `outside-agent-acceptance.test.ts`, twelve rows at once, each in a pid namespace of
- *   its own and pinned to the same two CPUs of a dev box of 288 beside 64 busy loops pinned to
- *   those two, on 2026-12-16. Their median was 62.7 s and their 90th 97.2 s; unloaded, the whole
- *   file's 74 leg runs read 26.3 s at most. A leg is no `short` child, which starts nothing: it
- *   starts about 380 processes one after another (147 execs and 233 `$(...)` subshells, counted
- *   with `strace -f -e trace=process`), so its cost is that count times what starting a process
- *   costs under load. Three times 115.7 s, rounded up to the minute, is 360 s. A pair of such runs
- *   sharing four CPUs, a load no runner of this lane produces, read 169.3 s at most, which this
- *   bound still covers.
+ *   its own and pinned to two CPUs of a dev box of 288 beside 64 busy loops pinned to those two,
+ *   on 2026-12-16. Their median was 71.8 s and their 90th 113.1 s; the three measurements' largest
+ *   readings were 110.0 s, 115.7 s and 169.3 s, the last taken while a second such measurement
+ *   ran on the two CPUs beside it. Unloaded, the whole file's 74 leg runs read 26.3 s at most. A
+ *   leg is no `short` child, which starts nothing: an unloaded run starts about 380 processes one
+ *   after another (147 execs and 233 `$(...)` subshells, counted with
+ *   `strace -f -e trace=process`), and a run under load starts more, since each pass of a wait
+ *   loop of `outside-agent-lib.sh` starts about four (`jobs -rp`, `now`'s `date`, `sleep`), and
+ *   its cost is that count times what starting a process costs under load. Three times 169.3 s,
+ *   rounded up to the minute, is 540 s.
  * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
  *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
  *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
  *   more than three times that reading and keeps the suite's deliberate stuck child short.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
- * laptop as in CI: a `short` child after 60 s, a leg of the outside agent's acceptance after
- * 6 minutes, a listing after 6 minutes, the generation after
- * 6.5 minutes, and a run of the edge check after 9 minutes.
+ * laptop as in CI: a `short` child after 60 s, a listing after 6 minutes, the generation after
+ * 6.5 minutes, and a run of the edge check or a leg of the outside agent's acceptance after
+ * 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane ran in the `dispatch-ui-harness` job of `ci-job-dispatch-ui.yaml`, a workflow the
@@ -116,11 +118,13 @@
  * after another state 450 000 ms (the first rows of `harness-signin.test.ts` and of the
  * `DISPATCH_E2E_PROCESSES` block of `round-robin-proxy.test.ts`, each read from its lists through
  * a spread): a hung child of either fails at its own 60 s bound.
- * The `bun_test_harness_cached` target that runs this directory has 900 s (`timeout = "long"`
- * with `--test_timeout=60,300,900,4200` of `.bazelrc`), and its whole lane read 530 s in the test
- * leg of run 49765886168 on 2026-12-16, so a leg that hangs at its 360 s bound still fails with
- * its name inside that budget. A bound of three times the heaviest reading below, 540 s, would
- * not.
+ * The `bun_test_harness_cached` target that runs this directory has the budget of `timeout =
+ * "eternal"`, 4 200 s under `--test_timeout=60,300,900,4200` of `.bazelrc`, by the same rule as a
+ * bound: its whole lane read 529.1 s and 342.7 s in the two test legs of 2026-12-16 that ran it
+ * (jobs 153313494678 and 153271400618, each with one leg killed at 60 s), three times 529.1 s
+ * is 1 587 s, and that lane with one leg hung to its 540 s bound is about 1 070 s. Both are
+ * past `long`'s 900 s and inside 4 200 s. The leg's job limit comes from its tests' estimated
+ * work (`.github/scripts/ci-targets/targets.py`), not from this budget.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -142,7 +146,7 @@ export const bounds = Object.freeze({
   edgeRun: 540_000,
   /** One run of `e2e/acceptance/outside-agent-tailnet.sh` against the stand-ins of
    *  `outside-agent-tailnet-stand-ins.ts`, which starts a few hundred processes of its own. */
-  tailnetLeg: 360_000,
+  tailnetLeg: 540_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
 });
@@ -1034,8 +1038,9 @@ async function drain(
  *  This never throws for an exit status. Ten files of this directory run children that are
  *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
- *  `outside-agent-acceptance.test.ts`, `outside-edge-refusals.test.ts`
- *  (through `outside-edge-refusals-fixtures.ts`), `real-broker-selection.test.ts`,
+ *  `outside-agent-acceptance.test.ts` (through `outside-agent-tailnet-stand-ins.ts`),
+ *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
+ *  `real-broker-selection.test.ts`,
  *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
  *  `visual-run.test.ts` - so a helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit

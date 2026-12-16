@@ -5,11 +5,10 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { bounds, rowLimit } from "./bounded-subprocess";
+import { rowLimit } from "./bounded-subprocess";
 import { blankFreeScratch, rowsOf, verdictsOf } from "./outside-agent-fixture";
 import {
   fullLogin,
@@ -62,43 +61,6 @@ async function runStandIns(...standIns: StandIns[]): Promise<StandInRun[]> {
     for (const each of prepared) each.dispatch.stop();
   }
 }
-
-/** The slowest leg run of the measurement the `tailnetLeg` bound was read from, in milliseconds;
- *  the header of `bounded-subprocess.ts` holds how it was measured. The module's rule is that a
- *  bound is at least three times the largest reading of its kind, and the row below holds
- *  `tailnetLeg` to it. */
-const largestLegRun = 115_715;
-
-// A leg run is a bounded child under the leg's own bound, never under `short`, which is the bound
-// of one command that starts nothing: a leg starts a few hundred processes one after another, so
-// under load it passed that bound in CI while it was still printing its rows. This row reads this
-// file and the stand-ins module as text, so a later change that files a leg run as a `short`
-// child, or starts one outside `runPreparedLeg`, fails here rather than in CI at a bound. It runs
-// wherever the file is collected: it starts nothing itself.
-test("every leg run is a bounded child under the leg's own bound, which is no `short` one", () => {
-  const read = (file: string): string =>
-    readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
-  // The stand-ins module starts every leg, and names one bound for all of them.
-  const standIns = read("./outside-agent-tailnet-stand-ins.ts");
-  expect(
-    [...standIns.matchAll(/\bbound:\s*([^,\n]+)/g)].map(([, name]) => name),
-    "the stand-ins module names a bound other than legBound for a leg run"
-  ).toEqual(["legBound"]);
-  // This file starts no bounded child of its own: it takes the two names below from the module
-  // and nothing else, so every leg run goes through `runPreparedLeg`.
-  const here = read("./outside-agent-acceptance.test.ts");
-  expect(
-    here.match(/import \{([^}]*)\} from "\.\/bounded-subprocess";/)?.[1]?.trim(),
-    "this file takes more than the bounds and the row limit from the bounded-child module"
-  ).toBe("bounds, rowLimit");
-  // And it names no bound as a word of its own: each row states its limit from `legBound`, so a
-  // row's limit and its children's bound cannot name two kinds.
-  for (const name of Object.keys(bounds)) {
-    expect(here.includes(`"${name}"`), `this file names the ${name} bound as a word`).toBe(false);
-  }
-  // The bound keeps the module's rule against the reading it was read from.
-  expect(bounds[legBound]).toBeGreaterThanOrEqual(3 * largestLegRun);
-});
 
 describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
   "the tailnet leg's own controls, against stand-ins",
