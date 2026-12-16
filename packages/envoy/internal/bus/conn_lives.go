@@ -66,10 +66,11 @@ type connLife struct {
 	checkRead atomic.Pointer[func()]
 	// reportTaken, when set, runs when the drain has taken a RECONNECTING, DISCONNECTED or CLOSED
 	// report of nats.go's, and before it ends the life at that report or, for a failed handshake's
-	// RECONNECTING, keeps it. It runs at no CONNECTING or CONNECTED, which end the life only as the
-	// first report after one nats.go dropped (reportReading). It is nil outside the rows that hold
-	// the drain at such a report (BeforeReportEndsLife, export_test.go). Its cost in production is one
-	// atomic load for each such report, which comes only on a change of the connection's status.
+	// RECONNECTING, keeps it. It runs at no CONNECTING or CONNECTED, which end the life only when
+	// nats.go may have dropped a report right after them (reportReading). It is nil outside the rows
+	// that hold the drain at such a report (BeforeReportEndsLife, export_test.go). Its cost in
+	// production is one atomic load for each such report, which comes only on a change of the
+	// connection's status.
 	reportTaken atomic.Pointer[func()]
 }
 
@@ -186,8 +187,8 @@ var endedLife = func() <-chan struct{} {
 }()
 
 // lifeCurrent reports whether life, a channel current returned, is still open: nats.go has
-// reported its connection neither reconnecting, disconnected nor closed since. It takes no lock
-// nats.go holds.
+// reported its connection neither reconnecting, disconnected nor closed since, a failed reconnect
+// handshake's reconnecting aside (reportReading). It takes no lock nats.go holds.
 func lifeCurrent(life <-chan struct{}) bool {
 	select {
 	case <-life:
@@ -251,19 +252,20 @@ func (l *connLife) drain() {
 // full (notifyStatusListener, :6888-6899), and only the drain takes from it, so the channel was full
 // at the next take after any drop. take reads that from what is left queued, and marks the place
 // after the reports queued then as one a report may be missing from (gapAfter). The report missing
-// there can be a drop's RECONNECTING, so the first report taken after a marked place ends the life,
-// whatever it is. The orders a drop can make:
-//   - the CONNECTING dropped: the RECONNECTING follows another report and ends the life, as every
-//     RECONNECTING did before, so a request taken on the connection that came back before the drain
-//     reached it may answer ErrRequestLostWithConnection with its connection up;
-//   - the CONNECTED of a handshake that succeeded dropped: the report after the marked place, the
-//     next drop's RECONNECTING or whatever came first, ends the life;
-//   - a drop's own RECONNECTING dropped, alone or after a dropped CONNECTED: the next failed
-//     handshake's CONNECTING comes first after the marked place and ends the life, where reading
-//     its RECONNECTING as the failed handshake's would keep a life the drop had cut.
+// there can be a drop's RECONNECTING, so the drain ends the current life as it passes a marked place:
+// at the report taken just before it, whatever that report is. Nothing need come after the place:
+// while the server stays down nats.go's dials fail and it reports nothing more (doReconnect,
+// :3565-3575), so a rule that waited for the next report would keep the life of a drop that never
+// reported. The orders a drop can make, each ended at the marked place:
+//   - the CONNECTING dropped: the life ends at the marked place, and the RECONNECTING after it ends
+//     the next one too, as every RECONNECTING did before;
+//   - the CONNECTED of a handshake that succeeded dropped;
+//   - a drop's own RECONNECTING dropped, alone or after a dropped CONNECTED: reading the next failed
+//     handshake's RECONNECTING as one with nothing missing before it would keep a life the drop cut.
 //
 // Each of these needs the drain a whole channel behind nats.go, and each costs what the first does:
-// a life ended that a request on the connection that came back may have taken.
+// a life ended that a request on the connection that came back may have taken. The exhaustive model
+// of nats.go's reports (TestTheDrainEndsEveryDroppedLifeAndNoFailedHandshakesOne) checks the rule.
 type reportReading struct {
 	// taken counts the reports taken; each report is known by its count.
 	taken uint64
@@ -278,8 +280,8 @@ type reportReading struct {
 func (r *reportReading) take(status nats.Status, queued, capacity int) bool {
 	r.taken++
 	n := r.taken
-	acrossGap := slices.Contains(r.gapAfter, n-1)
-	afterConnecting := r.connecting != 0 && r.connecting == n-1
+	gapBefore := slices.Contains(r.gapAfter, n-1)
+	afterConnecting := r.connecting != 0 && r.connecting == n-1 && !gapBefore
 	r.connecting = 0
 	r.gapAfter = slices.DeleteFunc(r.gapAfter, func(after uint64) bool { return after < n })
 	// The channel was full before this take when at least capacity-1 reports are left: a report
@@ -291,20 +293,18 @@ func (r *reportReading) take(status nats.Status, queued, capacity int) bool {
 			r.gapAfter = append(r.gapAfter, after)
 		}
 	}
-	if status == nats.CONNECTING {
-		r.connecting = n
-	}
-	if acrossGap {
-		return true
-	}
+	ends := true
 	switch status {
-	case nats.CONNECTING, nats.CONNECTED:
-		return false
+	case nats.CONNECTING:
+		r.connecting = n
+		ends = false
+	case nats.CONNECTED:
+		ends = false
 	case nats.RECONNECTING:
-		return !afterConnecting
-	default:
-		return true
+		ends = !afterConnecting
 	}
+	// A report may be missing right after this one: end the life as the drain passes it.
+	return ends || slices.Contains(r.gapAfter, n)
 }
 
 // endReconnected ends the current life when the first window pinned in it read a reconnect count
