@@ -1,4 +1,4 @@
-/** The five Chromium facts the Inbox open's end rule rests on. Each row tags its text holders with
+/** The six Chromium facts the Inbox open's end rule rests on. Each row tags its text holders with
  *  `elementtiming` before their first paint and reads Chromium's own Element Timing entries:
  *  (1) an element removed and inserted again, and one moved with `moveBefore`, each get a new
  *  entry and an insertion record; (2) an element painted below its scroller's fold gets an entry
@@ -8,11 +8,13 @@
  *  inner text box in a link or a button gets an entry of its own after a swap and draws as the
  *  words in the control do, and the candidate's byline lines (cut by their host, or wrapping in a
  *  turn head) draw as main's, read from element screenshots in the app's own CSS, and keep main's
- *  height and baseline under a coarse pointer too. A row that cannot decide its fact fails and
- *  says why. A last row records an observation and decides nothing: whether an inline name with
- *  a paint layer of its own, in a turn head whose line wraps, gets an entry of its own. Each row
- *  writes what it saw, with the Chromium version, to its JSON in its output directory and prints
- *  it; the fifth also attaches its screenshots.
+ *  height and baseline under a coarse pointer too; (6) a list item whose border box reaches 1 px
+ *  into its scroller's view, with none of its text, gets an empty intersection, one whose text
+ *  reaches in gets a non-empty one, and the in-view rule calls them out of view and in view. A
+ *  row that cannot decide its fact fails and says why. A last row records an observation and
+ *  decides nothing: whether an inline name with a paint layer of its own, in a turn head whose
+ *  line wraps, gets an entry of its own. Each row writes what it saw, with the Chromium version,
+ *  to its JSON in its output directory and prints it; the fifth also attaches its screenshots.
  *
  *  @stack real Chromium's own paint entries and drawing, which no recording replays. The two
  *  rows of the fifth fact sign in and draw over the app's own page, for the app's built style
@@ -1974,6 +1976,158 @@ test("fact 5 under a coarse pointer: the candidate's byline lines keep main's he
   } finally {
     await context.close();
   }
+});
+
+/** How far each list item reaches into its scroller's view from the view's bottom edge, in px:
+ *  by its border box's top, or by its text's top. */
+const FOLD_CASES = [
+  { by: "border", key: "border-1", reach: 1 },
+  { by: "border", key: "border-3", reach: 3 },
+  { by: "text", key: "text-1", reach: 1 },
+] as const;
+
+/** How close a placed edge must stand to where it was placed: layout places a box to 1/64 px. */
+const PLACED_WITHIN_PX = 0.1;
+
+test("fact 6: a list item whose border box reaches 1 px into its scroller's view, with none of its text, gets an empty intersection, one whose text reaches in gets a non-empty one, and the in-view rule calls them out of view and in view", async ({
+  browser,
+  page,
+}, testInfo) => {
+  // Each case has a scroller of its own, side by side, with the text on 20 px lines.
+  await openFact(
+    page,
+    "fact-6",
+    [
+      ".fold { position: absolute; top: 16px; width: 360px; height: 120px; overflow: auto;",
+      "  font-size: 14px; line-height: 20px; }",
+      ".fold ul { margin: 0; padding: 0; list-style: none; }",
+      ".fold li { margin: 0; }",
+    ].join("\n"),
+    ""
+  );
+  const observed = await page.evaluate(
+    async ({ cases, words }) => {
+      const facts = window.__inboxOpenFacts;
+      if (facts === undefined) throw new Error("the fact probe is not on the page");
+      const stage = facts.byId("stage");
+      facts.step = "attach";
+      const drawn = cases.map(({ by, key, reach }, index) => {
+        const scroller = facts.make("div", null, "", "fold");
+        scroller.style.left = `${16 + index * 384}px`;
+        const above = facts.make("div", null, "");
+        const list = facts.make("ul", null, "");
+        const item = facts.make("li", `fact6-${key}`, words);
+        list.append(item);
+        // Words below the item keep the scroller taller than its view, at the top.
+        const below = facts.make("div", null, "");
+        below.style.height = "200px";
+        scroller.append(above, list, below);
+        stage.append(scroller);
+        return { above, by, item, key, reach, scroller };
+      });
+      const textOf = (item: HTMLElement): Range => {
+        const range = document.createRange();
+        range.selectNodeContents(item);
+        return range;
+      };
+      // Each item is placed in the task that attaches it, before its first paint, with the top of
+      // its border box or of its text `reach` px above its view's bottom edge.
+      for (const { above, by, item, reach, scroller } of drawn) {
+        const textOffset = by === "text" ? facts.box(textOf(item)).top - facts.box(item).top : 0;
+        above.style.height = `${facts.clip(scroller).height - reach - textOffset}px`;
+      }
+      facts.take();
+      const painted = await facts.settle("fact6-paint");
+      // Nothing moves after the items' paint, so the rule reads them as their entries saw them.
+      return {
+        cases: Object.fromEntries(
+          drawn.map(({ item, key, scroller }) => {
+            const view = facts.clip(scroller);
+            const box = facts.box(item);
+            const text = [...textOf(item).getClientRects()].map((rect) => ({
+              bottom: rect.bottom,
+              height: rect.height,
+              left: rect.left,
+              right: rect.right,
+              top: rect.top,
+              width: rect.width,
+            }));
+            const paints = facts.paints(`fact6-${key}`);
+            return [
+              key,
+              {
+                borderReach: view.bottom - box.top,
+                box,
+                inView: facts.inView(item),
+                nonEmpty: paints.filter((paint) => !facts.empty(paint)).length,
+                paints,
+                scrollTop: scroller.scrollTop,
+                text,
+                textReach: view.bottom - Math.min(...text.map((rect) => rect.top)),
+                view,
+              },
+            ] as const;
+          })
+        ),
+        settled: { painted },
+        supported: facts.supported,
+      };
+    },
+    { cases: FOLD_CASES, words: "An item at the scroller's fold" }
+  );
+  const chromium = await report(testInfo, browser, "fact-6", observed);
+  expectDecidable(chromium, "fact 6", observed);
+  const border1 = observed.cases["border-1"];
+  const border3 = observed.cases["border-3"];
+  const text1 = observed.cases["text-1"];
+  expect
+    .soft(
+      Math.abs(border1.borderReach - 1),
+      `the first item's border box reaches ${border1.borderReach} px into its view, not 1 px`
+    )
+    .toBeLessThanOrEqual(PLACED_WITHIN_PX);
+  expect
+    .soft(
+      border1.textReach,
+      `the first item's text reaches ${border1.textReach} px into its view, so a pixel of it shows`
+    )
+    .toBeLessThanOrEqual(0);
+  expect
+    .soft(
+      Math.abs(border3.borderReach - 3),
+      `the second item's border box reaches ${border3.borderReach} px into its view, not 3 px`
+    )
+    .toBeLessThanOrEqual(PLACED_WITHIN_PX);
+  expect
+    .soft(
+      Math.abs(text1.textReach - 1),
+      `the third item's text reaches ${text1.textReach} px into its view, not 1 px`
+    )
+    .toBeLessThanOrEqual(PLACED_WITHIN_PX);
+  expect
+    .soft(
+      border1.nonEmpty,
+      `Chromium ${chromium} gave the item whose border box, and none of its text, reaches 1 px into the view an entry with a non-empty intersection: ${JSON.stringify(border1.paints.map((paint) => paint.intersectionRect))}`
+    )
+    .toBe(0);
+  expect
+    .soft(
+      text1.nonEmpty,
+      `Chromium ${chromium} gave the item whose text reaches 1 px into the view no entry with a non-empty intersection (${text1.paints.length} entries)`
+    )
+    .toBeGreaterThan(0);
+  expect
+    .soft(
+      border1.inView,
+      "inboxOpenInView calls the item whose border box, and none of its text, reaches 1 px into the view in view"
+    )
+    .toBe(false);
+  expect
+    .soft(
+      text1.inView,
+      "inboxOpenInView calls the item whose text reaches 1 px into the view not in view"
+    )
+    .toBe(true);
 });
 
 /** The four ways the observation draws an inline name (never an inline-block) inside a turn head
