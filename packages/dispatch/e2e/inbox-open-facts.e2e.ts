@@ -1141,6 +1141,30 @@ async function drawBylines({
   await document.fonts.ready;
   const settled = await facts.settle("fact5-bylines");
 
+  // How a name's own box lays out, as its style computes it. The insets come from the Typed OM's
+  // computed value: `getComputedStyle` resolves an inset of a positioned box to its used value, so
+  // an `auto` inset can read as a length there.
+  const layoutOf = (element: HTMLElement) => {
+    const style = getComputedStyle(element);
+    const computed = element.computedStyleMap();
+    return {
+      display: style.display,
+      insets: Object.fromEntries(
+        (["top", "right", "bottom", "left"] as const).map(
+          (side) => [side, String(computed.get(side))] as const
+        )
+      ),
+      isolation: style.isolation,
+      position: style.position,
+      rotate: style.rotate,
+      scale: style.scale,
+      transform: style.transform,
+      translate: style.translate,
+      willChange: style.willChange,
+      zIndex: style.zIndex,
+    };
+  };
+
   const measure = ({
     afterText,
     host,
@@ -1199,6 +1223,7 @@ async function drawBylines({
       line: facts.box(row),
       mark: markBox,
       nameEnd: facts.box(whole).right,
+      nameLayout: nameHolder === null ? null : layoutOf(nameHolder),
       nameLines: new Set(nameRects.map((rect) => Math.round(rect.top))).size,
       nameRects,
       nameStartsInHost: first.left < hostClip.right - 1,
@@ -1908,6 +1933,26 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
         `the turn head's words after the name start at ${JSON.stringify(built.bylines["candidate-turn"].after)} from the candidate's host, at ${JSON.stringify(built.bylines["base-turn"].after)} from main's`
       )
       .toBeLessThanOrEqual(0.5);
+    // The wrapping name may be positioned, for an entry of its own, and nothing more: an inset
+    // would move its words, and a stacking order or a layer hint draws nothing these comparisons
+    // can see where nothing overlaps it, so its computed style is read instead.
+    expect
+      .soft(
+        built.bylines["candidate-turn"].nameLayout,
+        `the candidate's wrapping name is not an inline span positioned relative with no inset, stacking order, transform or layer hint: ${JSON.stringify(built.bylines["candidate-turn"].nameLayout)}`
+      )
+      .toEqual({
+        display: "inline",
+        insets: { bottom: "auto", left: "auto", right: "auto", top: "auto" },
+        isolation: "auto",
+        position: "relative",
+        rotate: "none",
+        scale: "none",
+        transform: "none",
+        translate: "none",
+        willChange: "auto",
+        zIndex: "auto",
+      });
 
     for (const { name } of CONTROL_CASES) {
       const seen = controlled.controls[name];
