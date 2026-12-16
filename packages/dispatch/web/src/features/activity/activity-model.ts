@@ -295,8 +295,8 @@ function describe(
         heldReason: event.payload.held_reason,
         replyReason: event.payload.reply_reason,
         state: deliveryOutcomeState(event.payload.state),
-        writeReceipt: event.payload.write_receipt,
-        writeReceiptExpiredAt: event.payload.write_receipt_expired_at,
+        writeReceipt: event.payload.write_receipt ?? undefined,
+        writeReceiptExpiredAt: event.payload.write_receipt_expired_at ?? undefined,
       });
       if (outcome === "not-yet-known")
         return "could not tell whether a message reached the session";
