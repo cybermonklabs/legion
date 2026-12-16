@@ -1325,6 +1325,17 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	identifierInventoryPhase(t, "snapshot")
 	s := identifierStackOfPool(pool)
 	held := s != nil && identifierSweepHeld(s.DatabaseURL)
+	if s != nil && !held {
+		s.windowMu.Lock()
+		took, err := s.window.holdFor(held, func(label string) (*identifierSweepHold, error) {
+			return identifierTakeSweepHold(t, s.DatabaseURL, label)
+		}, time.Now)
+		s.windowMu.Unlock()
+		if err != nil {
+			t.Fatalf("%s %s: take the hold of the suggestion outcome sweep: %v", s.Role, t.Name(), err)
+		}
+		held = took
+	}
 	snap, err := captureEffectSnapshotResult(identifierAgentRelayCaseContext(ctx, t), pool, probes, extraTables, false)
 	if err != nil {
 		t.Fatal(err)
@@ -3954,6 +3965,25 @@ func (w *identifierWindowState) ready(label string, readyAt time.Time, bound tim
 	*w = identifierWindowState{readied: true, label: label, readyAt: readyAt, bound: bound, hold: hold}
 }
 
+// holdFor answers whether a hold of the sweep is taken on the stack's database for the snapshot
+// about to begin, where held is whether one is now. A window another stack's opener readied with no
+// hold of its own (heldWindows) and that opens after that opener's window released the hold takes
+// it with take first and releases it at its own close, from which its span counts; its before
+// snapshot follows the take, so no pass of the sweep can land between its two snapshots. Any other
+// window keeps held as it is, so a window no opener readied, or an opener's whose hold was lost,
+// still fails at its snapshot.
+func (w *identifierWindowState) holdFor(held bool, take func(label string) (*identifierSweepHold, error), now func() time.Time) (bool, error) {
+	if held || !w.readied || w.snapshots != 0 || w.hold != nil {
+		return held, nil
+	}
+	hold, err := take(w.label)
+	if err != nil || hold == nil {
+		return held, err
+	}
+	w.hold, w.readyAt = hold, now()
+	return true, nil
+}
+
 // open reports whether a readied window is open: its opening snapshot read, its closing one not.
 func (w *identifierWindowState) open() bool {
 	return w.readied && w.snapshots == 1
@@ -4929,6 +4959,71 @@ func TestIdentifierWindowsOpenUnderTheSweepHold(t *testing.T) {
 		if never.released != 1 || holds.held(key) {
 			t.Errorf("a hold whose window never closed was released %d times as its case ended and is still taken: %t", never.released, holds.held(key))
 		}
+	})
+	t.Run("a-window-another-stacks-opener-readied-takes-the-hold-that-opener-released", func(t *testing.T) {
+		const key, label = "127.0.0.1:5432/shared", "keyed/client/inflight"
+		holds := &identifierSweepHoldRegistry{byKey: map[string]*identifierSweepHold{}}
+		lock := &identifierFakeSweepLock{marks: []identifierSweepMark{mark(41, nil)}}
+		var opened int
+		c := &identifierFakeRelayCase{name: t.Name()}
+		take := func(label string) (*identifierSweepHold, error) {
+			return holds.takeFor(c, key, label, opener(lock, &opened))
+		}
+		refuse := func(string) (*identifierSweepHold, error) {
+			t.Fatal("a window that needs no hold of its own took one")
+			return nil, nil
+		}
+		at := func(seconds int) func() time.Time {
+			return func() time.Time { return began.Add(time.Duration(seconds) * time.Second) }
+		}
+		// H's opener takes the hold and readies its own window with it and B's, on the same
+		// database, with none (heldWindows); H's window opens and closes before B's opens.
+		first, err := take(label)
+		if err != nil || first == nil {
+			t.Fatalf("the opener's hold: %v %v", first, err)
+		}
+		var h, b identifierWindowState
+		h.ready(label, began, identifierWindowSpanBound, first)
+		b.ready(label, began, identifierWindowSpanBound, nil)
+		if _, _, err := h.snapshot(began, holds.held(key)); err != nil {
+			t.Fatal(err)
+		}
+		_, released, err := h.snapshot(began.Add(time.Second), holds.held(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		holds.releaseFor(c, released)
+		took, err := b.holdFor(holds.held(key), take, at(3))
+		if err != nil || !took || opened != 2 || !holds.held(key) {
+			t.Fatalf("B's window took the hold: took=%t opened=%d held=%t err=%v, want a hold of its own", took, opened, holds.held(key), err)
+		}
+		if _, _, err := b.snapshot(began.Add(4*time.Second), took); err != nil || !b.open() {
+			t.Fatalf("B's window did not open under the hold it took: open=%t err=%v", b.open(), err)
+		}
+		span, own, err := b.snapshot(began.Add(5*time.Second), holds.held(key))
+		if err != nil || own == nil || own == first || span == nil || span.span != 2*time.Second {
+			t.Fatalf("B's window closed with span %+v and hold %p (the opener's %p), err %v, want its own hold and a span from its take", span, own, first, err)
+		}
+		holds.releaseFor(c, own)
+		if holds.held(key) || lock.released != 2 {
+			t.Errorf("B's close left the hold taken=%t, released %d times, want 2", holds.held(key), lock.released)
+		}
+		// A held database, an opener's own window and a window no opener readied take nothing.
+		var underHold identifierWindowState
+		underHold.ready(label, began, identifierWindowSpanBound, nil)
+		if took, err := underHold.holdFor(true, refuse, at(6)); !took || err != nil {
+			t.Errorf("a window opening under a taken hold answered took=%t err=%v", took, err)
+		}
+		var lost identifierWindowState
+		lost.ready(label, began, identifierWindowSpanBound, &identifierSweepHold{key: key, label: label})
+		if took, _ := lost.holdFor(false, refuse, at(6)); took {
+			t.Error("an opener's window whose hold is gone took another")
+		}
+		var unreadied identifierWindowState
+		if took, _ := unreadied.holdFor(false, refuse, at(6)); took {
+			t.Error("a window no opener readied took the hold")
+		}
+		c.end()
 	})
 	t.Run("a-nested-window-takes-no-second-hold", func(t *testing.T) {
 		const key = "127.0.0.1:5432/nested"
