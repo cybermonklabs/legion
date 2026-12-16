@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,8 +55,9 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, *invalid
 // A document deleted and restored stands live with a count of deletes above 0, and an earlier
 // page can hold text it typed before that delete. Its write of document text is refused 409
 // EARLIER_PAGE_REFUSED and stores nothing: here the rebuild from markdown the caller supplied,
-// which writes the markdown it is given as the whole document. The same request from a page that
-// names the document-delete capability, and one that names no build at all, as an agent and the
+// which writes the markdown it is given as the whole document, at /api/v1 and at /api/v2, whose
+// operation in the committed document lists the code. The same request from a page that names
+// the document-delete capability, and one that names no build at all, as an agent and the
 // command line send, are stored.
 func TestAnEarlierPagesTextWriteIsRefused409(t *testing.T) {
 	t.Parallel()
@@ -94,13 +96,22 @@ func TestAnEarlierPagesTextWriteIsRefused409(t *testing.T) {
 	}
 
 	before, beforeVersions := storedText(t), versions(t)
-	broken.failNextLoad(document.ID)
-	refused := pageRequest(t, handler, http.MethodPost, rebuild, map[string]any{"markdown": "Notes, rewritten by an earlier page.\n"}, earlierPageBuild, false)
-	if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "EARLIER_PAGE_REFUSED" || text != docs.EarlierPageRefusedMessage {
-		t.Fatalf("an earlier page's rebuild answered %d %s, want 409 EARLIER_PAGE_REFUSED with the words the page shows", refused.Code, refused.Body.String())
+	for _, path := range []string{rebuild, "/api/v2/artifacts/" + document.ID + "/rebuilds"} {
+		broken.failNextLoad(document.ID)
+		refused := pageRequest(t, handler, http.MethodPost, path, map[string]any{"markdown": "Notes, rewritten by an earlier page.\n"}, earlierPageBuild, false)
+		if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "EARLIER_PAGE_REFUSED" || text != docs.EarlierPageRefusedMessage {
+			t.Fatalf("an earlier page's rebuild at %s answered %d %s, want 409 EARLIER_PAGE_REFUSED with the words the page shows", path, refused.Code, refused.Body.String())
+		}
+		if after, afterVersions := storedText(t), versions(t); after != before || afterVersions != beforeVersions {
+			t.Fatalf("the refused rebuild at %s left %q in %d versions, want %q in %d as they stood", path, after, afterVersions, before, beforeVersions)
+		}
 	}
-	if after, afterVersions := storedText(t), versions(t); after != before || afterVersions != beforeVersions {
-		t.Fatalf("the refused rebuild left %q in %d versions, want %q in %d as they stood", after, afterVersions, before, beforeVersions)
+	var committed openAPIDocumentForTest
+	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &committed); err != nil {
+		t.Fatalf("read the committed /api/v2 document: %v", err)
+	}
+	if listed := committed.Paths["/api/v2/artifacts/{id}/rebuilds"]["post"].RefusalCodes["EARLIER_PAGE_REFUSED"]; listed != float64(http.StatusConflict) {
+		t.Fatalf("POST /api/v2/artifacts/{id}/rebuilds lists EARLIER_PAGE_REFUSED at %v in its x-refusal-codes, want 409", listed)
 	}
 
 	for _, stored := range []struct {

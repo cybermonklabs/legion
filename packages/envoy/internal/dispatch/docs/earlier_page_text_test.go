@@ -11,9 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // pageActor writes every document text of this file, as a person at a browser does.
@@ -184,24 +186,36 @@ func readStoredDocument(t *testing.T, database *store.Store, artifactID string) 
 // nothing of it. The same write of a document never deleted is stored, and so is a write of the
 // deleted and restored document from a page that names the document-delete capability and from
 // a caller that names no build, as an agent and the command line send: the refusal is the
-// earlier page's alone.
+// earlier page's alone. With the capability check turned off by the test hook
+// (safedeletehooks.Settings.CapabilityCheckOff), the earlier page's write is stored, which is
+// what the browser rows' negative controls rely on.
 func TestAnEarlierPageWritesNoTextToADeletedDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
+	deps := testServiceDeps(database)
+	deps.SafeDeleteHooks = &safedeletehooks.Switches{}
+	service := New(deps)
+	service.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	service.settle = time.Hour
 	number := 0
 	for _, write := range pageTextWrites() {
 		for _, state := range []struct {
-			name    string
-			deleted bool
-			page    func(context.Context) context.Context
-			refused bool
+			name     string
+			deleted  bool
+			page     func(context.Context) context.Context
+			checkOff bool
+			refused  bool
 		}{
 			{name: "an earlier page writes to a document deleted and restored", deleted: true, page: earlierPageContext, refused: true},
 			{name: "an earlier page writes to a document never deleted", page: earlierPageContext},
 			{name: "a page with the capability writes to a document deleted and restored", deleted: true, page: capabilityPageContext},
 			{name: "a caller that names no build writes to a document deleted and restored", deleted: true, page: func(ctx context.Context) context.Context { return ctx }},
+			{name: "an earlier page writes to a document deleted and restored with the capability check off", deleted: true, page: earlierPageContext, checkOff: true},
 		} {
 			number++
 			issueKey := fmt.Sprintf("DOC-%d", number)
@@ -213,6 +227,8 @@ func TestAnEarlierPageWritesNoTextToADeletedDocument(t *testing.T) {
 				}
 			}
 			t.Run(write.name+"/"+state.name, func(t *testing.T) {
+				deps.SafeDeleteHooks.Set(safedeletehooks.Settings{CapabilityCheckOff: state.checkOff})
+				defer deps.SafeDeleteHooks.Set(safedeletehooks.Settings{})
 				before := readStoredDocument(t, database, artifactID)
 				err := pageTextTransaction(state.page(context.Background()), service, func(ctx context.Context) error {
 					return write.write(ctx, service, artifactID)

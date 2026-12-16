@@ -381,7 +381,8 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 //
 // It is also where a write of text an earlier page sent to a document deleted at least once is
 // refused (refuseEarlierPageTextAt): the count the write is judged by is the one read here, and
-// every such write reads the document through this read before it stores anything.
+// every such write but a rebuild, which forks no document and reads the count itself
+// (RebuildDocument), reads the document through this read before it stores anything.
 func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (head, deletes int64, err error) {
 	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
 		if err := refuseEarlierPageTextAt(ctx, pending.deletes); err != nil {
