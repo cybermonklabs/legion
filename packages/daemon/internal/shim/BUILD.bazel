@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "shim",
@@ -48,17 +49,19 @@ go_test(
         "workspace_work_test.go",
     ],
     data = [
+        # The sources startwalk's child-start walk loads with the declared go: this package and
+        # workspace, and every package of this repository they import (childstarts_test.go).
+        ":shim_walk_go_srcs",  # keep
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":shim"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # Its child-start walk loads this package's source in the checkout (testcheckout) with the
+    # declared go (tools); the jj and git its adoption tests run are the machine's, which
+    # LEGION_RUNNER_TOOLS hashes. No test of this package opens a database. So it runs in the
+    # sandbox under block-network, reads no server a job runs, and its passes are cached.
+    tags = ["x86_64"],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
@@ -78,5 +81,17 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testexec",
+    ],
+)
+
+# The sources of this package and of workspace, with every package of this repository they import,
+# which the declared go reads when the child-start walk loads them from the checkout
+# (startwalk.Walk, over the shim's Run and workspace's WarmCodegraphIndex).
+# keep
+go_srcs(
+    name = "shim_walk_go_srcs",
+    deps = [
+        ":shim",
+        "//packages/daemon/internal/workspace",
     ],
 )
