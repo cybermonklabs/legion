@@ -4018,8 +4018,9 @@ func WithoutRecoveryWait(ctx context.Context) context.Context {
 	return context.WithValue(ctx, withoutRecoveryWait{}, true)
 }
 
-// WaitsForRoomRecovery reports whether a document read under ctx waits for a failed room's
-// eviction (awaitRoomRecovery) rather than failing at once, as WithoutRecoveryWait marks it to.
+// WaitsForRoomRecovery reports whether ctx carries no WithoutRecoveryWait mark: a document read
+// under a ctx that carries it fails at once on a failed room, and one under a ctx that carries none
+// waits for the room's eviction unless it runs inside a transaction (awaitRoomRecovery).
 func WaitsForRoomRecovery(ctx context.Context) bool {
 	return ctx.Value(withoutRecoveryWait{}) == nil
 }

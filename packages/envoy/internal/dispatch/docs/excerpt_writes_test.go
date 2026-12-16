@@ -1135,8 +1135,10 @@ func requireDollarCutLeftOutAtVersionOne(t *testing.T, database *store.Store, se
 // the base grammar, stores the same bytes, and its write stamps the mention at version 2, so the
 // route serves the cut in the grammar version 2 reads it in rather than serving version 2's text
 // dollars as a formula. The control, a document whose cited block holds no `$`, reads alike in both
-// grammars, and its mention keeps version 1's stamp. Each version is indexed as the block-index pass
-// indexes it, from the document's live text (indexRenderedVersion).
+// grammars, and its mention keeps version 1's stamp; its cut is served in the base grammar even at
+// the math-stamped version 1, since a cut holding no `$`, the word math or a `}` draws alike in
+// either (refs.StoredExcerpts). Each version is indexed as the block-index pass indexes it, from the
+// document's live text (indexRenderedVersion).
 func TestAVersionWriteStampsAMentionAtItsVersionWhereTheTwoGrammarsReadTheCutApart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1188,7 +1190,9 @@ func TestAVersionWriteStampsAMentionAtItsVersionWhereTheTwoGrammarsReadTheCutApa
 	}
 	for _, row := range []struct {
 		slug, markdown string
-		restamped      bool
+		// restamped is whether version 2's write stamps the mention again, and the cut holds a
+		// `$`, so version 1 serves it in the math grammar.
+		restamped bool
 	}{
 		{"dollar-cut", "Costs $x$; see dispatch://CORE-2.\n", true},
 		{"plain-cut", "Costs x; see dispatch://CORE-2.\n", false},
@@ -1198,8 +1202,8 @@ func TestAVersionWriteStampsAMentionAtItsVersionWhereTheTwoGrammarsReadTheCutApa
 			settle(t, database, document)
 			stamp(t, document, 1, pmdoc.MathRendererVersion)
 			index(t, document, 1)
-			if first := served(t, document); !first.TextMath {
-				t.Fatalf("version 1, stamped in the math grammar, serves %+v; want its cut in the math grammar", first)
+			if first := served(t, document); first.TextMath != row.restamped {
+				t.Fatalf("version 1, stamped in the math grammar, serves %+v; want its cut in the math grammar: %t", first, row.restamped)
 			}
 			live, _, _, err := service.TextWithBlocks(ctx, document)
 			if err != nil {

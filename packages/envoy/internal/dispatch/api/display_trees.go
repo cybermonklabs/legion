@@ -235,8 +235,8 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 		if !blockMayReadMath(a.Ask) && !pmdoc.WritesMath(nil) {
 			// The stamp read beside the ask says its document reads no math, so every text draws
 			// from its row (readAskRenderings), with no read of the stamp again. That stamp was
-			// read before the write this ask's response follows, which on a build that creates
-			// math stamps the new version math, so there the document is read as it stands.
+			// read at the start of the write's transaction, and a settlement may have stamped a
+			// version since, so a build that creates math reads the stamp again, as a read does.
 			document = nil
 		}
 		reader.blockAskFields(document, *a.BlockID, &a.QuestionTree, a.Question, a.Options)

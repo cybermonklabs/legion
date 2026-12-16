@@ -27,8 +27,9 @@ body: |-
   an edit of a block ask whose document is stamped to read math fails under that document's
   store or room error, a plain ask's chosen label whose render fails stores its plain text, and
   an answer whose chosen labels all draw as their own text stores no rendering of them, so an
-  answer, an edit and their responses on data main wrote make main's statements; a cold read of
-  a stored state it cannot render folds that state once.
+  answer, an edit and their responses on data main wrote make main's statements, except an
+  answer to a plain ask whose chosen label holds a `$` or the word math, which stores its
+  labels' renderings; a cold read of a stored state it cannot render folds that state once.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768
