@@ -83,10 +83,14 @@ func keptFactRows(t *testing.T, pool *store.Pool) []string {
 
 // keptReviewStandIn is GitHub's REST API for acme/widgets as reviewsStandIn answers it, pull
 // request 86 at captureHead, with each list of the pull request's reviews counted in reads and
-// each read of a-writer's permission, write, counted in writerReads.
-func keptReviewStandIn(t *testing.T, reviews func() string, reads, writerReads *atomic.Int64) string {
+// each read of a-writer's permission, write, counted in writerReads. A review held answers its
+// read-back as held holds it (keepAt).
+func keptReviewStandIn(t *testing.T, held *heldGitHub, reviews func() string, reads, writerReads *atomic.Int64) string {
 	t.Helper()
 	return githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		if held.answer(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls/86":
 			_, _ = w.Write([]byte(`{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"` + captureHead +
@@ -133,7 +137,8 @@ func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *test
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
 	var reads, writerReads atomic.Int64
-	api := keptReviewStandIn(t, func() string {
+	held := newHeldGitHub()
+	api := keptReviewStandIn(t, held, func() string {
 		return "[" + listedReview(5463503611, "a-writer", "APPROVED", captureHead, submitted) + "]"
 	}, &reads, &writerReads)
 	w := keptFactsRuntime(pool, api)
@@ -143,6 +148,7 @@ func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *test
 	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 86, ID: 5463503611, SubmittedAt: at, State: "approved", CommitID: captureHead,
 		HeadSHA: captureHead, Author: "a-writer", Body: "approved"}
 	keep := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: stream, Seq: 10}, time.Now())
+	held.holdFact(review)
 	if _, err := intake.ApplyFact(keep, w.pool, "github", "review-5463503611", review, w.handlers...); err != nil {
 		t.Fatalf("apply the review of the unrecorded pull request: %v", err)
 	}
@@ -181,8 +187,9 @@ func keptReviewOf(id int64, state string, minute int) intake.PullRequestReview {
 }
 
 // keepAt applies review as the consumer delivers it at stream sequence seq: kept while #86 is not
-// recorded.
-func keepAt(w *workflowRuntime, seq uint64, review intake.PullRequestReview) error {
+// recorded, and held as GitHub holds it, which the recording reads it back from.
+func keepAt(w *workflowRuntime, held *heldGitHub, seq uint64, review intake.PullRequestReview) error {
+	held.holdFact(review)
 	ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: seq}, time.Now())
 	_, err := intake.ApplyFact(ctx, w.pool, "github", "review-"+strconv.FormatInt(review.ID, 10), review, w.handlers...)
 	return err
@@ -220,8 +227,9 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 			seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 			forgetCapturePullRequest(t, pool)
 			var reads, writerReads atomic.Int64
-			w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-			if err := keepAt(w, 10, keptReviewOf(101, "commented", 0)); err != nil {
+			held := newHeldGitHub()
+			w := keptFactsRuntime(pool, keptReviewStandIn(t, held, func() string { return "[]" }, &reads, &writerReads))
+			if err := keepAt(w, held, 10, keptReviewOf(101, "commented", 0)); err != nil {
 				t.Fatalf("keep the first review: %v", err)
 			}
 			var planting atomic.Bool
@@ -237,7 +245,7 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 				if !planting.Load() || (!tc.every && attempt > 1) {
 					return
 				}
-				plantErrs = append(plantErrs, keepAt(w, uint64(next-80), keptReviewOf(next, "approved", int(next-100))))
+				plantErrs = append(plantErrs, keepAt(w, held, uint64(next-80), keptReviewOf(next, "approved", int(next-100))))
 				next++
 			}})
 			defer restore()

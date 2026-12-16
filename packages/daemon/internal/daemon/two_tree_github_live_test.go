@@ -29,7 +29,14 @@ func (r *lateCompletionLive) setGitHubPull(merged bool) {
 	r.github.mu.Unlock()
 }
 
+// serveLateGitHub answers the rig's GitHub, through the in-process daemon's githubAPI or the
+// two-tree harness's proxy (proxyGitHub). The read of a fact a GitHub envelope of the run named is
+// answered as the project's heldGitHub holds it, which the in-process daemon's front answers
+// before it and the harness's daemon reaches only here.
 func (r *lateCompletionLive) serveLateGitHub(w http.ResponseWriter, request *http.Request) {
+	if heldGitHubOf(r.t, r.cfg.Project).answer(w, request) {
+		return
+	}
 	if request.URL.Path == "/repos/"+liveRepo+"/pulls/"+strconv.Itoa(r.number) {
 		r.github.mu.Lock()
 		pull, ok := r.github.also["/pulls/"+strconv.Itoa(r.number)]

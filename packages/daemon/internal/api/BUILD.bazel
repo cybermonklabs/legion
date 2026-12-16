@@ -453,6 +453,7 @@ go_test(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/ghanswer/ghanswertest",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",

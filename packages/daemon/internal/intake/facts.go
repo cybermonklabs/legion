@@ -1599,6 +1599,11 @@ type CheckRun = record.AttemptRun
 // with its id, GitHub's word and the conclusion of the group the listener put it in
 // (classify.SettlementCandidate.Concluded says what it decides and what it does not). A settlement
 // that names none, a listener's of an earlier release among them, carries none.
+//
+// Unread is a settlement of a recorded pull request at a head the record neither stands at nor
+// holds a head run for, which intake did not read back from GitHub since it would not apply
+// (handleMessage): it carries only the pull request and the head, the workflow stores nothing of it
+// and tells nobody, and it only asks for GitHub's merge state of the head the record stands at.
 type PullRequestChecks struct {
 	Repo           string
 	Number         int
@@ -1611,6 +1616,7 @@ type PullRequestChecks struct {
 	Concluded      []record.AttemptRun
 	Statuses       []record.CommitStatus
 	StatusesUnread bool
+	Unread         bool
 }
 
 func (PullRequestChecks) namedIssue() (string, bool) { return "", false }

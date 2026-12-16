@@ -57,14 +57,19 @@ func (r *replayRig) recorded86() bool {
 }
 
 // heldReadsRig is a replayRig of CAPTURE-1 in reviewing, its pull request 86 forgotten, whose
-// stand-in for GitHub answers a-writer's permission write unless fails is set, when it answers 502.
+// stand-in for GitHub answers each review held as held holds it (keepAt), and a-writer's
+// permission write unless fails is set, when it answers 502.
 func heldReadsRig(t *testing.T, fails *atomic.Bool) *replayRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
+	r := &replayRig{t: t, pool: pool, held: newHeldGitHub()}
 	api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, req *http.Request) {
+		if r.held.answer(w, req) {
+			return
+		}
 		if req.URL.Path == "/repos/acme/widgets/collaborators/a-writer/permission" {
 			if fails.Load() {
 				http.Error(w, "GitHub is unwell", http.StatusBadGateway)
@@ -75,7 +80,6 @@ func heldReadsRig(t *testing.T, fails *atomic.Bool) *replayRig {
 		}
 		http.NotFound(w, req)
 	}}).URL
-	r := &replayRig{t: t, pool: pool}
 	r.w = keptFactsRuntime(pool, api)
 	return r
 }
@@ -123,13 +127,13 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			fails.Store(tc.readFails)
 			r := heldReadsRig(t, &fails)
 			pool := r.pool
-			if err := keepAt(r.w, 5, keptReviewOf(601, "approved", 0)); err != nil {
+			if err := keepAt(r.w, r.held, 5, keptReviewOf(601, "approved", 0)); err != nil {
 				t.Fatalf("keep the review of #86: %v", err)
 			}
 			if tc.everyRead {
 				review := keptReviewOf(701, "approved", 0)
 				review.Number = 87
-				if err := keepAt(r.w, 6, review); err != nil {
+				if err := keepAt(r.w, r.held, 6, review); err != nil {
 					t.Fatalf("keep the review of #87: %v", err)
 				}
 			}
@@ -151,7 +155,7 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 				if !ok || !planting.Load() || !slices.ContainsFunc(booted.Links.Reads, func(read intake.PullRequestLinkReadDone) bool { return read.Number == 86 }) {
 					return
 				}
-				if err := keepAt(r.w, uint64(next-590), keptReviewOf(next, "approved", int(next-600))); err != nil {
+				if err := keepAt(r.w, r.held, uint64(next-590), keptReviewOf(next, "approved", int(next-600))); err != nil {
 					t.Errorf("keep review %d of #86 after the boot's reads: %v", next, err)
 				}
 				next++
@@ -312,6 +316,7 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 	kept := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	b := newBoundRig(t, pool, 72*time.Hour, kept)
 	ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 5}, kept)
+	r.held.holdFact(keptReviewOf(601, "approved", 0))
 	if _, err := intake.ApplyFact(ctx, r.w.pool, "github", "review-601", keptReviewOf(601, "approved", 0), r.w.handlers...); err != nil {
 		t.Fatalf("keep the review: %v", err)
 	}
@@ -359,10 +364,11 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
 	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	order := &replayRig{t: t, pool: pool, w: w}
+	github := newHeldGitHub()
+	w := keptFactsRuntime(pool, keptReviewStandIn(t, github, func() string { return "[]" }, &reads, &writerReads))
+	order := &replayRig{t: t, pool: pool, w: w, held: github}
 	w.handlers = append(w.handlers, replayApplies{order})
-	if err := keepAt(w, 5, keptReviewOf(801, "approved", 0)); err != nil {
+	if err := keepAt(w, github, 5, keptReviewOf(801, "approved", 0)); err != nil {
 		t.Fatalf("keep the review: %v", err)
 	}
 	const recorderID = "link-read:CAPTURE-1:86:serialize"

@@ -3,8 +3,8 @@ package intake
 // The facts of a pull request the daemon does not record yet. A
 // synchronize, a close, a merge, a dequeue, a review or a checks settlement of such a pull request,
 // delivered by a durable consumer, is kept in kept_pull_request_facts in place of being dropped,
-// with its message's stream position (StreamPoint). A merge is kept as GitHub answered it
-// (readGitHubFact); a review and a checks settlement are kept with no read of GitHub. The path that
+// with its message's stream position (StreamPoint), and with no read of GitHub: a fact of a pull
+// request the daemon does not record costs no GitHub read until a path records it. The path that
 // records the pull request - an opened from the stream, or the opened, branch read or link read that
 // stands for a read of GitHub (PullRequestOpened.StreamAt, PullRequestBranchReadDone.StreamAt,
 // PullRequestLinkReadDone.StreamAt, the boot's link reads) - records it at a recording point: its
@@ -19,10 +19,10 @@ package intake
 //   - a checks settlement, a dequeue and a review apply whether older or newer, as main applies one
 //     delivered after the recording: a read recorder carries no checks and no reviews, and a
 //     dequeue only asks for a read of the merge queue;
-//   - a review and a checks settlement apply as GitHub answers them, read back as a recorded pull
-//     request's are (ResolveReview, ReadChecksBack), and a review with its author's permission
-//     read; those reads are made before the recorder's transaction (resolveKeptReviews), never
-//     inside it, and one GitHub contradicts applies nothing.
+//   - a merge, a review and a checks settlement apply as GitHub answers them, read back as a
+//     recorded pull request's are (ReadMergeBack, ResolveReview, ReadChecksBack), and a review with
+//     its author's permission read; those reads are made before the recorder's transaction
+//     (resolveKeptReviews), never inside it, and one GitHub contradicts applies nothing.
 //
 // The fact that keeps and every recorder of one pull request run in series on the pull request's
 // identity (legion_take_pull_request_keys), so no fact is lost between its read of "not recorded"
@@ -259,6 +259,10 @@ const (
 // base, its state or its merge), so one older than the recording point does nothing.
 var stateKinds = []string{keptSynchronize, keptClosed, keptMerged}
 
+// readBackKinds are the kinds kept unread and read back from GitHub before the recorder's
+// transaction applies them (resolveKeptReviews).
+var readBackKinds = []string{keptReview, keptChecks, keptMerged}
+
 // keptKindOf is the kind, repository and number of a fact that is kept while its pull request is
 // not recorded, and false for every other fact.
 func keptKindOf(fact Fact) (kind, repo string, number int, ok bool) {
@@ -415,6 +419,7 @@ func pointKey(repo string, number int) PullRequestLink {
 type ReviewResolver interface {
 	ResolveKeptReview(ctx context.Context, review PullRequestReview) (GitHubAnswer[PullRequestReview], error)
 	ResolveKeptChecks(ctx context.Context, checks PullRequestChecks) (GitHubAnswer[PullRequestChecks], error)
+	ResolveKeptMerge(ctx context.Context, merged PullRequestMerged) (GitHubAnswer[PullRequestMerged], error)
 	PullRequestNames(repo string) []string
 	Project() string
 	GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, lastError string) (record.IntakeFailure, bool, error)
@@ -456,13 +461,15 @@ type keptResolution struct {
 	resolver     ReviewResolver
 	reviews      map[int64]PullRequestReview
 	checks       map[int64]PullRequestChecks
+	merges       map[int64]PullRequestMerged
 	contradicted map[int64]string
 	gone         map[int64]goneReview
 }
 
 // newKeptResolution is resolver's resolution with nothing read yet.
 func newKeptResolution(resolver ReviewResolver) keptResolution {
-	return keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}, checks: map[int64]PullRequestChecks{}, contradicted: map[int64]string{}}
+	return keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}, checks: map[int64]PullRequestChecks{},
+		merges: map[int64]PullRequestMerged{}, contradicted: map[int64]string{}}
 }
 
 // goneReview is a kept review GitHub reported gone at a recorder's reads: the pull request it is
@@ -536,11 +543,23 @@ func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullReques
 					resolution.reviews[row.ID] = answer.Fact
 				}
 			case PullRequestChecks:
+				var started time.Time
+				if started, err = databaseNow(ctx, pool); err != nil {
+					return resolution, err
+				}
 				var answer GitHubAnswer[PullRequestChecks]
 				answer, err = resolver.ResolveKeptChecks(reading, f)
 				applies, contradiction = answer.Applies, answer.Contradiction
 				if err == nil && applies {
+					answer.Fact.Generation = started.UnixMicro()
 					resolution.checks[row.ID] = answer.Fact
+				}
+			case PullRequestMerged:
+				var answer GitHubAnswer[PullRequestMerged]
+				answer, err = resolver.ResolveKeptMerge(reading, f)
+				applies, contradiction = answer.Applies, answer.Contradiction
+				if err == nil && applies {
+					resolution.merges[row.ID] = answer.Fact
 				}
 			}
 			var gone *ReviewGone
@@ -641,7 +660,7 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 		hooks.AfterKeptRead(ctx, source, eventID, fact, found)
 	}
 	if found {
-		if _, unread := ctx.Value(unreadFactKey{}).(bool); unread && (kind == keptReview || kind == keptChecks) {
+		if _, unread := ctx.Value(unreadFactKey{}).(bool); unread && slices.Contains(readBackKinds, kind) {
 			return false, false, recordingWait("the fact's pull request was recorded after the consumer read it unrecorded; its next delivery reads it back from GitHub")
 		}
 		recordedAt := StreamPoint{Created: created, Seq: seq}
@@ -780,7 +799,7 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 			if err != nil {
 				return err
 			}
-			if (row.Kind == keptReview || row.Kind == keptChecks) && rec.resolved.resolver != nil {
+			if slices.Contains(readBackKinds, row.Kind) && rec.resolved.resolver != nil {
 				if contradiction, ok := rec.resolved.contradicted[row.ID]; ok {
 					contradicted++
 					logger := rec.resolved.resolver.Logger()
@@ -829,6 +848,9 @@ func (r keptResolution) answered(row record.KeptPullRequestFact) (Fact, bool) {
 	case keptChecks:
 		checks, ok := r.checks[row.ID]
 		return checks, ok
+	case keptMerged:
+		merged, ok := r.merges[row.ID]
+		return merged, ok
 	}
 	return nil, false
 }

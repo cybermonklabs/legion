@@ -154,9 +154,9 @@ func openWorkflowOnLogins(t *testing.T, apps config.GitHubApps, tokens loginToke
 
 // The engine reads every push and review against the review App's login (workflow's
 // byReviewApp): a review by it decides a round only when its Legion footer names the reviewer's
-// session and the pull request's current head, the daemon reads its whole body and never asks
-// GitHub for its author's write access (reviewBody, reviewerCanWrite), and a push by it is recorded
-// as the review App's (record.ClassifiedPush.ByReviewApp, which nothing outside internal/record and
+// session and the pull request's current head, the daemon never asks GitHub for its author's
+// write access (reviewerCanWrite), and a push by it is recorded as the review App's
+// (record.ClassifiedPush.ByReviewApp, which nothing outside internal/record and
 // classify's tests reads). Two Apps keep a review from coming from the account that wrote the
 // change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a
 // configuration whose two roles resolve to one App, and a review App with no login, before

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    The daemon now acts on a GitHub merge, review, checks settlement or failed watched run only
+    after it reads that fact back from GitHub, and it applies GitHub's answer or nothing. A message
+    on the notification stream that GitHub does not confirm costs one read, applies nothing and logs
+    one line, `intake: GitHub's answer contradicts a GitHub delivery`. A read that fails leaves the
+    fact unapplied, and the message is delivered again. Checks settlements now also read the head's
+    check suites, so a GitHub Actions run that waits for approval keeps the head pending. They are
+    ordered by when their read started, not by the generation a message claims. The new reads count
+    under the caller kinds `merge_readback`, `review_readback`, `checks_readback` and
+    `watched_run_readback`.
+time: 2026-12-16T01:16:58Z
+custom:
+    Issue: INFRA-3663

@@ -2477,6 +2477,20 @@ func PullRequestRecorded(ctx context.Context, tx pgx.Tx, repo string, number int
 	return recorded, nil
 }
 
+// PullRequestHead is the head a pull request of repo recorded by number stands at, whether a head
+// run is open on it, and false where none is recorded, as PullRequestByNumber looks it up.
+func PullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) (head string, runOpen, found bool, err error) {
+	err = tx.QueryRow(ctx, `select head_sha, head_run is not null from pull_requests where lower(repo) = lower($1) and number = $2`,
+		repo, number).Scan(&head, &runOpen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, fmt.Errorf("read the head of %s#%d: %w", repo, number, err)
+	}
+	return head, runOpen, true, nil
+}
+
 // OpenPullRequests is every open pull request of the Dispatch project's issues, by issue key, with
 // none of what each remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error) {

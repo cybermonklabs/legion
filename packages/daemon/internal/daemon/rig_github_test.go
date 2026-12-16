@@ -329,7 +329,9 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 }
 
 // publishRigPull publishes the stand-in's pull request observation, with title and body as its
-// prose, under envelope ID event.
+// prose, under envelope ID event. A merge it publishes is held as its payload names it
+// (liveProof.putEnvelope), as the stand-in answers the merged pull request, and the daemon reads
+// the merge back from what is held.
 func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event string) string {
 	p.t.Helper()
 	subject, payload := rigPullEvent(p.t, pull, title, body, action)

@@ -2291,9 +2291,10 @@ These arrive as messages on the Dispatch issue:
   no session, so the next read of the pull request's reviews judges it again`. That read, which
   the daemon makes when a role of the issue hands off and when it starts, judges the review again
   by the session recorded then.
-  Envoy caps review bodies at 2048 runes, so the daemon restores a truncated review-App body from
-  GitHub before reading its footer; a review it cannot restore (no review id) stays set aside with
-  `body_truncated=true`. The remedy for this stall: the reviewer re-submits its review with the
+  Envoy caps review bodies at 2048 runes, so a capped footer would read as none; the daemon reads
+  every review back from GitHub by its id before it applies it and judges GitHub's whole body, and a
+  review whose delivery names no review id, or that GitHub does not hold on that pull request,
+  applies nothing. The remedy for this stall: the reviewer re-submits its review with the
   footer naming its own session. The daemon reads the author's permission from GitHub before it
   applies the review: an account GitHub answers `404` for, or a `403` that is not its rate limit,
   has no write access, and stands so for five minutes; write access is read again for every review.
@@ -2721,7 +2722,7 @@ minutes. When GitHub's rate limit names a longer wait, the daemon waits that lon
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. Eleven name a step of the handling. A Dispatch event takes the first five
+the step that failed. Fourteen name a step of the handling. A Dispatch event takes the first five
 before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
@@ -2739,13 +2740,17 @@ before every other step, for its read-back
   the event, and the database did not take the delete of the message's recorded failure, which
   the daemon makes before it drops the message.
 
-The next five are the reads and preparations the daemon makes before the event's database
-transaction, and the last is that transaction:
+The next eight are the reads and preparations the daemon makes before the event's database
+transaction, four of them its read of a GitHub fact back from GitHub, and the last is that
+transaction:
 
 - `read whether the pull request is recorded`
 - `prepare the issue's repository`
 - `prepare the review's issue`
-- `restore the review's truncated body`
+- `read whether the GitHub fact is applied`
+- `record the GitHub fact applied already`
+- `read the GitHub fact back from GitHub`
+- `delete the open failure of a GitHub fact GitHub contradicts`
 - `read the reviewer's repository permission`
 - `retryable intake processing failure`
 
@@ -2754,7 +2759,7 @@ delivery rather than being given up: `record the give-up of a message that does 
 `a message that does not decode has no metadata to record it under` and `give up a message whose
 delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
-that handling's own line from the eleven above.
+that handling's own line from the fourteen above.
 
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.

@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -75,6 +76,17 @@ func withRunFields(base, fields map[string]any) map[string]any {
 	run := maps.Clone(base)
 	maps.Copy(run, fields)
 	return run
+}
+
+// heldRun is watchedRunEnvelope's envelope of id with fields, which github then holds as GitHub
+// holds the run the envelope names (ghanswertest.GitHub.HoldDelivered), so its read-back confirms it.
+func heldRun(t *testing.T, github *ghanswertest.GitHub, id string, fields map[string]any) []byte {
+	t.Helper()
+	envelope := watchedRunEnvelope(t, id, fields)
+	if err := github.HoldDelivered(envelope); err != nil {
+		t.Fatalf("hold the run of %s: %v", id, err)
+	}
+	return envelope
 }
 
 // alertTopic is a stand-in for Pub/Sub's REST API: it counts each publish, refuses the first
@@ -156,6 +168,8 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	topic := &alertTopic{}
 	spec.Alerts = alertRoute(t, spec.Logger, topic)
+	github := &ghanswertest.GitHub{}
+	spec = spec.WithGitHub(github)
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
 		{Repository: ghrepo.MustParse("sjawhar/legion"), File: "release.yaml", Events: []string{"push"}},
@@ -199,7 +213,7 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	}
 	var last *jetstream.PubAck
 	for i, delivery := range deliveries {
-		last = publish(t, js, delivery.subject, watchedRunEnvelope(t, fmt.Sprintf("watched-run-%d", i), delivery.fields))
+		last = publish(t, js, delivery.subject, heldRun(t, github, fmt.Sprintf("watched-run-%d", i), delivery.fields))
 	}
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
 
@@ -249,13 +263,15 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	topic := &alertTopic{refuse: 2}
 	spec.Alerts = alertRoute(t, spec.Logger, topic)
+	github := &ghanswertest.GitHub{}
+	spec = spec.WithGitHub(github)
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
 	}
 	stop := startConsume(t, js, spec, pool)
 	defer stop()
 	nightly := "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
-	last := publish(t, js, nightly, watchedRunEnvelope(t, "watched-run-refused", map[string]any{
+	last := publish(t, js, nightly, heldRun(t, github, "watched-run-refused", map[string]any{
 		"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml", "event": "schedule", "conclusion": "timed_out", "run_id": "51"}))
 	testwait.Eventually(t, "the alert topic takes the run's alert after its refusals", func() bool {
 		_, taken := topic.state()
@@ -285,13 +301,15 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	spec := consumerSpec(&logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, time.Nanosecond
+	github := &ghanswertest.GitHub{}
+	spec = spec.WithGitHub(github)
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
 	}
 	stop := startConsume(t, js, spec, pool)
 	defer stop()
 	nightly := "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
-	last := publish(t, js, nightly, watchedRunEnvelope(t, "watched-run-no-topic", map[string]any{
+	last := publish(t, js, nightly, heldRun(t, github, "watched-run-no-topic", map[string]any{
 		"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml", "event": "schedule", "conclusion": "failure", "run_id": "61"}))
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
 	if alerts := alertLines(t, logs.String()); len(alerts) == 0 || alerts[0]["key"] != "run/acme/gadgets/61/1" {

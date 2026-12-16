@@ -81,8 +81,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A reviewer's review decides its round only when its Legion footer names the current head, since GitHub rewrites a review's `commit_id`.
 
+- A delivery is a hint, never a fact: before a merge, a review, a checks settlement or a failed run of a watched workflow applies, intake reads that pull request, review, commit's checks or run back from GitHub and applies GitHub's answer or nothing, as it reads a Dispatch event back from Dispatch; a read that fails leaves the fact unapplied and its message delivered again.
+  A fact of a pull request the daemon does not record is kept unread and read back when the pull request is recorded, so it costs no read before then.
+
 - A CI settlement relays conclusions to the workers and moves no issue.
-  A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
+  A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context; and two settlements of one commit by when each read of GitHub started, on the database's clock.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
 

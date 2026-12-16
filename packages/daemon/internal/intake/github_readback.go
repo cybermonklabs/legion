@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cievidence"
 
 	"github.com/sjawhar/legion/daemon/internal/ghanswer"
@@ -120,7 +122,7 @@ func readGitHubFact(work context.Context, log messageLog, position *streamPositi
 	switch fact := decoded.Fact.(type) {
 	case PullRequestMerged:
 		var answer GitHubAnswer[PullRequestMerged]
-		answer, err = readMergeBack(read, spec.ReadGitHubPullRequest, fact)
+		answer, err = ReadMergeBack(read, spec.ReadGitHubPullRequest, fact)
 		answered, applies, contradiction = answer.Fact, answer.Applies, answer.Contradiction
 	case PullRequestReview:
 		var answer GitHubAnswer[PullRequestReview]
@@ -128,7 +130,7 @@ func readGitHubFact(work context.Context, log messageLog, position *streamPositi
 		answered, applies, contradiction = answer.Fact, answer.Applies, answer.Contradiction
 	case PullRequestChecks:
 		var answer GitHubAnswer[PullRequestChecks]
-		answer, err = ReadChecksBack(read, spec.ReadGitHubChecks, fact)
+		answer, err = readChecksAt(read, pool, spec.ReadGitHubChecks, fact)
 		answered, applies, contradiction = answer.Fact, answer.Applies, answer.Contradiction
 	}
 	if err != nil {
@@ -148,9 +150,9 @@ func readGitHubFact(work context.Context, log messageLog, position *streamPositi
 	return decoded, messageOutcome{}, false
 }
 
-// readMergeBack is merged as GitHub answers its pull request: a merge only where GitHub holds the
+// ReadMergeBack is merged as GitHub answers its pull request: a merge only where GitHub holds the
 // pull request merged, with GitHub's merge commit, head, base and merged_at.
-func readMergeBack(ctx context.Context, read ReadPullRequestFunc, merged PullRequestMerged) (GitHubAnswer[PullRequestMerged], error) {
+func ReadMergeBack(ctx context.Context, read ReadPullRequestFunc, merged PullRequestMerged) (GitHubAnswer[PullRequestMerged], error) {
 	pull, found, err := read(ctx, merged.Repo, merged.Number)
 	if err != nil {
 		return GitHubAnswer[PullRequestMerged]{}, fmt.Errorf("read %s#%d back from GitHub: %w", merged.Repo, merged.Number, err)
@@ -210,10 +212,11 @@ func ReadReviewBack(ctx context.Context, read ReadReviewFunc, review PullRequest
 }
 
 // ReadChecksBack is checks, a settlement the listener says it reached for its head, as GitHub
-// answers that commit's checks: settled from GitHub's check runs and commit statuses by the
-// listener's own rules (settleFromGitHub), at the delivery's generation, the listener's order of
-// its settlements of one commit. A commit GitHub does not hold, one with no check run, and one with
-// a check run that has not ended applies nothing: GitHub says it has not settled.
+// answers that commit's checks: settled from GitHub's check runs, check suites and commit statuses
+// by the listener's own rules (settleFromGitHub). A commit GitHub does not hold, one with no check
+// run, one with a check run that has not ended, and one a suite holds applies nothing: GitHub says
+// it has not settled. The answer's generation is left zero for the caller to set from the read's
+// start (readChecksAt), since the delivery's generation is the delivery's word and orders nothing.
 func ReadChecksBack(ctx context.Context, read ReadChecksFunc, checks PullRequestChecks) (GitHubAnswer[PullRequestChecks], error) {
 	answer, found, err := read(ctx, checks.Repo, checks.HeadSHA)
 	if err != nil {
@@ -228,14 +231,38 @@ func ReadChecksBack(ctx context.Context, read ReadChecksFunc, checks PullRequest
 		return noAnswer[PullRequestChecks](fmt.Sprintf("the delivery settles %s, and GitHub's checks have not settled: %s", what, unsettled)), nil
 	}
 	var differs differences
-	differs.text("check_runs", attemptRunsText(checks.CheckRuns), attemptRunsText(settled.CheckRuns))
-	differs.text("failed", strings.Join(checks.Failing, ","), strings.Join(settled.Failing, ","))
-	differs.text("cancelled", strings.Join(checks.Cancelled, ","), strings.Join(settled.Cancelled, ","))
-	differs.text("concluded_runs", attemptRunsText(checks.Concluded), attemptRunsText(settled.Concluded))
+	differs.list("check_runs", attemptRunsText(checks.CheckRuns), attemptRunsText(settled.CheckRuns))
+	differs.list("failed", strings.Join(checks.Failing, ","), strings.Join(settled.Failing, ","))
+	differs.list("cancelled", strings.Join(checks.Cancelled, ","), strings.Join(settled.Cancelled, ","))
+	differs.list("concluded_runs", attemptRunsText(checks.Concluded), attemptRunsText(settled.Concluded))
 	if !checks.StatusesUnread {
-		differs.text("statuses", statusesText(checks.Statuses), statusesText(settled.Statuses))
+		differs.list("statuses", statusesText(checks.Statuses), statusesText(settled.Statuses))
 	}
 	return GitHubAnswer[PullRequestChecks]{Fact: settled, Applies: true, Contradiction: differs.of(what)}, nil
+}
+
+// readChecksAt is ReadChecksBack, the answer's generation the read's start on the database's clock
+// (databaseNow) in microseconds. Two reads of one commit's checks are ordered by when each started,
+// on the one clock every daemon process shares, so a later read is the newer settlement where the
+// two name the same check runs (classify.ClassifySettlement), whatever generation any delivery
+// claimed.
+func readChecksAt(ctx context.Context, pool store.TxPool, read ReadChecksFunc, checks PullRequestChecks) (GitHubAnswer[PullRequestChecks], error) {
+	started, err := databaseNow(ctx, pool)
+	if err != nil {
+		return GitHubAnswer[PullRequestChecks]{}, err
+	}
+	answer, err := ReadChecksBack(ctx, read, checks)
+	answer.Fact.Generation = started.UnixMicro()
+	return answer, err
+}
+
+// databaseNow is the database's clock, read in a read-only transaction of its own.
+func databaseNow(ctx context.Context, pool store.TxPool) (time.Time, error) {
+	return store.ReadOnly(ctx, pool, "read the database's clock", func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+		var now time.Time
+		err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now)
+		return now, err
+	})
 }
 
 // readWatchedRunBack is run, a failed run of a watched workflow a delivery names, as GitHub answers
@@ -282,15 +309,14 @@ func readWatchedRunBack(ctx context.Context, read ReadWorkflowRunFunc, run Watch
 
 // settleFromGitHub is the settlement GitHub's answer for delivered's commit comes to, by the rules
 // the listener settles its record by (packages/envoy/internal/cistore): each check name's latest run
-// is its run with the greatest id; the commit has settled only when it has a check run and each
-// name's latest run has ended (cievidence.Conclusion.Class, where a conclusion GitHub does not
-// document is a failure); a run of the fail class is failed, of the cancelled class cancelled, and
-// of the no-result class skipped; a check whose latest run concluded skipped keeps the newest older
-// run of its name that concluded otherwise; and each commit status context keeps its newest status
-// in success, failure or error, a pending one recording nothing. unsettled says why GitHub's checks
-// have not settled, "" where they have. The snapshot is a digest of GitHub's answer, so two reads of
-// one answer at one generation are one settlement and two answers at one generation conflict
-// (classify.ClassifySettlement).
+// is its run with the greatest id; the commit has settled only when it has a check run, each name's
+// latest run has ended (cievidence.Conclusion.Class, where a conclusion GitHub does not document is
+// a failure) and no suite holds it (suiteHolds); a run of the fail class is failed, of the cancelled
+// class cancelled, and of the no-result class skipped; a check whose latest run concluded skipped
+// keeps the newest older run of its name that concluded otherwise; and each commit status context
+// keeps its newest status in success, failure or error, a pending one recording nothing.
+// unsettled says why GitHub's checks have not settled, "" where they have. The snapshot is a digest
+// of the runs, suites and statuses GitHub answered.
 func settleFromGitHub(delivered PullRequestChecks, answer ghanswer.Checks) (PullRequestChecks, string) {
 	byName := map[string][]ghanswer.CheckRun{}
 	for _, run := range answer.Runs {
@@ -316,10 +342,15 @@ func settleFromGitHub(delivered PullRequestChecks, answer ghanswer.Checks) (Pull
 			running = append(running, fmt.Sprintf("%s is %s", name, runs[0].Status))
 		}
 	}
+	for _, suite := range answer.Suites {
+		if suiteHolds(suite) {
+			running = append(running, fmt.Sprintf("check suite %d of GitHub Actions is %s with the conclusion %q", suite.ID, suite.Status, suite.Conclusion))
+		}
+	}
 	if len(running) > 0 {
 		return PullRequestChecks{}, strings.Join(running, "; ")
 	}
-	settled := PullRequestChecks{Repo: delivered.Repo, Number: delivered.Number, HeadSHA: delivered.HeadSHA, Generation: delivered.Generation,
+	settled := PullRequestChecks{Repo: delivered.Repo, Number: delivered.Number, HeadSHA: delivered.HeadSHA,
 		CheckRuns: make([]record.AttemptRun, 0, len(names)), Failing: []string{}, Cancelled: []string{}}
 	snapshot := sha256.New()
 	for _, name := range names {
@@ -348,12 +379,37 @@ func settleFromGitHub(delivered PullRequestChecks, answer ghanswer.Checks) (Pull
 			GitHubConclusion: conclusionWordOf(older.Conclusion)})
 		fmt.Fprintf(snapshot, "concluded\x00%s\x00%d\x00%s\x01", name, older.ID, older.Conclusion)
 	}
+	suites := slices.Clone(answer.Suites)
+	slices.SortFunc(suites, func(a, b ghanswer.CheckSuite) int { return cmp.Compare(a.ID, b.ID) })
+	for _, suite := range suites {
+		fmt.Fprintf(snapshot, "suite\x00%d\x00%d\x00%s\x00%s\x01", suite.ID, suite.AppID, suite.Status, suite.Conclusion)
+	}
 	settled.Statuses = newestTerminalStatuses(answer.Statuses)
 	for _, status := range settled.Statuses {
 		fmt.Fprintf(snapshot, "status\x00%s\x00%s\x01", status.Context, status.State)
 	}
 	settled.Snapshot = hex.EncodeToString(snapshot.Sum(nil))
 	return settled, ""
+}
+
+// githubActionsApp is the id of GitHub Actions' App, whose suites alone can hold a head.
+const githubActionsApp = 15368
+
+// suiteHolds is whether suite holds its head from settling, the listener's rule
+// (packages/envoy/internal/cistore's suiteHolds): a suite of GitHub Actions, or of no App GitHub
+// names, that has not completed, or that completed action_required with no pull request listed on
+// it, which is a workflow run waiting for a person to approve it and has no check run yet. Another
+// App's suite holds nothing: GitHub makes a suite for each App that may write checks on every push,
+// and the suite of an App that adds no run stays queued for ever, while every run any App adds
+// holds the head until it ends.
+func suiteHolds(suite ghanswer.CheckSuite) bool {
+	if suite.AppID != 0 && suite.AppID != githubActionsApp {
+		return false
+	}
+	if suite.Status != "completed" {
+		return true
+	}
+	return suite.Conclusion == "action_required" && suite.PullRequests == 0
 }
 
 // runEnded is whether a check run has ended as the listener's record reads one: completed, with a
@@ -420,11 +476,12 @@ func newestTerminalStatuses(statuses []ghanswer.CommitStatus) []record.CommitSta
 	return kept
 }
 
-// attemptRunsText is runs as the contradiction line names them.
+// attemptRunsText is runs as the contradiction line names them: each name and id, since a
+// settlement's groups (failed, cancelled), not its runs, carry what each run came to.
 func attemptRunsText(runs []record.AttemptRun) string {
 	parts := make([]string, len(runs))
 	for i, run := range runs {
-		parts[i] = run.Name + "#" + strconv.FormatInt(run.ID, 10) + ":" + cmp.Or(run.GitHubConclusion, string(run.Conclusion))
+		parts[i] = run.Name + "#" + strconv.FormatInt(run.ID, 10)
 	}
 	return strings.Join(parts, ",")
 }
@@ -446,6 +503,14 @@ type differences []string
 // said nothing of the field contradicts nothing.
 func (d *differences) text(field, delivered, answered string) {
 	if delivered != "" && delivered != answered {
+		*d = append(*d, fmt.Sprintf("%s is %q in the delivery and %q on GitHub", field, delivered, answered))
+	}
+}
+
+// list notes field, a list the delivery carried whole, where its text in the delivery is not
+// GitHub's: an empty list says that nothing is in it.
+func (d *differences) list(field, delivered, answered string) {
+	if delivered != answered {
 		*d = append(*d, fmt.Sprintf("%s is %q in the delivery and %q on GitHub", field, delivered, answered))
 	}
 }

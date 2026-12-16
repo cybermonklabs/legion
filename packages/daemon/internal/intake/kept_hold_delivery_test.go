@@ -53,6 +53,9 @@ func (h *holdDeliveryHandler) ResolveKeptReview(_ context.Context, review PullRe
 func (h *holdDeliveryHandler) ResolveKeptChecks(_ context.Context, checks PullRequestChecks) (GitHubAnswer[PullRequestChecks], error) {
 	return GitHubAnswer[PullRequestChecks]{Fact: checks, Applies: true}, nil
 }
+func (h *holdDeliveryHandler) ResolveKeptMerge(_ context.Context, merged PullRequestMerged) (GitHubAnswer[PullRequestMerged], error) {
+	return GitHubAnswer[PullRequestMerged]{Fact: merged, Applies: true}, nil
+}
 func (h *holdDeliveryHandler) PullRequestNames(repo string) []string { return []string{repo} }
 func (h *holdDeliveryHandler) Project() string                       { return "CAPTURE" }
 func (h *holdDeliveryHandler) GiveUpGoneReview(context.Context, pgx.Tx, int64, string) (record.IntakeFailure, bool, error) {

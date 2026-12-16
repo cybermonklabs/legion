@@ -273,7 +273,8 @@ func (g *linkedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		default:
 			http.NotFound(w, r)
 		}
-	case strings.HasPrefix(rest, "commits/") && (strings.HasSuffix(rest, "/check-runs") || strings.HasSuffix(rest, "/statuses")):
+	case strings.HasPrefix(rest, "commits/") && (strings.HasSuffix(rest, "/check-runs") || strings.HasSuffix(rest, "/check-suites") ||
+		strings.HasSuffix(rest, "/statuses")):
 		sha, list, _ := strings.Cut(strings.TrimPrefix(rest, "commits/"), "/")
 		runs, held := g.checkRunsAnswer(repo, sha)
 		switch {
@@ -281,6 +282,8 @@ func (g *linkedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"No commit found for SHA: `+sha+`"}`, http.StatusUnprocessableEntity)
 		case list == "check-runs":
 			reply(map[string]any{"total_count": len(runs), "check_runs": runs})
+		case list == "check-suites":
+			reply(map[string]any{"total_count": 0, "check_suites": []any{}})
 		default:
 			reply([]any{})
 		}

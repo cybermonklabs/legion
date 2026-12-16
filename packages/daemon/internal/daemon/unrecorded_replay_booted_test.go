@@ -611,7 +611,7 @@ func (r *replayRow) publishKind(kind, eventID string) string {
 	r.mu.Lock()
 	r.published = append(r.published, replayPublished{eventID: eventID, seq: seq})
 	r.mu.Unlock()
-	r.b.gh.published(r, kind)
+	r.b.gh.published(r, kind, payload)
 	return eventID
 }
 
@@ -625,8 +625,8 @@ func (r *replayRow) reviewHead() string {
 }
 
 // replayReviewApp is the review App's bot login as a booted daemon's App tokens name it
-// (workflowTokenRecorder.AppLogin): the one author whose truncated body the daemon reads from
-// GitHub (reviewBody).
+// (workflowTokenRecorder.AppLogin): the author of the review whose body the listener truncated,
+// which the daemon reads back from GitHub whole, as it reads back every review.
 const replayReviewApp = "legion-review[bot]"
 
 // reviewPayload is an approval of the row's pull request at head, as Envoy relays GitHub's review
@@ -995,14 +995,25 @@ type replayPull struct {
 	// published is the pull request as the messages published so far describe it; told is it as
 	// the facts the daemon applied describe it, which the recorder's read sets from published.
 	published, told replayPullState
-	// bodyStatus is the status each read of a review's body is answered with, 0 for the body;
-	// bodyReads and permissionReads count the reads.
+	// bodyStatus is the status each read of a review back from GitHub is answered with, 0 for the
+	// review; bodyReads and permissionReads count the reads.
 	bodyStatus                 int
 	bodyReads, permissionReads int
 	asked                      time.Time
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
 	// of a link), answered from published.
 	armed bool
+	// reviewed is each review the rig published of the pull request, by its id, as its payload
+	// named it, which GitHub answers the review's read-back with; settled is each head a
+	// settlement of the pull request was published for, whose checks GitHub answers.
+	reviewed map[int64]replayReviewed
+	settled  map[string]bool
+}
+
+// replayReviewed is a review the rig published: its author, the commit it named and when it was
+// submitted, as GitHub's RFC 3339 text.
+type replayReviewed struct {
+	author, commit, submitted string
 }
 
 // replayPullState is a pull request's state, head and merge commit, and the reviews it shows.
@@ -1052,8 +1063,8 @@ func (p *replayPull) arm() {
 	p.armed = true
 }
 
-// failBodies sets the status each read of a review's body is answered with: a 500 for a read that
-// fails, a 404 for a review GitHub reports gone, 0 for the body.
+// failBodies sets the status each read of a review back from GitHub is answered with: a 500 for a
+// read that fails, a 404 for a review GitHub holds no longer, 0 for the review.
 func (p *replayPull) failBodies(status int) {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
@@ -1106,11 +1117,15 @@ func (p *replayPull) lastAsked() time.Time {
 	return p.asked
 }
 
-// published changes the row's pull request on GitHub as the event of kind the row published says.
-func (g *replayGitHub) published(r *replayRow, kind string) {
+// published changes the row's pull request on GitHub as the event of kind the row published, with
+// payload, says: a review and a settlement are held as their payloads name them, which the
+// daemon's read-back of each is answered with.
+func (g *replayGitHub) published(r *replayRow, kind, payload string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	p := r.pull
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(payload), &fields)
 	switch kind {
 	case "synchronize":
 		p.published.head, p.published.updated = r.moved, p.published.updated.Add(time.Second)
@@ -1126,6 +1141,17 @@ func (g *replayGitHub) published(r *replayRow, kind string) {
 		if r.otherPull != nil {
 			r.otherPull.published.state, r.otherPull.told.state = "closed", "closed"
 		}
+	case "review", "review-truncated":
+		id, _ := strconv.ParseInt(heldText(fields, "review_id"), 10, 64)
+		if p.reviewed == nil {
+			p.reviewed = map[int64]replayReviewed{}
+		}
+		p.reviewed[id] = replayReviewed{author: heldText(fields, "author"), commit: heldText(fields, "commit_id"), submitted: heldText(fields, "submitted_at")}
+	case "settlement", "settlement-moved":
+		if p.settled == nil {
+			p.settled = map[string]bool{}
+		}
+		p.settled[heldText(fields, "sha")] = true
 	}
 }
 
@@ -1241,6 +1267,8 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		write(map[string]any{"permission": "write", "user": map[string]string{"login": tail[1]}})
 	case len(tail) == 1 && tail[0] == "pulls":
 		g.list(w, req, pulls)
+	case len(tail) == 3 && tail[0] == "commits" && (tail[2] == "check-runs" || tail[2] == "check-suites" || tail[2] == "statuses"):
+		g.checks(w, req, pulls, tail[1], tail[2])
 	case len(tail) >= 2 && tail[0] == "pulls":
 		number, err := strconv.Atoi(tail[1])
 		p := pulls[number]
@@ -1260,6 +1288,11 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 				p.armed, s = false, p.published
 				p.told = p.published
 			}
+			// GitHub holds a merge once it sends its webhook, so a read after the merge's message was
+			// published, its read-back among them, answers it merged whatever the daemon applied.
+			if p.published.state == "merged" {
+				s.state, s.mergeSHA = "merged", p.published.mergeSHA
+			}
 			write(p.pullJSON(s))
 		case len(tail) == 3 && tail[2] == "reviews":
 			reviews := []any{}
@@ -1276,7 +1309,15 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 			id, _ := strconv.ParseInt(tail[3], 10, 64)
-			write(map[string]any{"id": id, "body": "approved", "state": "APPROVED", "commit_id": p.published.head, "user": map[string]string{"login": "a-writer"}})
+			review := map[string]any{"id": id, "body": "approved", "state": "APPROVED", "commit_id": p.published.head, "user": map[string]string{"login": "a-writer"},
+				"pull_request_url": fmt.Sprintf("https://api.github.com/repos/%s/pulls/%d", p.spelled, p.number)}
+			if published, ok := p.reviewed[id]; ok {
+				review["commit_id"], review["user"] = published.commit, map[string]string{"login": published.author}
+				if published.submitted != "" {
+					review["submitted_at"] = published.submitted
+				}
+			}
+			write(review)
 		default:
 			g.miss(w, req)
 		}
@@ -1308,6 +1349,32 @@ func (g *replayGitHub) list(w http.ResponseWriter, req *http.Request, pulls map[
 		}
 	}
 	_ = json.NewEncoder(w).Encode(listed)
+}
+
+// checks answers the read of commit sha's check runs, check suites or statuses (list) of a pull
+// request of pulls a settlement was published for at sha (checksPayload): pr-checks-result
+// failed and review passed, with no suite and no status. A commit no settlement named is missed.
+func (g *replayGitHub) checks(w http.ResponseWriter, req *http.Request, pulls map[int]*replayPull, sha, list string) {
+	settled := false
+	for _, p := range pulls {
+		if p.settled[sha] {
+			settled, p.asked = true, time.Now()
+		}
+	}
+	if !settled {
+		g.miss(w, req)
+		return
+	}
+	var answer any = []any{}
+	switch list {
+	case "check-runs":
+		answer = map[string]any{"total_count": 2, "check_runs": []any{
+			map[string]any{"id": 11, "name": "pr-checks-result", "status": "completed", "conclusion": "failure"},
+			map[string]any{"id": 12, "name": "review", "status": "completed", "conclusion": "success"}}}
+	case "check-suites":
+		answer = map[string]any{"total_count": 0, "check_suites": []any{}}
+	}
+	_ = json.NewEncoder(w).Encode(answer)
 }
 
 // graphQL answers the batch read of pull requests by number (chunkQuery) with each told pull

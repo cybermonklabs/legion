@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -33,14 +34,14 @@ func replayNamedSubtests(t *testing.T) {
 	from, to := "acme/u1named9065", "ACME/U1Named9065To"
 	b.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(from, to))
 	rows := map[string]*replayRow{
-		"order":             b.row(replayRowSpec{name: "order", at: phase.Reviewing, reviewer: true, unserialized: true}),
-		"review-read-fails": b.row(replayRowSpec{name: "review-read-fails", at: phase.Reviewing, reviewer: true}),
-		"review-gone":       b.row(replayRowSpec{name: "review-gone", at: phase.Reviewing, reviewer: true}),
-		"unlink":            b.row(replayRowSpec{name: "unlink", at: phase.Merging, branch: "contrib/u1-unlink"}),
-		"rename":            b.row(replayRowSpec{name: "rename", at: phase.Merging, recordAs: from, spellAs: to}),
-		"reopened":          b.row(replayRowSpec{name: "reopened", at: phase.Reviewing, reviewer: true}),
-		"no-sequence":       b.row(replayRowSpec{name: "no-sequence", at: phase.Reviewing, reviewer: true}),
-		"epoch":             b.row(replayRowSpec{name: "epoch", at: phase.Reviewing, reviewer: true}),
+		"order":                b.row(replayRowSpec{name: "order", at: phase.Reviewing, reviewer: true, unserialized: true}),
+		"review-read-fails":    b.row(replayRowSpec{name: "review-read-fails", at: phase.Reviewing, reviewer: true}),
+		"review-not-on-github": b.row(replayRowSpec{name: "review-not-on-github", at: phase.Reviewing, reviewer: true}),
+		"unlink":               b.row(replayRowSpec{name: "unlink", at: phase.Merging, branch: "contrib/u1-unlink"}),
+		"rename":               b.row(replayRowSpec{name: "rename", at: phase.Merging, recordAs: from, spellAs: to}),
+		"reopened":             b.row(replayRowSpec{name: "reopened", at: phase.Reviewing, reviewer: true}),
+		"no-sequence":          b.row(replayRowSpec{name: "no-sequence", at: phase.Reviewing, reviewer: true}),
+		"epoch":                b.row(replayRowSpec{name: "epoch", at: phase.Reviewing, reviewer: true}),
 	}
 	b.boot(nil)
 
@@ -118,7 +119,7 @@ func replayNamedSubtests(t *testing.T) {
 	})
 
 	// review-read-fails: the review App's review, whose body the listener truncated, is kept; the
-	// stand-in for GitHub fails the read of its body (reviewBody) when the link read would record
+	// stand-in for GitHub fails the review's read back from GitHub when the link read would record
 	// the pull request, and a synchronize stored after the read's point comes in. The recorder
 	// commits nothing while the read fails: the pull request's row stays absent, the review stays
 	// kept, and the synchronize is kept behind it, not applied. Once the stand-in answers the read,
@@ -170,22 +171,19 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// review-gone: the review App's review, whose body the listener truncated, is kept, and the
-	// recorder is the opened fact from the stream. While the stand-in for GitHub answers the kept
-	// review's body read with a 500, the opened records nothing at each delivery: the pull request's
-	// row stays absent and the review stays kept. Once the stand-in answers the read 404, the review
-	// is gone: the opened's next delivery gives it up into the intake's give-up records, whole (the
-	// subject and the payload the stream stored) and replayable (its fact's mark forgotten, as on
-	// main a review given up was never marked), with the give-up line naming its event id and the
-	// answer, and records the pull request. The replay of that give-up reads GitHub again: a second
-	// 404 fails the replay and records nothing new, and once GitHub answers the read, a replay
-	// applies the review.
+	// review-not-on-github: the review App's review, whose body the listener truncated, is kept,
+	// and the recorder is the opened fact from the stream. While the stand-in for GitHub answers the
+	// kept review's read with a 500, the opened records nothing at each delivery: the pull request's
+	// row stays absent and the review stays kept. Once the stand-in answers the read 404, GitHub
+	// holds no such review: the opened's next delivery records the pull request and applies nothing
+	// of the review, gives nothing up, so no notice reaches anyone, and writes one line naming the
+	// contradiction. A delivery GitHub does not confirm costs its read and nothing else.
 	//
 	// Control: treat a 404 as any other failed read, and no recording commits: the opened is naked
-	// until it is given up and the pull request stays unrecorded. Keep the review's mark at the
-	// give-up, and the last replay answers the review already applied and applies nothing.
-	t.Run("review-gone", func(t *testing.T) {
-		r := rows["review-gone"]
+	// until it is given up and the pull request stays unrecorded. Apply the kept review as it was
+	// kept, and the review applies.
+	t.Run("review-not-on-github", func(t *testing.T) {
+		r := rows["review-not-on-github"]
 		r.runs(t)
 		review := r.publishKind("review-truncated", "")
 		r.awaitMark("github", review)
@@ -194,7 +192,7 @@ func replayNamedSubtests(t *testing.T) {
 		}
 		r.pull.failBodies(http.StatusInternalServerError)
 		opened := r.publishKind("opened", "")
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's body, or a recording", func() bool {
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review, or a recording", func() bool {
 			body, _ := r.pull.reads()
 			return body > 1 || r.recorded()
 		})
@@ -206,51 +204,20 @@ func replayNamedSubtests(t *testing.T) {
 		}
 
 		r.pull.failBodies(http.StatusNotFound)
-		r.awaitRecorded("#" + r.key + " recorded by its opened once GitHub reports the kept review gone")
+		r.awaitRecorded("#" + r.key + " recorded by its opened once GitHub answers it holds no such review")
 		r.awaitMark("github", opened)
 		if got := r.kept(); len(got) != 0 {
-			t.Fatalf("kept facts of #%d after its recording = %v, want none: the gone review is given up", r.number, got)
-		}
-		given := r.giveUpOf(review)
-		if given.reason != string(record.GiveUpGone) || !given.open || !strings.Contains(given.lastError, "404") {
-			t.Fatalf("the give-up of %s = %+v, want it open, given up as gone with GitHub's 404 as its error", review, given)
-		}
-		stored := r.storedMessage(review)
-		if given.subject != stored.Subject || string(given.payload) != string(stored.Data) || given.seq != stored.Sequence {
-			t.Fatalf("the give-up of %s holds %s at %d (%d bytes), want the message the stream stored: %s at %d (%d bytes)",
-				review, given.subject, given.seq, len(given.payload), stored.Subject, stored.Sequence, len(stored.Data))
-		}
-		if r.b.marked(t, "github", review) {
-			t.Fatalf("the mark of %s stands after its give-up, want it forgotten so its replay applies it", review)
-		}
-		if lines := r.b.giveUpLines(review); len(lines) != 1 || lines[0]["reason"] != string(record.GiveUpGone) || lines[0]["answer"] != float64(http.StatusNotFound) {
-			t.Fatalf("the give-up lines of %s = %v, want one naming it gone with GitHub's answer 404", review, lines)
+			t.Fatalf("kept facts of #%d after its recording = %v, want none", r.number, got)
 		}
 		if slices.Contains(r.applies(), "review") {
-			t.Fatalf("the facts applied %q, want no review: GitHub reports it gone", r.applies())
+			t.Fatalf("the facts applied %q, want no review: GitHub holds no such review", r.applies())
 		}
-
-		before, _ := r.pull.reads()
-		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayFailed || !strings.Contains(replayed.Error, "404") {
-			t.Fatalf("the replay of the gone review's give-up = %+v, want it failed on GitHub's 404", replayed)
+		if lines := r.b.giveUpLines(review); len(lines) != 0 {
+			t.Fatalf("the daemon gave %s up: %v; want nothing given up for a review GitHub does not hold", review, lines)
 		}
-		if after, _ := r.pull.reads(); after != before+1 {
-			t.Fatalf("the replay read the review's body %d times, want once: it reads GitHub again", after-before)
-		}
-		if again := r.giveUpOf(review); !again.open || r.b.marked(t, "github", review) || len(r.kept()) != 0 || slices.Contains(r.applies(), "review") {
-			t.Fatalf("after the failed replay: the give-up %+v, the review marked %v, kept %v, applied %q; want it open, unmarked, nothing kept and no review applied",
-				again, r.b.marked(t, "github", review), r.kept(), r.applies())
-		}
-
-		r.pull.failBodies(0)
-		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayApplied {
-			t.Fatalf("the replay of the gone review's give-up once GitHub answers = %+v, want it applied", replayed)
-		}
-		if reviews := slices.DeleteFunc(r.applies(), func(name string) bool { return name != "review" }); len(reviews) != 1 {
-			t.Fatalf("the facts applied %q, want the review applied once, by the replay", r.applies())
-		}
-		if closed := r.giveUpOf(review); closed.open {
-			t.Fatalf("the give-up of %s = %+v after the replay that applied it, want it closed", review, closed)
+		lines := r.b.logLines(intake.GitHubContradictionLine, review)
+		if len(lines) != 1 || lines[0]["applies"] != false || !strings.Contains(fmt.Sprint(lines[0]["contradiction"]), "GitHub holds no such review") {
+			t.Fatalf("the contradiction lines of %s = %v, want one saying GitHub holds no such review and nothing applies", review, lines)
 		}
 	})
 
@@ -520,10 +487,15 @@ func (r *replayRow) storedMessage(eventID string) *jetstream.RawStreamMsg {
 
 // giveUpLines is each give-up line the daemon logged of eventID, as JSON.
 func (b *replayBoot) giveUpLines(eventID string) []map[string]any {
+	return b.logLines("intake: a message was given up", eventID)
+}
+
+// logLines is each line the daemon logged with message msg of eventID, as JSON.
+func (b *replayBoot) logLines(msg, eventID string) []map[string]any {
 	var lines []map[string]any
 	for _, line := range strings.Split(b.logs.String(), "\n") {
 		var fields map[string]any
-		if json.Unmarshal([]byte(line), &fields) != nil || fields["msg"] != "intake: a message was given up" || fields["event_id"] != eventID {
+		if json.Unmarshal([]byte(line), &fields) != nil || fields["msg"] != msg || fields["event_id"] != eventID {
 			continue
 		}
 		lines = append(lines, fields)

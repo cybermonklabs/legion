@@ -46,8 +46,9 @@ const unnamedLimitWait = time.Minute
 // while its headers do not, waited unnamedLimitWait. GitHub has refused an installation's reads of
 // a repository with that 403 while the same installation's other requests were answered with
 // thousands of calls left in x-ratelimit-remaining. The body is read here, for the reads of a
-// default branch and the start's App calls alone, and not in githubrest, whose other callers each
-// decide what such an answer means for their own reads.
+// default branch, the start's App calls and the read-backs of GitHub deliveries (readBackLimited)
+// alone, and not in githubrest, whose other callers each decide what such an answer means for their
+// own reads.
 func answerLimit(answer *githubrest.Answer) (time.Duration, bool) {
 	switch {
 	case answer.RateLimited:

@@ -40,11 +40,23 @@ type CommitStatus struct {
 	CreatedAt time.Time
 }
 
+// CheckSuite is one check suite GitHub lists for a commit: its id, the id of the App it is of, its
+// status and conclusion, and how many pull requests GitHub lists on it.
+type CheckSuite struct {
+	ID           int64
+	AppID        int64
+	Status       string
+	Conclusion   string
+	PullRequests int
+}
+
 // Checks is GitHub's answer for a commit's checks: every check run of the commit
-// (GET /repos/{repo}/commits/{sha}/check-runs?filter=all) and every commit status of it
+// (GET /repos/{repo}/commits/{sha}/check-runs?filter=all), every check suite of it
+// (GET /repos/{repo}/commits/{sha}/check-suites) and every commit status of it
 // (GET /repos/{repo}/commits/{sha}/statuses).
 type Checks struct {
 	Runs     []CheckRun
+	Suites   []CheckSuite
 	Statuses []CommitStatus
 }
 

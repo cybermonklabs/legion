@@ -167,14 +167,15 @@ type Config struct {
 	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
 	// itself.
 	ReadMergeState func(pr PullRequestKey)
-	// ResolveReview and ResolveChecks read a review or a checks settlement kept while its pull
-	// request was not recorded back from GitHub before the transaction that records the pull
-	// request applies it (intake's ReviewResolver): the review as GitHub answers it, with its
-	// author's write access read, and the settlement as GitHub answers its commit's checks, as the
-	// consumer reads a recorded pull request's. Nil reads nothing, and the kept fact applies as it
-	// was kept.
+	// ResolveReview, ResolveChecks and ResolveMerge read a review, a checks settlement or a merge
+	// kept while its pull request was not recorded back from GitHub before the transaction that
+	// records the pull request applies it (intake's ReviewResolver): the review as GitHub answers
+	// it, with its author's write access read, the settlement as GitHub answers its commit's
+	// checks, and the merge as GitHub answers its pull request, as the consumer reads a recorded
+	// pull request's. Nil reads nothing, and the kept fact applies as it was kept.
 	ResolveReview func(ctx context.Context, review intake.PullRequestReview) (intake.GitHubAnswer[intake.PullRequestReview], error)
 	ResolveChecks func(ctx context.Context, checks intake.PullRequestChecks) (intake.GitHubAnswer[intake.PullRequestChecks], error)
+	ResolveMerge  func(ctx context.Context, merged intake.PullRequestMerged) (intake.GitHubAnswer[intake.PullRequestMerged], error)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, each named by
 	// its repository and number (BaseRead). The reads are never empty and follow the order of the
@@ -443,6 +444,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
+		// An unread settlement, of a head no settlement of which applies, stores nothing and wakes
+		// nobody: the merge-state read it asks for (askMergeState) is the whole of it.
+		if fact.Unread {
+			return intake.Result{}, nil
+		}
 		// A settlement on the head of a released pod's pull request wakes that pod before the
 		// settlement is applied, so the woken role's task names the settlement this very
 		// transaction records (wakeOnSettlement).

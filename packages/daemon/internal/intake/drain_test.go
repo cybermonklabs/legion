@@ -504,7 +504,8 @@ func processedGitHubEvents(t *testing.T, pool *pgxpool.Pool) []string {
 }
 
 // assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head, settled green there and approved, and that no other pull request is recorded.
+// last head, settled green there as GitHub answered its checks (a snapshot of GitHub's answer, never
+// the delivery's) and approved, and that no other pull request is recorded.
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -524,8 +525,9 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 			switch {
 			case pr == nil:
 				t.Errorf("%s#%d is not recorded, want %s's pull request", drainRepo, 100+i, drainChild(i))
-			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head) || pr.ReviewSeen.ID != drainReviewID(i):
-				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), newest review %d; want %s at %s, settled there (%s), review %d",
+			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot == "" || pr.Snapshot == drainSnapshot(head) ||
+				pr.ReviewSeen.ID != drainReviewID(i):
+				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), newest review %d; want %s at %s, settled there with GitHub's snapshot, not the delivery's %s, review %d",
 					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, pr.ReviewSeen.ID, drainChild(i), head, drainSnapshot(head), drainReviewID(i))
 			}
 		}

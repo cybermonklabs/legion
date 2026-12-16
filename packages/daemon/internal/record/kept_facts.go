@@ -129,14 +129,14 @@ func DeleteExpiredKeptFacts(ctx context.Context, tx pgx.Tx, project string, befo
 	return tag.RowsAffected(), nil
 }
 
-// KeptToReadBack is every review and checks settlement project kept for pull request number under
-// any of names, read before the transaction that records the pull request so their reads of
+// KeptToReadBack is every review, checks settlement and merge project kept for pull request number
+// under any of names, read before the transaction that records the pull request so their reads of
 // GitHub are made outside that transaction (intake's resolveKeptReviews). Another project's kept
 // fact of the same pull request is none of them: no recording of project takes it
 // (TakeKeptPullRequestFacts).
 func KeptToReadBack(ctx context.Context, tx pgx.Tx, project string, names []string, number int) ([]KeptPullRequestFact, error) {
 	rows, err := tx.Query(ctx, `select `+keptFactColumns+`
-		from kept_pull_request_facts where project = $3 and kind in ('review', 'checks') and number = $2 and lower(repo) = any(select lower(n) from unnest($1::text[]) n)
+		from kept_pull_request_facts where project = $3 and kind in ('review', 'checks', 'merged') and number = $2 and lower(repo) = any(select lower(n) from unnest($1::text[]) n)
 		order by id`, names, number, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the kept reviews and checks of #%d of %v: %w", number, names, err)

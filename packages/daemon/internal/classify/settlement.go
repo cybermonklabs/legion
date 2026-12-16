@@ -111,8 +111,10 @@ type CiOutcome struct {
 // be newer once more and move the issue for nothing. A recreated record's status changes so apply
 // as statuses alone, and its numbering is taken once a newer attempt set or a higher generation
 // of it comes, as for its check runs. A settlement older for every check run it reports and every
-// status it names is stale, and one of the same attempt set, generation and snapshot that names
-// no newer status is the same observation delivered again.
+// status it names is stale, and one of the same attempt set and snapshot that names no newer
+// status is the same observation delivered again, whatever its generation: the snapshot is a digest
+// of the runs, suites and statuses GitHub answered (intake's settleFromGitHub), and the generation
+// when the read started, so a second read of an unchanged answer is no news.
 //
 // The order of the statuses is read only where the attempt set and the generation leave the
 // answer open, so a settlement either of them already makes newer builds no map of the kept
@@ -123,7 +125,7 @@ func ClassifySettlement(pr record.PullRequest, in SettlementCandidate) Settlemen
 	}
 
 	order := CompareAttemptSets(pr.CheckRuns, in.CheckRuns)
-	if order == AttemptSetNewer || order == AttemptSetMixed || (order == AttemptSetEqual && in.Generation > pr.Generation) {
+	if order == AttemptSetNewer || order == AttemptSetMixed || (order == AttemptSetEqual && in.Generation > pr.Generation && in.Snapshot != pr.Snapshot) {
 		return SettlementNewer
 	}
 	if statusNews(pr, in) {

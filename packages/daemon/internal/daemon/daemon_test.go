@@ -1453,7 +1453,10 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // so every launch on a repository reads its default branch from a stand-in rather than from
 // github.com, and a test that sets no rest of its own for the owed admission pass gets
 // testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
-// last pass rather than two seconds of the wall clock after it.
+// last pass rather than two seconds of the wall clock after it. Its GitHub, the test's own or
+// repositoriesGitHub, is reached through the project's heldGitHub (front), so each GitHub merge,
+// review, checks settlement and workflow run the test publishes through a holding publisher is
+// read back as its envelope names it.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
@@ -1474,6 +1477,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
 	}
+	o.githubAPI = heldGitHubOf(t, cfg.Project).front(t, o.githubAPI)
 	// A tmux boot reads the daemon's PATH and refuses one that is not led by its launcher
 	// directory (readTmux, tmux.CheckLauncherFirst), so a run that sets no environment of its own
 	// is given the one such a boot needs (bootEnviron). A test that sets one builds it from

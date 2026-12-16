@@ -267,8 +267,13 @@ func publishEnvelopeOn(t testing.TB, js jetstream.JetStream, subject, source, ev
 	}
 }
 
-// putEnvelope answers failures instead of ending the test, including in HTTP handlers.
+// putEnvelope answers failures instead of ending the test, including in HTTP handlers. A GitHub
+// envelope is first held by the project's heldGitHub, as GitHub holds a fact before it sends its
+// webhook, so the daemon reads it back as its payload names it.
 func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error {
+	if source == "github" {
+		heldGitHubOf(p.t, p.cfg.Project).hold(payload)
+	}
 	return putEnvelopeOn(p.js, subject, source, eventID, payload)
 }
 
@@ -290,7 +295,9 @@ func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload str
 
 // publishMergeOf publishes GitHub's merge of the pull request numbered number, issue's, at head
 // onto base, as Envoy relays a GitHub pull-request event closed with merged true (intake's
-// decodePullRequest reads it), and returns its event id. The merge commit is named for the head.
+// decodePullRequest reads it), and returns its event id. The merge commit is named for the head,
+// and GitHub holds the merge as the payload names it (putEnvelope), which the daemon reads it back
+// from before it records it.
 func (p *liveProof) publishMergeOf(number int, issue, head, base string) string {
 	p.t.Helper()
 	payload, err := json.Marshal(map[string]string{

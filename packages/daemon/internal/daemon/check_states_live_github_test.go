@@ -450,6 +450,27 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 		case len(parts) == 5 && parts[4] == "reviews":
 			return http.StatusOK, []any{}
 		}
+	case isRepository && len(parts) == 5 && parts[2] == "commits" && slices.Contains([]string{"check-runs", "check-suites", "statuses"}, parts[4]):
+		// The daemon reads back each checks settlement the listener publishes: what GitHub holds of
+		// the head (holds), with no suite and no commit status.
+		g.mu.Lock()
+		runs, held := g.runs[parts[3]]
+		g.mu.Unlock()
+		if !held {
+			break
+		}
+		switch parts[4] {
+		case "check-runs":
+			listed := make([]any, 0, len(runs))
+			for _, run := range runs {
+				listed = append(listed, map[string]any{"id": run.id, "name": run.name, "status": run.status, "conclusion": run.conclusion})
+			}
+			return http.StatusOK, map[string]any{"total_count": len(listed), "check_runs": listed}
+		case "check-suites":
+			return http.StatusOK, map[string]any{"total_count": 0, "check_suites": []any{}}
+		default:
+			return http.StatusOK, []any{}
+		}
 	}
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }

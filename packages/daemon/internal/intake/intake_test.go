@@ -545,7 +545,8 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "pull request review",
 			subject: "notifications.github.sjawhar.legion.pr.42.review",
 			file:    "github/review.json",
-			want:    PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: "head-captured", HeadSHA: "head-captured", Author: "reviewer", Body: "Captured review"},
+			want: PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 7001, SubmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC), State: "approved",
+				CommitID: "head-captured", HeadSHA: "head-captured", Author: "reviewer", Body: "Captured review"},
 		},
 		{
 			name:    "checks settlement",

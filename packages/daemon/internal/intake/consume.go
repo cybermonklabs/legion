@@ -276,15 +276,18 @@ type ConsumerSpec struct {
 	// ReadGitHubPullRequest, ReadGitHubReview, ReadGitHubChecks and ReadGitHubWorkflowRun read
 	// from GitHub the pull request, review, commit checks and workflow run attempt a GitHub
 	// delivery names, so a delivered fact applies only as GitHub answers it (github_readback.go):
-	// a merge reads its pull request (readMergeBack), a review its review by id (ReadReviewBack),
-	// a checks settlement its commit's check runs and commit statuses (ReadChecksBack), and a
-	// failed run of a watched workflow that attempt of the run (readWatchedRunBack). Each read is
-	// made within AckWait. A delivery GitHub contradicts applies nothing and is acknowledged; a
-	// read that fails is retried after the nak delay (nakDelay) and given up at the bound, as a
-	// failed preparation is. A review or a checks settlement of a pull request the daemon does not
-	// record yet is kept unread (kept.go) and read when a path records the pull request
-	// (ReviewResolver). OpenConsumers refuses a spec without all four: a consumer that applied a
-	// GitHub delivery unread would apply whatever any publisher got stored on the stream.
+	// a merge reads its pull request (ReadMergeBack), a review its review by id (ReadReviewBack),
+	// a checks settlement its commit's check runs, check suites and commit statuses
+	// (ReadChecksBack), and a failed run of a watched workflow that attempt of the run
+	// (readWatchedRunBack). Each read is made within AckWait. A delivery GitHub contradicts applies
+	// nothing and is acknowledged; a read that fails is retried after the nak delay (nakDelay) and
+	// given up at the bound, as a failed preparation is. A merge, a review or a checks settlement of
+	// a pull request the daemon does not record yet is kept unread (kept.go) and read when a path
+	// records the pull request (ReviewResolver), and a settlement of a head the record neither
+	// stands at nor holds a head run for is applied unread (PullRequestChecks.Unread), so only a
+	// fact that would apply costs a read. OpenConsumers refuses a spec without all four: a consumer
+	// that applied a GitHub delivery unread would apply whatever any publisher got stored on the
+	// stream.
 	ReadGitHubPullRequest ReadPullRequestFunc
 	ReadGitHubReview      ReadReviewFunc
 	ReadGitHubChecks      ReadChecksFunc
@@ -1472,30 +1475,30 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		}
 		decoded = stored
 	}
-	// A review or a checks settlement of a pull request the daemon does not record goes to its
-	// transaction with no read of GitHub, where it is kept for the path that records the pull
-	// request, which reads it back then (kept.go); a recorded one is read back first. A message
-	// with no stream position cannot be kept: a review of it is acknowledged with no transaction,
-	// and a checks settlement of it is read back and applied, for the workflow to drop where its
-	// pull request is still not recorded.
-	recorded, err := recordedPullRequest(work, spec, pool, decoded.Fact)
+	// GitHub is read only for a fact that would apply. A merge, a review or a checks settlement of
+	// a pull request the daemon does not record goes to its transaction with no read of GitHub,
+	// where it is kept for the path that records the pull request, which reads it back then
+	// (kept.go); a message with no stream position cannot be kept, and is acknowledged with no
+	// transaction. A checks settlement of a recorded pull request at a head the record neither
+	// stands at nor holds a head run for is applied unread (PullRequestChecks.Unread): the workflow
+	// stores nothing of it, and only reads GitHub's merge state for the head the record stands at.
+	standing, err := recordedPullRequest(work, spec, pool, decoded.Fact)
 	if err != nil {
 		return nakOutcome("read whether the pull request is recorded", "nak the pull request read", err)
 	}
-	if !recorded {
-		_, keeps := streamMessageOf(work)
-		_, review := decoded.Fact.(PullRequestReview)
-		switch {
-		case keeps:
-			work = context.WithValue(work, unreadFactKey{}, true)
-		case review:
-			log(slog.LevelDebug, "a review of a pull request the daemon does not record, with no stream position, is acknowledged without a fact transaction",
+	switch standing {
+	case pullRequestUnrecorded:
+		if _, keeps := streamMessageOf(work); !keeps {
+			log(slog.LevelDebug, "a GitHub fact of a pull request the daemon does not record, with no stream position, is acknowledged without a fact transaction",
 				"event_id", decoded.EventID)
 			return ackOutcome()
-		default:
-			recorded = true
 		}
+		work = context.WithValue(work, unreadFactKey{}, true)
+	case pullRequestOtherHead:
+		checks := decoded.Fact.(PullRequestChecks)
+		decoded.Fact = PullRequestChecks{Repo: checks.Repo, Number: checks.Number, HeadSHA: checks.HeadSHA, Unread: true}
 	}
+	recorded := standing == pullRequestRecorded
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
@@ -1732,34 +1735,57 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 	return metadata.Consumer
 }
 
-// recordedPullRequest says whether the daemon records the pull request a review or a checks
-// settlement names (PullRequestReview, PullRequestChecks), by repository and number as the
-// workflow looks it up (record.PullRequestRecorded), and is true for every other fact. It asks
-// under the name the fact carries and then, when that finds nothing, under the other name of the
-// pair that names it (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull
-// request already open when its repository was transferred is recorded under the name it moved
-// from, while the fact names the one it moved to. It is one read-only transaction per name within
-// the one AckWait, made before the fact's GitHub reads (readGitHubFact, resolveReviewPermission),
-// so a review or a settlement of a pull request the daemon does not record costs no GitHub read: it
-// is kept with none (kept.go), and the path that records its pull request reads it back from
-// GitHub then. A pull request recorded after this read and before the fact's transaction is found
-// there, and the fact is applied again on its next delivery, which reads it (errWaitForRecording).
-func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
-	var repo string
+// pullRequestStanding is what recordedPullRequest finds of the pull request a GitHub fact names.
+type pullRequestStanding int
+
+const (
+	// pullRequestUnrecorded is a pull request the daemon does not record.
+	pullRequestUnrecorded pullRequestStanding = iota
+	// pullRequestRecorded is a recorded pull request the fact would apply to, and every fact that
+	// names no pull request.
+	pullRequestRecorded
+	// pullRequestOtherHead is a recorded pull request a checks settlement names at a head the
+	// record neither stands at nor holds a head run for, where no settlement applies
+	// (classify.ApplyCheckSettlement).
+	pullRequestOtherHead
+)
+
+// recordedPullRequest is what the daemon records of the pull request a merge, a review or a checks
+// settlement names (PullRequestMerged, PullRequestReview, PullRequestChecks), by repository and
+// number as the workflow looks it up (record.PullRequestHead), and pullRequestRecorded for every
+// other fact. It asks under the name the fact carries and then, when that finds nothing, under the
+// other name of the pair that names it (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads
+// the row: a pull request already open when its repository was transferred is recorded under the
+// name it moved from, while the fact names the one it moved to. It is one read-only transaction per
+// name within the one AckWait, made before the fact's GitHub reads (readGitHubFact,
+// resolveReviewPermission), so a fact that would not apply costs no GitHub read. A pull request
+// recorded after this read and before the fact's transaction is found there, and the fact is
+// applied again on its next delivery, which reads it (errWaitForRecording).
+func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (pullRequestStanding, error) {
+	var repo, head string
 	var number int
 	switch f := fact.(type) {
+	case PullRequestMerged:
+		repo, number = f.Repo, f.Number
 	case PullRequestReview:
 		repo, number = f.Repo, f.Number
 	case PullRequestChecks:
-		repo, number = f.Repo, f.Number
+		repo, number, head = f.Repo, f.Number, f.HeadSHA
 	default:
-		return true, nil
+		return pullRequestRecorded, nil
 	}
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
-	return ghrepo.Under(spec.Renames, repo, func(name string) (bool, error) {
-		return store.ReadOnly(read, pool, fmt.Sprintf("read whether %s#%d is recorded", name, number), func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return record.PullRequestRecorded(ctx, tx, name, number)
+	return ghrepo.Under(spec.Renames, repo, func(name string) (pullRequestStanding, error) {
+		return store.ReadOnly(read, pool, fmt.Sprintf("read whether %s#%d is recorded", name, number), func(ctx context.Context, tx pgx.Tx) (pullRequestStanding, error) {
+			recordedHead, runOpen, found, err := record.PullRequestHead(ctx, tx, name, number)
+			switch {
+			case err != nil || !found:
+				return pullRequestUnrecorded, err
+			case head == "" || head == recordedHead || runOpen:
+				return pullRequestRecorded, nil
+			}
+			return pullRequestOtherHead, nil
 		})
 	})
 }

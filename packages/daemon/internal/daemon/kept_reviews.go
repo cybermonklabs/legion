@@ -11,12 +11,20 @@ import (
 )
 
 // keptFactsConfig wires the engine's part of the facts intake keeps for a pull request the daemon
-// does not record yet (intake's kept.go): a kept review and a kept checks settlement are read back
-// from GitHub as a recorded pull request's are (resolveKeptReview, resolveKeptChecks), before the
-// transaction that records the pull request applies them.
+// does not record yet (intake's kept.go): a kept merge, review and checks settlement are read back
+// from GitHub as a recorded pull request's are (resolveKeptMerge, resolveKeptReview,
+// resolveKeptChecks), before the transaction that records the pull request applies them.
 func (w *workflowRuntime) keptFactsConfig(cfg *workflow.Config) {
+	cfg.ResolveMerge = w.resolveKeptMerge
 	cfg.ResolveReview = w.resolveKeptReview
 	cfg.ResolveChecks = w.resolveKeptChecks
+}
+
+// resolveKeptMerge is the engine's Config.ResolveMerge: a kept merge as GitHub answers its pull
+// request (intake.ReadMergeBack, by githubReadBack's PullRequest), as the consumer reads a recorded
+// pull request's merge.
+func (w *workflowRuntime) resolveKeptMerge(ctx context.Context, merged intake.PullRequestMerged) (intake.GitHubAnswer[intake.PullRequestMerged], error) {
+	return intake.ReadMergeBack(ctx, w.githubReadBack().PullRequest, merged)
 }
 
 // resolveKeptReview is the engine's Config.ResolveReview: a kept review as GitHub answers it

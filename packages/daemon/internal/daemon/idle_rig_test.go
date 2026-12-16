@@ -581,11 +581,12 @@ func (r *idleWakeRig) boot() {
 	// registered after r.stopDaemon and so run before it, printing a log that ends where the
 	// shutdown begins, or none at all when the stop is what failed.
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	github := heldGitHubOf(r.t, r.cfg.Project).front(r.t, repositoriesGitHub(r.t))
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
 			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
 			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
+			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: github, owedRest: testOwedPassRest,
 		}))
 	}()
 	r.stopMu.Lock()
@@ -1184,9 +1185,13 @@ func (r *idleWakeRig) retry(issue idleRigIssue, fresh bool) {
 }
 
 // publish puts one Envoy envelope from source on the stream the daemon consumes. A Dispatch event
-// of an issue goes through publishDispatch, which numbers it as Dispatch does.
+// of an issue goes through publishDispatch, which numbers it as Dispatch does. A GitHub envelope is
+// first held by the project's heldGitHub, which the daemon reads its fact back from.
 func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
 	r.t.Helper()
+	if source == "github" {
+		heldGitHubOf(r.t, r.cfg.Project).hold(payload)
+	}
 	data, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
 		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",

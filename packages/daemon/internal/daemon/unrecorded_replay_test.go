@@ -61,11 +61,13 @@ func replayFact(kind string, resolved bool) intake.Fact {
 // merging for a dequeue, so a dequeue writes the merge-queue read (record.MergeQueueRead), with its
 // pull request 86 forgotten, and a runtime whose engine is wired for kept facts and logs to log,
 // which a failed test prints. applied names each fact a handler of the runtime applied, in order
-// (replayApplies).
+// (replayApplies). held is what GitHub holds of the merges, reviews and settlements delivered
+// (deliverAt), which a recording reads each kept one back from.
 type replayRig struct {
 	t                  *testing.T
 	pool               *store.Pool
 	w                  *workflowRuntime
+	held               *heldGitHub
 	log                syncBuffer
 	reads, writerReads atomic.Int64
 	mu                 sync.Mutex
@@ -78,8 +80,8 @@ func newReplayRig(t *testing.T, from phase.Phase, status string) *replayRig {
 	seedCapture(t, pool, from, status, completedReviewer("review-1"))
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
-	r := &replayRig{t: t, pool: pool}
-	r.w = keptFactsRuntimeLogging(pool, keptReviewStandIn(t, func() string { return "[]" }, &r.reads, &r.writerReads), ghrepo.Renames{},
+	r := &replayRig{t: t, pool: pool, held: newHeldGitHub()}
+	r.w = keptFactsRuntimeLogging(pool, keptReviewStandIn(t, r.held, func() string { return "[]" }, &r.reads, &r.writerReads), ghrepo.Renames{},
 		slog.New(slog.NewTextHandler(&r.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	r.w.handlers = append(r.w.handlers, replayApplies{r})
 	t.Cleanup(func() {
@@ -146,12 +148,13 @@ func (r *replayRig) applies() []string {
 }
 
 // deliver applies fact as a durable consumer delivers it at stream sequence seq of keptStream, under
-// event id eventID: kept while #86 is not recorded.
+// event id eventID: kept while #86 is not recorded, and held as GitHub holds it.
 func (r *replayRig) deliver(seq uint64, eventID string, fact intake.Fact) error {
 	return r.deliverAt(intake.StreamPoint{Created: keptStream, Seq: seq}, eventID, fact)
 }
 
 func (r *replayRig) deliverAt(point intake.StreamPoint, eventID string, fact intake.Fact) error {
+	r.held.holdFact(fact)
 	ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", point, time.Now(), r.w.repositories.renames)
 	_, err := intake.ApplyFact(ctx, r.w.pool, "github", eventID, fact, r.w.handlers...)
 	return err

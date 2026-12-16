@@ -188,6 +188,16 @@ func (e *Engine) ResolveKeptChecks(ctx context.Context, checks intake.PullReques
 	return e.cfg.ResolveChecks(ctx, checks)
 }
 
+// ResolveKeptMerge is intake's ReviewResolver: a merge kept while its pull request was not
+// recorded, read back from GitHub now, before the transaction that records the pull request applies
+// it (Config.ResolveMerge). With no reader configured the merge is answered as it was kept.
+func (e *Engine) ResolveKeptMerge(ctx context.Context, merged intake.PullRequestMerged) (intake.GitHubAnswer[intake.PullRequestMerged], error) {
+	if e.cfg.ResolveMerge == nil {
+		return intake.GitHubAnswer[intake.PullRequestMerged]{Fact: merged, Applies: true}, nil
+	}
+	return e.cfg.ResolveMerge(ctx, merged)
+}
+
 // KeptFact is intake's Keeper: a close or a merge of a pull request the record holds no row of,
 // kept for the path that records it, still queues the read of the link that names it, as its
 // handler does for such a pull request (closed, merged, readUnrecordedLink). Every other kept fact

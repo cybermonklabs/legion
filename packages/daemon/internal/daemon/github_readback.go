@@ -28,8 +28,8 @@ import (
 type githubReader struct{ w *workflowRuntime }
 
 // githubReadBack is the runtime's githubReader: the consumers' four GitHub readers
-// (intake.ConsumerSpec.WithGitHub), and the reads of a kept review or checks settlement
-// (resolveKeptReview, resolveKeptChecks).
+// (intake.ConsumerSpec.WithGitHub), and the reads of a kept merge, review or checks settlement
+// (resolveKeptMerge, resolveKeptReview, resolveKeptChecks).
 func (w *workflowRuntime) githubReadBack() intake.GitHubReader {
 	return githubReader{w: w}
 }
@@ -43,7 +43,7 @@ var (
 )
 
 // PullRequest reads pull request number of repo (GET /pulls/{number}), whose merge a delivery
-// says happened (intake's readMergeBack). Its URL is readPullRequest's, so the two share what the
+// says happened (intake.ReadMergeBack). Its URL is readPullRequest's, so the two share what the
 // etags keep of it.
 func (r githubReader) PullRequest(ctx context.Context, repo string, number int) (ghanswer.PullRequest, bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerMergeReadBack)
@@ -118,6 +118,17 @@ type checkRunAnswer struct {
 	Conclusion string `json:"conclusion"`
 }
 
+// checkSuiteAnswer is one check suite of GitHub's list of a commit's check suites.
+type checkSuiteAnswer struct {
+	ID  int64 `json:"id"`
+	App struct {
+		ID int64 `json:"id"`
+	} `json:"app"`
+	Status       string     `json:"status"`
+	Conclusion   string     `json:"conclusion"`
+	PullRequests []struct{} `json:"pull_requests"`
+}
+
 // commitStatusAnswer is one commit status of GitHub's list of a commit's statuses.
 type commitStatusAnswer struct {
 	Context   string    `json:"context"`
@@ -126,8 +137,9 @@ type commitStatusAnswer struct {
 }
 
 // Checks reads every check run of commit sha of repo, older runs of a name among them
-// (GET /commits/{sha}/check-runs?filter=all), and every commit status of it
-// (GET /commits/{sha}/statuses), each through all its pages (intake.ReadChecksBack).
+// (GET /commits/{sha}/check-runs?filter=all), every check suite of it
+// (GET /commits/{sha}/check-suites) and every commit status of it (GET /commits/{sha}/statuses),
+// each through all its pages (intake.ReadChecksBack).
 func (r githubReader) Checks(ctx context.Context, repo, sha string) (ghanswer.Checks, bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerChecksReadBack)
 	repository, err := ghrepo.Parse("the delivery's repository", repo)
@@ -136,11 +148,15 @@ func (r githubReader) Checks(ctx context.Context, repo, sha string) (ghanswer.Ch
 	}
 	commit := "/commits/" + url.PathEscape(sha)
 	var runs []checkRunAnswer
+	var suites []checkSuiteAnswer
 	var statuses []commitStatusAnswer
 	found, err := r.w.readBack(ctx, repository, fmt.Sprintf("read the checks of %s at %s", repository, sha), absentCommitStatuses,
 		func(ctx context.Context, github githubrest.Client) error {
 			var err error
 			if runs, err = githubrest.GetListPages[checkRunAnswer](ctx, github, commit+"/check-runs?filter=all", "check_runs"); err != nil {
+				return err
+			}
+			if suites, err = githubrest.GetListPages[checkSuiteAnswer](ctx, github, commit+"/check-suites", "check_suites"); err != nil {
 				return err
 			}
 			statuses, err = githubrest.GetPages[commitStatusAnswer](ctx, github, commit+"/statuses")
@@ -149,9 +165,14 @@ func (r githubReader) Checks(ctx context.Context, repo, sha string) (ghanswer.Ch
 	if !found || err != nil {
 		return ghanswer.Checks{}, false, err
 	}
-	checks := ghanswer.Checks{Runs: make([]ghanswer.CheckRun, 0, len(runs)), Statuses: make([]ghanswer.CommitStatus, 0, len(statuses))}
+	checks := ghanswer.Checks{Runs: make([]ghanswer.CheckRun, 0, len(runs)), Suites: make([]ghanswer.CheckSuite, 0, len(suites)),
+		Statuses: make([]ghanswer.CommitStatus, 0, len(statuses))}
 	for _, run := range runs {
 		checks.Runs = append(checks.Runs, ghanswer.CheckRun{Name: run.Name, ID: run.ID, Status: run.Status, Conclusion: run.Conclusion})
+	}
+	for _, suite := range suites {
+		checks.Suites = append(checks.Suites, ghanswer.CheckSuite{ID: suite.ID, AppID: suite.App.ID, Status: suite.Status,
+			Conclusion: suite.Conclusion, PullRequests: len(suite.PullRequests)})
 	}
 	for _, status := range statuses {
 		checks.Statuses = append(checks.Statuses, ghanswer.CommitStatus{Context: status.Context, State: status.State, CreatedAt: status.CreatedAt})
@@ -160,9 +181,12 @@ func (r githubReader) Checks(ctx context.Context, repo, sha string) (ghanswer.Ch
 }
 
 // WorkflowRun reads attempt of workflow run id of repo (GET /actions/runs/{id}/attempts/{attempt},
-// or GET /actions/runs/{id} for a delivery that names no attempt), with repo's default branch
-// (defaultBranches.Named), the branch a watched run must have run on (intake's
-// readWatchedRunBack). The default branch is read only for a run GitHub holds.
+// or GET /actions/runs/{id} for a delivery that names no attempt), with repo's default branch, the
+// branch a watched run must have run on (intake's readWatchedRunBack). The default branch is read
+// only for a run GitHub holds: the kept read (defaultBranches.Named), and GitHub's answer now
+// (defaultBranches.Fresh) where the kept one is not the run's branch or GitHub refused the token
+// it was read with, since a kept branch from before a rename would turn a real failure away and
+// its message is acknowledged.
 func (r githubReader) WorkflowRun(ctx context.Context, repo string, id, attempt int) (ghanswer.WorkflowRun, bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerWatchedRunReadBack)
 	repository, err := ghrepo.Parse("the delivery's repository", repo)
@@ -196,9 +220,16 @@ func (r githubReader) WorkflowRun(ctx context.Context, repo string, id, attempt 
 	if !found || err != nil {
 		return ghanswer.WorkflowRun{}, false, err
 	}
+	owner := r.w.repositories.serving(repository).Owner()
 	named, err := r.w.defaultBranches.Named(ctx, repository)
+	if githubAnswered(err, http.StatusUnauthorized) {
+		r.w.forget.Forget(appauth.Implement, owner)
+		named, err = r.w.defaultBranches.Fresh(ctx, repository)
+	} else if err == nil && named.DefaultBranch != run.HeadBranch {
+		named, err = r.w.defaultBranches.Fresh(ctx, repository)
+	}
 	if err != nil {
-		if later, limited := r.w.readBackLimited(r.w.repositories.serving(repository).Owner(), what, err); limited {
+		if later, limited := r.w.readBackLimited(owner, what, err); limited {
 			return ghanswer.WorkflowRun{}, false, later
 		}
 		return ghanswer.WorkflowRun{}, false, fmt.Errorf("%s: %w", what, err)
@@ -223,6 +254,10 @@ func (r githubReader) WorkflowRun(ctx context.Context, repo string, id, attempt 
 //   - A mint that failed as GitHub's trouble (appauth.TransientError) is a minute's RetryLater,
 //     held for the owner as reviewAppClient holds the review App's; a token_command grant that
 //     waits (appauth.Pending) is the same RetryLater with no hold, since GitHub refused nothing.
+//   - A 401 says nothing of what was read: GitHub refuses a token whose installation was removed
+//     or changed, and the token source would serve the refused one until it expires. So the
+//     owner's implement App lease is dropped (appauth.Forgetter), a fresh token minted and the read
+//     made once more; a second 401 is returned, as any other failure is.
 //
 // The hold is the implement App installation's on one owner, apart from the review App's
 // (rateLimitLeft): GitHub budgets each installation, so one App's limit on one owner says nothing
@@ -233,19 +268,18 @@ func (w *workflowRuntime) readBack(ctx context.Context, repository ghrepo.Reposi
 	if left := w.readBackLimitLeft(owner); left > 0 {
 		return false, rateLimitRefusal(left, what)
 	}
-	github, _, err := w.servedClient(ctx, repository)
-	switch {
-	case err != nil && appauth.Pending(err):
-		return false, &intake.RetryLater{After: time.Minute,
-			Err: fmt.Errorf("%s: its token_command's grant waits, retry in %s: %w", what, time.Minute, err)}
-	case err != nil && appTransient(err):
-		w.holdReadBackLimit(owner, time.Minute)
-		return false, &intake.RetryLater{After: time.Minute,
-			Err: fmt.Errorf("%s: a transient failure minting its token, retry in %s: %w", what, time.Minute, err)}
-	case err != nil:
-		return false, fmt.Errorf("%s: %w", what, err)
+	github, err := w.readBackClient(ctx, repository, owner, what)
+	if err != nil {
+		return false, err
 	}
-	err = read(ctx, github.WithETags(w.etags))
+	err = read(ctx, github)
+	if githubAnswered(err, http.StatusUnauthorized) {
+		w.forget.Forget(appauth.Implement, owner)
+		if github, err = w.readBackClient(ctx, repository, owner, what); err != nil {
+			return false, err
+		}
+		err = read(ctx, github)
+	}
 	if err == nil {
 		return true, nil
 	}
@@ -257,6 +291,25 @@ func (w *workflowRuntime) readBack(ctx context.Context, repository ghrepo.Reposi
 		return false, nil
 	}
 	return false, fmt.Errorf("%s: %w", what, err)
+}
+
+// readBackClient is the implement App's client of the repository GitHub serves repository under
+// (servedClient), whose owner is owner, with its GETs conditional on what the runtime's etags
+// keep, or the failure of its mint for the read of what, as readBack says.
+func (w *workflowRuntime) readBackClient(ctx context.Context, repository ghrepo.Repository, owner, what string) (githubrest.Client, error) {
+	github, _, err := w.servedClient(ctx, repository)
+	switch {
+	case err != nil && appauth.Pending(err):
+		return githubrest.Client{}, &intake.RetryLater{After: time.Minute,
+			Err: fmt.Errorf("%s: its token_command's grant waits, retry in %s: %w", what, time.Minute, err)}
+	case err != nil && appTransient(err):
+		w.holdReadBackLimit(owner, time.Minute)
+		return githubrest.Client{}, &intake.RetryLater{After: time.Minute,
+			Err: fmt.Errorf("%s: a transient failure minting its token, retry in %s: %w", what, time.Minute, err)}
+	case err != nil:
+		return githubrest.Client{}, fmt.Errorf("%s: %w", what, err)
+	}
+	return github.WithETags(w.etags), nil
 }
 
 // readBackLimited is err, a failed read-back of what on owner's installation, as the

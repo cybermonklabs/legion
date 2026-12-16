@@ -1268,7 +1268,12 @@ func (r *loadRig) seedRepository() (string, string) {
 
 // serveGitHub serves the seeded pull requests' real read surfaces. In particular an approval
 // cannot settle while the daemon's merge-state read gets 404, even though its event was applied.
+// The read of a fact one of the run's GitHub envelopes named is answered as the run's heldGitHub
+// holds it (publish), which the daemon's process reads that fact back from.
 func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
+	if heldGitHubOf(r.t, loadProject).answer(w, req) {
+		return true
+	}
 	number, pull := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo+"/pulls/")
 	if !pull || req.Method != http.MethodGet || strings.Contains(number, "/") {
 		return false
@@ -1477,9 +1482,12 @@ func (r *loadRig) count(kind string) {
 }
 
 // publish puts one Envoy envelope on the stream in the fixtures' shape (intake/testdata), and
-// answers its event id.
+// answers its event id. A GitHub envelope is first held by the run's heldGitHub (serveGitHub).
 func (r *loadRig) publish(kind, subject, source, eventID, summary, payload string, observation ...loadEventRef) string {
 	r.t.Helper()
+	if source == "github" {
+		heldGitHubOf(r.t, loadProject).hold(payload)
+	}
 	now := time.Now()
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,

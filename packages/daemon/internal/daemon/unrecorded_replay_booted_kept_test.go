@@ -151,9 +151,9 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			r.settle()
 		})
 	}
-	// The review App's review, whose body the listener truncated, is the one whose body the daemon
-	// reads (reviewBody), and a person's review the one whose author's permission it reads, so the
-	// subtest keeps one of each.
+	// Each kept review is read back from GitHub when it applies, the review App's, whose body the
+	// listener truncated, and a person's, whose author's permission is read too, so the subtest keeps
+	// one of each.
 	t.Run("a kept review reads nothing until it applies", func(t *testing.T) {
 		r := reads
 		r.runs(t)
@@ -167,8 +167,8 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 		}
 		r.triggerRead("link read")()
 		r.settle()
-		if body, permission := r.pull.reads(); body != 1 || permission != 1 {
-			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want once each", body, permission)
+		if body, permission := r.pull.reads(); body != 2 || permission != 1 {
+			t.Fatalf("the reviews were read back %d times and an author's permission %d times once they applied, want each review once and the permission once", body, permission)
 		}
 		if got := r.record(); got.Decision != "approved" || len(got.Kept) != 0 {
 			t.Fatalf("%s = %+v, want the person's approval and nothing kept", r.key, got)
