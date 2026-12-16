@@ -244,11 +244,13 @@ func fieldRowBuildSessionGroup(t *testing.T, env *identifierCaseEnv, entry ident
 		}
 	} else {
 		kept := "ses-kept-" + tag
-		seedSessions := []string{kept}
+		groupID = fieldRowCreateSessionGroup(t, env.Stack, "grp-edit-"+tag, []string{kept})
 		if entry.Field == "remove[]" && trimmed != "" {
-			seedSessions = append(seedSessions, trimmed)
+			// Enforcement refuses a group create whose member holds a lone CR, as the interior
+			// form's does, so each form's member is written in storage: a legacy row as the warning
+			// release stored it.
+			fieldRowSeedFollowerSQL(t, env.Stack, "session-group", groupID, trimmed)
 		}
-		groupID = fieldRowCreateSessionGroup(t, env.Stack, "grp-edit-"+tag, seedSessions)
 		path = basePath + "/" + groupID
 		bodyMap = map[string]any{
 			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},

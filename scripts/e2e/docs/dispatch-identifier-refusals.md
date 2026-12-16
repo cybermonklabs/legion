@@ -318,6 +318,10 @@ For the removed-builder control, run every shard and the union: each record hold
 - `IDENTIFIER_REFUSALS_SHARD` — one name of the fixed shard list, a proof run of that shard alone ([Shards and the union](#shards-and-the-union)).
   It needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, and in complete mode `EXPECTED_TESTED_MAIN`; it refuses `IDENTIFIER_REFUSALS_GO_TEST_RUN`.
 
+- `IDENTIFIER_REFUSALS_REFUSED_ON_B_CONTROL` — a control for development runs alone: comma-separated `mixed-build` entry ids whose refused request goes to `B` in place of `H`, on the database the two serve.
+  `B` stores the row `H` must not, so the entry's no-effect checks must fail on it with `mixed-build/<entry>/head: refusal caused unexpected side effects:` and a line naming that row's table.
+  The test refuses it without `IDENTIFIER_REFUSALS_GO_TEST_RUN`, so no proof run takes it.
+
 - `RECOVERY_IMAGE`, `RECOVERY_INDEX_DIGEST` — the recovery image `R` of the proof, as `<repository>@sha256:<64 hex>` and `sha256:<64 hex>` (the recovery exercise's `--recovery-image` and `--recovery-index-digest`).
   Optional outside a shard; the wrapper refuses any other form and records both in `manifest.json` as `recovery.image` and `recovery.index_digest`.
 
