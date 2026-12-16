@@ -217,16 +217,16 @@ func issueCheckStatesSerial(t *testing.T, database *store.Store, issue string) i
 // pass of k1 at H1 and writes its test handoff while the settle of that pass is held after reading
 // its marks; the handoff waits for it and is recorded, not refused, once the settle stores yes,
 // and, as this release withholds check.state_changed (publish), the log holds no state event and
-// the handoff answers check_states_serial 0; (2) with the settler stopped and a wait of 1 s, a
+// the handoff answers no check_states_serial; (2) with the settler stopped and a wait of 1 s, a
 // test handoff after a recorded result answers 503 CHECK_STATES_UNSETTLED and records and appends
 // nothing; (3) with the settler stopped and the result's mark due, a plan handoff answers 201 at
 // once without check_states_serial, and the mark stays; (4) an issue no pull request names,
-// settled, holds no state event, and its test handoff is recorded with check_states_serial 0,
-// which its answer and its read both hold as a member rather than leave out. Case (1) fails at
-// main, where the settle appends the state event the handoff then counts.
+// settled, holds no state event, and its test handoff is recorded with no check_states_serial,
+// which its answer and its read both leave out. Case (1) fails at main, where the settle appends
+// the state event the handoff then counts.
 func TestATestHandoffComesAfterTheStatesItsResultsCaused(t *testing.T) {
 	t.Parallel()
-	t.Run("a running settler stores the states first, and the handoff is recorded with serial 0 and no state event", func(t *testing.T) {
+	t.Run("a running settler stores the states first, and the handoff is recorded with no serial and no state event", func(t *testing.T) {
 		t.Parallel()
 		rig := newSettledFenceRig(t, checkStatesTwoChecks)
 		var gated atomic.Bool
@@ -332,7 +332,7 @@ func TestATestHandoffComesAfterTheStatesItsResultsCaused(t *testing.T) {
 			t.Fatalf("the marks of %s are %v after the plan handoff, want the due marks %v still held", rig.issue, left, due)
 		}
 	})
-	t.Run("an issue with no state event yet: the handoff is recorded with serial 0, present in its answer and its read", func(t *testing.T) {
+	t.Run("an issue with no state event yet: the handoff is recorded with no serial, absent from its answer and its read", func(t *testing.T) {
 		t.Parallel()
 		// No pull request names the issue, so the settle of the marks its filing and its
 		// Verification document left publishes nothing: its checks stand at no head.
@@ -553,12 +553,12 @@ func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 	}
 }
 
-// TestV2HandoffReadsCarryCheckStatesSerialForTestPhaseAndOmitItOtherwise: once a state change of
+// TestV2HandoffReadsCarryNoCheckStatesSerial: once a state change of
 // ACME-1 has settled, neither a test handoff nor a plan handoff written through POST
 // /api/v2/issues/ACME-1/handoffs answers check_states_serial, since a test handoff stores none while
 // this release appends no check.state_changed (recordHandoff), and neither do GET
 // /api/v2/handoffs/{id} and GET /api/v2/issues/ACME-1/handoffs, with and without bodies.
-func TestV2HandoffReadsCarryCheckStatesSerialForTestPhaseAndOmitItOtherwise(t *testing.T) {
+func TestV2HandoffReadsCarryNoCheckStatesSerial(t *testing.T) {
 	t.Parallel()
 	rig := newSettledFenceRig(t, checkStatesTwoChecks)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
