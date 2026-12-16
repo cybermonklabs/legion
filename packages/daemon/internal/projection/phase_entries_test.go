@@ -407,13 +407,14 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 					Source: record.PlanSourceOwner, GivenBy: run.token, GivenAt: at}
 				var tasks []record.PlanTask
 				var steps []record.PlanStep
+				places := map[string]record.TaskPlace{}
 				for _, planned := range started {
 					if planned.key != run.key || slices.ContainsFunc(tasks, func(task record.PlanTask) bool { return task.Task == planned.task }) {
 						continue
 					}
 					tasks = append(tasks, record.PlanTask{Issue: run.key, Generation: run.generation, Task: planned.task, PlanVersion: 1,
-						BlockText: "Build the widget.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: planned.place}})
+						BlockText: "Build the widget.", State: record.TaskWaiting})
+					places[planned.task] = record.TaskPlace{Kind: record.PlaceStep, Position: planned.place}
 					for i, role := range planned.line {
 						steps = append(steps, record.PlanStep{Issue: run.key, Generation: run.generation, Task: planned.task, Position: i + 1,
 							Role: string(role), Type: stepType(role)})
@@ -421,6 +422,15 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 				}
 				if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 					return err
+				}
+				for task, place := range places {
+					id, err := recordtest.TaskOf(ctx, tx, records, run.key, run.generation, task)
+					if err != nil {
+						return err
+					}
+					if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+						return err
+					}
 				}
 			}
 			taskID, err := recordtest.TaskOf(ctx, tx, records, run.key, run.generation, run.task)

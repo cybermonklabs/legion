@@ -84,9 +84,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 			{Issue: stepping, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: stepping, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: "review"},
 		}
-		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
+		putPlanThenMoveTasks(t, tx, version, []record.PlanTask{task}, steps)
 		taskID, err := recordtest.TaskOf(ctx, tx, records, stepping, 1, task.Task)
 		if err != nil {
 			return err

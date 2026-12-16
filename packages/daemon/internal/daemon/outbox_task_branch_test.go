@@ -18,13 +18,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -363,7 +363,9 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	}
 	v := record.PlanVersion{Issue: next.Key, Generation: next.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+		// The record opens the next change's generation before its first step writes the plan and
+		// moves its tasks, and each write of the issue puts it where its rows stand then.
+		if err := daemontest.WriteIssue(ctx, tx, rig.records, next); err != nil {
 			return err
 		}
 		if err := rig.records.PutPlan(ctx, tx, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
@@ -377,6 +379,9 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 			if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
+		}
+		if err := daemontest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+			return err
 		}
 		_, err := rig.records.WaitForJoin(ctx, tx, next.Key, next.Generation, "b", time.Now())
 		return err

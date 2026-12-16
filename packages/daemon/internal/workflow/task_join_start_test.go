@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // joinRowsOf is each task_branch row of the outbox of key, oldest first, as `<task> at <generation>`.
@@ -292,10 +291,10 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		next := root
 		next.Generation++
-		if err := recordtest.WriteIssue(ctx, tx, engine.store, next); err != nil {
+		if err := engine.store.CarryPlan(ctx, tx, root.Key, root.Generation, next.Generation, true); err != nil {
 			return err
 		}
-		return engine.store.CarryPlan(ctx, tx, root.Key, root.Generation, next.Generation, true)
+		return engine.WriteIssue(ctx, tx, next)
 	})
 
 	if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1", "d at 2"}) {

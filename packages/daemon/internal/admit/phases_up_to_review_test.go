@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -58,7 +59,7 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 				where issue = $1 and generation = 1 and task = 'default'`, row.key); err != nil {
 				t.Fatalf("seed the migrated hold of %s: %v", row.key, err)
 			}
-			if err := writesAsSeeded(ctx, tx, record.NewStore(), stands); err != nil {
+			if err := daemontest.WriteAsSeeded(ctx, tx, record.NewStore(), stands); err != nil {
 				t.Fatalf("reconcile the migrated hold of %s: %v", row.key, err)
 			}
 		})

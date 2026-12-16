@@ -69,7 +69,20 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 				record.PlanStep{Issue: key, Generation: 1, Task: r.Task, Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: agentKey, Agent: agent},
 				record.PlanStep{Issue: key, Generation: 1, Task: r.Task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: claim.Agent("reviewer-" + r.Task)})
 		}
-		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
+		given := make([]record.PlanTask, len(tasks))
+		for i, r := range tasks {
+			given[i] = record.PlanTask{Issue: r.Issue, Generation: r.Generation, Task: r.Task, PlanVersion: r.PlanVersion, BlockText: r.BlockText,
+				Needs: r.Needs, Merges: r.Merges, State: record.TaskWaiting}
+		}
+		mustTaskWrite(t, records.PutPlan(ctx, tx, version, given, steps))
+		for _, r := range tasks {
+			if r.State != record.TaskWaiting {
+				mustTaskWrite(t, records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, r.Task), r.Place, r.State))
+			}
+			if r.Counts.Pass != 0 || r.Counts.Rounds != 0 {
+				mustTaskWrite(t, records.PutReturnCounts(ctx, tx, key, 1, r.Task, r.Counts))
+			}
+		}
 		for _, id := range []string{"b", "d", "h", "m", "x", "y"} {
 			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, id))
 			mustTaskWrite(t, err)
@@ -183,7 +196,7 @@ func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 		var steps []record.PlanStep
 		for _, id := range []string{"d", "e", "f", "g"} {
 			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".",
-				State: record.TaskRunning, Place: stepAt(1)})
+				State: record.TaskWaiting})
 			role, typ := "tester", plan.TypeTesting
 			if id == "d" {
 				role, typ = "implementer", plan.TypeImplementation
@@ -191,6 +204,9 @@ func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: role, Type: typ, AgentKey: "q", Agent: "builder"})
 		}
 		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
+		for _, id := range []string{"d", "e", "f", "g"} {
+			mustTaskWrite(t, records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, id), stepAt(1), record.TaskRunning))
+		}
 		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldEscalated))
 		for task, agent := range map[string]claim.Agent{"d": "builder", "e": "tester", "g": "builder"} {
 			startStepRun(t, tx, records, key, 1, task, 1, token(agent), 1, now)
@@ -245,21 +261,33 @@ func taskIssue(key, tree string, generation uint64) record.Issue {
 }
 
 // putTaskPlan writes version 1 of the plan of issue at its generation, given by its architect at
-// at: tasks, each with the steps of line, the role of each step in order.
+// at: tasks, each with the steps of line, the role of each step in order. Each of tasks names where
+// it stands (State, Place) and its counts: the version gives it waiting at no act
+// (record.Store.PutPlan), its move puts it there (MoveTask) and its counts' writer writes them
+// (PutReturnCounts), as the daemon's own writes do.
 func putTaskPlan(t *testing.T, tx pgx.Tx, records record.Store, issue record.Issue, at time.Time, line []claim.Role, tasks ...record.PlanTask) {
 	t.Helper()
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-" + issue.Key,
 		Source: record.PlanSourceOwner, GivenBy: realToken(issue.Key, claim.RoleArchitect), GivenAt: at}
+	given := make([]record.PlanTask, len(tasks))
 	var steps []record.PlanStep
-	for i := range tasks {
-		task := &tasks[i]
-		task.Issue, task.Generation, task.PlanVersion, task.BlockText = issue.Key, issue.Generation, 1, "Do "+task.Task+"."
+	for i, task := range tasks {
+		given[i] = record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.Task, PlanVersion: 1, BlockText: "Do " + task.Task + ".",
+			Needs: task.Needs, Merges: task.Merges, State: record.TaskWaiting}
 		for place, role := range line {
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.Task, Position: place + 1,
 				Role: string(role), Type: stepType(role)})
 		}
 	}
-	mustTaskWrite(t, records.PutPlan(t.Context(), tx, version, tasks, steps))
+	mustTaskWrite(t, records.PutPlan(t.Context(), tx, version, given, steps))
+	for _, task := range tasks {
+		if task.State != record.TaskWaiting && task.State != "" || task.Place != (record.TaskPlace{}) {
+			mustTaskWrite(t, records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, task.Task), task.Place, task.State))
+		}
+		if counts := task.Counts; counts.Pass != 0 || counts.Rounds != 0 || counts.ConflictRounds != 0 || len(counts.BackwardMoves) != 0 || counts.CapTold != 0 {
+			mustTaskWrite(t, records.PutReturnCounts(t.Context(), tx, issue.Key, issue.Generation, task.Task, counts))
+		}
+	}
 }
 
 // startStepRun starts the run of step position of task of the plan of key at generation under
@@ -709,8 +737,8 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
 		Generation: 1, Phase: phase.Testing, JoinedReviewTasks: []string{"a"}}
 	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Work a", State: record.TaskRunning, Place: stepAt(1)},
-		{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Work b", State: record.TaskRunning, Place: stepAt(1)},
+		{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Work a", State: record.TaskWaiting},
+		{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Work b", State: record.TaskWaiting},
 	}
 	var runs []record.Run
 	var rows []record.PhaseRow
@@ -726,6 +754,18 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 		}
 		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-701", Source: record.PlanSourceOwner, GivenAt: now}, tasks, steps); err != nil {
 			return err
+		}
+		for _, task := range tasks {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task), stepAt(1), record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		for i := range tasks {
+			tasks[i], _ = stored.TaskOf(tasks[i].Task)
 		}
 		for _, task := range tasks {
 			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task), stepAt(2), record.RunStart{

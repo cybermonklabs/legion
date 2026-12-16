@@ -28,7 +28,7 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass", Report: "test-report"}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
-		putPlan(t, tx, v, tasks, steps)
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt, true))
 		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", a.SourceHead))
 		must(t, records.SetJoinedHeads(ctx, tx, planIssue, gen, "c", a.ReadHead, map[string]string{"a": a.SourceHead}))

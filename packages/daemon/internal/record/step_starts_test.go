@@ -633,7 +633,7 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 			GivenBy: "legion-legion-legion-1-architect", GivenAt: early}
 		task := PlanTask{Issue: "LEGION-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning,
 			Place: TaskPlace{Kind: PlaceStep, Position: 2}}
-		must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
+		putPlanThenMoveTasks(t, tx, v, []PlanTask{task}, steps)
 		begin := func(place StepPlace, token claim.Token, at time.Time) Run {
 			t.Helper()
 			start := runStart(place, token, at)
@@ -706,7 +706,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 					}
 					steps[i] = PlanStep{Issue: "LEGION-1", Generation: 1, Task: "a", Position: i + 1, Role: role, Type: typ}
 				}
-				must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
+				putPlanThenMoveTasks(t, tx, v, []PlanTask{task}, steps)
 			}
 			inTx(t, st, func(tx pgx.Tx) {
 				give(tx, 1, "implementer", string(tc.role), "reviewer")

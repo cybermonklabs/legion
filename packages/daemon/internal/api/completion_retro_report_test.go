@@ -247,11 +247,13 @@ func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 		if err := records.DeleteTasks(ctx, tx, worker.issue, 1, []string{"a"}); err != nil {
 			return err
 		}
-		return records.PutPlan(ctx, tx, record.PlanVersion{Issue: worker.issue, Generation: 1, Version: 2,
+		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: worker.issue, Generation: 1, Version: 2,
 			ArtifactID: "replacement-plan", Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: retroStepStartedAt},
-			[]record.PlanTask{{Issue: worker.issue, Generation: 1, Task: "b", PlanVersion: 2, State: record.TaskRunning,
-				Place: record.TaskPlace{Kind: record.PlaceMerge}}},
-			[]record.PlanStep{{Issue: worker.issue, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"}})
+			[]record.PlanTask{{Issue: worker.issue, Generation: 1, Task: "b", PlanVersion: 2, State: record.TaskWaiting}},
+			[]record.PlanStep{{Issue: worker.issue, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"}}); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, worker.issue, 1, "b"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 	}); err != nil {
 		t.Fatalf("replace the claim's previous task: %v", err)
 	}

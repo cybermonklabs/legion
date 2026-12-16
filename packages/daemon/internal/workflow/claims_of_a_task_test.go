@@ -168,7 +168,7 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 			}
 			if tc.generation > 1 {
 				root.Generation = tc.generation
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, phase.Admitted)
 				seedTasks(t, pool, root.Key, root.Generation, planTask{id: "a", steps: steps, agents: agents, state: record.TaskRunning, place: tc.place})
 			}
 			want := agentClaim(t, key, "implementer-2")

@@ -3755,7 +3755,8 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 		{"a PutStanding of a whole new record", func(tx pgx.Tx) error {
 			fresh := issueFixture(issue.Key)
 			fresh.Parent, fresh.Generation, fresh.Phase, fresh.Status = nil, 9, "admitted", "todo"
-			return recordtest.WriteIssue(ctx, tx, records, fresh)
+			_, err := recordtest.SeedAt(ctx, tx, records, fresh, phase.Admitted)
+			return err
 		}},
 		{"a PutMergeSnapshot of an older merge", func(tx pgx.Tx) error {
 			older := Merge{Number: 40, Head: strings.Repeat("c", 40), SHA: strings.Repeat("d", 40), Base: "main", Repo: issue.Repo,
@@ -4297,7 +4298,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 			issue := issueFixture(fmt.Sprintf("ACME-%d", i+1))
 			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status = "ACME", issue.Key, nil, phase.Done, "done"
 			inTx(t, st, func(tx pgx.Tx) {
-				seedAt(t, tx, issue, issue.Phase)
+				issue = seedAt(t, tx, issue, issue.Phase)
 				if tc.seed != nil {
 					must(t, tc.seed(tx, issue))
 				}

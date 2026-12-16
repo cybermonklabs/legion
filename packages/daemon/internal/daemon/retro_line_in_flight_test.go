@@ -25,15 +25,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Leave drop_outbox_kinds pending because the withheld cap_prompt migration
-// inserts into outbox_kinds during the upgrade. Leave migrations out by name, not by a version
-// cutoff: run_retro_beside_merge stands below 20261204000500_stacked_merge_snapshots, which the
-// seeded store holds. Leave task_attestations out too: no release before it writes the column, and
-// it gives each run row it finds the completion rules of the release before (false) while a row
-// written after it takes the task attestations (true), so seeded under it, the runs the release
-// before left would take rules none of them ran under.
-var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql",
-	"_join_reports.up.sql", "_task_attestations.up.sql"}
+// retroLineRelease is the last release before the retro beside the merge
+// (20261201090000_run_retro_beside_merge), whose record the rig builds (storeOfRelease). The upgrade
+// adds run_retros.task_attestations to each run that release left as false, the completion rules
+// those runs ran under, where a run written after it takes the task attestations.
+const retroLineRelease = "legion-v26.111.1"
 
 // retroLineTitles is the title of each issue of the run: the three the release before left, then
 // the one admitted after the boot. Dispatch refuses a title that is a near copy of an open one's
@@ -160,7 +156,7 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 func newRetroLineRig(t *testing.T) *retroLineRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, append(slices.Clone(retroLineLacks), migrationsFrom(t, "_step_runs.up.sql")...)...)
+	st, dsn := storeOfRelease(t, retroLineRelease)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RL" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

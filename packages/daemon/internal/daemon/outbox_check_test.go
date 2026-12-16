@@ -894,8 +894,12 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: root.Key, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner, GivenAt: ran}
 		if err := records.PutPlan(ctx, tx, version,
-			[]record.PlanTask{{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning}},
+			[]record.PlanTask{{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}},
 			[]record.PlanStep{{Issue: root.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			record.TaskRunning); err != nil {
 			return err
 		}
 		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, root.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1},

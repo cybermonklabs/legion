@@ -81,9 +81,12 @@ func roleRowNowTx(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 
 // seedRunningPlan replaces the generation's fixture plan and its runs, then starts each running
 // or held task on the claim workers names for it, else on the claim its start chooses
-// (record.StepRunClaim), raising the task's entry in entries. A phases row alone does not identify
-// a step's worker or raise its entry: the production entry writes those facts on the run it
-// starts, and every reader after the start takes the worker from the claim the run stores.
+// (record.StepRunClaim), raising the task's entry in entries. Each of tasks says where its task
+// stands (State, Place, HoldReason): the version gives each task waiting at no act
+// (record.Store.PutPlan), and the task's moves put it there (MoveTask, HoldTask), as the daemon's
+// own writes do. A phases row alone does not identify a step's worker or raise its entry: the
+// production entry writes those facts on the run it starts, and every reader after the start takes
+// the worker from the claim the run stores.
 func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, version record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, entries map[string]record.RunEntry, workers map[string]claim.Token,
 ) error {
@@ -101,8 +104,34 @@ func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, versi
 	if err := records.DeletePlan(ctx, tx, version.Issue, version.Generation); err != nil {
 		return err
 	}
-	if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+	given := make([]record.PlanTask, len(tasks))
+	for i, task := range tasks {
+		given[i] = record.PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, PlanVersion: task.PlanVersion,
+			BlockText: task.BlockText, Needs: task.Needs, Merges: task.Merges, StepsByDefault: task.StepsByDefault, State: record.TaskWaiting}
+	}
+	if err := records.PutPlan(ctx, tx, version, given, steps); err != nil {
 		return err
+	}
+	for _, task := range tasks {
+		if task.State == record.TaskWaiting && task.Place == (record.TaskPlace{}) {
+			continue
+		}
+		id, err := recordtest.TaskOf(ctx, tx, records, version.Issue, version.Generation, task.Task)
+		if err != nil {
+			return err
+		}
+		moved := task.State
+		if moved == record.TaskHeld {
+			moved = record.TaskRunning
+		}
+		if err := records.MoveTask(ctx, tx, id, task.Place, moved); err != nil {
+			return err
+		}
+		if task.State == record.TaskHeld {
+			if err := records.HoldTask(ctx, tx, id, task.HoldReason); err != nil {
+				return err
+			}
+		}
 	}
 	stored, err := records.Plan(ctx, tx, version.Issue, version.Generation)
 	if err != nil {

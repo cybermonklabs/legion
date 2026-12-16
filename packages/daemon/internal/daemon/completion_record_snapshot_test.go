@@ -56,15 +56,10 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-300", Issue: key,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateRetired}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing),
-			record.PhaseCopy{Phase: phase.Testing}); err != nil {
-			return err
-		}
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-completion-snapshot",
 			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: observedAt}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Test the widget.", State: record.TaskRunning,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Test the widget.", State: record.TaskWaiting},
 			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Merge the widget.", Needs: []string{"a"}, State: record.TaskWaiting},
 		}
 		steps := []record.PlanStep{
@@ -73,6 +68,14 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 		}
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+			record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing),
+			record.PhaseCopy{Phase: phase.Testing}); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: token,

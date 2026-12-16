@@ -27,7 +27,7 @@ func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
 			var steps []record.PlanStep
 			for _, id := range []string{"c", "d"} {
 				tasks = append(tasks, record.PlanTask{Issue: at.issue, Generation: at.generation, Task: id, PlanVersion: 1,
-					BlockText: "Review the implementation.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
+					BlockText: "Review the implementation.", State: record.TaskWaiting})
 				for _, position := range []int{1, 2} {
 					steps = append(steps, record.PlanStep{Issue: at.issue, Generation: at.generation, Task: id, Position: position,
 						Role: string(claim.RoleReviewer), Type: plan.TypeReview})
@@ -36,6 +36,15 @@ func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
 			if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: at.issue, Generation: at.generation, Version: 1,
 				ArtifactID: "review-plan", Source: record.PlanSourceOwner}, tasks, steps); err != nil {
 				return err
+			}
+			given, err := records.Plan(ctx, tx, at.issue, at.generation)
+			if err != nil {
+				return err
+			}
+			for _, task := range given.Tasks {
+				if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+					return err
+				}
 			}
 			p, err := records.Plan(ctx, tx, at.issue, at.generation)
 			if err != nil {

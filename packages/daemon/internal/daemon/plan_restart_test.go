@@ -1106,7 +1106,10 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 }
 
 // putSeededChild records issue as a seeded child stands: the issue with its retained merge
-// snapshot, its approved design gate, plan and run entry, and defect, whose id it answers.
+// snapshot, its approved design gate, plan and run entry, and defect, whose id it answers. Each of
+// tasks is given waiting (record.Store.PutPlan), the seed puts it where issue's phase stands
+// (recordtest.SeedAt), and the counts and branch it names come from their own writers
+// (PutReturnCounts, AssignTaskBranch).
 func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, gate string, plan record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, row record.PhaseRow, from phase.Phase, defect record.Defect) (int64, error) {
 	if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
@@ -1122,11 +1125,37 @@ func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue rec
 		LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
 		return 0, err
 	}
-	if err := r.records.PutPlan(ctx, tx, plan, tasks, steps); err != nil {
+	given := make([]record.PlanTask, len(tasks))
+	for i, task := range tasks {
+		given[i] = record.PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, PlanVersion: task.PlanVersion,
+			BlockText: task.BlockText, Needs: task.Needs, Merges: task.Merges, StepsByDefault: task.StepsByDefault, State: record.TaskWaiting}
+	}
+	if err := r.records.PutPlan(ctx, tx, plan, given, steps); err != nil {
 		return 0, err
 	}
 	if _, err := recordtest.SeedAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 		return 0, err
+	}
+	for _, task := range tasks {
+		if task.Counts.Pass != 0 || task.Counts.Rounds != 0 || task.Counts.ConflictRounds != 0 || len(task.Counts.BackwardMoves) != 0 || task.Counts.CapTold != 0 {
+			if err := r.records.PutReturnCounts(ctx, tx, task.Issue, task.Generation, task.Task, task.Counts); err != nil {
+				return 0, err
+			}
+		}
+		if task.Branch == "" {
+			continue
+		}
+		id, err := recordtest.TaskOf(ctx, tx, r.records, task.Issue, task.Generation, task.Task)
+		if err != nil {
+			return 0, err
+		}
+		branch, err := r.records.AssignTaskBranch(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		if branch != task.Branch {
+			return 0, fmt.Errorf("task %s of %s takes the branch %s at its start, not %s", task.Task, task.Issue, branch, task.Branch)
+		}
 	}
 	if err := r.records.PutPhase(ctx, tx, row); err != nil {
 		return 0, err
