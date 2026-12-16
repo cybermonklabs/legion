@@ -733,7 +733,7 @@ func (st *stepping) returnInput(id string, place int64, why FailedInput, counts 
 	ii, _ := taskIndex(st.s.Tasks, id)
 	input := st.s.Tasks[ii]
 	from := input.At
-	input.At, input.State, input.Wait, input.Pass, input.Reruns = place, TaskRunning, "", input.Pass+1, 0
+	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
 	var tells []Effect
 	if counts {
 		input, tells = countRound(st.s, input, ownPull(input), from)
@@ -983,9 +983,6 @@ func (st *stepping) rejoinAttester(ti int) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	if place != t.At {
-		t.Reruns = 0
-	}
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,

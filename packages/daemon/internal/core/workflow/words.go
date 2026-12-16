@@ -185,18 +185,3 @@ func headFailedDefectWords(issue, task string, hf HeadFailed) string {
 func headFailedMoreWords(issue, task, head string, newly []string) string {
 	return fmt.Sprintf("more checks fail at head %s of task %s of %s: %s", head, task, issue, strings.Join(newly, ", "))
 }
-
-// rerunFreshWords is why a step that ran again count times in a row starts a fresh agent (design
-// row 4 of INFRA-3570), which the rerun-fresh notice tells the owner, and the rerun-controller
-// notice the controller where the owner works the step.
-func rerunFreshWords(issue, task string, place int64, role string, count int64) string {
-	return fmt.Sprintf("step %d (%s) of task %s of %s ran again %d times in a row, so it starts a fresh agent.",
-		place, role, task, issue, count)
-}
-
-// rerunControllerWords is what the controller is told of a step that keeps running again: twice the
-// limit of runs again in a row.
-func rerunControllerWords(issue, task string, place int64, role string, count int64) string {
-	return fmt.Sprintf("step %d (%s) of task %s of %s ran again %d times in a row and still fails.",
-		place, role, task, issue, count)
-}

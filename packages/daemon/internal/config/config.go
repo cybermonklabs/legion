@@ -304,11 +304,6 @@ type Config struct {
 	PodUpdateMaxOpenRounds   *int
 	PodUpdateRoundsPerMinute *int
 	ReviewRoundCap           int
-	// RerunFreshAfter is how many times in a row a step runs again before its next start begins a
-	// fresh session of its claim, the owner told, and twice that many before the project's
-	// controller is told (`rerun_fresh_after`, 5 by default; design row 4 of dispatch://INFRA-3570).
-	// The loader refuses a value below 1, so no file turns it off.
-	RerunFreshAfter int
 	// ControllerWakeInterval is the period of the daemon's `tick` controller wake
 	// (`controller_wake_interval_seconds`, an hour by default); when a tick wakes the controller is
 	// admission's rule (admit.Admission.wakeController and its callers). The same tick runs the

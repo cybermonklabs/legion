@@ -69,8 +69,7 @@
 //     attestation), "held" (held for another cause than its children, its worker's claim failed
 //     for one), "verifying", "done" or "cancelled" (a HeadFailed found no return that could take
 //     its work back, R16's cancellation, which the runner carries out); Pass, the count of its
-//     returns; Reruns, the count of the runs again of the step at At, in a row, which the adapter
-//     sets to 0 at a new generation; LastReturn, the Head of its last head_failed return and the
+//     returns; LastReturn, the Head of its last head_failed return and the
 //     Failing checks that return has carried so far, which the runner clears when the head of the
 //     task's pull request moves; and, from plan_tasks, what attestation reads: Needs, the tasks it
 //     needs; PassedHead,
@@ -134,9 +133,6 @@
 //   - Entries, by Role: the highest entry the record holds for each role, over its runs of every
 //     generation and step and its phases rows (record.RoleEntryRun and record.PhaseRowsEntry, as the
 //     engine's enter reads them), which a generation's clear does not lower.
-//   - RerunFreshAfter: the deployment's rerun_fresh_after (design row 4 of INFRA-3570): a step that
-//     runs again this many times in a row starts a fresh agent, and twice this many tells the
-//     controller; 0 is never, and the config refuses a value below 1.
 //   - OpenDefects, in the order they were recorded: each defect the issue recorded whose next change
 //     has not started (record.OpenDefects). A failure that would record one of them again records
 //     nothing new: record_defect is idempotent on {Task, Place, Why}.
@@ -174,8 +170,7 @@
 //     owns its notices: it works the retro of a task whose owner does it.
 //   - ChildrenWait: the issue's wait on its open Dispatch children (record.Issue.ChildrenWait):
 //     Owner, the task whose start it holds; Start, that start's phase ("" no wait); Reason; Since;
-//     Children, the keys of the children it is on; and Fresh, that the start it holds begins a new
-//     session of its claim once the children close (design row 4 of INFRA-3570).
+//     and Children, the keys of the children it is on.
 //   - ChildrenWaitedAt: the time the issue last moved into awaiting_children
 //     (record.Issue.ChildrenWaitedAt), which outlives the wait; 0 never.
 //   - OpenChildren, by Key: each open Dispatch child of the issue, with the Status that holds it and
@@ -281,8 +276,7 @@
 //     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
 //     Body; Reason, the move's reason the task names: a request for changes' Body; and, owed for an
 //     input an attestation returned, Failed: the attesting Task and the Place of its step, the Input
-//     and the Head it failed at, and the review's head and body. Fresh makes the start begin a new
-//     session of its claim (To start a fresh agent, below).
+//     and the Head it failed at, and the review's head and body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
@@ -295,10 +289,7 @@
 //     the same Defect as the record_defect before it. The runner cancels the task as R16's
 //     cancellation does: its pushed head kept under an archival tag, with the defect's words as the
 //     reason. It opens, closes and moots nothing, and owes no start.
-//   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck", "pr-blocked",
-//     "rerun-fresh" or "rerun-controller" why; a rerun-controller notice is addressed to no one
-//     (To ""), and the runner routes it to the project's controller (To start a fresh agent,
-//     below). A
+//   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
 //     "phase-finished", it tells that a move ended the step at Place of Task: the step's Role, the
@@ -309,13 +300,13 @@
 //     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
 //     an obligation.
 //   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
-//     MovedBack, Report, Reason, Failed and Fresh, Entry 0), at a move's entry or at an AwaitAgent's
+//     MovedBack, Report, Reason and Failed, Entry 0), at a move's entry or at an AwaitAgent's
 //     hand-off. AgentWait keeps its Generation, Since, logical Agent and actual ClaimAgent even if
 //     the task row later disappears or clears its wait. The runner keeps the original start,
 //     including its pull selection and readmission, and the core opens a bounded start obligation.
 //     A later owe_task with FromAgentWait starts that same kept work, not a reconstruction of it.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
-//     Role, Task, Place, Phase, MovedBack, Report and Fresh, Entry 0, since no entry is raised. The runner
+//     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
 //     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
 //     start would give, composed from Owe as owe_task's is and undecorated, that start's pull request
 //     and the fact's re-admission; the issue's status where its tasks then put it; the cancel of the
@@ -380,8 +371,7 @@
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a return that counts a review round posts the cap's message, tells the owner
 // pr-blocked and prompts the agents; a round stuck on a merge state messages the reviewer, then
-// tells the owner); then the rerun notice of a run again at the limit or at twice it (To start a
-// fresh agent); then end_step; then rate_retro; then read_merge_state; then the answer to the
+// tells the owner); then end_step; then rate_retro; then read_merge_state; then the answer to the
 // caller, where there is one. A report that is not current emits, after its closes, its judge_close,
 // then its report_step, and a late review its late_review effects. On an attesting plan the merge's
 // gate tells input heads and asks reads before the moots of the move it gates, a return of the inputs
@@ -585,20 +575,7 @@
 // holds moves and tells nothing. Past the last place T is done, or passed where Attests and
 // T's line holds no merge, since only the merge's gate attests the task that merges; otherwise T
 // stands at the next place, which is entered. Either way, notice (phase-finished) tells Owner that
-// T's step it left finished: its role, the phase T stood in, and row's Summary and Verdict. The
-// move sets T's count of runs again (Reruns) to 0, whether it moves to its next place, is done, or
-// waits for attestation.
-// To start a fresh agent, where the step ran again, RerunFreshAfter (H) is above 0 and T's count
-// of runs again reaches H: the start the return makes (owe_task, await_agent or await_children,
-// the last of T's starts the entry added) is Fresh, and with it the start an agent wait or the
-// wait on open children stores for T, so the start the runner later makes from either is fresh
-// too; and notice (rerun-fresh) tells Owner that the step ran again that many times in a row, so
-// it starts a fresh agent, naming T, its place and the step's role. Where the owner works the
-// step, that notice is of kind rerun-controller, addressed to no one, with the same words, and
-// the runner routes it to the project's controller. Where the count reaches twice H on a step the
-// owner does not work, the start is not fresh and notice (rerun-controller, addressed to no one)
-// tells that the step ran again that many times in a row and still fails; where the owner works
-// the step, twice H tells no one. The rerun notice is the last effect before the run's end_step.
+// T's step it left finished: its role, the phase T stood in, and row's Summary and Verdict.
 // To record a pass, where Attests and T is at a step place that does not wait for attestation and
 // is T's last implementing place or its last step: the head is the row's Commit, or the approved
 // head where the step reviews and its row approved, or else, where that leaves none, the head of
@@ -620,11 +597,9 @@
 // else, where no such step stands before it, to T's place itself: the step runs again, which
 // counts a review round. A failed fix, or a failed first step, with no step of the type
 // implementation before it so runs again. T
-// stands at the place, Pass rises by one, its count of runs again (Reruns) rises by one where the
-// place is the one it left and is 0 where it is another, the place is entered moved back with the
-// move's reason, a return that counts a review round counts it (below), the run again at the limit
-// starts a fresh agent (To start a fresh agent, above), and notice (phase-finished) tells Owner as
-// a move on does. So every fail has a place to return to, and no task stops.
+// stands at the place, Pass rises by one, the place is entered moved back with the move's reason, a
+// return that counts a review round counts it (below), and notice (phase-finished) tells Owner as a
+// move on does. So every fail has a place to return to, and no task stops.
 // To record a defect: T implements nothing, its step attests (Attests), and either its run attests
 // no input and r names no step to return to, or each input its failure failed (its evidence of the
 // step's entry and T's join attempt) is on main (done, with its own merge). record_defect names T,
@@ -707,8 +682,7 @@
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
 // reviewer's own approval. One that implements nothing goes back to its first attesting place,
-// running, its Pass and JoinAttempt raised, its count of runs again kept where that place is the
-// one it stands at and 0 where it moves, its owed tasks mooted as entry superseded, and its join
+// running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
 // asked (join), where its join is no longer current and it is passed or runs with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work failed
 // or requested changes or its join is no longer current. Any other task that waits for attestation
@@ -739,9 +713,7 @@
 //   - Where T implements, it goes back as a failed step that names no step does (To return): to the
 //     first step place before T's whose step Implements, else T's own place. T runs there, Pass rises
 //     by one, a review round is counted (To count a review round, ended at the place T left, read on
-//     T's own pull request), its count of runs again rises by one where it goes back to the place
-//     it stands at and is 0 where it goes back to another, so a return to its own place at the
-//     limit starts a fresh agent and tells as any run again does (To start a fresh agent),
+//     T's own pull request),
 //     PassedHead and Wait are cleared, LastReturn becomes h's Head and
 //     Failing, and the place is entered moved back, its reason the failure's words ("a CI check
 //     failed at head <Head> of task <T> of <issue>", or "the merge of task <T> of <issue> failed at

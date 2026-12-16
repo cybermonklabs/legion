@@ -94,8 +94,8 @@ func TestARepeatedRedSettlementGrowsTheLastReturn(t *testing.T) {
 			if !slices.Equal(a.LastReturn.Failing, c.want) || a.LastReturn.Head != "a1" {
 				t.Fatalf("last return = %+v, want a1 failing %v", a.LastReturn, c.want)
 			}
-			if a.Rounds != 1 || a.Reruns != was.Reruns || a.At != was.At || a.Pass != was.Pass {
-				t.Fatalf("a = %+v: want Rounds 1 and its place, Pass and Reruns as before (%+v)", a, was)
+			if a.Rounds != 1 || a.At != was.At || a.Pass != was.Pass {
+				t.Fatalf("a = %+v: want Rounds 1 and its place and Pass as before (%+v)", a, was)
 			}
 			if n := startsOf(effects); n != 0 {
 				t.Fatalf("starts = %d, effects %v: want none", n, kindsOf(effects))

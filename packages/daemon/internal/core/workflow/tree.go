@@ -31,9 +31,6 @@ type ChildrenWait struct {
 	Reason   string
 	Since    core.Time
 	Children []string
-	// Fresh says the start the wait holds begins a new session once the children close (design
-	// row 4 of INFRA-3570).
-	Fresh bool
 }
 
 type OpenChild struct {
@@ -189,15 +186,6 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
-}
-
-// setChildrenWaitFresh makes the start the wait on open children holds for task begin a new
-// session of its claim (design row 4 of INFRA-3570). The core never resumes that start; the runner
-// does, once the children close, and reads this.
-func (st *stepping) setChildrenWaitFresh(task string) {
-	if st.s.ChildrenWait.Owner == task {
-		st.s.ChildrenWait.Fresh = true
-	}
 }
 
 // childrenReturnPlace is the place the return out of the wait takes the start held at t's place
