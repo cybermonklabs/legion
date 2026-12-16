@@ -314,9 +314,9 @@ func mintedAcme(t *testing.T, minted secrets.Minted, err error) {
 // answering within the signer's bound fails the release with an upstream error wrapping
 // kmssign.ErrSign that names the key version and, for a failed call, its gRPC code, and nothing
 // reaches GitHub: no call is made with a token signed some other way, since the value holds no key
-// and the minter holds none. Once Cloud KMS signs again, the next release mints. Named revert:
-// answer a JSON Web Token signed by anything but the bound key version, and GitHub's call list is
-// not empty.
+// and the minter holds none. Once Cloud KMS signs again, the next release, on the default bound,
+// mints. Named revert: answer a JSON Web Token signed by anything but the bound key version, and
+// GitHub's call list is not empty.
 func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -334,16 +334,21 @@ func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newKMSRig(t)
-			r.app.KMS.Signers.(*kmssign.Client).Timeout = row.timeout
+			signers := r.app.KMS.Signers.(*kmssign.Client)
+			signers.Timeout = row.timeout
 			r.kms.Refuse(row.refusal)
 			r.kms.SetFault(row.fault)
 			minted, err := r.mint(t.Context(), kmsVersion(1), t)
-			if minted.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.code) || !strings.Contains(err.Error(), kmsVersion(1)) {
+			// A short bound can end while the Cloud KMS client is still being made, before any call
+			// has a gRPC code to name; that is the same bound, read as the context's deadline.
+			if minted.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), kmsVersion(1)) ||
+				!strings.Contains(err.Error(), row.code) && !(row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)) {
 				t.Fatalf("MintKMS = %q, %v; want no token and an upstream error wrapping kmssign.ErrSign that names %s and %q", minted.Value, err, kmsVersion(1), row.code)
 			}
 			if calls, _ := r.github.take(); len(calls) != 0 {
 				t.Fatalf("GitHub received %q; want no call when Cloud KMS signed nothing", calls)
 			}
+			signers.Timeout = 0
 			r.kms.Refuse(codes.OK)
 			r.kms.SetFault(kmssigntest.NoFault)
 			minted, err = r.mint(t.Context(), kmsVersion(1), t)

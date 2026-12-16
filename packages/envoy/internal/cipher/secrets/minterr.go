@@ -146,8 +146,9 @@ var (
 	// github-app-kms secret, BROKER_KMS_APP_SECRETS names another Cloud KMS key version, or none.
 	// Unlike ErrMintStoredValue, which the secret's owner fixes by storing a new value, this one is
 	// the deployment operator's to fix in that setting, which is why it is a class of its own; the
-	// mint is refused before any credential is resolved and before any call reaches Google.
-	ErrMintNotBound = errors.New("the deployment binds no such account to this secret")
+	// mint is refused before any credential is resolved and before any call reaches Google or Cloud
+	// KMS.
+	ErrMintNotBound = errors.New("the deployment binds no such account or Cloud KMS key version to this secret")
 )
 
 // ErrMintEmptyCut is the refusal of a profile whose permissions, cut to what an installation holds,

@@ -491,7 +491,10 @@ the App's value into a secret of their own, and the broker would sign as the App
 the setting does not name, and a stored value naming another key version than the bound one, are
 refused `value-malformed` at the pod's first read of them, and a release of one is answered
 `502 MINT_FAILED` and logged `class=binding`, before anything is signed. Unset, no `github-app-kms`
-secret is bound and none is served.
+secret is bound and none is served. What the bound secret's own tags still decide is who may ask
+for the App's tokens (`owner`, `requesters`) and on which accounts (`github-owners`), so the write
+access to a bound secret is an administrator's, as it is for a `BROKER_SERVICE_ACCOUNT_SECRETS`
+binding ([People who manage secrets](#people-who-manage-secrets)).
 
 A secret whose `owner`, or an entry of whose `requesters`, names a Google group (`group:` and the
 group's lowercase email) needs the broker to read that group's members
@@ -2560,11 +2563,15 @@ refusal: its `create`, `set`, `retag` and `restore` print
 and exit 1, and its `delete` prints the same line and exits 0. Every one of those writes stands.
 Use the CLI of the broker's own release.
 
-Two types are not a person's to write. A `google-service-account` or `anthropic-federation`
+Three types are not a person's to write. A `google-service-account` or `anthropic-federation`
 secret the deployment binds to an account (`BROKER_SERVICE_ACCOUNT_SECRETS`) releases a token that
 acts as that account, or, for `anthropic-federation`, as the Anthropic service account the value
 names, and the secret's own tags say who may ask for it and which scopes a `google-service-account`
 token carries, so whoever may write those tags decides who can get a token as that account. A
+`github-app-kms` secret the deployment binds to a Cloud KMS key version (`BROKER_KMS_APP_SECRETS`)
+releases installation tokens of that App, and its own tags (`owner`, `requesters`,
+`github-owners`) say who may ask for them and on which accounts, so whoever may write those tags
+decides who can get the App's tokens. A
 deployment that binds names adds one
 term for each bound name to the grant it gives its
 people, rather than withholding the grant: on GCP a
@@ -2575,8 +2582,9 @@ term, since the setting names them, rather than testing the `type` tag.
 
 The binding names a secret by its name alone, so a bound name with no secret behind it is open to
 whoever may create a secret in the namespace: they create it under that name, own it, list
-themselves, store the bound account as its value, and the broker mints that account's token for
-them. So keep every bound name held by the administrator's own secret, which is what the term
+themselves, store the bound account or key version as its value, and the broker mints that
+account's or that App's token for them. So keep every bound name held by the administrator's own
+secret, which is what the term
 above leaves to the administrator. Create the secret before
 its binding is written, and remove the binding before the secret is deleted, since a deleted
 secret's name is free again once its recovery window ends.
