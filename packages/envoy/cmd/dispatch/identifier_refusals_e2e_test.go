@@ -3969,7 +3969,9 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // a goroutine of its own (identifierDisplayTreeStoreBusy). It waits too for the BM25 count fill a
 // B or H process runs once on a database W's seeds hold search items in
 // (identifierBM25FillBusy), and for the check states settler of B and H to settle each mark due
-// (identifierCheckStatesOwedBusy). It also waits for a listener_ready report
+// (identifierCheckStatesOwedBusy). Once those have settled it waits for the keyword spec vector
+// pass to mark each issue version that a version the keyword fill wrote replaced
+// (identifierAwaitSpecVectors). It also waits for a listener_ready report
 // (identifierListenerReadyOwed), a document compaction (identifierCompactionOwed) and the lapse of
 // a hook stack's relay viewer's sign-in confirmation (agentRelayConfirmationOwed) due within
 // readyLead, which its caller takes from its place (identifierSettleReadyLead); a readyLead of 0,
@@ -4012,11 +4014,12 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees, hasBM25Fill, hasCheckStatesOwed bool
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees, hasBM25Fill, hasCheckStatesOwed, hasSpecMarks bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
 		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL,
-		to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL, to_regclass('public.check_states_owed') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees, &hasBM25Fill, &hasCheckStatesOwed); err != nil {
+		to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL, to_regclass('public.check_states_owed') IS NOT NULL,
+		to_regclass('public.search_text_versions_spec') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees, &hasBM25Fill, &hasCheckStatesOwed, &hasSpecMarks); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -4286,7 +4289,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			}
 		}
 		if len(busy) == 0 {
-			return nil
+			break
 		}
 		now := time.Now()
 		if waits != nil {
@@ -4304,6 +4307,21 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+	if !hasSpecMarks {
+		return nil
+	}
+	waited, err := identifierAwaitSpecVectors(ctx, func(ctx context.Context) (int, error) {
+		var owed int
+		err := s.Pool.QueryRow(ctx, identifierSpecVectorsOwedQuery).Scan(&owed)
+		return owed, err
+	}, identifierSpecVectorBound, 25*time.Millisecond)
+	if waits != nil && waited > 0 {
+		waits["spec_vectors"] += waited
+	}
+	if err != nil {
+		return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
+	}
+	return nil
 }
 
 // identifierSearchIndexBusy is the settle's reading of the search index (api.RunSearchItemsWorker):
@@ -4330,6 +4348,71 @@ func identifierKeywordFillBusy(runs bool, position, newest int64) (string, bool)
 // standbyRetry), a fill paused by a slow answers read waits 10 s past it (sessionanswers.SlowWithin),
 // and its next pass passes every event up to the safe horizon.
 const identifierKeywordFillBound = time.Minute
+
+// identifierSpecVectorOwedSQL is whether the keyword spec vector pass has yet to mark the keyword
+// table's row k: an issue row with no mark in search_text_versions_spec and a later row of the same
+// issue, the pass's own candidates (textversions/specvectors.go:158-174 sweepCandidatesSQL), less a
+// row whose spec version holds markdown and no vector, which the pass leaves unmarked for a later
+// sweep (specVectorLeftSQL :138, sweepKeysQuery :202-209). The file is the same at W 6cece6d2, B
+// b8d58194 and H. The keyword fill's holder runs the pass after each fill pass that caught up
+// (textversions/run.go:157-170, :368), so the fill's cursor at the newest event says nothing of the
+// marks, and every row the condition holds is one the pass marks next. Each term is an EXISTS or a
+// comparison of columns no row holds null, so it is never null.
+const identifierSpecVectorOwedSQL = `k.kind = 'issue'
+	  AND NOT EXISTS (SELECT FROM search_text_versions_spec s WHERE s.id = k.id AND s.event_seq = k.event_seq)
+	  AND EXISTS (SELECT FROM search_text_versions l WHERE l.kind = 'issue' AND l.id = k.id AND l.event_seq > k.event_seq)
+	  AND NOT EXISTS (SELECT FROM artifact_versions av
+		WHERE av.artifact_id = k.spec_artifact_id AND av.number = k.spec_version AND av.markdown IS NOT NULL AND av.search IS NULL)`
+
+// identifierSpecVectorsOwedQuery counts the replaced issue versions the keyword spec vector pass
+// has yet to mark (identifierSpecVectorOwedSQL).
+const identifierSpecVectorsOwedQuery = `SELECT count(*) FROM search_text_versions k WHERE ` + identifierSpecVectorOwedSQL
+
+// identifierSpecVectorsBusy is the settle's reading of the keyword spec vector pass: busy while
+// owed (identifierSpecVectorsOwedQuery) replaced issue versions lack their mark.
+func identifierSpecVectorsBusy(owed int) (string, bool) {
+	if owed == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("replaced issue versions the keyword spec vector pass has not marked in search_text_versions_spec: %d", owed), true
+}
+
+// identifierSpecVectorBound is how long a settle waits for the keyword spec vector pass: it runs
+// once the fill's pass caught up, pausing before each batch while answers reads are slow
+// (sessionanswers.SlowWithin, 10 s), and a hold's first sweep rests after each batch as long as the
+// batch ran. A pass that writes nothing while a process of an earlier build serves, or whose batch
+// failed and waits for the fill's next pass, is named past it.
+const identifierSpecVectorBound = time.Minute
+
+// identifierAwaitSpecVectors reads owed every poll until the keyword spec vector pass has marked
+// each replaced issue version (identifierSpecVectorsBusy), and fails naming the pass and what it
+// still owes once bound has passed. A mark the pass writes after a window closes lands inside a
+// later window, so the settle that closes a window waits for the marks of the versions its request
+// replaced, and the settle that readies one for those an earlier write left. It answers how long
+// it waited, zero where the pass owed nothing.
+func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) (int, error), bound, poll time.Duration) (time.Duration, error) {
+	start := time.Now()
+	var waited time.Duration
+	for {
+		count, err := owed(ctx)
+		if err != nil {
+			return waited, fmt.Errorf("read the marks the keyword spec vector pass owes: %w", err)
+		}
+		reason, busy := identifierSpecVectorsBusy(count)
+		if !busy {
+			return waited, nil
+		}
+		if waited >= bound {
+			return waited, fmt.Errorf("the keyword spec vector pass (textversions' specVectors) did not settle within %s: %s", bound, reason)
+		}
+		select {
+		case <-ctx.Done():
+			return waited, fmt.Errorf("the keyword spec vector pass: %w", ctx.Err())
+		case <-time.After(poll):
+		}
+		waited = time.Since(start)
+	}
+}
 
 // identifierBM25FillBusy is the settle's reading of the BM25 count fill (api.RunBM25CountsFill at B
 // and H; W has no such table): busy until its row records it done (search_items_bm25_fill.done).
@@ -4392,10 +4475,11 @@ func identifierDisplayTreeStoreBusy(active int) (string, bool) {
 // TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
 // tables a case compares: a queued search index row, a keyword fill cursor before the newest
 // event, a running term statistics query, a running display tree store, a BM25 count fill not
-// done and a check state mark due are each busy, and an empty queue, a cursor at or past the
-// newest event, a stack with no fill cursor, no running query, a fill done, no mark due and a
-// database with no check_states_owed (W's) are not. A fill not done and the marks due are named
-// by their tables, the marks with their count.
+// done, a check state mark due and a replaced issue version the keyword spec vector pass has not
+// marked are each busy, and an empty queue, a cursor at or past the newest event, a stack with no
+// fill cursor, no running query, a fill done, no mark due, a database with no check_states_owed
+// (W's) and every replaced version marked are not. A fill not done, the marks due and the
+// unmarked versions are named by their tables, the marks and the versions with their count.
 func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -4418,6 +4502,8 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 		{"check state marks due", func() (string, bool) { return identifierCheckStatesOwedBusy(true, 2) }, true},
 		{"no check state mark due", func() (string, bool) { return identifierCheckStatesOwedBusy(true, 0) }, false},
 		{"a database with no check_states_owed", func() (string, bool) { return identifierCheckStatesOwedBusy(false, 1) }, false},
+		{"a replaced issue version the spec vector pass has not marked", func() (string, bool) { return identifierSpecVectorsBusy(1) }, true},
+		{"every replaced issue version marked", func() (string, bool) { return identifierSpecVectorsBusy(0) }, false},
 	} {
 		if reason, busy := c.busy(); busy != c.want || (reason != "") != c.want {
 			t.Errorf("%s: busy=%t reason=%q, want busy=%t with a reason exactly when busy", c.name, busy, reason, c.want)
@@ -4428,6 +4514,95 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	}
 	if reason, _ := identifierCheckStatesOwedBusy(true, 2); !strings.Contains(reason, "check_states_owed") || !strings.Contains(reason, ": 2") {
 		t.Errorf("two check state marks due are named %q, not by their table and count", reason)
+	}
+	if reason, _ := identifierSpecVectorsBusy(3); !strings.Contains(reason, "search_text_versions_spec") || !strings.Contains(reason, ": 3") {
+		t.Errorf("three unmarked replaced issue versions are named %q, not by their table and count", reason)
+	}
+}
+
+// TestIdentifierClosingSettleWaitsForTheSpecVectorPass holds a window's settle to the keyword spec
+// vector pass (identifierAwaitSpecVectors) on a stand-in for a database whose pass marks the issue
+// version a request replaced some moments after the window's other workers have settled. A settle
+// that does not wait for the pass closes the request's window before the mark lands, and the next
+// case's window, whose compared set does not hold search_text_versions_spec, finds that table
+// changed (identifierUnlistedTableChanges). A settle that waits closes the request's window with
+// the mark in it, and the next window finds nothing. A mark that does not land within the bound
+// fails the settle naming the pass.
+func TestIdentifierClosingSettleWaitsForTheSpecVectorPass(t *testing.T) {
+	t.Parallel()
+	const markTable = "search_text_versions_spec"
+	// pass is the stand-in's state: the replaced versions without a mark, the marks the table
+	// holds, and how many moments pass before the pass writes the mark it owes.
+	type pass struct{ owed, marks, lag int }
+	moment := func(p *pass) {
+		switch {
+		case p.owed == 0:
+		case p.lag > 0:
+			p.lag--
+		default:
+			p.owed, p.marks = 0, p.marks+1
+		}
+	}
+	snapshot := func(p *pass, compared bool) identifierEffectSnapshot {
+		snap := identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: map[string]identifierTableFingerprint{}}
+		if compared {
+			snap.Tables[markTable] = fmt.Sprint(p.marks)
+		} else {
+			snap.Unlisted[markTable] = identifierTableFingerprint{Rows: int64(p.marks), Versions: fmt.Sprint(p.marks)}
+		}
+		return snap
+	}
+	// run sends a request that replaces an issue version, whose mark lands lag moments later, then
+	// the next case's request, each read of the pass taking a moment; wait is whether each window's
+	// settle waits for the pass. It answers the request's window's closing snapshot, what the table
+	// guard finds in the next window, and the error of a settle that failed.
+	run := func(lag int, bound time.Duration, wait bool) (identifierEffectSnapshot, []identifierTableChange, error) {
+		p := &pass{}
+		settle := func() error {
+			if !wait {
+				return nil
+			}
+			_, err := identifierAwaitSpecVectors(context.Background(), func(context.Context) (int, error) {
+				moment(p)
+				return p.owed, nil
+			}, bound, time.Millisecond)
+			return err
+		}
+		p.owed, p.lag = 1, lag
+		if err := settle(); err != nil {
+			return identifierEffectSnapshot{}, nil, err
+		}
+		closed := snapshot(p, true)
+		if err := settle(); err != nil {
+			return closed, nil, err
+		}
+		before := snapshot(p, false)
+		for range lag + 1 {
+			moment(p)
+		}
+		return closed, identifierUnlistedTableChanges(before, snapshot(p, false)), nil
+	}
+
+	closed, changes, err := run(3, time.Minute, false)
+	if err != nil {
+		t.Fatalf("a settle that does not wait reads no pass, got %v", err)
+	}
+	if closed.Tables[markTable] != "0" || len(changes) != 1 || changes[0].Table != markTable {
+		t.Errorf("without the wait the request's window must close before its mark lands (it closed holding %s) and the next window must find %s changed, got %v",
+			closed.Tables[markTable], markTable, changes)
+	}
+
+	closed, changes, err = run(3, time.Minute, true)
+	if err != nil {
+		t.Fatalf("a mark that lands within the bound must pass the settle, got %v", err)
+	}
+	if closed.Tables[markTable] != "1" || len(changes) != 0 {
+		t.Errorf("with the wait the request's window must close holding its mark (it closed holding %s) and the next window must find nothing, got %v",
+			closed.Tables[markTable], changes)
+	}
+
+	if _, _, err := run(1<<30, 20*time.Millisecond, true); err == nil || !strings.Contains(err.Error(), "keyword spec vector pass") {
+		t.Errorf("a mark that does not land within the bound must fail the settle naming the keyword spec vector pass, got %v", err)
 	}
 }
 

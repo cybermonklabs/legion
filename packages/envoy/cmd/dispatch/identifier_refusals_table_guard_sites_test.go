@@ -241,10 +241,11 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // draining its queue (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live
 // document's settlement whose timer may still be armed (doc_settlements_pending marked within 5 s
 // of an artifact not deleted, and no statement on that table running, its hasSettlements check),
-// the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check) and
-// the check states settler settling each mark due (identifierCheckStatesOwedBusy, its
-// hasCheckStatesOwed check). The suggestion outcome sweep is held apart (openR4Window). A pass
-// that does not come within r4WindowSettleBound fails the case, named.
+// the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check), the
+// check states settler settling each mark due (identifierCheckStatesOwedBusy, its
+// hasCheckStatesOwed check) and the keyword spec vector pass marking each replaced issue version
+// (identifierSpecVectorsBusy, its hasSpecMarks wait). The suggestion outcome sweep is held apart
+// (openR4Window). A pass that does not come within r4WindowSettleBound fails the case, named.
 func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 	t.Helper()
 	partitions, err := s.settlePartitions(context.Background())
@@ -306,6 +307,11 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 		}
 		if reason, owed := identifierCheckStatesOwedBusy(hasCheckStatesOwed, dueMarks); owed {
 			busy = append(busy, reason)
+		}
+		if exists("search_text_versions_spec") {
+			if reason, owed := identifierSpecVectorsBusy(count(identifierSpecVectorsOwedQuery)); owed {
+				busy = append(busy, reason)
+			}
 		}
 		return strings.Join(busy, "; "), len(busy) == 0
 	})
@@ -900,7 +906,9 @@ type r4SettleRule struct {
 // table of the row that starts it: the outbox's publication of an event, each cursor worker
 // passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing, the
 // coverage counts' fold, a document's settlement while its timer may be armed
-// (r4SettlementArmed) and the check states settler's settle of a mark due (r4CheckStateMarkDue).
+// (r4SettlementArmed), the check states settler's settle of a mark due (r4CheckStateMarkDue) and
+// the keyword spec vector pass's mark of each issue version a keyword row replaced
+// (r4SpecVectorOwes).
 // A pending event is not in flight, but one backing off to a later attempt is: it retries and can
 // land in a later window, and the poll of a window's end is that window's only exit. The core's
 // settle leaves a backed-off event out, so that a case that makes one does not hang the settle
@@ -920,6 +928,7 @@ var r4SettleRules = map[string][]r4SettleRule{
 	"comment_deliveries":     {{worker: "delivery", held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending}},
 	"search_items_queue":     {{worker: "search index", gone: true}},
 	"search_coverage_deltas": {{worker: "coverage counts", gone: true}},
+	"search_text_versions":   {{worker: "keyword spec vector pass", unsettled: r4SpecVectorOwes, settled: r4SpecVectorSettledSQL}},
 	"doc_settlements_pending": {{worker: "document settlement", unsettled: r4SettlementArmed,
 		settled: fmt.Sprintf("marked_at <= now() - interval '%d seconds'", int(r4SettlementArmedFor/time.Second))}},
 	"check_states_owed": {{worker: "check states settler", unsettled: r4CheckStateMarkDue, settled: "due_at > now()"}},
@@ -954,6 +963,108 @@ func r4CheckStateMarkDue(row map[string]any, after identifierEffectSnapshot) boo
 	text, _ := identifierLeafText(row["due_at"])
 	due, err := time.Parse(time.RFC3339Nano, text)
 	return err != nil || !due.After(after.At)
+}
+
+// r4SpecVectorSettledSQL is the settled condition of a keyword row (r4SpecVectorOwes): no version
+// of the row's issue is one the keyword spec vector pass owes a mark (identifierSpecVectorOwedSQL),
+// and a row of another kind is settled. The wait reads it from the table unaliased
+// (r4UnsettledRows), so search_text_versions inside the subquery, whose own read of the table is
+// aliased k, names the waited row. It is never null, so the wait's coalesce reads no row settled
+// that the pass still owes.
+const r4SpecVectorSettledSQL = `search_text_versions.kind <> 'issue' or not exists (select from search_text_versions k
+	where k.id = search_text_versions.id and ` + identifierSpecVectorOwedSQL + `)`
+
+// r4SpecVectorOwes is whether, as after holds the keyword table, its marks and the spec versions,
+// the keyword spec vector pass owes a mark to a version of the issue whose keyword row this is
+// (identifierSpecVectorOwedSQL), as r4SpecVectorSettledSQL reads the tables as they stand. The row
+// a window's write adds is its issue's newest version, and the version the pass owes is the one
+// that row replaced, which the window's delta holds only where the pass narrows it, in the
+// statement that writes its mark (textversions' sweepNarrowQuery); so the rule reads the issue's
+// versions, not the row alone. A mark that lands after a window's closing snapshot falls outside
+// every window. Of a spec version it reads only whether markdown and the vector are null.
+func r4SpecVectorOwes(row map[string]any, after identifierEffectSnapshot) bool {
+	if kind, _ := identifierLeafText(row["kind"]); kind != "issue" {
+		return false
+	}
+	issue, ok := identifierLeafText(row["id"])
+	if !ok {
+		return false
+	}
+	type version struct {
+		seq              int64
+		artifact, number string
+		named            bool
+	}
+	var versions []version
+	for _, k := range after.Rows["search_text_versions"].Rows {
+		if kind, _ := r4SnapshotLeaf(k, "kind"); kind != "issue" {
+			continue
+		}
+		if id, _ := r4SnapshotLeaf(k, "id"); id != issue {
+			continue
+		}
+		text, _ := r4SnapshotLeaf(k, "event_seq")
+		seq, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			continue
+		}
+		artifact, hasArtifact := r4SnapshotLeaf(k, "spec_artifact_id")
+		number, hasNumber := r4SnapshotLeaf(k, "spec_version")
+		versions = append(versions, version{seq: seq, artifact: artifact, number: number, named: hasArtifact && hasNumber})
+	}
+	marked := func(v version) bool {
+		for _, mark := range after.Rows["search_text_versions_spec"].Rows {
+			id, _ := r4SnapshotLeaf(mark, "id")
+			seq, _ := r4SnapshotLeaf(mark, "event_seq")
+			if id == issue && seq == strconv.FormatInt(v.seq, 10) {
+				return true
+			}
+		}
+		return false
+	}
+	left := func(v version) bool {
+		if !v.named {
+			return false
+		}
+		for _, spec := range after.Rows["artifact_versions"].Rows {
+			artifact, _ := r4SnapshotLeaf(spec, "artifact_id")
+			number, _ := r4SnapshotLeaf(spec, "number")
+			if artifact == v.artifact && number == v.number && !r4SnapshotNull(spec, "markdown") && r4SnapshotNull(spec, "search") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, v := range versions {
+		replaced := slices.ContainsFunc(versions, func(later version) bool { return later.seq > v.seq })
+		if replaced && !marked(v) && !left(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// r4SnapshotLeaf is the text of a scalar column of a snapshot row as identifierLeafText writes it,
+// and false for a null, an absent column or a value that is no scalar.
+func r4SnapshotLeaf(row map[string]json.RawMessage, column string) (string, bool) {
+	raw, ok := row[column]
+	if !ok {
+		return "", false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return "", false
+	}
+	return identifierLeafText(value)
+}
+
+// r4SnapshotNull is whether a snapshot row holds null, or nothing, in column, read without decoding
+// the value.
+func r4SnapshotNull(row map[string]json.RawMessage, column string) bool {
+	raw := bytes.TrimSpace(row[column])
+	return len(raw) == 0 || string(raw) == "null"
 }
 
 // r4CursorWorker is a worker woken by each event's commit whose cursor, the row of table whose
@@ -3077,6 +3188,180 @@ func TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict(t *testing.T) {
 	}
 	if got := sqlDisagreements(t, rule.settled+" or next_attempt_at > now()"); !slices.Equal(got, []string{"backed-off", "never-tried"}) {
 		t.Fatalf("a back-off clause that is null for a never-tried event must read it settled through the wait's coalesce as well: %v", got)
+	}
+}
+
+// TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict holds the keyword spec vector
+// pass's rule (r4SpecVectorOwes, r4SpecVectorSettledSQL) to one definition on real keyword, mark
+// and spec version tables, as TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict does the
+// outbox rule. A window's delta holds the keyword row its write added, its issue's newest version,
+// and not the version that row replaced, the one the pass marks. An issue whose replaced version is
+// marked, an issue of one version, an issue whose replaced version's spec version holds markdown
+// and no vector (left for a later sweep) and a comment are settled; an issue whose replaced
+// version has no mark is not. The image check reads the snapshot a window's end reads
+// (captureSchemaRows), and the wait reads the tables as they stand through the rule's settled SQL
+// in r4UnsettledRows' coalesce. Once the mark lands, the window's end opens no wait and the owed
+// issue's wait reads settled. Two controls must fail: a settled SQL with no mark check reads the
+// marked issue owed, and one that applies the condition to the delta's row alone reads the owed
+// issue settled, since that row has no later version.
+func TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict(t *testing.T) {
+	t.Parallel()
+	rules := r4SettleRules["search_text_versions"]
+	if len(rules) != 1 || rules[0].settled == "" || rules[0].unsettled == nil {
+		t.Fatalf("the keyword table must have the spec vector pass's settle rule alone: %d rules", len(rules))
+	}
+	rule := rules[0]
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the rule's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	const (
+		owedSpec = "0195d1a0-3242-7000-8000-0000000000b1"
+		leftSpec = "0195d1a0-3242-7000-8000-0000000000b2"
+		comment  = "0195d1a0-3242-7000-8000-0000000000b3"
+	)
+	for _, statement := range []string{
+		`create table search_text_versions (kind text not null, id text not null, event_seq integer not null,
+			spec_artifact_id uuid, spec_version integer, primary key (kind, id, event_seq))`,
+		`create table search_text_versions_spec (id text not null, event_seq integer not null, spec_vector text not null,
+			primary key (id, event_seq))`,
+		`create table artifact_versions (artifact_id uuid not null, number integer not null, markdown text, search tsvector,
+			primary key (artifact_id, number))`,
+		`insert into artifact_versions values
+			('` + owedSpec + `', 1, '# alpha', 'alpha'), ('` + owedSpec + `', 2, '# beta', 'beta'),
+			('` + leftSpec + `', 1, '# gamma', null), ('` + leftSpec + `', 2, '# delta', 'delta')`,
+		`insert into search_text_versions values
+			('issue', 'SPM-1', 1, null, null), ('issue', 'SPM-1', 2, null, null),
+			('issue', 'SPO-1', 1, '` + owedSpec + `', 1), ('issue', 'SPO-1', 2, '` + owedSpec + `', 2),
+			('issue', 'SPC-1', 1, null, null),
+			('issue', 'SPL-1', 1, '` + leftSpec + `', 1), ('issue', 'SPL-1', 2, '` + leftSpec + `', 2),
+			('comment', '` + comment + `', 1, null, null), ('comment', '` + comment + `', 2, null, null)`,
+		`insert into search_text_versions_spec values ('SPM-1', 1, 'row')`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	issues := map[string]struct {
+		name, newest string
+		settled      bool
+	}{
+		"SPM-1": {"marked", "2", true},
+		"SPO-1": {"owed", "2", false},
+		"SPC-1": {"one-version", "1", true},
+		"SPL-1": {"left-for-sweep", "2", true},
+		comment: {"comment", "2", true},
+	}
+	snapshot := func(t *testing.T) identifierEffectSnapshot {
+		t.Helper()
+		snap, err := captureSchemaRows(ctx, pool)
+		if err != nil {
+			t.Fatalf("snapshot the rule's tables: %v", err)
+		}
+		return snap
+	}
+	// added is the delta of a window whose write gave each issue, and the comment, its newest
+	// version, each row as snap holds it.
+	added := func(t *testing.T, snap identifierEffectSnapshot) *identifierRequestEffectDelta {
+		t.Helper()
+		var rows []r4TableRow
+		for key, image := range identifierSnapshotRowsOf(snap, "search_text_versions") {
+			id, _ := identifierLeafText(image["id"])
+			seq, _ := identifierLeafText(image["event_seq"])
+			if issue, ok := issues[id]; ok && issue.newest == seq {
+				rows = append(rows, r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": image}})
+			}
+		}
+		if len(rows) != len(issues) {
+			t.Fatalf("the delta must hold one added row of each issue: %d of %d", len(rows), len(issues))
+		}
+		return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"search_text_versions": rows}}
+	}
+	waits := func(t *testing.T, delta *identifierRequestEffectDelta, after identifierEffectSnapshot) map[string]r4SettleWait {
+		t.Helper()
+		out := map[string]r4SettleWait{}
+		for _, wait := range r4UnsettledRows(delta, after, 0) {
+			if !strings.HasSuffix(wait.name, "("+rule.worker+")") || len(wait.values) != 3 || !strings.Contains(wait.query, rule.settled) {
+				t.Fatalf("a wait that is not the spec vector rule's own: %s %s %v", wait.name, wait.query, wait.values)
+			}
+			id, _ := wait.values[1].(string)
+			out[id] = wait
+		}
+		return out
+	}
+
+	after := snapshot(t)
+	delta := added(t, after)
+	opened := waits(t, delta, after)
+	var misread []string
+	for id, issue := range issues {
+		if _, waited := opened[id]; waited == issue.settled {
+			misread = append(misread, issue.name)
+		}
+	}
+	if len(misread) != 0 {
+		slices.Sort(misread)
+		t.Fatalf("the image check must open a wait for each issue the pass owes a mark and for no other; it reads these otherwise: %v", misread)
+	}
+
+	// owing is after's keyword table with an unmarked version 0 of each issue beside its own, and no
+	// marks or spec versions, so the image check opens the wait of each issue, whose settled SQL
+	// then reads the tables as they stand.
+	keyword := after.Rows["search_text_versions"]
+	forged := maps.Clone(keyword.Rows)
+	for id := range issues {
+		forged["forged/"+id] = map[string]json.RawMessage{"kind": json.RawMessage(`"issue"`), "id": json.RawMessage(strconv.Quote(id)), "event_seq": json.RawMessage(`0`)}
+	}
+	owing := identifierEffectSnapshot{At: after.At, Rows: map[string]identifierSnapshotTable{
+		"search_text_versions": {PrimaryKey: keyword.PrimaryKey, Rows: forged},
+	}}
+	inFlight := waits(t, delta, owing)
+	if _, waited := inFlight[comment]; waited || len(inFlight) != len(issues)-1 {
+		t.Fatalf("an image of each issue owing a mark must open its wait, and a comment's row none: opened %v", slices.Sorted(maps.Keys(inFlight)))
+	}
+	sqlDisagreements := func(t *testing.T, settled string) []string {
+		t.Helper()
+		var out []string
+		for id, wait := range inFlight {
+			wait.query = strings.Replace(wait.query, rule.settled, settled, 1)
+			if wait.settled(t, pool) != issues[id].settled {
+				out = append(out, issues[id].name)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := sqlDisagreements(t, rule.settled); len(got) != 0 {
+		t.Fatalf("the wait's settled SQL must read each issue as its verdict; it reads these otherwise: %v", got)
+	}
+	const markCheck = "AND NOT EXISTS (SELECT FROM search_text_versions_spec s WHERE s.id = k.id AND s.event_seq = k.event_seq)"
+	unmarked := strings.Replace(rule.settled, markCheck, "", 1)
+	if unmarked == rule.settled {
+		t.Fatal("the settled SQL holds no mark check for the control to drop")
+	}
+	if got := sqlDisagreements(t, unmarked); !slices.Equal(got, []string{"marked"}) {
+		t.Fatalf("a settled SQL with no mark check must read the marked issue owed, and no other issue otherwise, or this controls nothing: %v", got)
+	}
+	const issueVersions = "k.id = search_text_versions.id and"
+	rowAlone := strings.Replace(rule.settled, issueVersions, issueVersions+" k.event_seq = search_text_versions.event_seq and", 1)
+	if rowAlone == rule.settled {
+		t.Fatal("the settled SQL reads no version of the row's issue for the control to narrow to the row")
+	}
+	if got := sqlDisagreements(t, rowAlone); !slices.Equal(got, []string{"owed"}) {
+		t.Fatalf("a settled SQL that reads the delta's row alone must read the owed issue settled, its row having no later version, and no other issue otherwise: %v", got)
+	}
+
+	if _, err := pool.Exec(ctx, `insert into search_text_versions_spec values ('SPO-1', 1, 'version')`); err != nil {
+		t.Fatalf("land the owed mark: %v", err)
+	}
+	landed := snapshot(t)
+	if got := waits(t, added(t, landed), landed); len(got) != 0 {
+		t.Fatalf("once the pass has marked the replaced version, a window's end must open no wait: %v", slices.Sorted(maps.Keys(got)))
+	}
+	if !inFlight["SPO-1"].settled(t, pool) {
+		t.Fatal("the owed issue's wait must read settled once its replaced version holds its mark")
 	}
 }
 
