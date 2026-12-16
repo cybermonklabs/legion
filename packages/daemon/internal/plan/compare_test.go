@@ -144,7 +144,7 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 			if from.Tasks == nil {
 				from = held
 			}
-			got := RunningChange(from, tc.next, "a")
+			got := RunningChange(from, tc.next, "a", false)
 			if !tc.refused {
 				if got != nil {
 					t.Fatalf("RunningChange = %+v, want the change taken", *got)
@@ -156,6 +156,58 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 			}
 			if got.Task != "a" || !strings.Contains(got.Reason, "task a is running") {
 				t.Fatalf("RunningChange = %+v, want a refusal of task a whose reason says that task a is running", *got)
+			}
+		})
+	}
+}
+
+// A running task whose attester reported a defect of the task and holds its verdict takes a later
+// version that only gives it needs on tasks the same version adds, beside a change of its text
+// (Main's decision, INFRA-3570): the task then waits for those tasks. Every other change of such a
+// task stays refused: its steps, a need on a task the held version already holds, a need it loses,
+// its removal. A running task whose defect does not hold takes no such need.
+func TestARunningTaskWhoseDefectHoldsGainsOnlyNeedsOnTasksTheVersionAdds(t *testing.T) {
+	const needE, needG = "dispatch://ACME-1/artifact/plan-md#b-e", "dispatch://ACME-1/artifact/plan-md#b-g"
+	f := func(steps, needs, text string) Block {
+		attributes := map[string]string{"steps": steps}
+		if needs != "" {
+			attributes["needs"] = needs
+		}
+		return Block{ID: "f", Type: TaskBlockType, Attributes: attributes, Text: text}
+	}
+	e := Block{ID: "e", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}, Text: "Build e."}
+	g := Block{ID: "g", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}, Text: "Fix the defect f reported."}
+	held := planOf(t, 1, e, f("tester", "", "Test the change."))
+	for _, tc := range []struct {
+		name       string
+		held       Plan
+		next       Plan
+		defectHeld bool
+		taken      bool
+	}{
+		{name: "a need on a task the version adds", next: planOf(t, 2, e, f("tester", needG, "Test the change."), g), defectHeld: true, taken: true},
+		{name: "that need and a new text", next: planOf(t, 2, e, f("tester", needG, "Test the change and its fix."), g), defectHeld: true, taken: true},
+		{name: "that need while no defect holds", next: planOf(t, 2, e, f("tester", needG, "Test the change."), g)},
+		{name: "that need and new steps", next: planOf(t, 2, e, f("tester reviewer", needG, "Test the change."), g), defectHeld: true},
+		{name: "a need on a task the held version holds", next: planOf(t, 2, e, f("tester", needE, "Test the change.")), defectHeld: true},
+		{name: "needs on an added task and a held one", next: planOf(t, 2, e, f("tester", needE+" "+needG, "Test the change."), g), defectHeld: true},
+		{name: "a need lost for one gained", held: planOf(t, 1, e, f("tester", needE, "Test the change.")),
+			next: planOf(t, 2, e, f("tester", needG, "Test the change."), g), defectHeld: true},
+		{name: "the task removed", next: planOf(t, 2, e, g), defectHeld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			from := tc.held
+			if from.Tasks == nil {
+				from = held
+			}
+			got := RunningChange(from, tc.next, "f", tc.defectHeld)
+			switch {
+			case tc.taken && got != nil:
+				t.Fatalf("RunningChange = %+v, want the change taken", *got)
+			case !tc.taken && got == nil:
+				t.Fatal("RunningChange took the change, want it refused")
+			case !tc.taken && got.Reason != RunningTaskChanged("f").Reason:
+				t.Fatalf("RunningChange = %+v, want RunningTaskChanged of f", *got)
 			}
 		})
 	}
