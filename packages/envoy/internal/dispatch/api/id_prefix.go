@@ -96,8 +96,8 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // A value that is one is looked for among the items of its kind, within the owner the route
 // names — the issue of /issues/{key}/messages/{id}, the document of
 // /artifacts/{id}/blocks/{block_id} — and otherwise among every item of the kind, the same set
-// a whole id is looked for in, less every item of a project the caller does not read
-// (refs.Viewer.Projects), which is left out before the matches are counted; the route then
+// a whole id is looked for in, less every item the caller's projects leave out before the
+// matches are counted (refs.Viewer.Projects); the route then
 // applies its own rule to the item resolved, the direct-message guard and the project check
 // included. One match rewrites the value (SetPathValue). A prefix two items or more carry is 409
 // ID_AMBIGUOUS. One nothing carries is the 404 that route answers for a whole id of its kind that
@@ -105,10 +105,7 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // that answers no 404 for an id it does not hold keeps that answer (idRoute.NoNotFound). Either
 // way the handler never runs, which is where this differs from a whole id on a request that is
 // malformed besides: the whole id would reach the handler and be refused for that other reason
-// first, and the prefix is refused here. So a prefix that only items of a project the caller does
-// not read carry is answered as one nothing carries, as the document check answers a whole id of
-// such a document (withinSeenDocument), and one they share with an item the caller reads names
-// that item, listing and telling nothing of them.
+// first, and the prefix is refused here.
 //
 // Nothing is read for a caller that did not authenticate: every route with an id in its path is
 // an authenticated one, and its refusal is written further in, by the keyed layer for a keyed
@@ -146,16 +143,17 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// The caller is resolved once a request: every layer below and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		// Who asks: the acting person decides which items a prefix may name at all, since an
-		// item reserved for another author is no candidate (refs.ResolvePrefix), nor is an item
-		// of a project the request's credential does not read (access.Resolve, through
-		// refs.Viewer.Projects), so a prefix such an item alone carries is answered as one
-		// nothing carries and one it shares names the other item; and whether a direct
-		// message's first line is listed among the candidates: a person reads any, and a bearer
-		// the conversations the session it names in ?session= is in, the claim the message
-		// routes already read. A route the decoder reads names the session it decoded
-		// (requestSession, R4); every other route reads it off the raw query, as it always did.
+		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
+		// projects the request's credential reads (refs.Viewer.Projects), resolved once for the
+		// request (viewerOnce) and read again below for the document a block id is matched in;
+		// and whether a direct message's first line is listed among the candidates: a person
+		// reads any, and a bearer the conversations the session it names in ?session= is in,
+		// the claim the message routes already read. A route the decoder reads names the
+		// session it decoded (requestSession, R4); every other route reads it off the raw query,
+		// as it always did.
 		who := actor.Recorded()
-		projects, err := s.viewerOf(r, actor)
+		reads := s.viewerOnce(r.Context(), actor)
+		projects, err := reads()
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -187,7 +185,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// the path wrote it in (postgresUUID).
 			canonical, spelled := postgresUUID(r.PathValue("id"))
 			if document != "" && spelled {
-				if hidden, err = s.documentsHiddenFrom(r.Context(), actor, documentProjectsByID, []string{canonical}); err != nil {
+				if hidden, err = s.documentsHiddenFrom(r.Context(), reads, documentProjectsByID, []string{canonical}); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}

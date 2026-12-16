@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -156,6 +158,16 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 // other callers of Resolve read present projects even under a cut.
 func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
 	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+}
+
+// viewerOnce is viewerOf for caller on ctx, resolved the first time it is called and that answer
+// kept for every later call: a request that needs the caller's projects in more than one place -
+// the documents a set of references names (hiddenDocumentRefs) and the short ids it writes
+// (refs.Viewer.Projects) - resolves them once, and never where no place asks.
+func (s *server) viewerOnce(ctx context.Context, caller model.Actor) func() (model.Viewer, error) {
+	return sync.OnceValues(func() (model.Viewer, error) {
+		return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	})
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request
