@@ -196,9 +196,9 @@ func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 // number one above that row's there, with its task and the moment of the raise, and raises the
 // entry of no run.
 //
-// The control: effects.go's enter reading `entry := record.PhaseRowsEntry(rows, role) + 1` in place
-// of `entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1`, under which the
-// second start's run holds entry 1 where the test wants 2.
+// The control: effects_handoffs.go's enter reading `entry := record.PhaseRowsEntry(rows, role) + 1`
+// in place of `entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1`, under which
+// the second start's run holds entry 1 where the test wants 2.
 func TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("a worker's second start of its step", func(t *testing.T) {

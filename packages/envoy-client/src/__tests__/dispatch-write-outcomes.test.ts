@@ -1214,8 +1214,8 @@ test.each([
 });
 
 // The named callers read these fields: the dispatch command's duplicate list and docEdit's
-// callers read `candidates`, pi-envoy's typed-input reply falls back on a `fromDispatch` refusal,
-// and AskGate's decision record reads `422 KEY_REUSED` from Dispatch as "another writer made it".
+// callers read `candidates`, and pi-envoy's typed-input reply falls back on a `fromDispatch`
+// refusal.
 test("after a gateway page, the callers' stored refusals keep what their callers read", async () => {
   const duplicate = await drive([
     kind("502 page"),
@@ -1238,10 +1238,6 @@ test("after a gateway page, the callers' stored refusals keep what their callers
       fromDispatch: true,
       message: "a block is longer than a comment takes",
     })
-  );
-  const reused = await drive([kind("502 page"), kind("422 KEY_REUSED exact echo")]);
-  expect(reused.error).toEqual(
-    expect.objectContaining({ code: IDEMPOTENCY_KEY_REUSED, status: 422, fromDispatch: true })
   );
 });
 

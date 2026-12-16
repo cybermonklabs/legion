@@ -1,6 +1,7 @@
 # Which tests a CI job ran
 
 Each test leg of `ci.yaml` runs its part through `.github/scripts/ci-leg.sh` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<leg>`, whose `ordinary/` directory holds the Build Event Protocol file (`bep.json`), `test-results.jsonl`, each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs) and `go-test-events/`, as `.github/scripts/leg-evidence.sh` keeps them.
+A test-arm64 or test-x86_64 leg whose upload failed does not fail for it, so such a run can lack a leg's artifact; it then carries a warning that names the artifact ([the evidence upload](../../.github/ci-notes/ci-job-test-arm64.md#the-evidence-upload)).
 The `targets` job uploads `ci-targets`, whose `selection.json` names each leg's labels and whose `parts/<job>-<leg>.txt` lists them, one a line; a leg reads its part from there and runs nothing else.
 `ci-ok` judges every job's result, and the browser legs' rows against the expected rows (`.github/scripts/ci-ok-browser-rows.sh`); `.github/ci-notes/ci-job-targets.md#the-intermediate-job-layout`, "The verdict: ci-ok", says how.
 The leg artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
@@ -15,10 +16,11 @@ A test leg of the graph uploads no such artifact: its Go events are in its `baze
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
-The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record actual job-service images and settings, including preparation's extra Postgres, in the frozen runtime rc file.
+The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record the job's own container (a container job's image and options; a host leg records none) in the frozen runtime rc file.
+The job's services are no input of it: a test that reads one is `external`, so it executes whatever its key holds.
 Both the ordinary and fresh test invocation read its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
-When CI supplies `LEGION_TEST_RUNTIME_ID`, it identifies `.github/ci-images.yaml`, `.github/ci-tools.yaml` and `.bazelrc` option lines, not its comments or blank lines.
-The caller's whole workflow file is not a runtime identity, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
+No hash of `.github/ci-images.yaml`, `.github/ci-tools.yaml` or `.bazelrc` reaches a test: Bazel keys what an option line changes in a test's action, and a pinned tool reaches only the tests that run it (through a declared tool, the runner's tool hash, or a `LEGION_TEST_*` path, which only its readers inherit).
+The caller's whole workflow file is not a runtime identity either, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
 Prove consumed runtime values with the executed test spawn's compact log or the actual test's observed environment, not `bazel aquery`: an analysis query does not expose the executed test environment, and `test:ci` lines do not apply to it.
 An identity records inputs but does not make an uncovered server, generated payload or host Docker/kernel dependency cacheable; those targets remain `external`, including retained direct callers whose complete runtime coverage is not yet declared.
 

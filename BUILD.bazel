@@ -218,6 +218,7 @@ filegroup(
         "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
+        "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
         "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
@@ -477,8 +478,8 @@ filegroup(
         ".github/ci-images.yaml",
         ".github/ci-tools.yaml",
         ".github/docker/browser.Dockerfile",
-        "//.github/actions/setup-bazel:all_files",
-        "//.github/actions/setup-bun:all_files",
+        "//.github/actions/setup-bazel:non_build_files",
+        "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],
