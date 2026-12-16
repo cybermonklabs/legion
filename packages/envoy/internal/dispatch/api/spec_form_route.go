@@ -69,8 +69,18 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	case documentPlays(artifact, model.ArtifactRoleVerification):
 		plays = model.ArtifactRoleVerification
 	}
-	findings := document.findings[:min(len(document.findings), specFormFindingsHeld)]
-	refuses := document.inScope() && len(document.findings) > 0
+	// The judgment is every reader's; what this reader is told is held to it (specFormAnswerFor):
+	// a root it may not read is named to nobody, the list keeps no term or unread version of an
+	// issue it may not read, and a finding that names such an issue's document is told without
+	// those words (specform.Finding.Withheld). Every finding of the document read stays, so
+	// whether the gate refuses and the findings this reader is told agree.
+	root, held, list, err := specFormAnswerFor(r.Context(), pool, artifact.ID, document.root, document.findings, document.list)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	findings := held[:min(len(held), specFormFindingsHeld)]
+	refuses := document.inScope() && len(held) > 0
 	WriteJSON(w, http.StatusOK, specFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,
@@ -78,12 +88,12 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 		InScope:         document.inScope(),
 		Scope:           document.scope,
 		Plays:           plays,
-		Root:            document.root,
+		Root:            root,
 		Texts:           document.texts,
 		Findings:        findings,
-		FindingsTotal:   len(document.findings),
-		FindingLines:    specform.Listing(artifact.Name, version, refuses, plainFindings(findings), len(document.findings)),
-		specFormList:    document.list,
+		FindingsTotal:   len(held),
+		FindingLines:    specform.Listing(artifact.Name, version, refuses, plainFindings(findings), len(held)),
+		specFormList:    list,
 		RefusesApproval: refuses,
 	})
 }

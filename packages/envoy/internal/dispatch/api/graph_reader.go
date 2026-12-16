@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -44,14 +45,15 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor.Recorded(), true
 }
 
-// actingViewer is actingReader beside what the request's caller may read now: access.Resolve
-// over the live credential optionalActor resolved, which Recorded drops. The recorded actor is
-// what a read compares an item's author with (refs' visibility registry), and the viewer is the
-// projects the credential reads (access.ProjectClause), so a read that binds both answers no item
-// its author keeps to themselves and no item of a project the caller may not read. The viewer is
-// read with no cut (viewerOf), so a read at a past time holds its items to today's access. A
-// credential that does not resolve is refused as actingReader refuses it, and a viewer that
-// cannot be read is a failed read.
+// actingViewer is actingReader beside what the request's caller may read now: the viewer the
+// sight gate resolved and carried (viewerOf), else access.Resolve over the live credential
+// optionalActor resolved, which Recorded drops. The recorded actor is what a read compares an
+// item's author with (refs' visibility registry), and the viewer is the projects the credential
+// reads (access.ProjectClause), so a read that binds both answers no item its author keeps to
+// themselves and no item of a project the caller may not read. The viewer is read with no cut
+// (viewerOf), so a read at a past time holds its items to today's access. A credential that does
+// not resolve is refused as actingReader refuses it, and a viewer that cannot be read is a failed
+// read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -106,7 +108,8 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // now (asof.WithoutCut), since nothing moves a document between projects and the viewer is today's
 // (viewerOf). A failed read of the project is a 500. The request it answers carries the caller it
 // resolved (withResolvedCaller), so the handler resolves none again. withinSeenDocument asks it for
-// every route whose path names a document.
+// a route the sight gate admits every full member to whose path names one document: a person's read
+// state of a document and a mark of one.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, refuse http.HandlerFunc) (*http.Request, bool) {
 	r = s.withResolvedCaller(r)
 	caller, _, err := s.optionalActor(r)
@@ -151,11 +154,23 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	return s.viewerOf(r, caller)
 }
 
-// viewerOf resolves the caller's present access. WithoutCut keeps the pool from binding the
-// resolution query to a past cut; VisibleProjectsSQL also names public.projects explicitly so
-// other callers of Resolve read present projects even under a cut.
+// viewerOf resolves the caller's present access: the viewer the sight gate resolved for r's caller
+// and carried on its context (viewerFrom), else access.Resolve over caller (viewerAt).
 func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+	return s.viewerAt(r.Context(), caller)
+}
+
+// viewerAt is viewerOf for a helper that holds the request's context alone: the viewer the sight
+// gate carried on ctx, so a request resolves its caller's viewer once, else access.Resolve over
+// caller. WithoutCut keeps the pool from binding the resolution query to a past cut;
+// VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read present
+// projects even under a cut. A context no gate carried a viewer on, a socket's heartbeat among them
+// (whileCallerResolves), resolves afresh.
+func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
+	if viewer, held := viewerFrom(ctx); held {
+		return viewer, nil
+	}
+	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

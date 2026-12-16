@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -18,14 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func documentPathOf(route apiRoute) projectPath {
+// documentRowOf is the one document a route's path names: by its id (projectPathArtifact), or as
+// the target of a mark (projectPathMarkedDocument).
+func documentRowOf(route apiRoute) projectPath {
 	switch {
 	case route.IDs != nil && route.IDs.Kind == "artifact", holdsSegments(route.Pattern, "/artifacts/{id}"):
 		return projectPathArtifact
-	case holdsSegments(route.Pattern, "/issues/{key}/artifacts"):
-		return projectPathIssue
-	case holdsSegments(route.Pattern, "/projects/{key}/artifacts"):
-		return projectPathProject
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
 		return projectPathMarkedDocument
 	}
@@ -36,61 +33,31 @@ func holdsSegments(pattern, part string) bool {
 	return strings.Contains(pattern+"/", part+"/")
 }
 
+// withinSeenDocument holds a route the sight gate admits every full member to while no statement
+// holds its rows (sightUntilPrivate) and whose path names one document (documentRowOf) - a person's
+// read state of a document and a mark of one - to the readers of that document's project. It
+// answers any other caller as the route answers an id no document has (the route's
+// idRoute.NotFound, else ARTIFACT_NOT_FOUND), and does not run the handler. Every other route whose
+// path names a document is sightPath on that document's row, where the gate is the document's one
+// rule and answers a hidden document and a missing one alike; the census of every route that names
+// a document (documentCheckFaults) holds the table to that.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	of := documentPathOf(route)
-	resolve, named := s.resolverOf(of)
-	if !named {
+	of := documentRowOf(route)
+	if route.Sight != sightUntilPrivate || of == projectPathNone {
 		return handler
 	}
-	refuse := s.missingDocumentAnswer(route, of)
+	resolve, _ := s.resolverOf(of)
+	code := apicode.ArtifactNotFound
+	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
+		code = route.IDs.NotFound
+	}
+	refuse := func(w http.ResponseWriter, r *http.Request) {
+		s.writeHandlerError(w, r, errorf(code, "artifact not found"))
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, refuse); ok {
 			handler(w, r)
 		}
-	}
-}
-
-// missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
-// own spelling of the path: a document named by its id, the 404 the route gives an id that names
-// none (idRoute.NotFound, else ARTIFACT_NOT_FOUND); a document named by its slug, the refusal of a
-// slug its issue or its project holds no document under (documentReferenceError), but for the
-// pre-mortem conversion, which refuses an issue no row holds in its own words (ConvertPremortem);
-// the documents of an issue or of a project, the 404 of an issue or a project that does not exist,
-// but for the /api/v1 list of an issue's documents, which answers an issue that does not exist an
-// empty list. The answer is chosen from the route's facts at mount, so the closure holds no
-// apiRoute.
-func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
-	var missing func(*http.Request) error
-	switch {
-	case of == projectPathArtifact, of == projectPathMarkedDocument:
-		code := apicode.ArtifactNotFound
-		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
-			code = route.IDs.NotFound
-		}
-		missing = func(*http.Request) error { return errorf(code, "artifact not found") }
-	case route.Method+" "+route.Pattern == premortemConvertRoute:
-		missing = func(r *http.Request) error {
-			return errorf(apicode.ArtifactNotFound, "no issue %s holds a document %q", r.PathValue("key"), r.PathValue("slug"))
-		}
-	case strings.Contains(route.Pattern, "{slug}"):
-		version := route.Version
-		missing = func(r *http.Request) error {
-			key := r.PathValue("key")
-			target := artifactTarget{Project: key}
-			if of == projectPathIssue {
-				target = artifactTarget{IssueKey: &key}
-			}
-			return documentReferenceError(version, target, r.PathValue("slug"), nil)
-		}
-	case route.Method+" "+route.Pattern == "GET /api/v1/issues/{key}/artifacts":
-		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
-	case of == projectPathIssue:
-		missing = func(r *http.Request) error { return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key")) }
-	default:
-		missing = func(*http.Request) error { return errProjectNotFound() }
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		s.writeHandlerError(w, r, missing(r))
 	}
 }
 
@@ -112,7 +79,8 @@ type documentSocket interface {
 // that the API has no Identity to read, is refused here as the service refuses one
 // (docs.Service.RefuseSignIn), so the service opens no socket the check did not judge. A room the
 // service refuses by its spelling (no id as Dispatch writes it) goes on to the service, which
-// refuses it before it reads anything.
+// refuses it before it reads anything. What the person sees was resolved by the sight gate in
+// front of this (browserViewer) and is carried on the request, so an upgrade resolves it once.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !canonicalUUID(r.PathValue("room")) {
@@ -158,10 +126,11 @@ func canonicalUUID(value string) bool {
 }
 
 // callerReads answers whether caller, a request's credential as optionalActor resolves it, reads
-// project now (viewerReads), its viewer read as viewerOf reads it: today's, whatever cut the request
-// reads at.
+// project now (viewerReads), its viewer read as viewerOf reads it (viewerAt): the one the sight
+// gate resolved for the request where it carried one, so a request resolves its caller once, and
+// today's, whatever cut the request reads at.
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
-	viewer, err := access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	viewer, err := s.viewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
@@ -231,7 +200,7 @@ func (s *server) documentsHiddenFrom(ctx context.Context, caller model.Actor, st
 	if err != nil || len(projects) == 0 {
 		return nil, err
 	}
-	viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+	viewer, err := s.viewerAt(ctx, caller)
 	if err != nil {
 		return nil, err
 	}

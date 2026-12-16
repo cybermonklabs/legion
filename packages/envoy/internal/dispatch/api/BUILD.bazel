@@ -759,6 +759,7 @@ go_library(
         "session_answers.go",
         "settings_delivery.go",
         "settings_legion.go",
+        "sight.go",
         "slow_write_hook.go",
         "source_maps.go",
         "spec_form.go",
@@ -940,6 +941,12 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+# The access-case ledger (access_cases_test.go), which reads the 13 access cases of row security
+# against testdata/access_cases.tsv. It runs in api_access_cases_test, a
+# part with no slow tag, so a pull request's CI runs it wherever a change reaches this package:
+# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
+ACCESS_CASES = ["TestTheAccessCasesReadAsTheLedgerSays"]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the host go builds in the checkout (spec_form_terms_counted_test.go): they run in
 # api_norace_counted_test, outside the sandbox.
@@ -961,6 +968,8 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
+        "access_cases_test.go",
+        "access_cases_world_test.go",
         "access_log_bench_test.go",
         "access_log_test.go",
         "acting_agent_test.go",
@@ -1862,6 +1871,11 @@ go_test(
         "session_answers_test.go",
         "settings_delivery_test.go",
         "settings_legion_test.go",
+        "sight_fixture_test.go",
+        "sight_named_rows_test.go",
+        "sight_seeds_test.go",
+        "sight_test.go",
+        "sight_walk_test.go",
         "socket_admission_test.go",
         "source_maps_test.go",
         "spec_form_bound_plain_test.go",
@@ -1977,7 +1991,7 @@ go_test(
     # command's test and the access-plan check, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES),
     ],  # keep
     # After its tests pass, envoy-go-race-api's database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2297,6 +2311,24 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     race = "on",
+    tags = _API_PART_TAGS,
+    tools = ["go"],
+)
+
+# The access-case ledger (ACCESS_CASES) alone, on the package's Postgres service and with no slow
+# tag, so a pull request's CI runs it wherever a change reaches this package: it is the
+# instrument each row-security policy slice is held to.
+# keep
+go_test_part(
+    name = "api_access_cases_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_CASES),
+    ],
+    deadline = 900,
+    race = "on",
+    services = ["postgres"],
     tags = _API_PART_TAGS,
     tools = ["go"],
 )
