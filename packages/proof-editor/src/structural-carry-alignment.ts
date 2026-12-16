@@ -137,15 +137,18 @@ function gapOf(
   return after === null ? count : undefined;
 }
 
-/** Whether a unit token and a target token can be matched: equal keys, or a wildcard target. */
-function matchable(token: UnitToken, matched: TargetToken): boolean {
-  return matched.key === WILDCARD || matched.key === token.key;
-}
-
 /** Which of the three moves a cell of the alignment took. */
 const UP = 1;
 const LEFT = 2;
 const DIAGONAL = 3;
+
+/**
+ * A cell's first score is its matched count times `SCALE` plus how many of those matches are of
+ * other clients than the page's, so one comparison ranks both. Every alignment the planner asks
+ * for holds at most `ALIGNMENT_BOUND` cells, so a count stays far below `SCALE` and the score an
+ * exact integer.
+ */
+const SCALE = 2 ** 24;
 
 /**
  * The longest common subsequence of `unit` and `target` by content, a wildcard matching any
@@ -249,7 +252,6 @@ function alignBand(
   // one. Row 0 and column 0 score zero, and no row overwrites one of their cells before reading it.
   const span = high - low + 1;
   const counts = new Float64Array(span);
-  const others = new Float64Array(span);
   const owns = new Float64Array(span);
   const wilds = new Float64Array(span);
   const copies = new Float64Array(span);
@@ -260,65 +262,65 @@ function alignBand(
     const token = unit[i - 1];
     const first = Math.max(1, i + low);
     const last = Math.min(n, i + high);
-    for (let j = first, k = first - i - low; j <= last; j++, k++) {
+    let k = first - i - low;
+    // The LEFT neighbour is the cell this row scored last, and the DIAGONAL one is the score the
+    // cell before read as its UP neighbour, so each cell reads the arrays once.
+    let leftCount = k > 0 ? counts[k - 1] : -1;
+    let leftOwn = k > 0 ? owns[k - 1] : 0;
+    let leftWild = k > 0 ? wilds[k - 1] : 0;
+    let leftCopy = k > 0 ? copies[k - 1] : 0;
+    let diagCount = counts[k];
+    let diagOwn = owns[k];
+    let diagWild = wilds[k];
+    let diagCopy = copies[k];
+    for (let j = first; j <= last; j++, k++) {
       // A count of -1 is no neighbour yet: every cell on the diagonals outscores it.
       let move = 0;
       let count = -1;
-      let other = 0;
       let own = 0;
       let wild = 0;
       let copy = 0;
+      let upCount = -1;
+      let upOwn = 0;
+      let upWild = 0;
+      let upCopy = 0;
       if (k + 1 < span) {
         move = UP;
-        count = counts[k + 1];
-        other = others[k + 1];
-        own = owns[k + 1];
-        wild = wilds[k + 1];
-        copy = copies[k + 1];
+        count = upCount = counts[k + 1];
+        own = upOwn = owns[k + 1];
+        wild = upWild = wilds[k + 1];
+        copy = upCopy = copies[k + 1];
       }
-      if (
-        k > 0 &&
-        outscores(
-          counts[k - 1],
-          others[k - 1],
-          owns[k - 1],
-          wilds[k - 1],
-          copies[k - 1],
-          count,
-          other,
-          own,
-          wild,
-          copy
-        )
-      ) {
+      if (k > 0 && outscores(leftCount, leftOwn, leftWild, leftCopy, count, own, wild, copy)) {
         move = LEFT;
-        count = counts[k - 1];
-        other = others[k - 1];
-        own = owns[k - 1];
-        wild = wilds[k - 1];
-        copy = copies[k - 1];
+        count = leftCount;
+        own = leftOwn;
+        wild = leftWild;
+        copy = leftCopy;
       }
       const matched = target[j - 1];
-      if (matchable(token, matched)) {
-        const c = counts[k] + 1;
-        const o = others[k] + (token.own ? 0 : 1);
-        const w = owns[k] + (token.own ? token.clock : 0);
-        const x = wilds[k] + (matched.key === WILDCARD ? 1 : 0);
-        const p = copies[k] + (matched.fresh && matched.client === replacer ? matched.clock : 0);
-        if (outscores(c, o, w, x, p, count, other, own, wild, copy)) {
+      const wildcard = matched.key === WILDCARD;
+      if (wildcard || matched.key === token.key) {
+        const c = diagCount + (token.own ? SCALE : SCALE + 1);
+        const w = diagOwn + (token.own ? token.clock : 0);
+        const x = diagWild + (wildcard ? 1 : 0);
+        const p = diagCopy + (matched.fresh && matched.client === replacer ? matched.clock : 0);
+        if (outscores(c, w, x, p, count, own, wild, copy)) {
           move = DIAGONAL;
           count = c;
-          other = o;
           own = w;
           wild = x;
           copy = p;
         }
       }
-      counts[k] = count;
-      others[k] = other;
-      owns[k] = own;
-      wilds[k] = wild;
-      copies[k] = copy;
+      counts[k] = leftCount = count;
+      owns[k] = leftOwn = own;
+      wilds[k] = leftWild = wild;
+      copies[k] = leftCopy = copy;
+      diagCount = upCount;
+      diagOwn = upOwn;
+      diagWild = upWild;
+      diagCopy = upCopy;
       moves[at] = move;
       at++;
     }
@@ -342,32 +344,30 @@ function alignBand(
       j--;
     }
   }
-  return { matches, unmatched: m + n - 2 * counts[n - m - low] };
+  return { matches, unmatched: m + n - 2 * Math.floor(counts[n - m - low] / SCALE) };
 }
 
 /**
- * Whether the score (matched, of other clients, sum of own clocks, matched to a wildcard, sum of
- * the replacer's clocks) beats the second: more matched, then more of other clients, then lower
- * own clocks, then fewer matched to a wildcard, then lower clocks of the replacer. The count
- * decides first, strictly: no preference chooses a path with fewer matches, which is what makes
- * `alignTokensBanded` exact. A wildcard is a collected character whose content is gone: an equal
- * character that is still there is the better counterpart, or a run typed after it is placed at
- * the gone character instead of after the one that stands.
+ * Whether the score (matched count and its matches of other clients, as `SCALE` folds them; sum
+ * of own clocks; matched to a wildcard; sum of the replacer's clocks) beats the second: more
+ * matched, then more of other clients, then lower own clocks, then fewer matched to a wildcard,
+ * then lower clocks of the replacer. The count decides first, strictly: no preference chooses a
+ * path with fewer matches, which is what makes `alignTokensBanded` exact. A wildcard is a
+ * collected character whose content is gone: an equal character that is still there is the
+ * better counterpart, or a run typed after it is placed at the gone character instead of after
+ * the one that stands.
  */
 function outscores(
   count: number,
-  others: number,
   own: number,
   wild: number,
   copy: number,
   bestCount: number,
-  bestOthers: number,
   bestOwn: number,
   bestWild: number,
   bestCopy: number
 ): boolean {
   if (count !== bestCount) return count > bestCount;
-  if (others !== bestOthers) return others > bestOthers;
   if (own !== bestOwn) return own < bestOwn;
   if (wild !== bestWild) return wild < bestWild;
   return copy < bestCopy;
