@@ -40,6 +40,7 @@ The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
 
 For a Go target, the service wrapper runs `<name>_run`, which runs the Go test `<name>_inner`; both inner targets are manual, and the Go test also carries `ci-inner`.
+A `go_test_part` whose test binary is its base's (the same sources, dependencies, race mode, tags, link-time values, compiler flags and platform, and at least the data and env of its base's inner) runs its base's `<base>_inner` and declares none of its own, so the package compiles once for each build however many parts run it.
 A deadline makes the public target a timed wrapper around `<name>_service`, bounding service startup, the test and cleanup.
 Tools and checks compose with services; `services` defaults to empty.
 A `go_test_part` inherits its base's services unless it selects its own.
@@ -78,9 +79,9 @@ Tools, a deadline, a database-skip check and a build tag compose around one inne
 With tools and a check, the runner invokes `deadline.sh` → `with-tools.sh` → `wrapper.sh` → the inner binary, then the check; the deadline bounds tool setup, the binary and the check together.
 Without a deadline or tools, their runner is omitted.
 A wrapped inner carries `ci-inner` and `manual`, so graph selection and wildcards do not run it alone.
-Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
+Run attributes belong to the public test; the inner also keeps the original user's `env`, data, build constraints and visibility for source collectors, and of its arguments only `-test.paniconexit0`, which every public test passes first.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
-A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`, except `daily-compare`, which is each target's own.
+A `go_test_part` reads build attributes and the user's `env` from the inner its base runs (`<of>_inner`, or the inner `of` shares with its own base), not the parent's generated tool variables; it takes its other run attributes and tags from `of`, except `daily-compare`, which is each target's own.
 When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree) under the wrapper.
