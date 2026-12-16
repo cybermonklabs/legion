@@ -2046,16 +2046,19 @@ compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the 
 one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
 holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
 test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
-the target starts its own servers first (`bazel/go/services.bzl`).
+the target starts its own servers first (`bazel/go/services.bzl`); with `tools`, it runs under
+`bazel/tools/with-tools.sh`, which sets up the declared tools (`bazel/tools/defs.bzl`).
 
 `//packages/envoy/cmd/dispatch` holds seven. `dispatch_twobuild_previous_test` (this tree beside the
 pinned previous release) and `dispatch_twobuild_same_test` (this tree beside its own build) hold
 every build, run in the sandbox with a Postgres server of their own, and are cacheable.
 `dispatch_twobuild_previous_next_release_test` and `dispatch_twobuild_same_next_release_test` run
-the two rows those skip, which build this tree with an edited migration through the host go's
-`go build -overlay`. `dispatch_twobuild_newest_release_test` pairs this tree with the newest release
-in its history (or the one a release dispatch names) and runs in the schedule and the release
-route. `dispatch_twobuild_first_rollout_gate_test` and `dispatch_basebuild_test` prepare their builds.
+the two rows those skip, which build this tree with an edited migration through `go build
+-overlay`: with the declared go tool, in a copy of `dispatch_go_sources` (`ENVOY_TEST_GO_SOURCES`,
+`cmdtest.SourceDir`), so they too run in the sandbox and are cacheable.
+`dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
+the one a release dispatch names) and runs in the schedule and the release route.
+`dispatch_twobuild_first_rollout_gate_test` and `dispatch_basebuild_test` prepare their builds.
 
 A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
 runfile to the checkout and verifies that it is the git root, so such a target runs outside the

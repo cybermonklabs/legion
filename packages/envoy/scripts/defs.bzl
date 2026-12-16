@@ -51,6 +51,7 @@ load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_deadline_test", "test_tags")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 
 # The builds the runner prepares from git history (dispatch-build-prepare.sh).
 _PREPARED = ["previous", "first-rollout", "base", "retry-rollback", "same"]
@@ -86,6 +87,7 @@ def dispatch_build_test(
         args = [],
         env_inherit = [],
         services = [],
+        tools = [],
         tags = [],
         **kwargs):
     """A two-build scenario.
@@ -115,6 +117,8 @@ def dispatch_build_test(
       env_inherit: variables the tests read from the leg, beyond the two the preparation reads
         (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
+      tools: the declared tools the tests run (tool_attributes, bazel/tools/defs.bzl): the public
+        test then runs bazel/tools/with-tools.sh, which sets them up and runs the runner.
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
@@ -150,15 +154,15 @@ def dispatch_build_test(
     if base:
         runner_args.append("--base")
     runner_args += ["--tool", "$(rlocationpath %s)" % _BUN, "--wrapper", "$(rootpath %s)" % _WRAPPER]
-    tools = [_WRAPPER, _BUN]
+    runner_tools = [_WRAPPER, _BUN]
     inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
-        tools.append(_TAGGED_TESTS)
+        runner_tools.append(_TAGGED_TESTS)
     else:
         # Verbose, so the check reads the test's own pass from the inner's output.
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
-        tools.append(_CHECK)
+        runner_tools.append(_CHECK)
         inner_args.append("-test.v=test2json")
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
@@ -173,14 +177,22 @@ def dispatch_build_test(
     # rules_go's go_test gives its test so that it changes to its package's directory. A target
     # that prepares no build holds neither the preparation nor the pin that finds the checkout.
     checkout = ["//packages/envoy/scripts:dispatch_build_prepare", "//:bazel_pins"] if prepared or base else []
-    for label in data + held + files + tools + [inner, _RUNNER] + checkout + _inner_data(inner):
+    for label in data + held + files + runner_tools + [inner, _RUNNER] + checkout + _inner_data(inner):
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
+    src = _RUNNER
+    if tools:
+        # with-tools.sh sets the tools up, then runs the runner, LEGION_WRAPPED_TEST, with the args.
+        declared = tool_attributes(tools)
+        env.update(declared.env)
+        env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % _RUNNER
+        files = merge_data(files, declared.data)
+        src = "//bazel/tools:with-tools.sh"
     if not services:
         deadline_test(
             name = name,
-            src = _RUNNER,
+            src = src,
             deadline = deadline,
             args = runner_args,
             data = files,
@@ -199,7 +211,7 @@ def dispatch_build_test(
     run_kwargs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     sh_test(
         name = name + "_inner",
-        srcs = [_RUNNER],
+        srcs = [src],
         data = files,
         tags = ["manual", "ci-service-inner"],
         **kwargs

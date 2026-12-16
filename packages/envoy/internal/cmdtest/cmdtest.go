@@ -101,9 +101,9 @@ func StampedCommand(name, commit string) Command {
 }
 
 // Command is a binary to build: Name is what the binary is called, Dir the directory go build
-// runs in (the checkout's directory of the test's own package, testcheckout.Dir, when empty; a
-// relative Dir is from it), Target what it builds ("." when empty), Flags the flags before the
-// target, and Env the whole environment of the go command (the process's when nil).
+// runs in (SourceDir, the directory of the test's own package, when empty; a relative Dir is from
+// it), Target what it builds ("." when empty), Flags the flags before the target, and Env the
+// whole environment of the go command (the process's when nil).
 type Command struct {
 	Name   string
 	Dir    string
@@ -145,6 +145,93 @@ func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*string)(f))
 }
 
+// sourcesEnv names, as a path under $TEST_SRCDIR, a directory that holds the repository's Go
+// sources and module files a target declares (go_source_tree in bazel/go/srcs.bzl), laid out as
+// in the repository: its go builds run in a copy of it (sourceDir), and a command
+// ENVOY_TEST_BINARIES does not declare is built from it, since a build from declared files is as
+// much a declared input as a declared binary.
+const sourcesEnv = "ENVOY_TEST_GO_SOURCES"
+
+// sourceTree is the directory sourcesEnv names, and whether it names one. A path that is absolute
+// or leaves $TEST_SRCDIR is an error.
+func sourceTree() (string, bool, error) {
+	tree := os.Getenv(sourcesEnv)
+	if tree == "" {
+		return "", false, nil
+	}
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" || !filepath.IsLocal(filepath.FromSlash(tree)) {
+		return "", true, fmt.Errorf("%s=%q names no path under $TEST_SRCDIR", sourcesEnv, tree)
+	}
+	return filepath.Join(root, filepath.FromSlash(tree)), true, nil
+}
+
+// sourceCopy is the copy of the declared tree this test process builds in, made once.
+var sourceCopy struct {
+	once sync.Once
+	dir  string
+	err  error
+}
+
+// copiedTree is the copy of tree, in real files, under this process's directory of builds: every
+// file of a runfiles tree, and of a directory a sandbox stages, is a link, and go:embed refuses a
+// link. It is made once per process, so the overlay keys a test writes name the files every later
+// build of the process reads.
+func copiedTree(tree string) (string, error) {
+	sourceCopy.once.Do(func() {
+		if builds == "" {
+			sourceCopy.err = fmt.Errorf("the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, " +
+				"which make the directory the declared sources are copied into")
+			return
+		}
+		dir := filepath.Join(builds, "src")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			sourceCopy.err = err
+			return
+		}
+		// -L: each link is copied as the file it names.
+		if out, err := exec.Command("cp", "-RL", "--", tree+string(filepath.Separator)+".", dir).CombinedOutput(); err != nil {
+			sourceCopy.err = fmt.Errorf("copy the declared Go sources %s into %s: %v\n%s", tree, dir, err, out)
+			return
+		}
+		sourceCopy.dir = dir
+	})
+	return sourceCopy.dir, sourceCopy.err
+}
+
+// sourceDir is the directory of the running test's package that its go builds run in: its
+// directory of the copy of the declared tree (copiedTree) where a target declares one, else the
+// checkout's (testcheckout.Find).
+func sourceDir() (string, error) {
+	tree, declared, err := sourceTree()
+	if err != nil {
+		return "", err
+	}
+	if !declared {
+		return testcheckout.Find()
+	}
+	pkg, _, found := strings.Cut(strings.TrimLeft(os.Getenv("TEST_TARGET"), "@"), ":")
+	if !found || !strings.HasPrefix(pkg, "//") {
+		return "", fmt.Errorf("%s names a tree, but TEST_TARGET %q names no package of it", sourcesEnv, os.Getenv("TEST_TARGET"))
+	}
+	root, err := copiedTree(tree)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(pkg, "//"))), nil
+}
+
+// SourceDir is sourceDir for a test: the directory a Command's relative Dir is from, where a test
+// that writes a go build overlay finds the files the overlay replaces.
+func SourceDir(t testing.TB) string {
+	t.Helper()
+	dir, err := sourceDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // prebuiltEntry is one command's declared binaries in ENVOY_TEST_BINARIES: the command's name and,
 // for each set of build flags a test asks for, the runfile Bazel built with them.
 type prebuiltEntry struct {
@@ -184,12 +271,13 @@ func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
 }
 
 // prebuiltCommand resolves a declared command and its flag-to-runfile variants from
-// ENVOY_TEST_BINARIES (prebuiltEntries), by the command's name. A configured manifest with no entry
-// for the name, or no binary for its flags, is a failure, not permission to build from the host
-// checkout. The entry stands for the command whatever its Dir and Target, which only say where the
-// host go finds the package: the test target's BUILD file names the go_binary instead. An
-// environment or an overlay changes how the package is built, which no declared binary records, so
-// either is refused.
+// ENVOY_TEST_BINARIES (prebuiltEntries), by the command's name. A configured manifest with no binary
+// for the command's flags is a failure, not permission to build from the host checkout; a command
+// it does not name is built from the declared source tree where the target declares one
+// (sourcesEnv), and is otherwise a failure too. The entry stands for the command whatever its Dir
+// and Target, which only say where the host go finds the package: the test target's BUILD file
+// names the go_binary instead. An environment or an overlay changes how the package is built,
+// which no declared binary records, so either is refused.
 func prebuiltCommand(c Command) (string, bool, error) {
 	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
 	if !configured {
@@ -204,6 +292,9 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	}
 	at := slices.IndexFunc(entries, func(entry prebuiltEntry) bool { return entry.Command == c.Name })
 	if at < 0 {
+		if _, declared, err := sourceTree(); declared || err != nil {
+			return "", err != nil, err
+		}
 		return "", true, fmt.Errorf("no declared binaries for command %q", c.Name)
 	}
 	var path string
@@ -298,10 +389,10 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 			"which make the directory the binary is written into")
 	}
 	if !filepath.IsAbs(c.Dir) {
-		// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
-		// the working directory is the package's directory of the runfiles tree, which holds no module
-		// (testcheckout), so filepath.Abs would name that one.
-		source, err := testcheckout.Find()
+		// The directory of the test's own package (sourceDir), and a relative Dir from it: under
+		// Bazel the working directory is the package's directory of the runfiles tree, which holds
+		// no module (testcheckout), so filepath.Abs would name that one.
+		source, err := sourceDir()
 		if err != nil {
 			return c, "", nil, err
 		}
