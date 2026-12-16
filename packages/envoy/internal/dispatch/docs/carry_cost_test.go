@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,11 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// mainTypedUpdateStatements counts the statements of one credited browser append in
-// appendRoomTx: lock, begin and gate read; update insert, owed settlement, pending author and
-// commit; then unlock. Measured at main 4bbe69c2761a69b2aec34d1b392f63c0504a25d2 across all 10
-// cases before and after each structural edit: renders=0 and statements=8 in every row.
-const mainTypedUpdateStatements = 8
+// carryCostAtMainEnv names a file holding the `go test -v` output of
+// TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain run at the merge base of the change
+// with main, with this file laid over that checkout: main's counts for each row, measured where
+// the change starts. A run without it holds each typed update to the rows' own checks alone.
+const carryCostAtMainEnv = "DISPATCH_CARRY_COST_AT_MAIN"
+
+var (
+	carryCostLine       = regexp.MustCompile(`COST case=(\S+) phase=(\S+) renders=(\d+) statements=(\d+)`)
+	carryCostListMarker = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)]) `)
+)
 
 const carryCostTypedParagraph = "The page types here."
 
@@ -49,13 +57,22 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 	// Not parallel: countRenders installs documentRenders
 	const table = "| Header A | Header B |\n| --- | --- |\n| Promoted A | Promoted B |\n| Body A | Body B |\n"
 	const promotedTable = "| Promoted A | Promoted B |\n| --- | --- |\n| Body A | Body B |\n"
+	const withoutBodyRow = "| Header A | Header B |\n| --- | --- |\n| Promoted A | Promoted B |\n"
 	const flatList = "- Alpha\n- Bravo\n- Charlie\n- Delta\n"
+	const withoutDelta = "- Alpha\n- Bravo\n- Charlie\n"
 	const nestedList = "- Alpha\n  - Bravo\n- Charlie\n- Delta\n"
 	const orderedList = "1. Alpha\n2. Bravo\n3. Charlie\n4. Delta\n"
+	const paragraphs = "PFIRST\n\nPTARGET\n\nPLAST\n"
+	// closing stands after the table or the list a whole delete takes, so the document keeps a
+	// second block: the room renders a document of one block whole on each typed update, whatever
+	// edit came before, and the row would count that render rather than the delete's cost.
+	const closing = "Closing paragraph.\n"
+	atMain := carryCostAtMain(t)
 
 	for _, row := range []struct {
 		name, seed, want string
-		// moved is the item whose blockId a browser's move, or the API move, must keep.
+		// moved is the text of the list item, or of the top-level paragraph, whose blockId a
+		// browser's move, or the API move, must keep.
 		moved string
 		edit  func(*testing.T, *roomPeer)
 	}{
@@ -77,16 +94,9 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 		{
 			name: "api-delete-header-row", seed: table, want: promotedTable,
 			edit: func(t *testing.T, page *roomPeer) {
-				tree, err := treeOf(page.doc)
-				if err != nil {
-					t.Fatal(err)
-				}
-				table := carryCostBlock(t, tree, "table")
-				if _, err := joinedApplyOps(page.service, page.artifactID, []model.EditOp{{
-					Op: "delete_row", Block: table.ID(), Index: []byte("0"),
-				}}, reuseAgent, nil); err != nil {
-					t.Fatalf("delete header row through the API: %v", err)
-				}
+				carryCostApplyOp(t, page, "delete header row", func(tree *pmdoc.Node) model.EditOp {
+					return model.EditOp{Op: "delete_row", Block: carryCostBlock(t, tree, "table").ID(), Index: []byte("0")}
+				})
 			},
 		},
 		{
@@ -149,16 +159,96 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 		{
 			name: "api-move", seed: flatList, want: "- Alpha\n- Charlie\n- Delta\n- Bravo\n", moved: "Bravo",
 			edit: func(t *testing.T, page *roomPeer) {
-				tree, err := treeOf(page.doc)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := joinedApplyOps(page.service, page.artifactID, []model.EditOp{{
-					Op: "move", Block: listItemBlockID(t, tree, "Bravo"), After: "Delta",
-				}}, reuseAgent, nil); err != nil {
-					t.Fatalf("move the list item through the API: %v", err)
-				}
+				carryCostApplyOp(t, page, "move the list item", func(tree *pmdoc.Node) model.EditOp {
+					return model.EditOp{Op: "move", Block: listItemBlockID(t, tree, "Bravo"), After: "Delta"}
+				})
 			},
+		},
+		{
+			name: "api-move-paragraph", seed: paragraphs, want: "PFIRST\n\nPLAST\n\nPTARGET\n", moved: "PTARGET",
+			edit: func(t *testing.T, page *roomPeer) {
+				carryCostApplyOp(t, page, "move the paragraph", func(tree *pmdoc.Node) model.EditOp {
+					return model.EditOp{
+						Op: "move", Block: blockIDOfText(t, tree, "PTARGET"), After: "block:" + blockIDOfText(t, tree, "PLAST"),
+					}
+				})
+			},
+		},
+		{
+			name: "table-menu-delete-body-row", seed: table, want: withoutBodyRow,
+			edit: func(t *testing.T, page *roomPeer) {
+				page.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+					table := carryCostBlock(t, tree, "table")
+					table.Children = slices.Delete(table.Children, 2, 3)
+					return tree
+				})
+			},
+		},
+		{
+			name: "api-delete-body-row", seed: table, want: withoutBodyRow,
+			edit: func(t *testing.T, page *roomPeer) {
+				carryCostApplyOp(t, page, "delete the body row", func(tree *pmdoc.Node) model.EditOp {
+					return model.EditOp{Op: "delete_row", Block: carryCostBlock(t, tree, "table").ID(), Index: []byte("2")}
+				})
+			},
+		},
+		{
+			name: "page-delete-list-item", seed: flatList, want: withoutDelta,
+			edit: func(t *testing.T, page *roomPeer) {
+				page.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+					list := carryCostBlock(t, tree, "bullet_list")
+					list.Children = slices.Delete(list.Children, 3, 4)
+					return tree
+				})
+			},
+		},
+		{
+			name: "api-delete-list-item", seed: flatList, want: withoutDelta,
+			edit: func(t *testing.T, page *roomPeer) {
+				carryCostApplyOp(t, page, "delete the list item", func(tree *pmdoc.Node) model.EditOp {
+					return model.EditOp{Op: "delete", Block: listItemBlockID(t, tree, "Delta")}
+				})
+			},
+		},
+		{
+			name: "page-delete-table", seed: table + "\n" + closing, want: closing,
+			edit: func(t *testing.T, page *roomPeer) { carryCostPageDelete(t, page, "table") },
+		},
+		{
+			name: "api-delete-table", seed: table + "\n" + closing, want: closing,
+			edit: func(t *testing.T, page *roomPeer) {
+				carryCostApplyOp(t, page, "delete the table", func(tree *pmdoc.Node) model.EditOp {
+					return model.EditOp{Op: "delete", Block: carryCostBlock(t, tree, "table").ID()}
+				})
+			},
+		},
+		{
+			name: "page-delete-list", seed: flatList + "\n" + closing, want: closing,
+			edit: func(t *testing.T, page *roomPeer) { carryCostPageDelete(t, page, "bullet_list") },
+		},
+		{
+			name: "api-delete-list", seed: flatList + "\n" + closing, want: closing,
+			edit: func(t *testing.T, page *roomPeer) {
+				carryCostApplyOp(t, page, "delete the list", func(tree *pmdoc.Node) model.EditOp {
+					return model.EditOp{Op: "delete", Block: carryCostBlock(t, tree, "bullet_list").ID()}
+				})
+			},
+		},
+		{
+			name: "page-retype-bullet-to-ordered", seed: flatList, want: orderedList,
+			edit: func(t *testing.T, page *roomPeer) { carryCostPageRetype(t, page, "bullet_list", "ordered_list") },
+		},
+		{
+			name: "page-retype-ordered-to-bullet", seed: orderedList, want: flatList,
+			edit: func(t *testing.T, page *roomPeer) { carryCostPageRetype(t, page, "ordered_list", "bullet_list") },
+		},
+		{
+			name: "api-markers-bullet-to-ordered", seed: flatList, want: orderedList,
+			edit: func(t *testing.T, page *roomPeer) { carryCostMarkerRetype(t, page, true) },
+		},
+		{
+			name: "api-markers-ordered-to-bullet", seed: orderedList, want: flatList,
+			edit: func(t *testing.T, page *roomPeer) { carryCostMarkerRetype(t, page, false) },
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -199,9 +289,16 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 				if rendered != 0 {
 					t.Errorf("%s typing %s the structural edit rendered %d documents, want 0", row.name, phase, rendered)
 				}
-				if statements > mainTypedUpdateStatements {
-					t.Errorf("%s typing %s the structural edit sent %d statements, want at most %d at main",
-						row.name, phase, statements, mainTypedUpdateStatements)
+				if atMain != nil {
+					want, measured := atMain[row.name+" "+phase]
+					switch {
+					case !measured:
+						t.Errorf("%s typing %s the structural edit has no count at main in %s",
+							row.name, phase, os.Getenv(carryCostAtMainEnv))
+					case statements > want:
+						t.Errorf("%s typing %s the structural edit sent %d statements, want at most the %d main sent",
+							row.name, phase, statements, want)
+					}
 				}
 				if got := storedHead(t, database, artifactID); got != head+1 {
 					t.Fatalf("%s typed update advanced the durable head from %d to %d, want one append", phase, head, got)
@@ -218,7 +315,7 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				movedID = listItemBlockID(t, tree, row.moved)
+				movedID = carryCostMovedID(t, tree, row.moved)
 			}
 			row.edit(t, page)
 			waitForLandedAppends(t, service, artifactID)
@@ -229,7 +326,7 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := listItemBlockID(t, tree, row.moved); got != movedID {
+				if got := carryCostMovedID(t, tree, row.moved); got != movedID {
 					t.Fatalf("the moved item %q carries blockId %q, want its original %q", row.moved, got, movedID)
 				}
 			}
@@ -248,6 +345,125 @@ func carryCostBlock(t *testing.T, tree *pmdoc.Node, typ string) *pmdoc.Node {
 	}
 	t.Fatalf("the document holds no top-level %s", typ)
 	return nil
+}
+
+// carryCostAtMain is the statements each row's typed update sent at main, keyed "<case> <phase>",
+// read from the file carryCostAtMainEnv names, and nil where it names none.
+func carryCostAtMain(t *testing.T) map[string]int64 {
+	t.Helper()
+	path := os.Getenv(carryCostAtMainEnv)
+	if path == "" {
+		return nil
+	}
+	output, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read main's counts: %v", err)
+	}
+	statements := map[string]int64{}
+	for _, match := range carryCostLine.FindAllStringSubmatch(string(output), -1) {
+		count, err := strconv.ParseInt(match[4], 10, 64)
+		if err != nil {
+			t.Fatalf("main's count %q: %v", match[0], err)
+		}
+		statements[match[1]+" "+match[2]] = count
+	}
+	if len(statements) == 0 {
+		t.Fatalf("%s names %s, which holds no COST line", carryCostAtMainEnv, path)
+	}
+	t.Logf("COST-MAIN counts=%d from %s", len(statements), path)
+	return statements
+}
+
+// carryCostMovedID is the block ID a move must keep: the list item holding text, or the top-level
+// paragraph that is text where no item holds it.
+func carryCostMovedID(t *testing.T, tree *pmdoc.Node, text string) string {
+	t.Helper()
+	paragraph := blockIDOfText(t, tree, text)
+	for _, node := range tree.Children {
+		if node.ID() == paragraph {
+			return paragraph
+		}
+	}
+	return listItemBlockID(t, tree, text)
+}
+
+// carryCostApplyOp writes the operation op reads off the page's tree through the API, as an agent.
+func carryCostApplyOp(t *testing.T, page *roomPeer, what string, op func(*pmdoc.Node) model.EditOp) {
+	t.Helper()
+	tree, err := treeOf(page.doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := joinedApplyOps(page.service, page.artifactID, []model.EditOp{op(tree)}, reuseAgent, nil); err != nil {
+		t.Fatalf("%s through the API: %v", what, err)
+	}
+}
+
+// carryCostPageDelete is a page's delete of the document's whole top-level block of type typ.
+func carryCostPageDelete(t *testing.T, page *roomPeer, typ string) {
+	t.Helper()
+	page.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+		block := carryCostBlock(t, tree, typ)
+		tree.Children = slices.DeleteFunc(tree.Children, func(node *pmdoc.Node) bool { return node == block })
+		return tree
+	})
+}
+
+// carryCostPageRetype is a page's retype of the document's list in one transaction, as a
+// setNodeMarkup and the list-order plugin's appended transaction write it: the list takes type to
+// and keeps its blockId and spread, and each item takes that type's label and listType.
+func carryCostPageRetype(t *testing.T, page *roomPeer, from, to string) {
+	t.Helper()
+	page.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+		list := carryCostBlock(t, tree, from)
+		var spread pmdoc.Attr[bool]
+		switch core := list.Attrs.Core.(type) {
+		case pmdoc.BulletListAttrs:
+			spread = core.Spread
+		case pmdoc.OrderedListAttrs:
+			spread = core.Spread
+		}
+		list.Type = to
+		list.Attrs.Core = pmdoc.BulletListAttrs{Spread: spread}
+		if to == "ordered_list" {
+			list.Attrs.Core = pmdoc.OrderedListAttrs{Order: pmdoc.Some(1.0), Spread: spread}
+		}
+		for index, item := range list.Children {
+			core, _ := item.Attrs.Core.(pmdoc.ListItemAttrs)
+			core.Label, core.ListType = pmdoc.Some("•"), pmdoc.Some("bullet")
+			if to == "ordered_list" {
+				core.Label, core.ListType = pmdoc.Some(fmt.Sprintf("%d.", index+1)), pmdoc.Some("ordered")
+			}
+			item.Attrs.Core = core
+		}
+		return tree
+	})
+}
+
+// carryCostMarkerRetype is an agent's retype of the document's list by its markers alone: it reads
+// the document's text and token, and writes that text back with only the list's markers changed,
+// naming the token it read.
+func carryCostMarkerRetype(t *testing.T, page *roomPeer, ordered bool) {
+	t.Helper()
+	read, token, err := page.service.TextWithToken(context.Background(), page.artifactID)
+	if err != nil {
+		t.Fatalf("read the document's text and token: %v", err)
+	}
+	number := 0
+	retyped := carryCostListMarker.ReplaceAllStringFunc(read, func(string) string {
+		if !ordered {
+			return "- "
+		}
+		number++
+		return fmt.Sprintf("%d. ", number)
+	})
+	if retyped == read {
+		t.Fatalf("the document's text %q holds no list marker the retype changes", read)
+	}
+	if _, err := joinedReplaceTextNaming(page.service, page.artifactID, retyped, reuseAgent,
+		&model.EditPrecondition{Document: token}); err != nil {
+		t.Fatalf("retype the list by its markers through the API: %v", err)
+	}
 }
 
 // carryCostCutAndPaste sends the outliner's two updates, keeping the item's blockId while
