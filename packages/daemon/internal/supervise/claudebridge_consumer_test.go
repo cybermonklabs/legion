@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -30,6 +31,11 @@ import (
 )
 
 const bridgeConsumerChild = "LEGION_BRIDGE_CONSUMER_CHILD"
+
+// The bridge starts Claude Code with one --settings that routes its model calls through the
+// capture, and the stand-in is this test binary, whose flag parsing would exit on an unknown flag
+// before TestClaudeBridgeConsumerNative runs.
+var _ = flag.String("settings", "", "the capture's settings file, which the stand-in ignores")
 
 type bridgeConsumerRig struct {
 	h        *harness
