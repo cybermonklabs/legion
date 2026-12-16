@@ -167,7 +167,8 @@ A message sent while a session is restarting or has briefly lost its connection 
 reaches the session once it is back.
 Envoy counts a message to a Claude Code session as delivered once the plugin has put it into the
 session's conversation: the row the mod added to the turn running, the prompt it submitted while
-the session was idle, or, in a Legion pane, the message the bridge handed over.
+the session was idle, or, in a Legion pane, once the bridge reports its take of the message
+durable; the bridge's handover alone does not count.
 Envoy counts a message to a Codex CLI session as delivered once Codex writes its marked native
 user-input row, or an inbox message's native `hooks.additional_context` row.
 `codex queue` success alone does not count as delivery.

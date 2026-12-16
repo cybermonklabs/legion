@@ -63,8 +63,7 @@
 // starts after the step's end and succeeds answers the delivery taken where the loaded snapshot
 // records its user row, which that read, a read before it or an echo since put there. Where it
 // records none, it decides only a delivery Claude Code dropped from its queue unrun for good: not
-// taken, as the evidence rule decides one a hook dropped or a prompt_check result named, and with
-// the error that has Envoy deliver it again once where it was dropped at a stop's cancel alone. A
+// taken, as the evidence rule decides one a hook dropped or a prompt_check result named. A
 // frame Claude Code reports lifecycle states of waits for the evidence rule (evidence.go), and any
 // other is undecided: held, never written to this Claude Code again, and decided by later evidence
 // or the next start's recovery, since a read that finds no row may have passed a write still to
@@ -144,7 +143,7 @@
 // was written no earlier than 2 s before that time; a Send's line without published_at is never
 // refused so. Its rows are those of a run of a bridge that kept no journal: every restored row
 // where the journal holds no transcript_read record, as after an upgrade from a bridge that kept
-// none or a first start refused before its first read of the transcript. Each start records how
+// none or a first start that ended before its first read of the transcript. Each start records how
 // far that read went (transcript_read), so a start whose journal holds that record matches no new
 // row, neither text typed into an earlier journal-keeping run's pane nor a row of a journal-less
 // run after it, as at a roll forward after a rollback, and its owed frames go out as at any
