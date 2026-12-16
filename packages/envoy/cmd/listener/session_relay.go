@@ -626,11 +626,13 @@ type relayRefused struct {
 // The ends a refused message's line names when the relay ends the message itself (endRefusal):
 // a role message copied to its role's kept lane and acknowledged (takeOverFrame), an edge frame
 // acknowledged undelivered (acknowledgeWithheld), a frame too large to relay, acknowledged
-// (passTooLarge).
+// (passTooLarge); and the end of a message whose entry a refusal past the cap dropped
+// (makeRefusalRoom), whose measurement is cut short there.
 const (
 	relayRefusalEndKeptLane     = "role_kept_lane"
 	relayRefusalEndEdgeWithheld = "edge_withheld"
 	relayRefusalEndTooLarge     = "too_large"
+	relayRefusalEndEvicted      = "evicted"
 )
 
 // relayRunAtLeastAsNew reports whether run may take over an entry owner holds: owner is nil, or run
@@ -641,10 +643,12 @@ func relayRunAtLeastAsNew(run, owner *relayRun) bool {
 
 // relayRefusalsMax bounds the refused messages the relay keeps for one session: its consumer can
 // hold no more delivered and unacknowledged (bus.SessionConsumerMaxAckPending), so an entry past it
-// is of a message the relay did not see end. A refusal of a further message drops, with no line,
-// the entry whose last refusal is the oldest (makeRefusalRoom): a refusal still going is refused
-// again at each delivery, and the lowest sequence is likely the longest such refusal, the tail the
-// lines measure, while an entry no frame refuses any more is one whose end the relay did not see.
+// is of a message the relay did not see end. A refusal of a further message drops the entry whose
+// last refusal is the oldest (makeRefusalRoom): a refusal still going is refused again at each
+// delivery, while an entry no frame refuses any more is one whose end the relay did not see. The
+// last refusal does not prove the message is no longer pending (a live refusal may wait out its
+// redelivery's delay), so the dropped entry's line is written with end evicted rather than
+// dropped unseen: a reading of the lines counts those measurements as cut short.
 const relayRefusalsMax = bus.SessionConsumerMaxAckPending
 
 // sessionRefusalsLocked answers sessionID's refused messages, an empty set made for it when it has
@@ -661,12 +665,13 @@ func (m *sessionRelays) sessionRefusalsLocked(sessionID string) map[relayRefusal
 	return refusals
 }
 
-// makeRefusalRoom drops, with no line, the entry of refusals whose last refusal is the oldest
+// makeRefusalRoom removes the entry of refusals whose last refusal is the oldest
 // (relayRefused.lastActive), the lower sequence first among equals, when the set holds
-// relayRefusalsMax, so one more fits. It finds that entry in one pass, holding no copy of the keys.
-func makeRefusalRoom(refusals map[relayRefusal]relayRefused) {
+// relayRefusalsMax, so one more fits, and returns it for its evicted line. It finds that entry in
+// one pass, holding no copy of the keys.
+func makeRefusalRoom(refusals map[relayRefusal]relayRefused) (relayRefusal, relayRefused, bool) {
 	if len(refusals) < relayRefusalsMax {
-		return
+		return relayRefusal{}, relayRefused{}, false
 	}
 	var stalest relayRefusal
 	var stalestAt time.Time
@@ -677,19 +682,24 @@ func makeRefusalRoom(refusals map[relayRefusal]relayRefused) {
 			stalest, stalestAt, found = key, refused.lastActive, true
 		}
 	}
+	evicted := refusals[stalest]
 	delete(refusals, stalest)
+	return stalest, evicted, true
 }
 
 // noteRefusalLocked records that the session answered frame nak at now (sessionRelays.refusals),
 // and hands the entry to frame's run when that run is at least as new as its owner. The first nak
-// sets the first nak's time, also over that of a class that came before it. The caller holds
-// framesMu.
-func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) {
+// sets the first nak's time, also over that of a class that came before it. It returns the entry a
+// new message took the place of past the cap (makeRefusalRoom), if any. The caller holds framesMu.
+func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) (relayRefusal, relayRefused, bool) {
 	refusals := m.sessionRefusalsLocked(frame.run.sessionID)
 	key := relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}
 	refused, noted := refusals[key]
+	var evictedKey relayRefusal
+	var evicted relayRefused
+	var dropped bool
 	if !noted {
-		makeRefusalRoom(refusals)
+		evictedKey, evicted, dropped = makeRefusalRoom(refusals)
 	}
 	if refused.naks == 0 {
 		refused.firstNak = now
@@ -701,18 +711,23 @@ func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) {
 		refused.owner = frame.run
 	}
 	refusals[key] = refused
+	return evictedKey, evicted, dropped
 }
 
 // noteRefusalClassLocked records class, a place of relayRefusalClasses, on the stored message frame
 // carries, and hands the entry to frame's run when that run is at least as new as its owner: the
 // client names the class right before the nak it refuses frame with. An entry made here takes now
-// as its first refusal's time until that nak. The caller holds framesMu.
-func (m *sessionRelays) noteRefusalClassLocked(frame *relayFrame, class int, now time.Time) {
+// as its first refusal's time until that nak. It returns the entry a new message took the place of
+// past the cap (makeRefusalRoom), if any. The caller holds framesMu.
+func (m *sessionRelays) noteRefusalClassLocked(frame *relayFrame, class int, now time.Time) (relayRefusal, relayRefused, bool) {
 	refusals := m.sessionRefusalsLocked(frame.run.sessionID)
 	key := relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}
 	refused, noted := refusals[key]
+	var evictedKey relayRefusal
+	var evicted relayRefused
+	var dropped bool
 	if !noted {
-		makeRefusalRoom(refusals)
+		evictedKey, evicted, dropped = makeRefusalRoom(refusals)
 		refused.firstNak = now
 	}
 	refused.classes |= 1 << class
@@ -721,6 +736,7 @@ func (m *sessionRelays) noteRefusalClassLocked(frame *relayFrame, class int, now
 		refused.owner = frame.run
 	}
 	refusals[key] = refused
+	return evictedKey, evicted, dropped
 }
 
 // takeRefusalLocked removes the stored message frame carries from its session's refused messages,
@@ -742,13 +758,15 @@ func (m *sessionRelays) takeRefusalLocked(frame *relayFrame) (relayRefusal, rela
 }
 
 // takeOwnedRefusalsLocked removes the refused messages of run's session that run owns, or that a
-// run which has returned owns (relayRefused.owner), and returns them: a returned run settles nothing
-// more, so what it owns is the next run's to end. The caller holds framesMu.
+// run which has returned and started no later than run owns (relayRefused.owner,
+// relayRunAtLeastAsNew), and returns them: a returned run settles nothing more, so what it owns is
+// the next run's to end, and an older run's late settle leaves what a newer run, returned or not,
+// took over. The caller holds framesMu.
 func (m *sessionRelays) takeOwnedRefusalsLocked(run *relayRun) map[relayRefusal]relayRefused {
 	refusals := m.refusals[run.sessionID]
 	var taken map[relayRefusal]relayRefused
 	for key, refused := range refusals {
-		if refused.owner != nil && refused.owner != run && !refused.owner.returned {
+		if owner := refused.owner; owner != nil && owner != run && (!owner.returned || !relayRunAtLeastAsNew(run, owner)) {
 			continue
 		}
 		if taken == nil {
@@ -2893,8 +2911,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	if isClass {
-		m.noteRefusalClassLocked(frame, class, m.clk().Now())
+		now := m.clk().Now()
+		evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
 		m.framesMu.Unlock()
+		evicted.write(m, sessionID, now)
 		return
 	}
 	if isSummary {
@@ -2920,10 +2940,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		takenKey     relayRefusal
 		takenRefused relayRefused
 		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
 	)
 	switch reply {
 	case relayReplyNak:
-		m.noteRefusalLocked(frame, m.clk().Now())
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt))
 	case relayReplyDone:
 		// An entry that holds only a class drew no nak the relay saw: it ends with no line.
 		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
@@ -2963,12 +2986,43 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if err != nil {
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
 	}
+	evicted.write(m, sessionID, notedAt)
 	if takenLine {
 		go func() {
 			defer m.lines.Done()
 			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, relayReplyDone, takenAt)
 		}()
 	}
+}
+
+// relayEvictedLine is the line owed to a refused message a refusal past the cap dropped
+// (makeRefusalRoom), decided under framesMu and written after it (evictedLineLocked, write).
+type relayEvictedLine struct {
+	owed    bool
+	key     relayRefusal
+	refused relayRefused
+}
+
+// evictedLineLocked answers the line owed to the entry a note dropped past the cap, if the session
+// naked it (an entry that heard a class alone ends with no line, as at every end), and counts it
+// for the listener's stop where it is decided (sessionRelays.lines). The caller holds framesMu.
+func (m *sessionRelays) evictedLineLocked(key relayRefusal, refused relayRefused, dropped bool) relayEvictedLine {
+	if !dropped || refused.naks == 0 {
+		return relayEvictedLine{}
+	}
+	m.lines.Add()
+	return relayEvictedLine{owed: true, key: key, refused: refused}
+}
+
+// write writes the line, if one is owed, off the reply callback, ended at now with end evicted.
+func (l relayEvictedLine) write(m *sessionRelays, sessionID string, now time.Time) {
+	if !l.owed {
+		return
+	}
+	go func() {
+		defer m.lines.Done()
+		m.logRefusedFrameEnd(sessionID, l.key, l.refused, l.refused.delivered, relayRefusalEndEvicted, now)
+	}()
 }
 
 // logRefusalSummary writes the line of summary, a refusal summary sessionID's client sent on a

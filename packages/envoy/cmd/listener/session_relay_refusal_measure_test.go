@@ -775,10 +775,11 @@ func TestARefusedClassReplyMarksItsMessageAndLeavesItsFrame(t *testing.T) {
 
 // A session's refused messages are capped at what its consumer can hold delivered and unacked
 // (bus.SessionConsumerMaxAckPending): a refusal of a further message, by a nak or by its class,
-// drops the entry whose last refusal is the oldest, with no line. A refusal still going is refused
-// again at every delivery, so the message refused first and naked again since stays, the longest
-// refusal the relay measures, and a stale one goes. A refusal of a message already held drops
-// nothing.
+// drops the entry whose last refusal is the oldest, and the reply that noted it writes that
+// entry's line with end evicted (TestARefusalPastTheCapLogsTheMessageItEvicts). A refusal still
+// going is refused again at every delivery, so the message refused first and naked again since
+// stays, the longest refusal the relay measures, and a stale one goes. A refusal of a message
+// already held drops nothing.
 func TestASessionsRefusedMessagesAreCappedAtItsConsumersPendingBound(t *testing.T) {
 	t.Parallel()
 	m := &sessionRelays{}
@@ -957,6 +958,34 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		}
 		requireRecord(t, lines[0], map[string]any{"stream_seq": float64(20), "end": "session_gone"})
 	})
+	t.Run("an old run that settles after its replacement returned", func(t *testing.T) {
+		t.Parallel()
+		m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+		const sessionID = "ses_refused_returned_replacement"
+		old, replacement, next := &relayRun{sessionID: sessionID, startID: 1}, &relayRun{sessionID: sessionID, startID: 2}, &relayRun{sessionID: sessionID, startID: 3}
+		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000030", "stream-1", 30, 1)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000030", relayReplyNak)
+		m.pruneRefusals(replacement, bus.SessionConsumerStart{StreamID: "stream-1"})
+		epoch, cancelEpoch := context.WithCancelCause(context.Background())
+		cancelEpoch(relayCancelNewEpoch)
+		m.settleRefusals(epoch, replacement, false, relayCancelUnknown)
+
+		lost, cancelLost := context.WithCancelCause(context.Background())
+		cancelLost(relayCancelBindingLost)
+		m.settleRefusals(lost, old, false, relayCancelUnknown)
+		if lines := linesIn(logs.String(), refusedFrameEndLine, nil); len(lines) != 0 {
+			t.Fatalf("the old run's settle wrote %v, want nothing: a newer run that returned owns the message", lines)
+		}
+
+		gone, cancelGone := context.WithCancelCause(context.Background())
+		cancelGone(relayCancelSessionGone)
+		m.settleRefusals(gone, next, false, relayCancelUnknown)
+		lines := linesIn(logs.String(), refusedFrameEndLine, nil)
+		if len(lines) != 1 {
+			t.Fatalf("%d refused-frame lines, want 1, the next run's at its settle:\n%v", len(lines), lines)
+		}
+		requireRecord(t, lines[0], map[string]any{"stream_seq": float64(30), "end": "session_gone"})
+	})
 }
 
 // A refused message the relay acknowledges because its frame is too large to relay
@@ -990,6 +1019,36 @@ func TestARefusedMessageTooLargeToRelayIsLoggedOnceAcknowledged(t *testing.T) {
 		t.Fatalf("%d refused-frame lines, want 1, the acknowledged message's:\n%v", len(lines), lines)
 	}
 	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(7), "naks": float64(3), "refused_ms": float64(900), "delivered": float64(3), "end": "too_large"})
+}
+
+// A refusal past the cap drops the session's stalest refused message, and writes that message's
+// line with end evicted, the time since its first nak: the measurement it ends is cut short, and
+// the line says so rather than dropping it unseen. An evicted entry that heard a class alone writes
+// nothing, as at every other end.
+func TestARefusalPastTheCapLogsTheMessageItEvicts(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	m, logs := newUnitRelays(fake)
+	const sessionID = "ses_refused_evicted"
+	run := &relayRun{sessionID: sessionID, startID: 1}
+	full := map[relayRefusal]relayRefused{}
+	for seq := uint64(1); seq <= bus.SessionConsumerMaxAckPending; seq++ {
+		at := time.Unix(0, 0).Add(time.Duration(seq) * time.Second)
+		full[relayRefusal{streamID: "stream-1", seq: seq}] = relayRefused{firstNak: at, lastActive: at, naks: 1, delivered: 1, owner: run}
+	}
+	m.refusals = map[string]map[relayRefusal]relayRefused{sessionID: full}
+	fake.Advance(5000 * time.Second)
+	heldUnitFrame(m, run, "TOKENOFTHEFRAMEPASTTHECAP001", "stream-1", 5000, 1)
+	replyUnit(m, sessionID, "TOKENOFTHEFRAMEPASTTHECAP001", relayReplyNak)
+	if !m.lines.wait(testwait.Context(t)) {
+		t.Fatal("the relay is still writing its lines off the reply callback")
+	}
+
+	lines := linesIn(logs.String(), refusedFrameEndLine, nil)
+	if len(lines) != 1 {
+		t.Fatalf("%d refused-frame lines, want 1, the evicted message's:\n%v", len(lines), lines)
+	}
+	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(1), "naks": float64(1), "refused_ms": float64(4999 * 1000), "end": "evicted"})
 }
 
 // heldWriter is a log writer whose every write waits until it is let go, and says when one began.
