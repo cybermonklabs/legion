@@ -4,8 +4,10 @@
  * records each attempt handled before it asks Dispatch and saves no reservation, its bridge kept no
  * journal, and its closing relay posts the moved-Send reply for a frame it never handed over. The
  * frame is taken from Dispatch's existing acceptance as the person's own turn where nothing
- * reached Claude Code, and keeps its card otherwise; no path makes an ordinary accept of it. A
- * frame of an attempt this release handled keeps its card and asks Dispatch nothing.
+ * reached Claude Code and Dispatch opened its attempt within R3's bound before the restart, gets
+ * the cannot-tell reply where nothing reached Claude Code past that bound, and keeps its card
+ * otherwise; no path makes an ordinary accept of it. A frame of an attempt this release handled
+ * keeps its card and asks Dispatch nothing.
  */
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
@@ -29,7 +31,11 @@ import { inboxAttemptUUID } from "../src/inbox-uuid"
 import { createInboxNotifier } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
-import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
+import {
+  createUserTurnRouter,
+  NATIVE_WRITE_UNKNOWN_REPLY,
+  type UserTurnRouter,
+} from "../src/user-turn-router"
 import {
   readUserTurnState,
   type UserTurnState,
@@ -67,6 +73,11 @@ const CREATED_AT = "2026-12-15T12:11:10.405741Z"
 const CREATED_MS = Date.parse(CREATED_AT)
 /** The body Dispatch stored, which the person's turn carries; the frame says other words. */
 const STORED = "stored words"
+/** R3's bound, an hour, counted here apart from the code. */
+const HOUR_MS = 3_600_000
+/** When the restarted pane's process started: five minutes after Dispatch stored S2 and opened its
+ *  attempt, well inside R3's bound. */
+const STARTED_SOON = CREATED_MS + 5 * 60_000
 
 /** A reply on S2's attempt, by `author`, a session id. */
 interface Reply {
@@ -127,7 +138,15 @@ function dispatchFake(input: {
             message: {
               id,
               created_at: CREATED_AT,
-              deliveries: [{ attempt: 1, message_id: id, reply_id: replyId, state: "sent" }],
+              deliveries: [
+                {
+                  attempt: 1,
+                  message_id: id,
+                  reply_id: replyId,
+                  state: "sent",
+                  created_at: CREATED_AT,
+                },
+              ],
             },
             replies:
               input.reply === undefined
@@ -195,6 +214,7 @@ interface RestartedPane {
   readonly warnings: readonly string[]
   readonly messageOf: (row: string) => string | undefined
   router(): UserTurnRouter
+  state(): UserTurnState
   close(): Promise<void>
 }
 
@@ -202,16 +222,20 @@ interface RestartedPane {
  * The pane restarted under this release over a turn file that holds S2's attempt handled and no
  * reservation, beside a guarded bridge that kept no journal of it: the earlier release's file, or
  * one this release wrote when it kept the attempt as its card and retired its reservation. Its
- * router reads `sends` as the person's words Claude Code's transcript holds.
+ * router reads `sends` as the person's words Claude Code's transcript holds, and its process
+ * started at `startedAt`.
  */
 async function restartedPane(
   fake: DispatchFake,
   sends: readonly NativeSendText[],
-  wrote: "the earlier release" | "this release" = "the earlier release",
+  options: {
+    readonly wrote?: "the earlier release" | "this release"
+    readonly startedAt?: number
+  } = {},
 ): Promise<RestartedPane> {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
-  if (wrote === "this release") {
+  if (options.wrote === "this release") {
     const before = userTurnState(file, await readUserTurnState(file))
     await before.handle(`${S2}#1`)
     await before.retireReservation(`${S2}#1`)
@@ -252,6 +276,7 @@ async function restartedPane(
           effortPicked: () => undefined,
           refreshSettings: () => undefined,
           nativeSends: async () => sends,
+          processStartedAt: options.startedAt ?? STARTED_SOON,
           warn: (line) => {
             warnings.push(line)
           },
@@ -279,6 +304,10 @@ async function restartedPane(
     router(): UserTurnRouter {
       if (routing === undefined) throw new Error("the pane's router is absent")
       return routing.router
+    },
+    state(): UserTurnState {
+      if (routing === undefined) throw new Error("the pane's router is absent")
+      return routing.state
     },
     async close() {
       await settled()
@@ -404,11 +433,62 @@ test("a Send this release kept as its card keeps it when its frame comes back, a
     acceptance: "legacy",
     reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
   })
-  const pane = await restartedPane(fake, [], "this release")
+  const pane = await restartedPane(fake, [], { wrote: "this release" })
   try {
     await expectCard(pane)
     expect(fake.requests).toEqual([])
   } finally {
     await pane.close()
+  }
+})
+
+// R3's bound is an hour after the attempt: past it Dispatch may have shown the person that the
+// Send did not reach the agent, and they may have sent it again. The frame of a Send whose attempt
+// Dispatch opened more than an hour before this process started gets the cannot-tell reply, whose
+// reason keeps the attempt held at Dispatch, is never handed to Claude Code nor shown as a card,
+// and a later frame of it settles with no request, as the turn file records the reply.
+test("a late frame of a Send whose attempt Dispatch opened more than an hour before this process started gets the cannot-tell reply and is never run", async () => {
+  for (const reply of [{ author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY }, undefined]) {
+    const fake = dispatchFake(
+      reply === undefined ? { acceptance: "legacy" } : { acceptance: "legacy", reply },
+    )
+    const pane = await restartedPane(fake, [], { startedAt: CREATED_MS + HOUR_MS + 1 })
+    try {
+      expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+      expect(pane.lines).toEqual([])
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([
+        { error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread", followUp: false },
+      ])
+      expect(pane.state().receiptConfirmed(`${S2}#1`)).toBe(true)
+      expect(pane.warnings.filter((line) => line.includes("arrives as a card"))).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
+// Claude Code folds inputs that wait behind a turn into one row, whose lines then hold each
+// input's lines. A row whose lines hold the Send's, by the line rule, is the earlier process's
+// write of it, beside others' words; a line that says more than the Send's words is another input.
+test("a Send whose words Claude Code folded into one row with other inputs keeps its card, and a line that says more than its words holds none of them", async () => {
+  const folded = dispatchFake({ acceptance: "legacy" })
+  const foldedPane = await restartedPane(folded, [
+    { text: `an input before it\n  ${STORED}\n\nan input after it`, at: CREATED_MS },
+  ])
+  try {
+    await expectCard(foldedPane)
+    expect(folded.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+  } finally {
+    await foldedPane.close()
+  }
+  const longer = dispatchFake({ acceptance: "legacy" })
+  const longerPane = await restartedPane(longer, [
+    { text: `an input before it\n${STORED} and more`, at: CREATED_MS },
+  ])
+  try {
+    await expectPersonTurn(longerPane, longer)
+  } finally {
+    await longerPane.close()
   }
 })
