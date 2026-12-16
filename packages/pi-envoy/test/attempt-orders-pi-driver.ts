@@ -195,7 +195,7 @@ export class PiOrderDriver implements HostDriver {
     // process's fetch, even after a restart, including requests made by async continuations.
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
-      if (url.hostname !== "dispatch.test" || !url.pathname.startsWith("/api/v1/messages/"))
+      if (url.hostname !== "dispatch.test" || !/^\/api\/v[12]\/messages\//.test(url.pathname))
         return responseWithRegistration(input, init, {});
       const process = processScope.getStore();
       if (process === undefined) throw new Error("Dispatch request without a Pi process identity");
