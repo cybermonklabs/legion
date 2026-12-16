@@ -355,9 +355,9 @@ export function assistantRanTool(message: unknown): boolean {
 
 /** The provider's refusal of the turn an assistant message ended, or undefined when that message
  * is not one: Oh My Pi stops such a reply with `error` and words it in `errorMessage`
- * (`AssistantMessage` in `src/omp-host.d.ts`; `packages/pi-envoy/extensions/askgate/askgate.ts`
- * reads the same pair). A refusal the host could not word still has to read as a refusal, so the
- * stop reason alone stands in for the words. Claude Code never comes here: its own `StopFailure`
+ * (`AssistantMessage` in `packages/ai/src/types.ts` of cybermonklabs/oh-my-pi). A refusal the
+ * host could not word still has to read as a refusal, so the stop reason alone stands in for the
+ * words. Claude Code never comes here: its own `StopFailure`
  * hook is what says a turn ended on an API error, and hands the error text with it. */
 export function assistantRefusal(message: unknown): string | undefined {
   if (typeof message !== "object" || message === null) return undefined;

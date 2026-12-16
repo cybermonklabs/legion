@@ -1454,8 +1454,27 @@ check "writes empty=true, which every restore, install and setup step of ci.yaml
   "$(has "$(cat "$temp/output")" "empty=true")"
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
 check "runs no Bazel command" "$(is "$calls" "")"
+
+new_case "restores names go-envoy-darwin-vet for a part that holds the envoy module's darwin vet"
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-darwin-vet=true" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")"
+check "writes go-envoy-infra=false, as the vet is no test of the infra module" \
+  "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "says so" "$(contains "$out" "go-envoy-darwin-vet=true")"
+check "runs no Bazel command" "$(is "$calls" "")"
+
+new_case "restores writes go-envoy-darwin-vet=false for the other darwin vets and a near name"
+select_leg test-arm64 1 '["//packages/envoy/infra:go_vet_darwin", "//packages/daemon:go_vet_darwin", "//packages/envoy:go_vet_darwin_extra"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
+check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
+check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 
 # targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
 # those numbers: restores, the leg's first step after the download, accepts each and refuses

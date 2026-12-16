@@ -12,16 +12,15 @@
 // to any method, and an echo of the presented credential. One table runs each kind of answer with
 // a host, with none and under Claude Code. The other rows hold the paths it refuses before
 // anything is sent, the credential it presents and the session its trade names, with a host and
-// without one, and that a session whose AskGate is on sends a write as every other session does.
+// without one, and that each write method is sent with its body.
 
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { type AskgateMode, processStart } from "../askgate-marker";
 import { runDispatchCli } from "../dispatch-cli";
 import { type ResultEntry, readResultsSince } from "../dispatch-session-state";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -277,22 +276,6 @@ function claudeEnvironment(
     DISPATCH_HOST: "claude",
     CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION,
   };
-}
-
-/**
- * The AskGate record of session `id` under `stateDir`, in the format the gate writes and as
- * dispatch-askgate.test.ts writes it: one owner file naming its process and its marker store, in
- * `mode`. The owner is this test process, which stands in for a live Oh My Pi. Answers the owner
- * file's path.
- */
-function writeRecord(stateDir: string, id: string, mode: AskgateMode): string {
-  const owner = { pid: process.pid, start: processStart(process.pid) ?? "" };
-  const store = join(stateDir, "askgate", `${owner.pid}-${owner.start}`);
-  const file = join(stateDir, "sessions", id, "askgate", `${owner.pid}-${owner.start}.json`);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ v: 2, ...owner, store, mode }));
-  mkdirSync(join(store, "markers"), { recursive: true });
-  return file;
 }
 
 /** Session `id`'s ledger under `stateDir`, one entry per line, as the CLI appends it; none where
@@ -1021,7 +1004,7 @@ describe("the session's ledger", () => {
   );
 });
 
-describe("AskGate", () => {
+describe("each write method", () => {
   /** A write route of each method, each one a named `dispatch` command also sends. */
   const WRITES = [
     ["POST", "/api/v1/issues/ACME-1/comments"],
@@ -1030,20 +1013,12 @@ describe("AskGate", () => {
     ["DELETE", "/api/v1/issues/ACME-1/claim"],
   ] as const;
 
-  test.each(
-    (["with a host", "with no host"] as const).flatMap((run) =>
-      (["block", "warn", "a record that cannot be read"] as const).map(
-        (gate) => [run, gate] as const
-      )
-    )
-  )(
-    "in a session whose AskGate is on, each write method is sent and Dispatch's answer printed: %s, %s",
-    async (run, gate) => {
+  test.each(["with a host", "with no host"] as const)(
+    "is sent with its body and Dispatch's answer printed: %s",
+    async (run) => {
       const broker = stubBroker(300);
       const server = stubDispatch();
       const stateDir = tempDir();
-      const file = writeRecord(stateDir, SESSION, gate === "warn" ? "warn" : "block");
-      if (gate === "a record that cannot be read") writeFileSync(file, "{not json");
       const env =
         run === "with a host"
           ? sessionEnvironment(broker.url, server.url, stateDir)
