@@ -292,6 +292,7 @@ from ci_images import (
     DIGEST,
     UPSTREAM,
     built_image,
+    canonical_host,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -1178,9 +1179,9 @@ def note(path: Path, line: int, text: str, how: str, runner: bool = False) -> No
 def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
     """Rules 4, 5, 6 and 7: one reference, read against the rows. A reference the runner pulls,
     a job's `services:` or `container:` image, names the package as RUNNER_REGISTRY; any other
-    reference names it as REGISTRY or RUNNER_REGISTRY, one package under either spelling."""
+    reference names the one package under either spelling, which ci_images.canonical_host reads,
+    and no other registry."""
     registry = RUNNER_REGISTRY if runner else REGISTRY
-    accepted = {RUNNER_REGISTRY} if runner else {REGISTRY, RUNNER_REGISTRY}
     parts = split_reference(text)
     if parts is None:
         problems.append(
@@ -1190,16 +1191,19 @@ def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
         return
     host, repository, tag, digest = parts
     named = f"{host}/{repository}" if host else repository
-    if runner and named == REGISTRY:
+    # One package under either spelling of its host, as every other reader of a reference and
+    # tools/bazelci/runtimeinputs read it; another port is another registry.
+    package = f"{canonical_host(host)}/{repository}" if host else repository
+    if runner and package == REGISTRY and named != RUNNER_REGISTRY:
         problems.append(
-            f"{path}:{line}: {how} names {REGISTRY}, and before the runner pulls an image of the "
-            f"registry host ghcr.io it logs in there with the job's token: a login this public "
-            f"package does not need, which fails the job before its first step when it fails. "
-            f"Write {RUNNER_REGISTRY}@<digest>, the same package, which the runner pulls with no "
-            f"login (rule 4 of this check's header says why)."
+            f"{path}:{line}: {how} names {one_line(named)}, and before the runner pulls an image "
+            f"of the registry host ghcr.io it logs in there with the job's token: a login this "
+            f"public package does not need, which fails the job before its first step when it "
+            f"fails. Write {RUNNER_REGISTRY}@<digest>, the same package, which the runner pulls "
+            f"with no login (rule 4 of this check's header says why)."
         )
         return
-    if named not in accepted:
+    if package != REGISTRY:
         problems.append(
             f"{path}:{line}: {how} names {one_line(named)}, and every image a CI job fetches is "
             f"a copy in {REGISTRY}. Add a row for it to {CI_IMAGES}, which {MIRROR_JOB} "

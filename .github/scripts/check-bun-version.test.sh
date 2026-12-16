@@ -360,6 +360,39 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f
 run_check "$root"
 check "a row whose upstream host carries a port passes" "$(is "$status" 0)"
 
+# A job's services: and container: images name the package as ghcr.io:443, so that the runner
+# pulls them with no login (rule 4 of check-ci-images.sh), and a Dockerfile may name it that way
+# too: one package under either spelling of its host (ci_images.canonical_host), so a base on it
+# is read against the rows either way. Another port is another registry, and no row of this file.
+root=$(fixture mirror-bun-443-drift)
+mirror_row "$root" docker.io/oven/bun:1.4.2-slim
+printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a ghcr.io:443 base on a row copying another Bun release fails" "$(is "$status" 1)"
+check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
+
+root=$(fixture mirror-bun-443-unknown-digest)
+mirror_row "$root" docker.io/oven/bun:1.3.14-slim
+printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a ghcr.io:443 base naming a digest no row holds fails" "$(is "$status" 1)"
+
+root=$(fixture mirror-bun-443-pinned)
+mirror_row "$root" docker.io/oven/bun:1.3.14-slim
+printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a ghcr.io:443 base on the pinned row passes" "$(is "$status" 0)"
+
+root=$(fixture mirror-bun-other-port)
+mirror_row "$root" docker.io/oven/bun:1.4.2-slim
+printf 'FROM ghcr.io:5000/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "another port is another registry, and no row of this file, so the base is no Bun of ours" "$(is "$status" 0)"
+
 echo "case: rule 7 — a tool manager that installs bun"
 for manifest in mise.toml .mise.toml mise.local.toml .mise.local.toml .config/mise.toml \
   .config/mise/config.toml .mise/config.toml; do

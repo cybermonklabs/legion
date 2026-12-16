@@ -83,7 +83,7 @@ from pathlib import Path
 
 import yaml
 
-from ci_images import split_reference
+from ci_images import same_repository, split_reference
 
 
 class LineLoader(yaml.SafeLoader):
@@ -576,7 +576,7 @@ for dockerfile in dockerfiles:
                     f"{dockerfile}:{number}: {one_line(image)} hardcodes its Bun tag — use "
                     f"oven/bun:${{BUN_VERSION}} and ARG BUN_VERSION={pinned}"
                 )
-        elif upper.startswith("FROM ") and MIRROR_REGISTRY in stripped.lower():
+        elif upper.startswith("FROM ") and same_repository(stripped.split()[1], MIRROR_REGISTRY):
             image = stripped.split()[1]
             digest = reference_parts(image)[3]
             upstream = mirror_rows().get(digest) if digest else None
