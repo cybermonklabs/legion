@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `check-ci-images.sh`: one red case per rule it enforces, under the mode that owns
-# that refusal, one per ground of its exception list, and the repository's own tree in the
-# package mode, which is the one mode a case of it is left for.
+# that refusal (rule 1, which both modes run, under each of them), one per ground of its
+# exception list, and the repository's own tree in the package mode, which is the one mode a
+# case of it is left for.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script, the path model its sweep walks the tree with (workflow_paths.py) and the reference
@@ -26,9 +27,11 @@
 # So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
-# files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
-# mode that owns its refusal, and one case holds each mode to its own half — the tree mode runs
-# the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
+# files of the tree, and `package` runs the two that read ghcr.io. Both run rule 1, since a row
+# either mode cannot read would pass unread. Each case runs under the mode that owns its
+# refusal, and one case holds each mode to its own half — the tree mode runs the stand-in for
+# the network never, and the package mode passes a tree the tree mode refuses for a rule other
+# than rule 1.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
@@ -643,6 +646,38 @@ check "and the directory the target's data must hold" \
   "$(contains "$out" 'give the target every file of \.github/docker in its data')"
 check "and prints no count of the rows it read" \
   "$(is "$(contains "$out" 'of them in the package')" false)"
+
+echo "case: rule 1 in the tree mode — the same refusal, with no runfiles remedy"
+# The tree mode's Bazel test runs in the checkout, whose files are all there, so a Dockerfile
+# missing in that mode is missing from the repository, and the target's data are no remedy.
+root=$(fixture built-dockerfile-absent-tree)
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: .github/docker/absent.Dockerfile
+    tag: absent-60718293
+    digest: $BROWSER
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the Dockerfile" \
+  "$(contains "$out" 'this row is built from \.github/docker/absent\.Dockerfile, and this tree holds no such file')"
+check "and gives no runfiles remedy" "$(is "$(contains "$out" 'give the target every file')" false)"
+
+echo "case: rule 1 — a built value holding a newline is quoted on one line"
+# Each part of the refusal that comes from the row is quoted through one_line, the directory the
+# runfiles remedy names among them, so a newline in the value cannot start a line the Actions
+# runner reads as a workflow command.
+root=$(fixture built-value-newline)
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: ".github/dock\n::error::forged/x.Dockerfile"
+    tag: x-60718293
+    digest: $BROWSER
+YAML
+run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the directory on one line" \
+  "$(contains "$out" 'give the target every file of \.github/dock ::error::forged in its data')"
+check "and starts no line with the value's workflow command" \
+  "$(is "$(contains "$out" '^::error::forged')" false)"
 
 echo "case: rule 10 — a built index must carry the recipe on both platforms"
 root=$(fixture built-index)

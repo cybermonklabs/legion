@@ -662,13 +662,19 @@ for row in rows:
     kind, source = kind_and_source
     tag, digest = row.get("tag"), row.get("digest")
     if kind == BUILT and not Path(source).is_file():
+        # As the Bazel test, the package mode's tree is the target's runfiles, so a file the
+        # checkout holds can be missing there. The tree mode's test runs in the checkout itself.
+        runfiles = (
+            f" As the Bazel test, this mode's tree is the target's runfiles: give the target every "
+            f"file of {one_line(Path(source).parent.as_posix())} in its data."
+            if MODE == PACKAGE
+            else ""
+        )
         problems.append(
             f"{CI_IMAGES}:{key_line(row, 'built')}: this row is built from "
             f"{one_line(source)}, and this tree holds no such file, so nothing builds the "
             f"row and rule 10 has no recipe to hold its image to. Name a Dockerfile in "
-            f"{', '.join(BUILT_IMAGES)}, or delete the row. Where this check runs as a Bazel "
-            f"test, its tree is the target's runfiles: give the target every file of "
-            f"{Path(source).parent.as_posix()} in its data."
+            f"{', '.join(BUILT_IMAGES)}, or delete the row.{runfiles}"
         )
         continue
     if not isinstance(tag, str) or not tag.strip():
