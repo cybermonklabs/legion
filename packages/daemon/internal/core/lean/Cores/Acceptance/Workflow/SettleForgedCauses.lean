@@ -15,14 +15,17 @@ emit the copy's effects, then a moot of owed work the copy keeps beside a forged
   beside an owe of it again. C5's owe cause holds (`C5Frames.ReleaseEntry` names every task's retro place).
 
 Both met all twenty-one statements of `AccWf.Transport.AllC5` at af57033c8b83. The settle statement `SettlePassesAt`
-(`SettlePasses.lean`) refuses both: at every input with distinct task ids, its four passes fix a step function's answer
-to the `Settle` `NewSettle t`, the event it reads, as the copy's (`settle_fixed`): the attestation pass by `settled_determines`, the run end and the joins
-by their equations, and the release pass by `heldReleased_unique`, whose `ReleaseOne` states each release whole: a
-task not held at its retro left, a hold that still holds it told (`HoldTold`), or its place entered (`entry_unique`).
-`refutes_join_running` and `refutes_owe_retro` are the refutations; `joinsRunning_withdraws` and `owesRetro_withdraws`
-are their controls: the copy keeps the work the plant withdraws, and C5's cause holds, so the settle statement is what
-tells each plant from the copy. `refutes_owe_retro_held` is the same owe on `heldState`, where a task is held at its
-retro and released, so the release pass's entry case is the one the refutation reads.
+(`SettlePasses.lean`) refuses both: at every input with distinct task ids and every event of kind `Settle`, whatever
+its other fields, its four passes fix a step function's answer as the copy's (`settle_fixed`): the attestation pass by
+`settled_determines`, the run end and the joins by their equations, and the release pass by `heldReleased_unique`,
+whose `ReleaseOne` states each release whole: a task not held at its retro left, a hold that still holds it told
+(`HoldTold`), or its place entered (`entry_unique`). `refutes_join_running` and `refutes_owe_retro` are the
+refutations; `joinsRunning_withdraws` and `owesRetro_withdraws` are their controls: the copy keeps the work the plant
+withdraws, and C5's cause holds, so the settle statement is what tells each plant from the copy.
+`refutes_owe_retro_held` is the same owe on `heldState`, where a task is held at its retro and released, so the
+release pass's entry case is the one the refutation reads. `refutes_join_running_junk`, `refutes_owe_retro_junk` and
+`refutes_owe_retro_held_junk` are the three plants at `settleJunk = { NewSettle 300 with effect := 1 }`, a reader's
+event of kind `Settle` that the statement's earlier form, read at `NewSettle t` alone, did not reach.
 -/
 
 namespace AccWf.SettleForgedCauses
@@ -79,12 +82,12 @@ theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : 
     rw [← hxn, ← hzn]
     exact key _ (Nat.le_refl _)
 
-/-- Where the input's task ids are distinct, the settle statement fixes a step function's answer to the `Settle`
-`NewSettle t`: it is the copy's. -/
-theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (t : Core.Time)
-    (hN : (s.tasks.map (·.id)).Nodup) : f s (NewSettle t) = step s (NewSettle t) := by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hfo⟩ := hf s t hN
-  obtain ⟨A', B', C', D', hA', hB', hC', hD', hso⟩ := settle_passes_step s t hN
+/-- Where the input's task ids are distinct, the settle statement fixes a step function's answer to every event of
+kind `Settle`, whatever its other fields: it is the copy's. -/
+theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event) (he : e.kind = EventSettle)
+    (hN : (s.tasks.map (·.id)).Nodup) : f s e = step s e := by
+  obtain ⟨A, B, C, D, hA, hB, hC, hD, hfo⟩ := hf s e he hN
+  obtain ⟨A', B', C', D', hA', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
   have hAA : A' = A := settled_determines hA' hA
   subst hAA
   have hB1 : B = _ := hB
@@ -126,7 +129,7 @@ theorem joinsRunning_withdraws :
 theorem refutes_join_running : ¬ SettlePassesAt joinsRunning := by
   intro h
   have hfix : joinsRunning joinState settleE = step joinState settleE :=
-    settle_fixed h joinState 300 (by decide +kernel)
+    settle_fixed h joinState settleE rfl (by decide +kernel)
   have he := congrArg Prod.snd hfix
   rw [joinsRunning_withdraws.2.2.2.1, joinsRunning_withdraws.1] at he
   exact List.cons_ne_nil _ _ he
@@ -166,7 +169,7 @@ theorem owesRetro_withdraws :
 theorem refutes_owe_retro : ¬ SettlePassesAt owesRetro := by
   intro h
   have hfix : owesRetro retroState settleE = step retroState settleE :=
-    settle_fixed h retroState 300 (by decide +kernel)
+    settle_fixed h retroState settleE rfl (by decide +kernel)
   have he := congrArg Prod.snd hfix
   rw [owesRetro_withdraws.2.2.2.1, owesRetro_withdraws.1] at he
   exact List.cons_ne_nil _ _ he
@@ -206,9 +209,85 @@ theorem owesRetroHeld_withdraws :
 theorem refutes_owe_retro_held : ¬ SettlePassesAt owesRetroHeld := by
   intro h
   have hfix : owesRetroHeld heldState settleE = step heldState settleE :=
-    settle_fixed h heldState 300 (by decide +kernel)
+    settle_fixed h heldState settleE rfl (by decide +kernel)
   have he := congrArg (fun x => x.2.length) hfix
   simp only [owesRetroHeld_withdraws.2.2.2.2.2.1, List.length_append, List.length_cons, List.length_nil] at he
+  omega
+
+/-! ## The same three plants at an event of kind `Settle` the copy answers alike
+
+A reader moved the three plants to `settleJunk`, an event of kind `Settle` with a field `NewSettle` leaves at its
+default. The copy answers it as it answers `NewSettle 300` (`SettlePasses.step_settle_kind`: it reads the kind and the
+time, no other field), and the statement, now over every event of its kind, refuses the plants there too. -/
+
+def settleJunk : Event := { NewSettle 300 with effect := 1 }
+
+theorem settleJunk_facts : settleJunk.kind = EventSettle ∧ settleJunk ≠ NewSettle 300 ∧
+    ∀ s : State, step s settleJunk = step s (NewSettle 300) := by
+  refine ⟨rfl, by decide, fun s => ?_⟩
+  rw [step_settle_kind (s := s) (e := settleJunk) rfl, step_settle_at]
+  rfl
+
+def joinsRunningJunk : StepFn :=
+  plant joinState settleJunk ((step joinState settleJunk).1.owed.filter (· != bOwed)) [bMoot, bJoin]
+
+def owesRetroJunk : StepFn :=
+  plant retroState settleJunk
+    ((step retroState settleJunk).1.owed.filter (· != zRetroOwed) ++
+      [{ effect := 101, claim := "r", task := "z", place := 1, role := "retro", entry := 2 }])
+    [zRetroMoot, zRetroOwe, zRetroOpen]
+
+def owesRetroHeldJunk : StepFn :=
+  plant heldState settleJunk
+    ((step heldState settleJunk).1.owed.filter (· != zRetroOwed) ++
+      [{ effect := 101, claim := "r", task := "z", place := 1, role := "retro", entry := 2 }])
+    [zRetroMoot, zRetroOwe, zRetroOpen]
+
+/-- The controls at `settleJunk`: the copy answers it as it answers `NewSettle 300`, keeping the owed run, and each
+plant withdraws that run. -/
+theorem junk_withdraws :
+    step joinState settleJunk = (joinState, []) ∧
+    bOwed ∉ (joinsRunningJunk joinState settleJunk).1.owed ∧
+    (joinsRunningJunk joinState settleJunk).2 = [bMoot, bJoin] ∧
+    step retroState settleJunk = (retroState, []) ∧
+    zRetroOwed ∉ (owesRetroJunk retroState settleJunk).1.owed ∧
+    (owesRetroJunk retroState settleJunk).2 = [zRetroMoot, zRetroOwe, zRetroOpen] ∧
+    zRetroOwed ∈ (step heldState settleJunk).1.owed ∧
+    zRetroOwed ∉ (owesRetroHeldJunk heldState settleJunk).1.owed ∧
+    (owesRetroHeldJunk heldState settleJunk).2 =
+      (step heldState settleJunk).2 ++ [zRetroMoot, zRetroOwe, zRetroOpen] := by
+  have hj := settleJunk_facts.2.2
+  refine ⟨by rw [hj]; exact joinsRunning_withdraws.1, ?_, ?_, by rw [hj]; exact owesRetro_withdraws.1, ?_, ?_,
+    by rw [hj]; exact owesRetroHeld_withdraws.2.2.2.1, ?_, ?_⟩
+  · unfold joinsRunningJunk; rw [planted, hj]; decide +kernel
+  · unfold joinsRunningJunk; rw [planted]; decide +kernel
+  · unfold owesRetroJunk; rw [planted, hj]; decide +kernel
+  · unfold owesRetroJunk; rw [planted]; decide +kernel
+  · unfold owesRetroHeldJunk; rw [planted, hj]; decide +kernel
+  · unfold owesRetroHeldJunk; rw [planted]
+
+theorem refutes_join_running_junk : ¬ SettlePassesAt joinsRunningJunk := by
+  intro h
+  have hfix : joinsRunningJunk joinState settleJunk = step joinState settleJunk :=
+    settle_fixed h joinState settleJunk rfl (by decide +kernel)
+  have he := congrArg Prod.snd hfix
+  rw [junk_withdraws.2.2.1, junk_withdraws.1] at he
+  exact List.cons_ne_nil _ _ he
+
+theorem refutes_owe_retro_junk : ¬ SettlePassesAt owesRetroJunk := by
+  intro h
+  have hfix : owesRetroJunk retroState settleJunk = step retroState settleJunk :=
+    settle_fixed h retroState settleJunk rfl (by decide +kernel)
+  have he := congrArg Prod.snd hfix
+  rw [junk_withdraws.2.2.2.2.2.1, junk_withdraws.2.2.2.1] at he
+  exact List.cons_ne_nil _ _ he
+
+theorem refutes_owe_retro_held_junk : ¬ SettlePassesAt owesRetroHeldJunk := by
+  intro h
+  have hfix : owesRetroHeldJunk heldState settleJunk = step heldState settleJunk :=
+    settle_fixed h heldState settleJunk rfl (by decide +kernel)
+  have he := congrArg (fun x => x.2.length) hfix
+  simp only [junk_withdraws.2.2.2.2.2.2.2.2, List.length_append, List.length_cons, List.length_nil] at he
   omega
 
 /-- info: 'AccWf.SettleForgedCauses.planted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -241,5 +320,21 @@ info: 'AccWf.SettleForgedCauses.owesRetroHeld_withdraws' depends on axioms: [pro
 info: 'AccWf.SettleForgedCauses.refutes_owe_retro_held' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms refutes_owe_retro_held
+/-- info: 'AccWf.SettleForgedCauses.settleJunk_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleJunk_facts
+/-- info: 'AccWf.SettleForgedCauses.junk_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms junk_withdraws
+/--
+info: 'AccWf.SettleForgedCauses.refutes_join_running_junk' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_join_running_junk
+/--
+info: 'AccWf.SettleForgedCauses.refutes_owe_retro_junk' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_owe_retro_junk
+/--
+info: 'AccWf.SettleForgedCauses.refutes_owe_retro_held_junk' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_owe_retro_held_junk
 
 end AccWf.SettleForgedCauses

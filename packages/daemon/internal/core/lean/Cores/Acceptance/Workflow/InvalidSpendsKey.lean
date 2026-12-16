@@ -198,9 +198,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
       decide +kernel
     · rw [broken_other h]
       exact waiters_keep_order s e ho
-  · intro s t hN
-    rw [broken_kind (show ¬ EventSettle = EventReport by decide)]
-    exact settle_passes_step s t hN
+  · intro s e he hN
+    rw [broken_kind (by rw [he]; decide)]
+    exact settle_passes_step s e he hN
 
 /-- After the copy's refusal the same report with its body is taken and the planner's task moves on; after `broken`'s,
 it is refused HANDOFF_RETRY_CHANGED. -/
