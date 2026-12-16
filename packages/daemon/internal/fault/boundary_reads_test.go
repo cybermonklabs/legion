@@ -7,7 +7,6 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -150,28 +149,20 @@ func plantedSQLStateText(err error) string {
 		})
 	})
 
-	// The daemon module's directory in the checkout: under Bazel the test runs in its runfiles,
-	// which hold no module (testcheckout).
+	// The daemon module's packages, as `go list ./...` lists them (testtypes.ModulePackages), from
+	// the module's directory in the checkout: under Bazel the test runs in its runfiles, which hold
+	// no module (testcheckout).
 	root := testcheckout.In(t, filepath.Join("..", ".."))
-	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "./...")
-	cmd.Dir = root
-	out, err := cmd.Output()
+	listed, err := testtypes.ModulePackages(daemonModule, root)
 	if err != nil {
-		if e, ok := err.(*exec.ExitError); ok {
-			t.Fatalf("list daemon packages: %v: %s", err, e.Stderr)
-		}
 		t.Fatal(err)
 	}
 	var rows []string
-	for pathAndDir := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		path, dir, ok := strings.Cut(pathAndDir, "\t")
-		if !ok {
-			t.Fatalf("go list returned no directory for %q", pathAndDir)
-		}
-		if exemptBoundaryPackage(path) {
+	for _, listed := range listed {
+		if exemptBoundaryPackage(listed.Path) {
 			continue
 		}
-		pkg, err := testtypes.CheckPackage(fset, imports, path, dir)
+		pkg, err := testtypes.CheckPackage(fset, imports, listed.Path, listed.Dir)
 		if err != nil {
 			t.Errorf("%v", err)
 			continue
