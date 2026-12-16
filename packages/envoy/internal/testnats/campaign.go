@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"fmt"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -24,6 +25,38 @@ func (c *Cluster) Campaign() int {
 		}
 	}
 	return started
+}
+
+// MoveMetaLeader hands the JetStream meta group to member i from whichever running member leads
+// it (natsserver.Server.MeasureStepDownMeta, which only the hooked server forced-order.sh builds
+// declares), until i leads it, and then waits for the cluster to be ready (AwaitReady), each wait
+// bounded by the test's deadline. A row that needs the meta leader to be another member than one
+// it names, such as the member that stores an R1 stream, moves it here.
+func (c *Cluster) MoveMetaLeader(t testing.TB, i int) {
+	t.Helper()
+	target := c.Servers[i].natsServer()
+	if target == nil {
+		t.Fatalf("member %s is not running, so it cannot lead the meta group", c.Name(i))
+	}
+	preferred := target.NodeName()
+	until(t, boundOf(t), fmt.Sprintf("member %s to lead the JetStream meta group", c.Name(i)), func() (string, bool) {
+		leader := c.MetaLeader()
+		switch {
+		case leader == i:
+			return "it leads", true
+		case leader < 0:
+			return "no running member leads the meta group", false
+		}
+		srv := c.Servers[leader].natsServer()
+		if srv == nil {
+			return fmt.Sprintf("the meta leader %s stopped", c.Name(leader)), false
+		}
+		if err := srv.MeasureStepDownMeta(preferred); err != nil {
+			return fmt.Sprintf("the meta leader %s did not step down: %v", c.Name(leader), err), false
+		}
+		return fmt.Sprintf("the meta leader %s stepped down for %s", c.Name(leader), c.Name(i)), false
+	})
+	c.AwaitReady(t)
 }
 
 // ObserveFollowers puts each running member's copy of consumer's Raft group, on stream in the

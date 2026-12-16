@@ -124,18 +124,7 @@ Where neither sign-in serves the work, a person mints a personal token:
    link the `dispatch` command prints points there, and a pasted dashboard link on either address
    resolves.
 
-   The same file holds the agent's other two sections: `envoy`, the listener its session connects
-   to, and `askgate`, the switch for AskGate, the review that some writes of a main session's
-   `dispatch` commands get before they post. AskGate is off unless this file turns it on for the
-   session that reads it, since each review sends the session's context to a model:
-
-   ```json
-   { "askgate": { "enabled": true } }
-   ```
-
-   Only that file switches it. A checkout's `.envoy/envoy.json` can carry an `askgate` section,
-   and nothing reads it; the session says so in its start notice.
-   [AskGate](/legion/dispatch/for-agents/#what-askgate-reviews) says what it reviews.
+   The same file holds the agent's `envoy` section, the listener its session connects to.
 
 Dispatch attributes a personal token's writes to its owner, shown beside the agent's name.
 An issue an agent creates without an explicit assignee normally takes the person its token acts
@@ -179,8 +168,8 @@ New epic waits for the create's answer before registering parent changes. Start 
 
 A command that a Dispatch spec defines, given several problems, is refused once with every problem
 listed, so the next run can fix them all. It exits 0 when it wrote or read. It exits 1 when Dispatch
-or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token
-at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing.
+refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the
+secrets broker failed, or Dispatch kept no answer for a call that writes nothing.
 `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch
 answers without `needs_change` (a Dispatch older than the command), or when their write's answer
 is lost. A spec command exits 2 on a usage error, such as flags it refused before any request,
@@ -215,7 +204,6 @@ Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
 The command prints the complete JSON answer, including `unread` and fields a later server adds.
-It works with block-mode AskGate without a review or marker.
 A Dispatch refusal prints its code and exits 1.
 Malformed JSON or an invalid body shape exits 2 before any request.
 
@@ -236,35 +224,6 @@ bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
 
 `--body-json-file -` reads the same object from stdin.
 After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
-
-## What AskGate reviews
-
-In an Oh My Pi session with the Envoy plugin and AskGate turned on, a model review (two model calls for a write that opens a new ask) checks these writes of the main
-agent's `dispatch` commands before they post: `dispatch ask`, `message`, `edit-ask`, `answer`,
-`comment`, `doc-edit`, `request-approval`, an `issue` with a spec, an `artifact` that uploads a
-markdown document, and the four corrections of a post AskGate reviewed: `edit-comment`,
-`delete-comment`, `edit-message` and `delete-message`. Every other command posts unreviewed. The
-comment POST that `dispatch proxy` sends for a tool posts unreviewed too, in block mode as well
-([The proxy](#the-proxy) says why). A review that sends the write back carries the reason and the
-fix; in the default mode the write does not post until the agent corrects it.
-
-AskGate reads one form of the call, so that the bytes it reviews are the bytes that post:
-
-```
-[cd <literal path> && ] dispatch <subcommand> <literal words…> [2>&1] [<<'DELIM' … DELIM] [| head|tail [-n N]]
-```
-
-Every word is literal, and nothing else is in the call but one trailing `head` or `tail` stage that
-reads its output. A quoted word may run over several lines, and a backslash at the end of a line
-continues the command. Text from a file goes in a `--<field>-file <path>` flag or in one
-here-document whose delimiter is quoted. A call in any other form, or a write another command would
-run (`bash -c '…'`, `eval`, a function), runs as written: AskGate does not read it. The `dispatch`
-command then finds no reviewed marker for the write. In the default warn mode it posts the write
-with a `dispatch: warning:` line and records it as unreviewed; in block mode (`OMP_ASKGATE=block`)
-it refuses the write and says which form to send. Send the write alone, in the form above, so that
-it is reviewed.
-
-`{ "askgate": { "enabled": true } }` in the session's own `envoy.json` turns the review on; it is off without it.
 
 ## Ask, comment, suggest, or message
 
@@ -610,8 +569,8 @@ share that one deadline.
 The command prints one line on stderr for each write that waits, naming its key and the longest it
 waits; it says the write is still running after `409 KEY_IN_FLIGHT`, and that it may still be
 running after silence alone.
-A caller that names a deadline of its own, such as a delivery reply or an AskGate record inside an
-agent's process, ends such a write at that deadline as still running on Dispatch under its key,
+A caller that names a deadline of its own, such as a delivery reply inside an agent's process, ends
+such a write at that deadline as still running on Dispatch under its key,
 and the same request under that key collects the outcome once Dispatch's run ends.
 An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
 attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
@@ -734,19 +693,17 @@ The proxy sends two kinds of request, and refuses every other one:
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
-write, the write goes through that command, so AskGate reviews it wherever AskGate gates that
-command. The proxy's refusal of the write names that command. Where no other `dispatch` command
-sends a write under `/api/v1`, the refusal names `dispatch api --method`, which sends it. The
+write, the write goes through that command, and the proxy's refusal of the write names that
+command. Where no other `dispatch` command sends a write under `/api/v1`, the refusal names
+`dispatch api --method`, which sends it. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
 So the tool sends the comment again itself, with the same key.
 
-The comment POST passes no AskGate review, because `dispatch proxy` is not one of the writes that
-AskGate gates. The `dispatch` command asks for no reviewed marker for it, in block mode too.
-Dispatch's server checks no marker. So a role that holds the bearer of `DISPATCH_TOKEN_FILE` can
-already send the same comment with `curl` and no review. The proxy keeps that reach for a role
-under `DISPATCH_TOKEN_BROKER=1`, and only for a comment that carries an `Idempotency-Key`.
+A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
+`curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
+comment that carries an `Idempotency-Key`.
 
 The proxy listens on a unix socket only, and opens no TCP port. The roles of a pod share the pod's
 network, so a TCP port would let another role act as this role's session. The proxy makes the
