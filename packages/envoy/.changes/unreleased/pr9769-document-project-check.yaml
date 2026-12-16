@@ -11,7 +11,9 @@ body: |-
   document, an issue or a project that does not exist, and the route's handler does not run. An open
   document socket closes at its next heartbeat once its person can no longer see the project. A
   personal token names no project, so it no longer reads a private project's documents; it reads a
-  public project's documents as before.
+  public project's documents as before. A request to one of those routes whose credential does not
+  resolve now gets its 401 or 503 before anything else, where some routes refused a malformed body
+  first.
 time: 2026-12-15T23:34:01Z
 custom:
     Issue: pr9769

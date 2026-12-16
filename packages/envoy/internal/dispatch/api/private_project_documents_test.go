@@ -301,21 +301,26 @@ func TestEveryRouteThatNamesADocumentHoldsItToItsProject(t *testing.T) {
 }
 
 // documentCaller is one of the credentials a request for a document carries: a person's sign-in at
-// a browser, or that person's personal token.
+// a browser, that person's personal token, or none at all.
 type documentCaller struct {
 	name string
 	// present names the caller on a request, as that credential is presented.
 	present func(*http.Request)
+	// anonymous is the caller that presents no credential, whom every target, hidden, public or
+	// missing, must answer alike.
+	anonymous bool
 }
 
-// deniedCallers are the credentials of the person the private project's access list does not name:
-// their browser and their personal token, which lists no project at all.
+// deniedCallers are the credentials of the person the private project's access list does not name
+// - their browser and their personal token, which lists no project at all - and a request that
+// carries no credential.
 func (rig *privateDocumentRig) deniedCallers(t *testing.T) []documentCaller {
 	t.Helper()
 	token := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
 	return []documentCaller{
-		{"at a browser", func(r *http.Request) { r.Header.Set("X-Dispatch-User", unlistedPerson) }},
-		{"by a personal token", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }},
+		{name: "at a browser", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", unlistedPerson) }},
+		{name: "by a personal token", present: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }},
+		{name: "with no credential", present: func(*http.Request) {}, anonymous: true},
 	}
 }
 
@@ -336,33 +341,57 @@ func (rig *privateDocumentRig) answer(caller documentCaller, method, target, bod
 // hiddenAnswerFault compares hidden, the answer for a document of a private project, with missing,
 // the answer for one that does not exist under the same input, and with notFound, the route's
 // refusal of a target that does not exist, read from a request the route takes. It names the fault
-// where hidden is neither, and answers which of the two it was. A hidden answer that is not the
-// missing answer for its own input is the existence-only residual: the route refuses a missing
-// target for its input before it reads the target, and refuses the hidden one for its project, so
-// the two statuses differ for that input. The residual is compared by status and body, since the
-// request that read notFound carries another Idempotency-Key and so other keyed headers.
-func hiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, as *strings.Replacer) (fault string, residual bool) {
-	if len(answerDifferences(hidden, missing, as)) == 0 {
+// where hidden is neither, and answers which of the two it was. hidden must be missing in status,
+// body and every header (answerDifferences, asMissing reading missing's targets as hidden's), but
+// for the existence-only residual: where missing is itself a refusal of the input - its status or
+// its body is not notFound's - the route refuses a missing target for its input before it reads
+// the target and refuses the hidden one for its project. hidden may then carry notFound's status
+// and body (asNotFound reading notFound's targets as hidden's), and must still carry every header
+// missing carries: those headers are the same request's, at the same path, under the same
+// Idempotency-Key once asMissing reads it, so a header a route names before it reads anything -
+// a Vary - is held there too.
+func hiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, asMissing, asNotFound *strings.Replacer) (fault string, residual bool) {
+	toMissing := answerDifferences(hidden, missing, asMissing)
+	if len(toMissing) == 0 {
 		return "", false
 	}
-	if hidden.Code == notFound.Code && hidden.Body.String() == as.Replace(notFound.Body.String()) {
+	strip := func(answer *httptest.ResponseRecorder) string {
+		return readTimeField.ReplaceAllString(answer.Body.String(), "")
+	}
+	if missing.Code == notFound.Code && asMissing.Replace(strip(missing)) == asNotFound.Replace(strip(notFound)) {
+		return strings.Join(toMissing, "; "), false
+	}
+	var toNotFound []string
+	if hidden.Code != notFound.Code || strip(hidden) != asNotFound.Replace(strip(notFound)) {
+		toNotFound = append(toNotFound, fmt.Sprintf("answers %d %s, and a missing one %d %s for a request the route takes",
+			hidden.Code, strings.TrimSpace(hidden.Body.String()), notFound.Code, strings.TrimSpace(notFound.Body.String())))
+	}
+	toNotFound = append(toNotFound, headerDifferences(hidden, missing, asMissing)...)
+	if len(toNotFound) == 0 {
 		return "", true
 	}
-	return fmt.Sprintf("answers %d %s; a missing one answers %d %s for the same input and %d %s for a request the route takes",
-		hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()),
-		notFound.Code, strings.TrimSpace(notFound.Body.String())), false
+	return fmt.Sprintf("%s; and as a missing target refused for its input: %s", strings.Join(toMissing, "; "), strings.Join(toNotFound, "; ")), false
+}
+
+// publicAnswerFault names how public, the answer a caller with no credential gets for the public
+// project's target, differs from missing, its answer for a target that does not exist, once as
+// reads missing's targets as public's: a request with no credential tells nothing of a target.
+func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.Replacer) string {
+	return strings.Join(answerDifferences(public, missing, as), "; ")
 }
 
 // TestAPrivateProjectsDocumentAnswersAsAMissingOne: each GET of the table that names a document,
-// test hooks out, answers the unlisted person - at a browser and by their personal token - a read
-// of the private project's document as it answers a read of a document, an issue or a project that
-// does not exist: the status, every header and the body, once the missing target is read as the
-// private one in them (answerDifferences). Each is read plainly and with a query value the route
-// refuses or ignores (include_deleted=x), and a route that names a version by number with version 0
-// too; for an input a missing target is refused for before it is read, the hidden document's answer
-// is that missing target's own refusal (hiddenAnswerFault). A route whose path names the document
-// by its id is read with the id in each spelling Postgres reads as that id (documentIDSpellings), so
-// no spelling tells a private document from a missing one.
+// test hooks out, answers the unlisted person - at a browser and by their personal token - and a
+// request with no credential a read of the private project's document as it answers a read of a
+// document, an issue or a project that does not exist: the status, every header and the body, once
+// the missing target is read as the private one in them (answerDifferences). Each is read plainly
+// and with a query value the route refuses or ignores (include_deleted=x), and a route that names a
+// version by number with version 0 too; for an input a missing target is refused for before it is
+// read, the hidden document's answer is that route's refusal of a missing target instead
+// (hiddenAnswerFault). A request with no credential is answered for the public project's document
+// as for a missing one too. A route whose path names the document by its id is read with the id in
+// each spelling Postgres reads as that id (documentIDSpellings), so no spelling tells a private
+// document from a missing one.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -386,17 +415,24 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 				for _, input := range inputs {
 					compared++
 					name := route.Method + " " + route.Pattern + " " + input.name + ", the id in " + spelling.name + ", " + caller.name
-					private, missing := rig.private, missingPlace
-					private.document, missing.document = spelling.spell(rig.private.document), spelling.spell(missingDocument)
-					private.number, missing.number = input.number, input.number
+					private, public, missing := rig.private, rig.public, missingPlace
+					private.document, public.document, missing.document = spelling.spell(rig.private.document), spelling.spell(rig.public.document), spelling.spell(missingDocument)
+					private.number, public.number, missing.number = input.number, input.number, input.number
 					hidden := rig.answer(caller, route.Method, private.path(route.Pattern)+input.query, "", "")
 					answer := rig.answer(caller, route.Method, missing.path(route.Pattern)+input.query, "", "")
-					fault, residual := hiddenAnswerFault(hidden, answer, notFound, missing.as(private, rig.private, ""))
+					fault, residual := hiddenAnswerFault(hidden, answer, notFound, missing.as(private, rig.private, ""), missingPlace.as(private, rig.private, ""))
 					if residual {
 						residuals++
 					}
 					if fault != "" {
 						t.Errorf("%s: the private project's document %s", name, fault)
+					}
+					if !caller.anonymous {
+						continue
+					}
+					shown := rig.answer(caller, route.Method, public.path(route.Pattern)+input.query, "", "")
+					if fault := publicAnswerFault(shown, answer, missing.as(public, rig.public, "")); fault != "" {
+						t.Errorf("%s: the public project's document %s", name, fault)
 					}
 				}
 			}
@@ -422,14 +458,17 @@ var documentIDSpellings = []struct {
 
 // TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne: each write of the table that names a
 // document, test hooks out, answers the unlisted person - at a browser and by their personal token -
-// a write to the private project's document as the same write to a document, an issue or a project
-// that does not exist (answerDifferences), with each of three bodies: the write's probe body, a
-// malformed one its handler or its decoder refuses, and, where the probe body is one the handler
-// refuses first, a body it takes (validBodies). A body a missing target is refused for before it is
-// read answers the hidden document that missing target's own refusal (hiddenAnswerFault). Each is
-// sent with an Idempotency-Key, and the hidden write is sent again under its key: the keyed layer
-// stores the refusal, so the replay is the same answer. A route whose path names the document by
-// its id is written with the id in each of documentIDSpellings.
+// and a request with no credential a write to the private project's document as the same write to a
+// document, an issue or a project that does not exist (answerDifferences), with each of three
+// bodies: the write's probe body, a malformed one its handler or its decoder refuses, and, where the
+// probe body is one the handler refuses first, a body it takes (validBodies). A body a missing
+// target is refused for before it is read answers the hidden document that route's refusal of a
+// missing target instead (hiddenAnswerFault). A request with no credential is answered for the
+// public project's document as for a missing one too; it is sent with no Idempotency-Key, which the
+// keyed layer would refuse before anything else for want of a caller. Every other write is sent with
+// an Idempotency-Key, and the hidden write is sent again under its key: the keyed layer stores the
+// refusal, so the replay is the same answer. A route whose path names the document by its id is
+// written with the id in each of documentIDSpellings.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -453,23 +492,38 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 			// The route's refusal of a target that does not exist is read at the browser, whose
 			// request reaches the handler's read of the target on every route; a personal token
 			// is refused ACTOR_KIND first on the /api/v1 writes that name an actor.
-			notFound := rig.answer(callers[0], route.Method, missingPlace.path(route.Pattern), cmp.Or(taken, string(routeProbeBody(route))),
-				fmt.Sprintf("not-found-%d-%d", sent, index))
+			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
+			notFound := rig.answer(callers[0], route.Method, missingPlace.path(route.Pattern), cmp.Or(taken, string(routeProbeBody(route))), notFoundKey)
 			for written, body := range bodies {
 				for spelled, spelling := range spellings {
 					compared++
-					private, missing := rig.private, missingPlace
-					private.document, missing.document = spelling.spell(rig.private.document), spelling.spell(missingDocument)
-					hiddenKey := fmt.Sprintf("hidden-write-%d-%d-%d-%d", sent, index, written, spelled)
-					missingKey := fmt.Sprintf("missing-write-%d-%d-%d-%d", sent, index, written, spelled)
+					private, public, missing := rig.private, rig.public, missingPlace
+					private.document, public.document, missing.document = spelling.spell(rig.private.document), spelling.spell(rig.public.document), spelling.spell(missingDocument)
+					hiddenKey, missingKey := "", ""
+					if !caller.anonymous {
+						hiddenKey = fmt.Sprintf("hidden-write-%d-%d-%d-%d", sent, index, written, spelled)
+						missingKey = fmt.Sprintf("missing-write-%d-%d-%d-%d", sent, index, written, spelled)
+					}
 					hidden := rig.answer(caller, route.Method, private.path(route.Pattern), body, hiddenKey)
 					answer := rig.answer(caller, route.Method, missing.path(route.Pattern), body, missingKey)
-					fault, residual := hiddenAnswerFault(hidden, answer, notFound, missing.as(private, rig.private, missingKey+"="+hiddenKey))
+					keys := ""
+					if !caller.anonymous {
+						keys = missingKey + "=" + hiddenKey
+					}
+					fault, residual := hiddenAnswerFault(hidden, answer, notFound, missing.as(private, rig.private, keys),
+						missingPlace.as(private, rig.private, notFoundKey+"="+hiddenKey))
 					if residual {
 						residuals++
 					}
 					if fault != "" {
 						t.Errorf("%s with %s, the id in %s, %s: the private project's document %s", name, body, spelling.name, caller.name, fault)
+					}
+					if caller.anonymous {
+						shown := rig.answer(caller, route.Method, public.path(route.Pattern), body, "")
+						if fault := publicAnswerFault(shown, answer, missing.as(public, rig.public, "")); fault != "" {
+							t.Errorf("%s with %s, the id in %s, %s: the public project's document %s", name, body, spelling.name, caller.name, fault)
+						}
+						continue
 					}
 					if replay := rig.answer(caller, route.Method, private.path(route.Pattern), body, hiddenKey); replay.Code != hidden.Code ||
 						replay.Body.String() != hidden.Body.String() {
@@ -502,9 +556,9 @@ var validBodies = map[string]string{
 
 // answerDifferences names each way hidden, the answer for a document of a private project, differs
 // from missing, the answer for one that does not exist, once private reads the missing targets as
-// the private ones: the status, the body and every header. The time a read was made at (as_of)
-// differs between any two reads, so the body is compared without it. The ETag is compared where the
-// two bodies are the same bytes, since it is a hash of the body. None is one answer.
+// the private ones: the status, the body and every header (headerDifferences). The time a read was
+// made at (as_of) differs between any two reads, so the body is compared without it. None is one
+// answer.
 func answerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
 	var differences []string
 	hiddenBody, missingBody := readTimeField.ReplaceAllString(hidden.Body.String(), ""), readTimeField.ReplaceAllString(missing.Body.String(), "")
@@ -512,6 +566,14 @@ func answerDifferences(hidden, missing *httptest.ResponseRecorder, private *stri
 		differences = append(differences, fmt.Sprintf("answers %d %s, and a missing one %d %s, want one answer",
 			hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String())))
 	}
+	return append(differences, headerDifferences(hidden, missing, private)...)
+}
+
+// headerDifferences names each header whose values differ between hidden and missing, once private
+// reads missing's targets as hidden's. The ETag is compared where the two bodies are the same bytes,
+// since it is a hash of the body.
+func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
+	var differences []string
 	sameBody := hidden.Body.String() == missing.Body.String()
 	keys := map[string]bool{}
 	for key := range hidden.Header() {
@@ -836,7 +898,7 @@ func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *test
 			if request.takes != nil {
 				notFound = dispatchRequest(t, rig.handler, request.method, missing.path(request.pattern), request.takes, unlistedPerson)
 			}
-			if fault, _ := hiddenAnswerFault(hidden, answer, notFound, as); fault != "" {
+			if fault, _ := hiddenAnswerFault(hidden, answer, notFound, as, as); fault != "" {
 				t.Errorf("%s %s with %v, the id in %s: the private project's document %s", request.method, request.pattern, request.body, spelling.name, fault)
 			}
 		}
