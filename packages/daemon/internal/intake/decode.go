@@ -1464,7 +1464,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		if sha == "" {
 			return nil, nil
 		}
-		return PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha}, nil
+		reason, _ := rawString(raw, "reason")
+		return PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha, Reason: reason}, nil
 	case "review_requested", "review_request_removed":
 		// A review request opened or withdrawn moves what a `blocked` head's round waits on, and
 		// the read it asks for counts the requests; one with no head names none to read for.

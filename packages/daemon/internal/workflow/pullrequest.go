@@ -1990,7 +1990,11 @@ func (e *Engine) holdsOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, h
 
 // dequeued writes the daemon's one read of a pull request that GitHub reports left the merge
 // queue (intake.PullRequestDequeued, record.MergeQueueRead), while the issue stands in merging at
-// the head the event names (MergingAt).
+// the head the event names (MergingAt). A removal GitHub gives the reason intake.DequeuedByMerge
+// for is the merge itself, which the pull request's closed applies (merged), so it writes no read
+// and the merger is told nothing; a closed that never arrives is redelivered by Dispatch's sweep or
+// read by the daemon's next per-issue read. Any other reason, or none from a listener that relays
+// none, writes the read.
 func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDequeued) (intake.Result, error) {
 	pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {
@@ -2004,6 +2008,11 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 	if why != "" {
 		e.logOnCommit(ctx, "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read",
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA, "why", why)
+		return intake.Result{}, nil
+	}
+	if fact.Reason == intake.DequeuedByMerge {
+		e.logOnCommit(ctx, "workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge",
+			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA)
 		return intake.Result{}, nil
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, read); err != nil {

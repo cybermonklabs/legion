@@ -14,7 +14,8 @@ import (
 
 // MergeQueueRead is the daemon's one read of a pull request that GitHub reported leaving the merge
 // queue (intake.PullRequestDequeued). The transaction that applies that event writes it, while the
-// issue is in merging at the head the event names, and its executor reads the pull request from
+// issue is in merging at the head the event names and GitHub gives no reason, or a reason other
+// than the merge (intake.DequeuedByMerge), and its executor reads the pull request from
 // GitHub once, retrying only a read that failed. A merged answer applies the merge, as the
 // webhook's merge would. Any other answer, or no answer from any read the executor makes, applies
 // the fact that writes the merger's message (MergeQueueRemoval), and ends this row. Number is the
