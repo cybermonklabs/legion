@@ -323,7 +323,11 @@ func (s *server) omittedFromAnEarlierPage(ctx context.Context, event model.Event
 	if err != nil {
 		// A removal the page should not have been sent costs it its editor and the input it has
 		// not saved; one it is not sent costs it a row in a list until it reads the list again. So
-		// a mark this read cannot judge is read as one that stands.
+		// a mark this read cannot judge is read as one that stands. A subscription that ended
+		// meanwhile failed the read itself, and sends nothing more.
+		if ctx.Err() != nil {
+			return true
+		}
 		s.log().Warn("dispatch: an earlier page's events subscription could not read whether a removed document was marked deleted; it leaves the event out",
 			"artifact", document, "error", err)
 		return true

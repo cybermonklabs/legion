@@ -164,19 +164,20 @@ func read200[T any](t *testing.T, response *httptest.ResponseRecorder) T {
 	return decodeBody[T](t, response)
 }
 
-// pagedSeqs pages a route to the issue's first event, newest first, and answers the seq of every
-// event the pages gave, in their order: target builds the page below the seq it is given, and the
-// first page is read below none.
-func pagedSeqs(t *testing.T, read func(string) *httptest.ResponseRecorder, target func(below *int) string, seqs func(*testing.T, *httptest.ResponseRecorder) []int) []int {
+// pagedSeqs pages a route to the issue's first event, newest first, as a v37 page's History and
+// Activity page it: each page below the last seq of the one before, ending at the first page that
+// holds fewer than limit events. It answers the seq of every event the pages gave, in their order;
+// target builds the page below the seq it is given, and the first page is read below none.
+func pagedSeqs(t *testing.T, read func(string) *httptest.ResponseRecorder, target func(below *int) string, seqs func(*testing.T, *httptest.ResponseRecorder) []int, limit int) []int {
 	t.Helper()
 	var paged []int
 	var below *int
 	for round := range 10 {
 		got := seqs(t, read(target(below)))
-		if len(got) == 0 {
+		paged = append(paged, got...)
+		if len(got) < limit {
 			return paged
 		}
-		paged = append(paged, got...)
 		last := got[len(got)-1]
 		below = &last
 		if round == 9 {
@@ -267,14 +268,14 @@ func TestAnEarlierPageReadsNoRestoreEvent(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			earlier := pagedSeqs(t, func(target string) *httptest.ResponseRecorder {
 				return readAsEarlierPage(t, handler, target)
-			}, route.target, route.seqs)
+			}, route.target, route.seqs, 200)
 			if !slices.Equal(earlier, keptSeqs) {
 				t.Errorf("an earlier page paged %d events of %s, want the %d that are no restore, in order with no gap (first difference at %s)",
 					len(earlier), route.name, len(keptSeqs), firstSeqDifference(earlier, keptSeqs))
 			}
 			current := pagedSeqs(t, func(target string) *httptest.ResponseRecorder {
 				return readAsCurrentPage(t, handler, target)
-			}, route.target, route.seqs)
+			}, route.target, route.seqs, 200)
 			if !slices.Equal(current, everySeq) {
 				t.Errorf("a current page paged %d events of %s, want every one of the %d (first difference at %s)",
 					len(current), route.name, len(everySeq), firstSeqDifference(current, everySeq))
@@ -407,20 +408,22 @@ func TestAnEarlierPageLiveSocketGetsNoDeleteOrRestoreEvent(t *testing.T) {
 	// marked, which it is, and a rename behind them, which both pages are sent.
 	appendTestIssueEvent(t, rig.handler, issue, artifactRestoredEventType, marked.ID)
 	appendTestIssueEvent(t, rig.handler, issue, artifactRemovedEventType, marked.ID)
-	appendTestIssueEvent(t, rig.handler, issue, artifactRemovedEventType, untouched.ID)
+	untouchedRemoval := appendTestIssueEvent(t, rig.handler, issue, artifactRemovedEventType, untouched.ID)
 	renameIssue(t, rig.handler, issue, "Renamed behind the removals")
 
 	requireEventTypes(t, current, "feed", "the current page's socket",
 		artifactRestoredEventType, artifactRemovedEventType, artifactRemovedEventType, "issue.updated")
 	// The relay sends in id order, so the restore and the marked document's removal would have
 	// arrived before the rename: reading the rename proves the subscription left them out.
-	requireEventTypes(t, earlier, "feed", "the earlier page's socket", artifactRemovedEventType, "issue.updated")
+	requireEventID(t, earlier, "feed", "the earlier page's socket", untouchedRemoval.ID)
+	requireEventTypes(t, earlier, "feed", "the earlier page's socket", "issue.updated")
 	earlier.sentNothingUnread(t, "the earlier page's socket after the rename")
 
 	t.Run("a socket that replays them", func(t *testing.T) {
 		replaying := rig.dialBuild(t, earlierPageBuild, asUser("alice"))
 		subscribeEvents(t, replaying, "replay", &since)
-		requireEventTypes(t, replaying, "replay", "an earlier page's replay", artifactRemovedEventType, "issue.updated")
+		requireEventID(t, replaying, "replay", "an earlier page's replay", untouchedRemoval.ID)
+		requireEventTypes(t, replaying, "replay", "an earlier page's replay", "issue.updated")
 		replaying.sentNothingUnread(t, "an earlier page's replay after the rename")
 	})
 
@@ -431,6 +434,14 @@ func TestAnEarlierPageLiveSocketGetsNoDeleteOrRestoreEvent(t *testing.T) {
 		requireEventTypes(t, earlier, "feed", "the earlier page's open socket with event_omission_off",
 			artifactRestoredEventType, artifactRemovedEventType)
 	})
+}
+
+// requireEventID reads sub's next event, which must be the one id names.
+func requireEventID(t *testing.T, client *socketClient, sub, what string, id int64) {
+	t.Helper()
+	if _, event := nextEvent(t, client, sub); event.ID != id {
+		t.Fatalf("%s was sent %s %d, want event %d", what, event.Type, event.ID, id)
+	}
 }
 
 // requireEventTypes reads sub's next events, which must be of kinds, in that order.
