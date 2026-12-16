@@ -599,7 +599,7 @@ export function typedBlockOpeners(
  * a stored version stamped at or above MATH_RENDERER_VERSION, false for one in the base grammar.
  * It reads the document's typed blocks with typedBlockOpeners, which reads them with readAskBlocks
  * (dispatch-block-reader.ts), the one reader of a document's blocks, which follows goldmark and
- * pmdoc. packages/envoy-client's askgate-new-asks.ts reads its ask blocks with the same reader.
+ * pmdoc.
  * It keeps a block by the type typedBlockOpeners keeps beside the name, never by that name, which
  * typedBlockOpeners gives every block as `ask`: the name changes none of its answers while
  * typedBlockOpeners reads with `bodies: false`, and a reading with `bodies: true` must not reuse

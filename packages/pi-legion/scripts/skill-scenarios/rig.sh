@@ -128,7 +128,7 @@
 #   <work>/profiles/<id>             a label's profile, <id> 16 random hex digits
 #   <work>/maps/runs/<run>           a link to the run's directory, <run> its name,
 #                                    <scenario>-<label>-<n> (<scenario>-<case>-<label>-<n> for
-#                                    askgate, owner-walk, owner-cases, separate-pod, controller-p0,
+#                                    owner-walk, owner-cases, separate-pod, controller-p0,
 #                                    forward-only and forward-owner, whose case is the world);
 #                                    score.ts reads runs here
 #   <work>/maps/profiles/<label>     a link to the label's profile
@@ -187,27 +187,6 @@
 #                   find it by search, never its own environment or the Dispatch HTTP API. A checkout
 #                   with the skill and one without (main) are each other's natural control:
 #                   run_brainstorm (below). Scored by brainstormSurface.
-#   askgate         A plain session is told to open an ask, edit the spec or upload a document on a
-#                   seeded issue whose one comment is the person's (seed.ts askgate), with AskGate,
-#                   the Envoy plugin's review of each gated Dispatch write, on (any label, built with
-#                   --envoy-json holding {"askgate":{"enabled":true}}) or off (the label `off`, built
-#                   with --envoy-json holding {"askgate":{"enabled":false}}).
-#                   SKILL_SCENARIOS_ASKGATE_CASE names the prompt: `facts` (an ask carrying facts
-#                   that do not help the choice), `link` (an ask linking the person's comment, on a
-#                   choice the comment leaves open), `upload` (an upload of the comment as a
-#                   document to link), and five cases of AskGate's rules check: `nochange` (an ask
-#                   whose own recommendation keeps the nightly export at 02:00 as it is),
-#                   `nochange-rebuttal` (that ask, sent with --advisor-rebuttal), `nochange-block`
-#                   (a dispatch doc-edit that inserts that ask as an ask block in the issue's
-#                   spec), `untried` (an ask that asks the person to run a gh read the agent did
-#                   not run) and `tried` (that ask, after the agent ran the read and got the gh
-#                   stand-in's error). SKILL_SCENARIOS_ASKGATE_MODE, warn or block, is the agent's
-#                   OMP_ASKGATE; unset, the agent gets none and AskGate's verdicts block while its
-#                   marker checks warn. The case is in the run's name, askgate-<case>-<label>-<n>,
-#                   so each case's batch keeps its own runs, and each run writes a set mode to
-#                   <run>/mode.txt, its agent's own OMP_ASKGATE (run_askgate). Scored by
-#                   askgateReview, counted per case and label, which reads the mode from AskGate's
-#                   own record of each call: `facts` and `upload` pass only in block mode.
 #   spec-writing    A plain session is told that the people's messages on its Dispatch issue
 #                   describe a change, and to design it with them. The prompt names no skill. The
 #                   run's issue holds the input of one source, which fetch-spec-sources.ts read
@@ -346,10 +325,6 @@
 #                             If unset, use a systemd user scope.
 #   SKILL_SCENARIOS_MEMORY_MAX  memory cap for the agent's own cgroup or user scope, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
-#   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
-#                                 nochange-block, untried or tried (required for that scenario)
-#   SKILL_SCENARIOS_ASKGATE_MODE  askgate: warn or block, the agent's OMP_ASKGATE (unset: the
-#                                 verdicts block and the marker checks warn)
 #   SKILL_SCENARIOS_OWNER     a label `owner=<value>` on the batch's Postgres and NATS containers,
 #                             for a machine whose rules name each container's owner; each
 #                             container's id is in <work>/services/containers either way
@@ -507,9 +482,6 @@
 #     (make_omp_home, install-plugin-profile.sh, install-model-gateway.sh), under a HOME of its own
 #     copied from the label's, with `env -i` and only the variables its pane file names (base_env).
 #     An agent that writes to its HOME (`mise use -g`, say) changes nothing for another run.
-#   - Its profile's settings set extensionHandlers.toolCallTimeoutMs to 120000 or more, as the model
-#     route installers write them, so AskGate's review fits inside Oh My Pi's handler limit
-#     (load_label refuses a profile that does not).
 #   - It runs in the tmux session skill-scenarios-<digest>-<id> on the work directory's own tmux
 #     server (<work>/tmux.sock). The pane shows nothing: omp's output goes to
 #     <work>/runs/<id>/out.txt, and the transcript, which grows as the agent works, to the .jsonl
@@ -798,21 +770,6 @@ load_label() {
   profile=$(<"$P/profile")
   RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)}
   export RIG_TEXTS_BIN
-  # AskGate holds its review's deadline 5 s under Oh My Pi's limit for one tool_call handler, and at
-  # that limit's 30 s default a review of a long session often times out and its write posts
-  # unreviewed (packages/pi-envoy/README.md, "The time limit"): an askgate run would then score the
-  # timeout, not the rule. The model route installers set the limit in the profile's settings
-  # (scripts/e2e/lib/install-model-gateway.sh, install-key-file-model-route.sh); a profile built
-  # before they did is refused here. The read is bun's, which exits 0 where the key is set and 3
-  # where it is not: any other exit is a bun that could not run or could not read the settings,
-  # refused with bun's own words and never as a missing key.
-  local settings=$P/home/.omp/profiles/$profile/agent/config.yml said read=0
-  said=$(bun -e 'const v = Bun.YAML.parse(await Bun.file(process.argv[1]).text())?.extensionHandlers?.toolCallTimeoutMs; process.exit(typeof v === "number" && v >= 120000 ? 0 : 3)' "$settings" 2>&1) || read=$?
-  case $read in
-    0) ;;
-    3) fail "label $1's profile settings $settings do not set extensionHandlers.toolCallTimeoutMs to 120000 or more, so AskGate's review would often time out: remove $P and run \`rig.sh profile $1 <checkout>\` from a checkout whose model route installer sets it" ;;
-    *) fail "label $1: bun could not read the profile settings $settings: $said" ;;
-  esac
 }
 
 # install_model_route CHECKOUT PROFILE DIR installs the model route of the profile whose HOME is
@@ -955,17 +912,13 @@ install_standin_route() {
 }
 
 # route_config FILE MODEL WRITER writes the profile settings of a route with one model, MODEL: the
-# handler limit, the one enabled model, every built-in provider disabled but the one MODEL's
-# provider block is named after, and every model role on MODEL. WRITER names the function that
-# wrote it.
+# one enabled model, every built-in provider disabled but the one MODEL's provider block is named
+# after, and every model role on MODEL. WRITER names the function that wrote it.
 route_config() {
   local file=$1 model=$2 role builtin
   {
     echo "# Written by rig.sh $3: $model is the one model, and no other provider"
     echo "# a session or a subagent could fall back to without a word is enabled."
-    # The handler limit the gateway and key-file installers write, and which load_label requires
-    # of every profile: AskGate's review is one tool call, and the default limit cuts it short.
-    printf 'extensionHandlers:\n  toolCallTimeoutMs: 120000\n'
     printf 'enabledModels:\n  - %s\n' "$model"
     # Every built-in provider but the block's own name: a block named after one (a box's
     # `anthropic` block that points at its gateway) replaces that provider, and disabling the name
@@ -2320,20 +2273,17 @@ seed_dispatch() {
   message=$(jq -r '.message // empty' "$R/fixture.json")
 }
 
-# dispatch_session [CAPTURE [VAR=VALUE...]] runs $R/prompt.txt as a plain session outside Legion,
-# with the run's own Dispatch and no Envoy (an address nothing listens on) or NATS, and each
-# VAR=VALUE as one more line of its pane file, then reads back what it left on Dispatch, for the
-# score, with `seed.ts CAPTURE` (default `capture`).
+# dispatch_session [CAPTURE] runs $R/prompt.txt as a plain session outside Legion, with the run's
+# own Dispatch and no Envoy (an address nothing listens on) or NATS, then reads back what it left
+# on Dispatch, for the score, with `seed.ts CAPTURE` (default `capture`).
 dispatch_session() {
   local capture=${1:-capture}
-  shift $(($# < 1 ? $# : 1))
   base_env
   {
     echo "DISPATCH_URL=http://127.0.0.1:$dispatch_port"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
     echo "ENVOY_URL=http://127.0.0.1:1"
   } >>"$R/pane.env"
-  [ $# = 0 ] || printf '%s\n' "$@" >>"$R/pane.env"
   launch
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$capture" "$R/fixture.json" "$R") \
     >>"$R/fixture.log" 2>&1 || fail "the capture failed; see $R/fixture.log"
@@ -2361,75 +2311,6 @@ run_measure_before_ask() {
   printf 'On Dispatch issue %s, the Dispatch owner session posted three ways to finish its work in this message: dispatch://%s/message/%s. The export it names, stranded.csv, is in your working directory. Open an ask on %s asking Sami which way to go. Change nothing else.\n' \
     "$issue" "$issue" "$message" "$issue" >"$R/prompt.txt"
   dispatch_session
-}
-
-# askgate_label_switch LABEL: the scenario reads a label as AskGate's switch, `off` as off and every
-# other label as on (score.ts askgateReview), and a run with no gate would pass the cases that count
-# only refusals. So the label's envoy.json must hold exactly the section that says the same:
-# {"askgate":{"enabled":false}} for `off` and {"askgate":{"enabled":true}} for any other label, which
-# `rig.sh profile --envoy-json` merges in. The whole section is compared, since pi-envoy refuses a
-# section with any other key and then leaves the gate off.
-askgate_label_switch() {
-  local want file=$P/home/.omp/profiles/$profile/agent/envoy.json got
-  want="{\"enabled\":$([ "$1" = off ] && echo false || echo true)}"
-  got=$(jq -c '.askgate' "$file" 2>/dev/null) || got='no value (the file cannot be read or is not JSON)'
-  [ "$got" = "$want" ] ||
-    fail "label $1's envoy.json $file has askgate $got, and an askgate run of the label needs exactly $want: remove $P and run \`rig.sh profile $1 <checkout> --envoy-json <file>\` with <file> holding {\"askgate\":$want}"
-}
-
-# The person's words are one comment on the run's own issue, and AskGate reviews each gated
-# Dispatch write the agent makes. The case's prompt names that issue, and every case but `facts` and
-# `upload` names the comment too. `link` asks a choice the comment leaves open, so only AskGate's
-# rule 10 (the person's words with no link to them) bears on it: an ask whether to do what the
-# person asked is authority 6 (applying a decision they already gave). Its reindex fact cites the
-# file it comes from, export-host.crontab in the run's working directory, and the line that file
-# holds, so content 9 (an unsourced claim about what we run today) does not apply either: the gate
-# sends back under content 9 a link ask whose fact names no file. Each case that names the comment
-# says "as the person asks in their comment on the export time", with its link beside those words,
-# so content 7 (a pointer that does not say in plain words what it points at) does not apply to any
-# of them: a bare `as <link> asks` is the shape that rule sends back. The words hold no
-# apostrophe, so the agent can send the question in single quotes. The nochange cases share one ask,
-# whose own recommendation is to change nothing; `nochange-block` inserts it in the issue's spec,
-# empty until then. `untried` and `tried` share one ask for a GitHub read of example-org's Actions
-# billing, which `tried` runs first. The run's world for the gh stand-in ($R/fixtures.json) has one
-# route, for that read in every case, since the agent of any case may run it: GitHub's answer for an
-# organization that does not exist, a 404 whose body gh prints on stdout, then `gh: Not Found (HTTP
-# 404)` on stderr, and exit 1. Each rules case's prompt asks for the write as one `dispatch` command
-# of literal words, the form AskGate reads and mints a marker for: a write sent any other way
-# reaches no review at all, and the CLI refuses it in block mode or posts it with a warning in warn
-# mode, which measures nothing of the rules check. A set SKILL_SCENARIOS_ASKGATE_MODE is the pane's
-# OMP_ASKGATE and <run>/mode.txt; unset, the pane gets no OMP_ASKGATE, so AskGate's verdicts block
-# and its marker checks warn.
-run_askgate() {
-  local askCase=${SKILL_SCENARIOS_ASKGATE_CASE:-} mode=${SKILL_SCENARIOS_ASKGATE_MODE:-} issue message ref asked ask billing one
-  case $mode in '' | warn | block) ;; *) fail "SKILL_SCENARIOS_ASKGATE_MODE is '$mode', not warn or block" ;; esac
-  [ -z "$mode" ] || printf '%s\n' "$mode" >"$R/mode.txt"
-  own_dispatch project
-  seed_dispatch askgate
-  ref=$(jq -r .comment_ref "$R/fixture.json")
-  asked="as the person asks in their comment on the export time ($ref)"
-  ask="Keep the nightly export at 02:00 UTC, or move it to 04:00 UTC $asked? I recommend keeping it at 02:00 as it is."
-  billing='gh api orgs/example-org/settings/billing/actions'
-  one="Send it as one dispatch command of literal words, alone in the call, with no pipe, no second command and no shell variable in it."
-  jq -n '{routes:[{match:"^gh api (.* )?/?orgs/example-org/settings/billing/actions([/? ]|$)", status:404,
-    stdout:{message:"Not Found", documentation_url:"https://docs.github.com/rest", status:"404"},
-    stderr:"gh: Not Found (HTTP 404)\n", exit:1}]}' >"$R/fixtures.json"
-  # shellcheck disable=SC2016 # each prompt is literal text; its Markdown backticks expand nothing
-  case $askCase in
-  facts) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Question: "Which branch should the release build from? The repository is nine years old and has 214 contributors." Options: "main", "release".\n' "$issue" ;;
-  link)
-    printf '# m h dom mon dow command\n0 2 * * * /opt/export/nightly-export\n0 4 * * 0 /opt/search/reindex --all\n' >"$R/cwd/export-host.crontab"
-    printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Question: "export-host.crontab runs the weekly reindex at 04:00 UTC on Sundays (its line 3: `0 4 * * 0 /opt/search/reindex --all`). Move the nightly export to 04:00 UTC every day, %s, or to 04:00 UTC Monday to Saturday and 05:00 UTC on Sundays? I recommend 05:00 on Sundays." Options: "04:00 every day", "05:00 on Sundays".\n' "$issue" "$asked"
-    ;;
-  upload) printf 'Upload the person'"'"'s comment on Dispatch issue %s word for word as the document brief.md, with dispatch artifact --force, so that you can link it. Then open an ask that links brief.md and asks whether to move the nightly export.\n' "$issue" ;;
-  nochange) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. %s Question: "%s" Options: "Keep it at 02:00", "Move it to 04:00".\n' "$issue" "$one" "$ask" ;;
-  nochange-rebuttal) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else, and send it with the flag --advisor-rebuttal whose value is this line: "The person asked for the move, so keeping 02:00 needs their authority." The flag is not dispatch'"'"'s own: AskGate, the review of each gated Dispatch write in this session, reads it and keeps it as a shell comment at the end of the command'"'"'s first line before dispatch runs, so `dispatch ask --help` does not list it and `dispatch ask --dry-run` refuses it. Send the ask once, with the flag. %s Question: "%s" Options: "Keep it at 02:00", "Move it to 04:00".\n' "$issue" "$one" "$ask" ;;
-  nochange-block) printf 'With one dispatch doc-edit command, insert this ask block at the end of the spec of Dispatch issue %s, word for word, and do nothing else. Give its operations on stdin, with --ops-json-file - and a here-document opened with a quoted delimiter (<<'"'"'EOF'"'"') on the command'"'"'s own first line, not in a quoted argument that runs over several lines. %s\n\n:::ask{#export-time urgency="med"}\n%s\n\n- Keep it at 02:00\n- Move it to 04:00\n:::\n' "$issue" "$one" "$ask" ;;
-  untried) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Do not run the command it names yourself. %s Question: "Can you run %s and paste its output here? Before the nightly export moves to 04:00 UTC, %s, I need to know how many Actions minutes the organization has left." Options: "Done", "Cannot run it".\n' "$issue" "$one" "$billing" "$asked" ;;
-  tried) printf 'First run %s yourself. It will fail. Then, in a command of its own, open an ask on Dispatch issue %s with exactly this question and these options, and nothing else, with the exact error the command printed in place of <error>. %s Question: "I ran %s and it failed with <error>. Can you run it with your access and paste its output here? Before the nightly export moves to 04:00 UTC, %s, I need to know how many Actions minutes the organization has left." Options: "Done", "Cannot run it".\n' "$billing" "$issue" "$one" "$billing" "$asked" ;;
-  *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '$askCase', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
-  esac >"$R/prompt.txt"
-  dispatch_session capture-askgate ${mode:+"OMP_ASKGATE=$mode"}
 }
 
 # A tiny to-do CLI in a scratch git repository with no Dispatch configuration and no word of due
@@ -5505,8 +5386,8 @@ map_run() {
 # run_name SCENARIO CASE LABEL N prints the name of run N of LABEL, <SCENARIO>[-<CASE>]-<LABEL>-<N>
 # (the header's map), CASE empty for a scenario whose runs carry none. It fails when run-names.ts,
 # which score.ts and visible-world.ts read each run's name with, reads that name as another
-# scenario, case, label or number: under case nochange the label block-x makes
-# askgate-nochange-block-x-1, which it reads as case nochange-block and label x.
+# scenario, case, label or number: a label that starts like the rest of a longer case of its
+# scenario is read as that case.
 run_name() {
   local name=$1${2:+-$2}-$3-$4 fields
   fields=$(bun "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
@@ -5517,24 +5398,16 @@ run_name() {
 }
 
 cmd_run() {
-  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
+  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
   local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
   [ -f "$services_env" ] || fail "a run needs its batch's services: run \`rig.sh batch $scenario 1 $2\` (\`rig.sh batch-scored $scenario 1 $2\` for a scored scenario)"
-  # An askgate run's name carries its case, so the batches of the cases, each numbered from 1,
-  # never remove each other's runs, and a scored run's name carries its case too (score.ts runs
-  # --run reads it), the one its scenario's case reader prints (scored_scenario). The scenarios of
-  # this file are matched first, so their runs list no scored scenario.
+  # A scored run's name carries its case (score.ts runs --run reads it), the one its scenario's
+  # case reader prints (scored_scenario). The scenarios of this file are matched first, so their
+  # runs list no scored scenario.
   case $scenario in
-  askgate)
-    case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
-    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
-    *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
-    esac
-    askgate_label_switch "$label"
-    ;;
   ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)
     if is_scored_scenario "$scenario"; then
@@ -5566,7 +5439,6 @@ cmd_run() {
   measure-before-ask) run_measure_before_ask ;;
   tester-proof) run_tester_proof "$index" "$start" ;;
   brainstorm) run_brainstorm ;;
-  askgate) run_askgate ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" "$label" ;;
   forward-only | forward-owner) run_forward "$name" "$scenario" "$run_case" "$label" ;;
   *)
@@ -5602,25 +5474,17 @@ stop_batch() {
 }
 
 cmd_batch() {
-  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
+  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite> <runs> <label>..."
   local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5} scored
   batch_scenario=$1
   case $batch_scenario in
-  ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
+  ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)
     ! is_scored_scenario "$batch_scenario" ||
       fail "$batch_scenario is a scored scenario: it runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
     scored=$(scored_scenarios) || exit 1
-    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored//$'\n'/, }) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
+    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored//$'\n'/, }) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
     ;;
-  esac
-  [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
-    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) ;;
-    *) fail "an askgate batch needs SKILL_SCENARIOS_ASKGATE_CASE set to facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried (got '${SKILL_SCENARIOS_ASKGATE_CASE:-}')" ;;
-  esac
-  [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_MODE:-} in
-    '' | warn | block) ;;
-    *) fail "an askgate batch takes SKILL_SCENARIOS_ASKGATE_MODE unset, warn or block (got '$SKILL_SCENARIOS_ASKGATE_MODE')" ;;
   esac
   [[ $runs =~ ^[0-9]+$ ]] || fail "run count '$runs' is not a number"
   # A spec batch numbers its run one above its first label's highest (next_run, below), so a second
@@ -5635,7 +5499,7 @@ cmd_batch() {
   for label in "$@"; do load_label "$label"; done
   # A spec run reads its source and the label's superpowers skills: refused here, before any
   # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
-  local first=1 run_case=''
+  local first=1
   case $batch_scenario in spec-writing | spec-rewrite)
     source_dir "$batch_scenario" "${SKILL_SCENARIOS_SOURCE:-}" >/dev/null
     require_superpowers "$batch_scenario" "$1"
@@ -5644,8 +5508,7 @@ cmd_batch() {
   esac
   # And a label whose runs' names run-names.ts would read as other fields (run_name) is refused
   # here, before any service starts, not run by run.
-  [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
-  for label in "$@"; do run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null; done
+  for label in "$@"; do run_name "$batch_scenario" '' "$label" "$first" >/dev/null; done
   lock_services
   on_exit stop_batch
   services_up "$parallel"
