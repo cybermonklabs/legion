@@ -1396,9 +1396,11 @@ type stepClaimant struct {
 	// its agent_end): a task the daemon sends meanwhile joins that turn (workAlone).
 	inTurn bool
 	// startMark is the length of the rig's log when send last began a turn of the walk's, once every
-	// turn alone queued before it had written its frames (send), and -1 where that agent_start found
-	// the session already in a turn the walk began (inTurn), which it joins: the daemon's next start
-	// line of the claim after the mark is that turn's (ownTurnStarted).
+	// turn alone queued before it had written its frames (send): the daemon's next start line of the
+	// claim after the mark is that turn's (ownTurnStarted). It is -1 where that agent_start found
+	// inTurn already set, which is a turn of the walk's that the agent_start joins, and also the
+	// turn beginAtArrival began on a prompt as it arrived, whose own agent_start comes later and
+	// which no reader of the mark waits for.
 	startMark int
 	// alone is the delivery of each task the pane took to work in a turn of its own (workAlone),
 	// oldest first.
@@ -1695,23 +1697,28 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
 	mark := c.r.logs.Len()
 	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	started := func() bool {
-		for line := range strings.Lines(c.r.logs.String()[mark:]) {
-			var entry struct{ Msg, Claim string }
-			if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
-				entry.Msg == turnStartedLine() && entry.Claim == string(c.token) {
-				return true
-			}
-		}
-		return false
-	}
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return started() || c.cutShort(sh, d) }) {
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) || c.cutShort(sh, d) }) {
 		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
 	}
 	c.reportActivity(d, sh, claim.BackgroundWork{})
 	beforeEnd()
 	reply(shimwire.AgentEnd{})
 	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+}
+
+// startLoggedSince says whether the rig's log holds, after mark, a start of a turn of c's claim
+// (supervise's startTurn, which dates the start before it logs it). It reads no delivery: a turn
+// that starts while a phase task's send is in flight is logged with that task's delivery, and one
+// the walk began with none.
+func (c *stepClaimant) startLoggedSince(mark int) bool {
+	for line := range strings.Lines(c.r.logs.String()[mark:]) {
+		var entry struct{ Msg, Claim string }
+		if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
+			entry.Msg == turnStartedLine() && entry.Claim == string(c.token) {
+			return true
+		}
+	}
+	return false
 }
 
 // reportActivity posts through the plugin's claim-activity route. Turn-end callers report
@@ -1949,10 +1956,10 @@ func (c *stepClaimant) ownTurn() {
 // state does not show it: a turn alone whose agent_end the daemon has not read yet holds the claim
 // working past the agent_start ownTurn wrote after it, and a report sent then is read as the
 // earlier turn's, so the daemon holds a phase task's adoption of the working copy for the report
-// it still awaits until a timer the rig's clock never fires (supervise's TimerAdoptionRetry). An
-// agent_start that found the session already in a turn the walk began (startMark -1), as a pane
-// still at its task across a restart is, starts no turn and logs no start: that turn's start came
-// before it, so nothing is waited for.
+// it still awaits until a timer the rig's clock never fires (supervise's TimerAdoptionRetry).
+// A mark of -1 waits for nothing: the session was in a turn of the walk's when the agent_start
+// went out, and a pane still at its task across a restart, which is every ownTurn that follows
+// one, joins that turn, whose start the daemon logged before the mark.
 func (c *stepClaimant) ownTurnStarted() {
 	c.r.t.Helper()
 	c.mu.Lock()
@@ -1961,16 +1968,7 @@ func (c *stepClaimant) ownTurnStarted() {
 	if mark < 0 {
 		return
 	}
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		for line := range strings.Lines(c.r.logs.String()[mark:]) {
-			var entry struct{ Msg, Claim string }
-			if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
-				entry.Msg == turnStartedLine() && entry.Claim == string(c.token) {
-				return true
-			}
-		}
-		return false
-	}) {
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) }) {
 		c.r.t.Fatalf("the daemon logged no start of %s's own turn within %s of its agent_start", c.token, stepRecordsWait)
 	}
 }
