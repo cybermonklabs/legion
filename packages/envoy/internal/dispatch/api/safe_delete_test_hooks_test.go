@@ -288,11 +288,14 @@ func TestTheEventsHookAppendsAnyType(t *testing.T) {
 // The delete-mark hook closes the document's room on every process, as a delete does, each case on
 // a document of its own. The process that marks a document closes its own room once the mark has
 // committed (CloseDeletedRoom): it runs no room-sync listener here, so nothing else can close it.
-// Another process, which holds a room and a socket of the other document, closes both once that
-// document is marked. The mark announces the removal (AnnounceDocumentRemoved), but this case holds
-// only the outcome: with the announcement removed the other process still closes its room, so it
-// does not show which path closed it. The marking process closes its own room of that document
-// before the mark (the document's create left one there), so its own close plays no part there.
+// Another process closes its room of the other document on the announcement the mark's
+// transaction sends (AnnounceDocumentRemoved). That process holds its room through a socket the
+// test opens; its rooms never idle out (repairRoomsNeverIdleOut), and the close must be the
+// service's own (RoomCounters.RoomCloses), so ygo's retirement of an idle room cannot pass for it.
+// The socket's close is not held: the socket sends no frame, so ygo's own first-read deadline
+// closes it 30 s after the dial whatever the mark does. The marking process closes its own room of
+// that document before the mark (the document's create left one there), so its own close plays no
+// part there.
 func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -303,7 +306,10 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
 	}
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	holding := docs.New(docs.Deps{
+		Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock,
+		RoomIdleTimeout: repairRoomsNeverIdleOut, TestHooks: true,
+	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
@@ -355,11 +361,23 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		t.Fatalf("once the mark answered, the marking process still holds the room of %s: %v", own.ID, rooms)
 	}
 	mark(announced.ID)
-	testwait.Until(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
-		"(the rooms it holds)", announced.ID), func() ([]string, bool) {
-		rooms := holding.ResidentRooms()
-		return rooms, !slices.Contains(rooms, announced.ID)
+	// The service counts its close (afterClose) just after ygo has dropped the room, so the wait
+	// takes both: the room gone and a close the service made.
+	type secondRoom struct {
+		Rooms      []string
+		RoomCloses int64
+	}
+	closed := testwait.Until(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
+		"(the rooms it holds, and its own closes of the room)", announced.ID), func() (secondRoom, bool) {
+		counters, err := holding.RoomCounters(announced.ID)
+		if err != nil {
+			t.Fatalf("read the second process's room counters of %s: %v", announced.ID, err)
+		}
+		read := secondRoom{Rooms: holding.ResidentRooms(), RoomCloses: counters.RoomCloses}
+		return read, !slices.Contains(read.Rooms, announced.ID) && read.RoomCloses >= 1
 	})
-	waitForDocumentConnectionClose(t, connection)
+	if closed.RoomCloses != 1 {
+		t.Fatalf("the second process closed its room of %s %d times, want the one close the announcement made", announced.ID, closed.RoomCloses)
+	}
 	settleArmed(t, "the settlements the two processes had armed before the marks to run", markingClock, holdingClock)
 }
