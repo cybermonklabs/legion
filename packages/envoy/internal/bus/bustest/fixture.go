@@ -76,8 +76,15 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, jsOpts ...n
 // (testnats.SeedOption). A failed provisioning fails t. Its requests wait to the end of a wait on
 // the server's own fact (testnats.MaxWait) and its creates to the test's give-up
 // (testwait.Context), not nats.go's five seconds, which a loaded runner can pass with nothing
-// wrong; each create still ends at the bus's own hang guard, which no option of a connection no
-// client owns reaches (bus.CreateCopiedBucket).
+// wrong.
+//
+// Each create still ends at the bus's own start hang guard (startHangGuard, 36 s), which no
+// option of a connection no client owns reaches (bus.CreateCopiedBucket). That guard is the
+// product's bound for a start, not a span this helper chose, and the rows it provisions say
+// nothing about it; a create it ends fails the test by name. Moving the creates onto an owned
+// client, whose guard is the test's (bus.WithStartHangGuard through Answered), needs the seed
+// this helper takes as a nats.go option (testnats.SeedOption) given as a bus option instead, and
+// is left to the change that does that.
 func ProvisionURL(t testing.TB, uri string, replicas int, opts ...natsgo.Option) {
 	t.Helper()
 	conn := testnats.Connect(t, uri, opts...)

@@ -294,8 +294,8 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 	end := time.Now().Add(forcedWindow)
 	if !pending.IsZero() {
 		cutoff := pending.Add(SessionConsumerAckWait - forcedStoredSecond)
-		if end.After(cutoff) {
-			t.Fatalf("UNKNOWN: %s (nats-server %s): the setup outlasted the ack wait: %s of the consumers' %s is left since the predecessor's delivery, less than the %s window this read needs, so a message the server sends again would read as one this consumer delivered and the row can judge nothing",
+		if !end.Add(forcedStoredSecond).Before(cutoff) {
+			t.Fatalf("UNKNOWN: %s (nats-server %s): the setup outlasted the ack wait: %s of the consumers' %s is left since the predecessor's delivery, less than the %s window this read needs and the second its own timer may fire late, so a message the server sends again would read as one this consumer delivered and the row can judge nothing",
 				t.Name(), natsserver.VERSION, time.Until(cutoff).Round(time.Millisecond), SessionConsumerAckWait, forcedWindow)
 		}
 	}

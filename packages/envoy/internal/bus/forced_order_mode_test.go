@@ -55,8 +55,8 @@ func forcedName(start SessionConsumerStart, _ string) string { return start.Name
 
 // forcedPull pulls the consumer a call answered as start, for sessionID, once the consumer is ready
 // for a pull on the session consumers' connection (awaitPullReady), or answers ctx's end, or
-// forcedLed's when ctx has no deadline: a consumer nothing has pulled holds no message pending, so
-// this wait is no part of the consumers' ack wait that forcedWindow keeps a read inside.
+// forcedLed's where ctx holds no deadline, which is a row's context under -timeout 0: a read makes
+// its own deadline and keeps the whole read inside the consumers' ack wait (deliveredAfter).
 // A pull started while the session consumers' client reads its connection down sends nothing and
 // answers the loss at once (Pull), which a loaded runner can read for a connection that is up
 // (connForRequest), so it is started again once the connection is back within ctx
