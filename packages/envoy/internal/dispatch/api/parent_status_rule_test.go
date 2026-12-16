@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -529,7 +530,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the first write: %v", err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			t.Fatalf("take the deployment dependency lock: %v", err)
 		}
