@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -18,17 +17,29 @@ import (
 // otherwise. A write keeps a value it leaves unchanged, and may remove one. A document may hold a
 // count outside the bound (heldMinutesValue), which every read, the check of a tree
 // (validateAttributeValue) and the writer (encodeTypedAttribute) take. Where this build reads the
-// attribute but does not create it yet, a write sets and changes it as the version-16 build that
-// stored the `m` form does (parseUncreatedMinutesAttribute), and the writer writes it in that form.
+// attribute but does not create it yet (bridgesMinutes), a write sets and changes it in the grammar
+// of the version-16 build that stored the `m` form, and as the plain count, which that build
+// refuses (parseUncreatedMinutesAttribute), and the writer writes it in that form.
 //
-// minutesAttributeRule is what a refusal of a `minutes` value says the value must be, in the words
-// the editor's minutes-attribute.ts refuses one with.
+// minutesAttributeRule is what a refusal of a `minutes` value set or changed where this build
+// creates the attribute says the value must be, in the words the editor's minutes-attribute.ts
+// refuses one with.
 var minutesAttributeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax)
 
-// minutesRefusal is the refusal of a `minutes` value of attribute name that the read or the write
-// cannot take.
+// heldMinutesRule is what a refusal of a `minutes` value a document cannot hold says the value must
+// be (heldMinutesValue): the words legion-envoy-v37.0.0, the version-16 build that stored the `m`
+// form, refuses such a value with.
+const heldMinutesRule = "must be a non-negative safe whole number of minutes"
+
+// minutesRefusal is the refusal of a `minutes` value of attribute name that a write cannot set
+// where this build creates the attribute.
 func minutesRefusal(name string) error {
 	return fmt.Errorf("attribute %q %s", name, minutesAttributeRule)
+}
+
+// heldMinutesRefusal is the refusal of a `minutes` value of attribute name that no document holds.
+func heldMinutesRefusal(name string) error {
+	return fmt.Errorf("attribute %q %s", name, heldMinutesRule)
 }
 
 // minutesAttributeValue is value as a write may set or change a `minutes` attribute: a whole
@@ -73,11 +84,12 @@ func minutesDigits(value any) string {
 
 // refuseSetMinutes is the step of refuseUncreatable that judges each `minutes` value nodes hold on
 // the block it stands on, naming the first it refuses in document order, or nil. Where this build
-// cannot create the attribute yet, it refuses none: a write sets and changes a value as the
-// version-16 build that stored the form does, which takes any whole count it reads, and every
-// rendering writes the value as its count followed by one `m` (encodeTypedAttribute), the one form
-// that build reads. So production's build and this one, serving one store during a roll or after a
-// rollback, take the same writes and each reads what the other wrote. Where this build creates the
+// cannot create the attribute yet (bridgesMinutes), it refuses none: a write sets and changes a
+// value as the version-16 build that stored the form does, which takes any whole count it reads,
+// and every rendering writes the value as its count followed by one `m` (encodeTypedAttribute), the
+// one form that build reads. So production's build and this one, serving one store during a roll
+// or after a rollback, each take every write of a size the other takes but the plain count, which
+// only this one takes, and each reads what the other wrote. Where this build creates the
 // attribute, a count the block may keep (heldMinutes), in either spelling, is kept, and a value set
 // or changed outside 1..contracts.MinutesAttributeMax is refused as the parse of a write refuses
 // any other value (parseTypedAttributeValue). whole is whether nodes are the whole document the
@@ -98,10 +110,7 @@ func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
 					continue
 				}
 				value := node.Attrs.Block[attribute.Name]
-				if value == nil {
-					continue
-				}
-				if !createsElement(Element{Kind: AttributeElement, Block: node.Type, Name: attribute.Name}) {
+				if value == nil || bridgesMinutes(Element{Kind: AttributeElement, Block: node.Type, Name: attribute.Name}) {
 					continue
 				}
 				if _, ok := minutesAttributeValue(value); ok {
@@ -127,52 +136,50 @@ func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
 	return nil
 }
 
-// uncreatedMinutesPattern is the grammar of a `minutes` value the version-16 build that stored the
-// `m` form takes in a write: whole hours, whole minutes or both, in that order (45m, 2h, 1h30m).
-var uncreatedMinutesPattern = regexp.MustCompile(`^(?:([0-9]+)h)?(?:([0-9]+)m)?$`)
+// uncreatedMinutesPattern is the grammar of a `minutes` value a write of an attribute this build
+// bridges (bridgesMinutes) takes: the version-16 build's, whole hours, whole minutes or both, in
+// that order (45m, 2h, 1h30m), its submatches the hours and the minutes; or the plain count (90),
+// its third submatch.
+var uncreatedMinutesPattern = regexp.MustCompile(`^(?:(?:([0-9]+)h)?(?:([0-9]+)m)?|([0-9]+))$`)
 
 // parseUncreatedMinutesAttribute is how a write's parse reads a `minutes` value of an attribute this
-// build reads but cannot create yet (typedDirectiveRefusal): as the version-16 build that stored the
-// `m` form reads one in a write, whole hours, whole minutes or both, any whole count from 0 to
-// maxHeldMinutes (45m, 2h, 1h30m, 0m), and as the plain count this build's stored documents and the
-// build that creates the attribute write (90). It refuses every other spelling. Its value is written
-// back as its count followed by one `m` (encodeTypedAttribute).
+// build reads but cannot create yet (bridgesMinutes): as the version-16 build that stored the `m`
+// form reads one in a write, whole hours, whole minutes or both, any whole count from 0 to
+// maxHeldMinutes (45m, 2h, 1h30m, 0m), and as the plain count (90), which legion-envoy-v37.0.0
+// refuses but main's grammar and its writers use, the build that creates the attribute reads, and
+// this build stores as `90m`, which v37.0.0 reads. It refuses every other spelling. Its value is
+// written back as its count followed by one `m` (encodeTypedAttribute).
 func parseUncreatedMinutesAttribute(_, name string, _ BlockAttributeSchema, raw any) (any, error) {
 	text, ok := raw.(string)
 	if !ok {
 		return nil, fmt.Errorf("must be encoded as a string, got %T", raw)
 	}
-	refusal := fmt.Errorf("attribute %q must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)", name)
-	if count, err := strconv.ParseUint(text, 10, 64); err == nil {
-		minutes, ok := heldMinutesValue(float64(count))
-		if !ok {
-			return nil, refusal
-		}
+	if minutes, ok := uncreatedMinutes(text); ok {
 		return minutes, nil
 	}
-	if text == "" || !uncreatedMinutesPattern.MatchString(text) {
-		return nil, refusal
-	}
-	hours, minutes, hasHours := strings.Cut(text, "h")
-	if !hasHours {
-		hours, minutes = "", hours
+	return nil, fmt.Errorf("attribute %q must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)", name)
+}
+
+// uncreatedMinutes is text, a `minutes` value in uncreatedMinutesPattern's grammar, as its count of
+// minutes, and whether it is one: not empty, and no more than maxHeldMinutes.
+func uncreatedMinutes(text string) (float64, bool) {
+	parts := uncreatedMinutesPattern.FindStringSubmatch(text)
+	if text == "" || parts == nil {
+		return 0, false
 	}
 	var total uint64
-	for index, digits := range [2]string{hours, strings.TrimSuffix(minutes, "m")} {
+	for index, scale := range [3]uint64{60, 1, 1} {
+		digits := parts[index+1]
 		if digits == "" {
 			continue
 		}
-		scale := uint64(1)
-		if index == 0 {
-			scale = 60
-		}
 		part, err := strconv.ParseUint(digits, 10, 64)
 		if err != nil || part > (maxHeldMinutes-total)/scale {
-			return nil, refusal
+			return 0, false
 		}
 		total += part * scale
 	}
-	return float64(total), nil
+	return float64(total), true
 }
 
 // typedBlockKey is a typed block's id and type, under which heldMinutes pairs a write's blocks with

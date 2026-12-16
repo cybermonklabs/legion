@@ -189,10 +189,10 @@ func typedDefinitionRefusal(definition *extensionast.Footnote) error {
 // attribute the markdown never carries (BlockAttributeSchema.InMarkdown) is dropped, whatever it
 // says: no rendering writes one, so its value is the writer's claim and never the server's. A
 // write's parse (typedDirective.written) reads each `minutes` value of an attribute this build
-// creates as parseTypedAttributeValue does, and of one it reads but cannot create yet as
-// parseUncreatedMinutesAttribute does, in the grammar of the version-16 build that stored the `m`
-// form; every other value, and every value of every other parse, it reads as
-// parseStoredTypedAttributeValue does, which reads every other kind as parseTypedAttributeValue
+// reads but cannot create yet (bridgesMinutes) as parseUncreatedMinutesAttribute does, in the
+// grammar of the version-16 build that stored the `m` form, and of one it creates as
+// parseTypedAttributeValue does; every other value, and every value of every other parse, it reads
+// as parseStoredTypedAttributeValue does, which reads every other kind as parseTypedAttributeValue
 // does.
 func typedDirectiveRefusal(directive *typedDirective) error {
 	if !directive.Closed && directive.Parent().Kind() == ast.KindDocument {
@@ -219,11 +219,12 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 			continue
 		}
 		read := parseStoredTypedAttributeValue
-		if directive.written && definition.Kind == BlockAttributeMinutes {
+		switch {
+		case !directive.written:
+		case bridgesMinutes(Element{Kind: AttributeElement, Block: directive.Name, Name: name}):
 			read = parseUncreatedMinutesAttribute
-			if createsElement(Element{Kind: AttributeElement, Block: directive.Name, Name: name}) {
-				read = parseTypedAttributeValue
-			}
+		case definition.Kind == BlockAttributeMinutes:
+			read = parseTypedAttributeValue
 		}
 		value, err := read(directive.Name, name, definition, raw)
 		if err != nil {

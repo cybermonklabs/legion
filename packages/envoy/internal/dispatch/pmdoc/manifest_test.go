@@ -1238,8 +1238,8 @@ func TestPlanTaskSizeIsReadAt16AndCreatedLater(t *testing.T) {
 // the plain `12000`) reads as that count. Every other spelling is refused in a read. The round
 // trips through JSON, Yjs and Markdown write the size, so they run as the build at
 // planTaskSizeCreatableSince, which creates it, writes the plain integer, and refuses a size written
-// with a unit or set outside the bound (TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise
-// holds this build's writes).
+// with a unit or set outside the bound (TestAStoredPlanTaskSizeIsKeptBeforeTheRaise and
+// TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt hold this build's writes).
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at planTaskSizeCreatableSince.
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
@@ -1379,12 +1379,12 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 	for _, typ := range embedded.schema.Types {
 		for _, attribute := range typ.Attributes {
 			element := Element{Kind: AttributeElement, Block: typ.Name, Name: attribute.Name}
-			if attribute.Kind == BlockAttributeMinutes && !createsElement(element) && element != size {
+			if bridgesMinutes(element) && element != size {
 				t.Errorf("this build cannot create %s, a minutes attribute no stored size was written for", element)
 			}
 		}
 	}
-	if createsElement(size) {
+	if !bridgesMinutes(size) {
 		t.Fatalf("this build creates %s", size)
 	}
 	plan := func(task, other string) string {
@@ -1469,11 +1469,12 @@ var releaseBeforeRefusedSizes = []string{
 // both, any whole count (45m, 2h, 1h30m, 0m), or as the plain count (90); it sets and changes one
 // through every write - markdown into no document, the whole document over one that holds sizes, a
 // fragment written into it, an attribute edit and Update - and writes it as its count followed by
-// one `m`. It refuses every other spelling, as that build does.
+// one `m`. It refuses every other spelling, as that build does, and an attribute edit giving a
+// value no document holds (-1, 1.5, the string "90m", 2^53) in that build's words.
 func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
 	// Not parallel: TestAStoredPlanTaskSizeIsKeptBeforeTheRaise makes the process create what the
 	// manifest stages (CreateStagedForTest), which this test must not run beside.
-	if createsElement(Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}) {
+	if !bridgesMinutes(Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}) {
 		t.Fatal("this build creates plan_task's size")
 	}
 	plan := func(task, other string) string {
@@ -1529,6 +1530,12 @@ func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
 	for _, written := range releaseBeforeRefusedSizes {
 		if _, err := ParseForWrite(plan(sized(written), ""), live); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), spelling) {
 			t.Errorf("the write of size=%q = %v, want ErrSchema saying %q", written, err, spelling)
+		}
+	}
+	const held = `attribute "size" must be a non-negative safe whole number of minutes`
+	for _, value := range []any{float64(-1), 1.5, "90m", float64(1 << 53)} {
+		if _, err := SetBlockAttributes(live, "other", map[string]any{"size": value}); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), held) {
+			t.Errorf("an attribute edit giving the other task size %#v = %v, want ErrSchema ending %q", value, err, held)
 		}
 	}
 }

@@ -564,10 +564,19 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest), as
-// refuseUncreatable judges a write's `minutes` values (refuseSetMinutes).
+// one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
 	return creatable(element) || createStaged.Load()
+}
+
+// bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
+// it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
+// form writes it: a write reads its value in that build's grammar (parseUncreatedMinutesAttribute)
+// and sets, changes and gives a document a first value with none of the creating build's checks
+// (refuseSetMinutes, refuseUncreatableIn), and the writer writes the value as its count followed by
+// one `m` (encodeTypedAttribute), the one form that build reads.
+func bridgesMinutes(element Element) bool {
+	return active.Load().minutesAttribute(element) && !createsElement(element)
 }
 
 // DocumentSince returns D, the highest since among the declared elements doc holds: a client
@@ -691,7 +700,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	var made []Element
 	seen := make(map[Element]bool)
 	manifest.eachElement(nodes, func(element Element) bool {
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
+		if manifest.uncreatable[element] && !seen[element] && !bridgesMinutes(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -726,7 +735,7 @@ func uncreatableRefusal(element Element) error {
 }
 
 // minutesAttribute reports whether element is an attribute of a typed block whose kind is
-// `minutes`, which a write sets before this build creates it (refuseUncreatableIn).
+// `minutes` (bridgesMinutes).
 func (m *compiledManifest) minutesAttribute(element Element) bool {
 	typ, typed := m.types[element.Block]
 	return element.Kind == AttributeElement && typed && typ.Attributes.Get(element.Name).Kind == BlockAttributeMinutes

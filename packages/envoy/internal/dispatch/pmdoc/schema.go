@@ -321,9 +321,16 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 			return fmt.Errorf("must be a bool, got %T", value)
 		}
 	case BlockAttributeMinutes:
-		if _, ok := heldMinutesValue(value); !ok {
-			return minutesRefusal(name)
+		if _, ok := heldMinutesValue(value); ok {
+			break
 		}
+		// The words say what the write takes: any count a document holds where this build writes
+		// the attribute as the version-16 build does, in that build's words, and the bound a write
+		// sets a value to where it creates the attribute (refuseSetMinutes).
+		if bridgesMinutes(Element{Kind: AttributeElement, Block: typeName, Name: name}) {
+			return heldMinutesRefusal(name)
+		}
+		return minutesRefusal(name)
 	case BlockAttributeEnum:
 		text, ok := value.(string)
 		if !ok {
@@ -743,7 +750,7 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 	case BlockAttributeMinutes:
 		minutes, ok := heldMinutesValue(value)
 		if !ok {
-			return "", fmt.Errorf("%w: typed block %q attribute %q %s", ErrSchema, blockType, name, minutesAttributeRule)
+			return "", fmt.Errorf("%w: typed block %q attribute %q %s", ErrSchema, blockType, name, heldMinutesRule)
 		}
 		// Every rendering of a document re-encodes each value a typed block holds here, a value an
 		// edit leaves unchanged among them. Where this build creates the attribute, it writes the
@@ -755,7 +762,7 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		// each read every value the other wrote.
 		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
-		if !createsElement(Element{Kind: AttributeElement, Block: blockType, Name: name}) {
+		if bridgesMinutes(Element{Kind: AttributeElement, Block: blockType, Name: name}) {
 			encoded = append(encoded, 'm')
 		}
 		return string(encoded), nil
