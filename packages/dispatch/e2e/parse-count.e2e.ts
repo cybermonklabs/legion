@@ -13,7 +13,6 @@
  * than the trees this server sends, and its first row seeds the texts the rest of the file counts
  * over, which only a live server does
  */
-import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
 import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
@@ -35,6 +34,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { modKey } from "./keyboard-palette";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./online";
 import {
   countParses,
   type ParseCounts,

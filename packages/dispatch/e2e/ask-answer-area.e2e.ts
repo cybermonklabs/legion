@@ -1,7 +1,6 @@
 /** @stack real
  *  Answer, Ask back and Reply are writes the rows re-read, the picked session's message is read
  *  back from the fake Envoy, and the decision-block rows answer inside the live document. */
-import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
@@ -14,6 +13,7 @@ import { drawer } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
+import { expect, type Locator, type Page, test } from "./online";
 import { hasReadingPane } from "./reading-pane";
 import { openRefPicker, pickReference } from "./ref-picker";
 import { resetDatabase } from "./reset";

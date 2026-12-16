@@ -3,8 +3,6 @@
  *  issue's one sentence; each then reads the issue's documents again to prove nothing was
  *  written */
 import { writeFile } from "node:fs/promises";
-import { expect, type Locator, type Page, test } from "@playwright/test";
-
 import {
   createIssue,
   createIssueArtifact,
@@ -17,6 +15,7 @@ import {
   patchIssue,
 } from "./api";
 import { barAction } from "./filters";
+import { expect, type Locator, type Page, test } from "./online";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 

@@ -1,5 +1,3 @@
-import { type BrowserContext, test } from "@playwright/test";
-
 import type {
   FakeGithubUser,
   IdentityArrival,
@@ -7,6 +5,7 @@ import type {
   RepositoryArrival,
 } from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
+import { type BrowserContext, test } from "./online";
 
 interface FakeGithubRepo {
   readonly contents: string;

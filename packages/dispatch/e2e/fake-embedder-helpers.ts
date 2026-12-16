@@ -1,8 +1,7 @@
-import { test } from "@playwright/test";
-
 import type { FakeEmbedCall, FakeEmbedCalls } from "./fake-embedder";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { harnessPorts } from "./harness-ports";
+import { test } from "./online";
 
 function fixtureURL(path: string): string {
   return `http://127.0.0.1:${harnessPorts().fakeEmbedder.port}${path}`;

@@ -1,5 +1,3 @@
-import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
-
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
@@ -13,6 +11,7 @@ import {
 import { listTrigger } from "./filters";
 import { functionInPage } from "./function-in-page";
 import { filterRow } from "./issue-page";
+import { expect, type JSHandle, type Locator, type Page, test } from "./online";
 import { assertWhole } from "./unclipped";
 
 // The typeface's readers are `issue-page-typeface.ts`'s, the one copy every row reads; this

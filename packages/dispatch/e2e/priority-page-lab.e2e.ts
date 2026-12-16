@@ -48,7 +48,7 @@
  *  and its whole read over R1's corpus, which the script's harness serves, and the script finds
  *  each read's `elapsed_ms` in that server's access log by its user agent */
 import { writeFileSync } from "node:fs";
-import { expect, type Page, type Request, test } from "@playwright/test";
+import { expect, type Page, type Request, test } from "./online";
 
 import { drawnKeys, isIssueList, keysOf, ROW, recordFirstRowReads } from "./priority-page-reads";
 import { settledState } from "./settled";

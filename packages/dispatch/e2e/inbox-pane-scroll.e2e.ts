@@ -2,7 +2,6 @@
  *  an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh
  *  the reads it holds; an approval row reads the version the server names latest against the
  *  approval it is marked against */
-import { type Browser, expect, test } from "@playwright/test";
 
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
@@ -54,6 +53,7 @@ import {
 } from "./inbox-pane-scroll";
 import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
+import { type Browser, expect, test } from "./online";
 import { resetDatabase } from "./reset";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";

@@ -12,8 +12,6 @@
  * authored_by and delivered_to tuples the server wrote as those comments were posted and delivered
  */
 import { setTimeout as sleep } from "node:timers/promises";
-
-import { expect, type Page, test } from "@playwright/test";
 import { setLiveSessions } from "./agents";
 import {
   createComment,
@@ -39,6 +37,7 @@ import {
   servesType,
 } from "./block-schema";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { expect, type Page, test } from "./online";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { asUser } from "./users";

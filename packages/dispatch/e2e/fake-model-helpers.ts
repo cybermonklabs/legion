@@ -1,7 +1,6 @@
-import { test } from "@playwright/test";
-
 import type { FakeModelRequest, FakeModelRequests, FakeModelRule } from "./fake-model";
 import { harnessPorts } from "./harness-ports";
+import { test } from "./online";
 
 /** Whether this run started the stand-in model (`e2e/fake-model.ts`): every run that starts its
  *  own server does, and a deployed run (`PLAYWRIGHT_BASE_URL`) starts neither. */

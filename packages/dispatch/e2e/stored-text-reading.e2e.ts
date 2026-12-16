@@ -17,9 +17,8 @@
  * recorded elsewhere rather than the one this server sends for those bytes
  */
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
-
 import { createComment, createIssue, createProject } from "./api";
+import { expect, test } from "./online";
 import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 

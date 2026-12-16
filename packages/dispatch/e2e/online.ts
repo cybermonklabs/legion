@@ -1,0 +1,217 @@
+/** The browser's online state as an input each row declares, not a property of the machine the
+ *  row runs on. Every browser row of this package takes its `test` from here, directly or
+ *  through e2e/test.ts or e2e/stub/stub-test.ts (`e2e/__tests__/online-import.test.ts` holds the
+ *  spec files to that).
+ *
+ *  **Why a declaration.** A browser decides `navigator.onLine`, and fires `online` and `offline`,
+ *  from the network interfaces it can see. A Bazel test in the sandbox runs in a network
+ *  namespace that holds loopback alone (`.bazelrc`, `--nosandbox_default_allow_network`), and
+ *  there Chromium and WebKit report themselves offline from the first page on. The app reads
+ *  that state: the chunk recovery reloads only while the browser says it is online
+ *  (web/index.html, `DeploymentResilience.tsx`), and the live socket waits for `online` to come
+ *  back. So a row whose outcome turns on it ran online on a machine with a network and offline in
+ *  the sandbox, and a row asserting "no reload" passed offline for the wrong reason.
+ *
+ *  **What sets it, per engine** (measured in a loopback-only namespace and on a host, probe run
+ *  49821150980):
+ *  - Chromium: DevTools network conditions with any nonzero condition are the only per-page switch
+ *    that flips `navigator.onLine` both ways there. Playwright's own `setOffline(false)` sends
+ *    the all-zero conditions, which hand the state back to the interfaces (offline), and
+ *    `Network.overrideNetworkState` changes nothing. The conditions are per page: a new page
+ *    starts from the interfaces again. So this fixture sends `chromiumOnline` to each page,
+ *    through `context.on("page")`, before a row's own page navigates, and again after any
+ *    `setOffline(false)`.
+ *  - WebKit: it asks GLib, whose `GIO_USE_NETWORK_MONITOR=base` monitor reports the network
+ *    available; the browser targets declare that variable (packages/dispatch/BUILD.bazel). Then
+ *    Playwright's `setOffline` flips it both ways.
+ *  - Firefox: reports itself online there already, and `setOffline` flips it both ways.
+ *
+ *  **The declaration.** A context starts declared online. `context.setOffline(offline)` is the
+ *  declaration (this fixture wraps it), and `declareOnline` names it where a row's outcome turns
+ *  on it. Offline is Playwright's own `setOffline(true)` on every engine, which also fails the
+ *  page's requests, as a lost network does.
+ *
+ *  **The check.** Each document of a page's main frame reports `navigator.onLine` as it starts.
+ *  One that differs from the row's declaration at that moment is named, and the row fails after
+ *  its body (`onlineAtStart`), so no row runs the other path unnoticed. The rows of
+ *  e2e/shell.stub.e2e.ts show it firing.
+ */
+import {
+  type Browser,
+  type BrowserContext,
+  test as base,
+  type CDPSession,
+  type Page,
+} from "@playwright/test";
+
+export * from "@playwright/test";
+
+/** DevTools network conditions that turn Chromium online and change nothing else: a condition must
+ *  be nonzero to hold, and 1 TB/s throttles no request. */
+const chromiumOnline = {
+  offline: false,
+  latency: 0,
+  downloadThroughput: 1e12,
+  uploadThroughput: 1e12,
+};
+
+/** What a context declares, and how it holds Chromium to it. */
+type Declared = {
+  online: boolean;
+  /** Sends the declared state to one of the context's pages (Chromium; nothing elsewhere). */
+  apply: (page: Page) => Promise<void>;
+  /** Each page's first `apply`, which `newPage` awaits so a row's page navigates after it. */
+  adopted: WeakMap<Page, Promise<void>>;
+};
+
+const declared = new WeakMap<BrowserContext, Declared>();
+const adoptedBrowsers = new WeakSet<Browser>();
+
+/** The documents of the running row that started in a state the row had not declared. */
+const startedOtherwise: string[] = [];
+
+/** How many documents have reported their start in this worker, named or not. */
+let reported = 0;
+
+/** The binding each document's start calls, and the name the check reports it under. */
+const startBinding = "__dispatchE2EOnlineAtStart";
+
+/** Takes the context's online state into this fixture: declared online until the row says
+ *  otherwise, sent to Chromium's pages, and checked as each document starts. Idempotent. */
+export async function ownOnlineState(context: BrowserContext): Promise<void> {
+  if (declared.has(context)) return;
+  const chromium = context.browser()?.browserType().name() === "chromium";
+  const sessions = new WeakMap<Page, Promise<CDPSession>>();
+  const state: Declared = {
+    online: true,
+    adopted: new WeakMap(),
+    apply: async (page) => {
+      if (!chromium || !state.online || page.isClosed()) return;
+      let session = sessions.get(page);
+      if (session === undefined) {
+        session = context.newCDPSession(page);
+        sessions.set(page, session);
+      }
+      try {
+        await (await session).send("Network.emulateNetworkConditions", chromiumOnline);
+      } catch (error) {
+        // A page the row has closed takes no state; any other refusal is the fixture's to report.
+        if (!page.isClosed()) throw error;
+      }
+    },
+  };
+  declared.set(context, state);
+  const adopt = (page: Page) => {
+    let applied = state.adopted.get(page);
+    if (applied === undefined) {
+      applied = state.apply(page);
+      state.adopted.set(page, applied);
+    }
+    return applied;
+  };
+  context.on("page", (page) => {
+    adopt(page).catch((error: unknown) => {
+      startedOtherwise.push(`${page.url()} took no declared online state: ${String(error)}`);
+    });
+  });
+
+  await context.exposeBinding(startBinding, (_source, online: unknown, href: unknown) => {
+    reported += 1;
+    if (online === state.online) return;
+    startedOtherwise.push(
+      `${String(href)} started with navigator.onLine ${String(online)} while its row declared the ` +
+        `browser ${state.online ? "online" : "offline"}`
+    );
+  });
+  await context.addInitScript((binding) => {
+    // The main frame's documents alone: a frame of another site is a process of its own, which
+    // the page's conditions do not reach, and the app decides nothing there.
+    if (location.protocol === "about:" || window !== window.top) return;
+    const report = (window as unknown as Record<string, unknown>)[binding];
+    if (typeof report === "function") void report(navigator.onLine, location.href);
+  }, startBinding);
+
+  const newPage = context.newPage.bind(context);
+  context.newPage = async () => {
+    const page = await newPage();
+    await adopt(page);
+    return page;
+  };
+  const setOffline = context.setOffline.bind(context);
+  context.setOffline = async (offline: boolean) => {
+    state.online = !offline;
+    await setOffline(offline);
+    // Playwright's own `setOffline(false)` hands Chromium back to the namespace's interfaces.
+    if (!offline) await Promise.all(context.pages().map((page) => state.apply(page)));
+  };
+  await Promise.all(context.pages().map(adopt));
+}
+
+/** Declares the browser online or offline for every page of `context`: the input a row whose
+ *  outcome turns on it states, rather than takes from the machine it runs on. */
+export async function declareOnline(context: BrowserContext, online: boolean): Promise<void> {
+  await ownOnlineState(context);
+  await context.setOffline(!online);
+}
+
+/** The documents this row started in a state it had not declared, so far, and forgets them: what
+ *  the rows that show the check firing read before the check itself would fail them. */
+export function takeStartedOtherwise(): string[] {
+  return startedOtherwise.splice(0);
+}
+
+/** How many documents have reported their start so far: a row that shows the check staying quiet
+ *  waits for its documents' reports by this before it reads that none was named. */
+export function startsReported(): number {
+  return reported;
+}
+
+/** Puts every context the worker's browser opens under `ownOnlineState`, so a row's own
+ *  `browser.newContext()` (`asUser`, e2e/users.ts) and `browser.newPage()` are covered as the
+ *  `context` fixture is. */
+function adoptBrowser(browser: Browser): void {
+  if (adoptedBrowsers.has(browser)) return;
+  adoptedBrowsers.add(browser);
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    const context = await newContext(options);
+    await ownOnlineState(context);
+    return context;
+  };
+  const newPage = browser.newPage.bind(browser);
+  browser.newPage = async (options) => {
+    const page = await newPage(options);
+    await ownOnlineState(page.context());
+    return page;
+  };
+}
+
+export const test = base.extend<{ onlineAtStart: undefined }, { browser: Browser }>({
+  browser: [
+    async ({ browser }, use) => {
+      adoptBrowser(browser);
+      await use(browser);
+    },
+    { scope: "worker" },
+  ],
+  context: async ({ context }, use) => {
+    await ownOnlineState(context);
+    await use(context);
+  },
+  onlineAtStart: [
+    // Playwright refuses a first argument that is not a destructuring pattern.
+    // biome-ignore lint/correctness/noEmptyPattern: the check takes no other fixture.
+    async ({}, use) => {
+      startedOtherwise.length = 0;
+      await use(undefined);
+      const found = takeStartedOtherwise();
+      if (found.length > 0) {
+        throw new Error(
+          `A page started in an online state its row did not declare (e2e/online.ts):\n${found.join("\n")}\n` +
+            "Declare the state the row's outcome turns on with declareOnline(context, online)."
+        );
+      }
+    },
+    { auto: true },
+  ],
+});

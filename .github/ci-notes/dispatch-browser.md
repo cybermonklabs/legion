@@ -51,7 +51,11 @@ real-stack group starts its own database and servers, and its file store is its 
 service (`//bazel/seaweedfs:server`, started by svcinit), so the target owns it under
 block-network. Each group runs in the sandbox through `bazel/bun/runner.sh`, in a copy of its
 runfiles with the declared install and contracts built in the copy first, so it reads only what
-it declares. The concurrent-edit witness, the lane's longest spec, runs in two parts
+it declares. The sandbox's network namespace holds loopback alone, where Chromium and WebKit report
+themselves offline, so the browser's online state is an input each row declares
+(`e2e/online.ts`): Chromium takes it from DevTools network conditions per page, WebKit from the
+group targets' `GIO_USE_NETWORK_MONITOR=base`, and a page that starts in a state its row did not
+declare fails the row. The concurrent-edit witness, the lane's longest spec, runs in two parts
 (Playwright's `--shard`). Each group target carries `daily-compare` and may be served from the
 cache.
 

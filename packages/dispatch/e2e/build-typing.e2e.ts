@@ -26,10 +26,10 @@
 // The third row records the editor's name and multiline state in the page as its first batch
 // becomes live, before the rest of the blocks arrive. A lookup from the row itself could reach
 // the editor only after its build, when a name installed too late would already be there.
-import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor } from "./editor";
+import { expect, type Page, test } from "./online";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";

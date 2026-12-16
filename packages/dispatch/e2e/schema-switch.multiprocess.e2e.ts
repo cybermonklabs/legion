@@ -15,7 +15,6 @@
  * then reads which process is behind. Both processes hold an editor socket opened before the
  * change, so whichever turns out to be the second one has the socket the last step needs.
  */
-import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
 
 import {
   baseUrl,
@@ -49,6 +48,7 @@ import {
   pinnedTo,
   processPinCookie,
 } from "./harness-processes";
+import { type Browser, type BrowserContext, expect, type Page, test } from "./online";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 

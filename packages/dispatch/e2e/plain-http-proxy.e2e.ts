@@ -5,9 +5,8 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
-
 import { withoutHarnessPort } from "./harness-ports";
+import { expect, test } from "./online";
 import { httpsTarget, plainHttpHost, plainHttpSkipReason } from "./plain-http-origin";
 
 // Runs only in the `chromium-plain-http` project, whose host name Chromium maps to loopback: the

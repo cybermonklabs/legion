@@ -53,10 +53,11 @@
  *
  *  The stubbed layer takes no part in any of this: it reaches no server, no database and no
  *  sign-in, and declares a `test` of its own (e2e/stub/stub-test.ts). So does the containerised
- *  visual review (e2e/visual.e2e.ts), whose rows seed outside Playwright.
+ *  visual review (e2e/visual.e2e.ts), whose rows seed outside Playwright. All of them start from
+ *  e2e/online.ts's `test`, which holds each page to the online state its row declares.
  */
 
-import { test as base } from "@playwright/test";
+import { test as base } from "./online";
 
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";

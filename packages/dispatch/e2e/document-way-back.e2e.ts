@@ -1,7 +1,6 @@
 /** @stack real a correction and two deletes written and then re-read on the open page, the issue's
  *  list and its Activity; the deleted page reads the server's mark of the delete, who made it and
  *  when */
-import { expect, type Page, test } from "@playwright/test";
 
 import {
   claimIssue,
@@ -15,6 +14,7 @@ import { documentEditor, holdFirstRequest } from "./editor";
 import { barAction } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
+import { expect, type Page, test } from "./online";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";

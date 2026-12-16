@@ -837,7 +837,13 @@ _REAL_BROWSER_DATA = [
         ) + (
             ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
-        env = {"BUN_RUNNER_BEFORE": _GROUP_BEFORE.replace("$", "$$")},
+        env = {
+            "BUN_RUNNER_BEFORE": _GROUP_BEFORE.replace("$", "$$"),
+            # WebKit asks GLib whether the network is available, and in the sandbox's loopback-only
+            # namespace its usual monitor says no; GLib's base monitor says yes, so a row's
+            # declared state is what WebKit reports (e2e/online.ts, probe run 49821150980).
+            "GIO_USE_NETWORK_MONITOR": "base",
+        },
         env_inherit = _CI_IDENTITY + [
             "DISPATCH_E2E_PG_CONNECTIONS",
             "LANG",

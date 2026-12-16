@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
 import { holdFirstRequest } from "./editor";
+import { declareOnline } from "./online";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -155,6 +156,7 @@ test("a chunk that fails after a Download link was followed reloads the page @pr
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "Downloadable spec.", title: "Files" });
   const context = await asUser(browser, "alice");
+  await declareOnline(context, true);
   const page = await context.newPage();
   // The spec's document transport is still downloading when the reader opens the Artifacts tab
   // and follows a Download link; the chunk fails only after that.
@@ -284,6 +286,7 @@ test("a tab whose three reloads are older than five minutes reloads for a new fa
   browser,
 }) => {
   const context = await asUser(browser, "alice");
+  await declareOnline(context, true);
   const page = await context.newPage();
   const counts = await missEntryChunk(page, () => false, baseUrl);
 
@@ -314,6 +317,7 @@ test("a tab that reloaded three times in the last five minutes does not reload f
   browser,
 }) => {
   const context = await asUser(browser, "alice");
+  await declareOnline(context, true);
   const page = await context.newPage();
   const counts = await missEntryChunk(page, () => false, baseUrl);
 
@@ -352,6 +356,7 @@ for (const leaving of ["beforeunload", "pagehide"]) {
     browser,
   }) => {
     const context = await asUser(browser, "alice");
+    await declareOnline(context, true);
     const page = await context.newPage();
     const requested = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();

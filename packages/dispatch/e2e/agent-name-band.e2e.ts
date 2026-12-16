@@ -2,12 +2,12 @@
  *  then reads the name the server resolves from them (`delivery.ResolveSessionTitles`); the fake
  *  registry must drop the session before the page loads, or the roster names it and the read proves
  *  nothing */
-import { expect, test } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";
 import { createAgentMessage, replyToMessageDelivery } from "./api";
 import { inboxRow } from "./inbox-pane";
 import { agentRowId } from "./inbox-threads";
+import { expect, test } from "./online";
 import { resetDatabase } from "./reset";
 import { withAlice } from "./users";
 

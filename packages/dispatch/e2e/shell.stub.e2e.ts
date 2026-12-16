@@ -17,6 +17,7 @@ import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createIssue, createProject } from "./api";
+import { declareOnline, startsReported, takeStartedOtherwise } from "./online";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
 
@@ -86,6 +87,7 @@ test("a page chunk that fails on every load reloads three times and then shows t
   page,
   scene,
 }) => {
+  await declareOnline(page.context(), true);
   // Every download of the issue page's code fails, the way a request does when the network
   // changes under it (a VPN reconnect, a Wi-Fi switch).
   await page.route(/\/assets\/IssuePage-[^/]+\.js$/u, (route) => route.abort());
@@ -112,6 +114,7 @@ test("a page whose entry chunk is missing once reloads and renders the app @pr",
   page,
   scene,
 }) => {
+  await declareOnline(page.context(), true);
   const counts = await missEntryChunk(page, (request) => request === 1, baseURL ?? "");
 
   await page.goto("/", { waitUntil: "commit" });
@@ -127,6 +130,7 @@ test("a page whose entry chunk is missing on every load reloads three times and 
   baseURL,
   page,
 }) => {
+  await declareOnline(page.context(), true);
   const counts = await missEntryChunk(page, () => true, baseURL ?? "");
 
   await page.goto("/", { waitUntil: "commit" });
@@ -146,6 +150,7 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr
   page,
   scene,
 }) => {
+  await declareOnline(page.context(), true);
   await page.route(/\/assets\/IssuePage-[^/]+\.js$/u, (route) => route.abort());
   let entryMissing = false;
   const counts = await missEntryChunk(page, () => entryMissing, baseURL ?? "");
@@ -178,6 +183,7 @@ test("an entry chunk's reloads and a page chunk's share the tab's three @pr", as
   page,
   scene: _recording,
 }) => {
+  await declareOnline(page.context(), true);
   await page.route(/\/assets\/BroadcastsPage-[^/]+\.js$/u, (route) => route.abort());
   const counts = await missEntryChunk(page, (request) => request <= 2, baseURL ?? "");
 
@@ -200,6 +206,7 @@ test("a page whose main stylesheet fails once reloads and renders styled @pr", a
   page,
   scene,
 }) => {
+  await declareOnline(page.context(), true);
   const stylesheet = await pageAssetPath(
     /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/u,
     "stylesheet",
@@ -231,24 +238,71 @@ test("a page whose main stylesheet fails once reloads and renders styled @pr", a
 });
 
 // A failed download while the browser is offline is an outage, not a replaced deployment, and a
-// reload would swap the blank page for the browser's offline page.
+// reload would swap the blank page for the browser's offline page. The browser goes offline the
+// moment the entry chunk is asked for, before its miss is answered, as a network lost under a
+// loading page: the document loaded online and its entry chunk fails offline.
 //
 // It takes no `scene`: nothing of the app ever runs, so no read of it reaches the API.
 test("a page whose entry chunk fails while the browser is offline does not reload @pr", async ({
   baseURL,
   page,
 }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => false });
-  });
-  const counts = await missEntryChunk(page, () => true, baseURL ?? "");
+  await declareOnline(page.context(), true);
+  const counts = await missEntryChunk(
+    page,
+    async () => {
+      await declareOnline(page.context(), false);
+      return true;
+    },
+    baseURL ?? ""
+  );
 
   await page.goto("/", { waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBeGreaterThan(0);
-  // The miss is counted as the request is routed and answered 404 at once, so a reload it
-  // started would already be out; four frames of margin for it.
+  // The miss is answered as soon as the browser is offline, so a reload it started would
+  // already be out; four frames of margin for it. An offline reload is a navigation request
+  // too, so `documents` counts one the page tried.
   await sleep(250);
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
   expect(counts).toEqual({ documents: 1, entryRequests: 1 });
+});
+
+// The check of e2e/online.ts: a document that starts in an online state its row did not declare is
+// named, and the row fails on it after its body. Here the row's own DevTools session takes the
+// browser offline under the declaration, as the sandbox's network namespace would with no
+// fixture; then a page the row declared offline is no fault, and declared online again the
+// browser says so whatever the machine's network.
+//
+// It takes no `scene` and opens no page of the app: each document is a `data:` page.
+test("the online check names a page that starts offline while its row declared it online @pr", async ({
+  page,
+}) => {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Network.emulateNetworkConditions", {
+    offline: true,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  });
+  const before = startsReported();
+  await page.goto("data:text/html,<title>undeclared</title>");
+  await expect.poll(startsReported).toBe(before + 1);
+  const named = takeStartedOtherwise();
+  expect(named).toHaveLength(1);
+  expect(named[0]).toContain("undeclared");
+  expect(named[0]).toContain(
+    "started with navigator.onLine false while its row declared the browser online"
+  );
+
+  await declareOnline(page.context(), false);
+  await page.goto("data:text/html,<title>declared offline</title>");
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+  await declareOnline(page.context(), true);
+  await page.goto("data:text/html,<title>declared online</title>");
+  expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+  // Both starts have reported, and neither was named.
+  await expect.poll(startsReported).toBe(before + 3);
+  expect(takeStartedOtherwise()).toEqual([]);
 });
 
 // The recovery is for this build's own assets. A script another origin serves (a browser
@@ -259,6 +313,7 @@ test("a script from another origin that fails under an /assets/ path leaves the 
   page,
   scene,
 }) => {
+  await declareOnline(page.context(), true);
   await page.route("https://extension.invalid/**", (route) => route.abort());
   const counts = await missEntryChunk(page, () => false, baseURL ?? "");
 

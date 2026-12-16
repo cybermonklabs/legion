@@ -3,7 +3,6 @@
  *  agent's turn the reader's reply hands back, and a decision block's ask indexed out of the spec
  *  and answered on an issue the row closes - and the margin card's and the decision block's
  *  headers are drawn inside the live document, whose Yjs socket no recording replays. */
-import { devices, expect, type Locator, test } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -35,6 +34,7 @@ import {
 import { documentEditor, marginCard } from "./editor";
 import { askCard, headControls, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
+import { devices, expect, type Locator, test } from "./online";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 

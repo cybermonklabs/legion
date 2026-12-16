@@ -2,11 +2,12 @@
  *  Its one row times a signed-in deployed Dispatch: the time from a keystroke to a selectable
  *  picker row, which the server's keyword search answers from that deployment's own data. The
  *  row depends on what the server decides and on a clock, and a recording cannot answer either. */
-import { expect, test } from "@playwright/test";
+
 import { p95, readSearchQueries, searchQueryClasses } from "../scripts/search-speed-input";
 import type { SearchResponse } from "../web/src/api/types";
 import { withBlock } from "../web/src/features/refs/block-reference";
 import { buildDispatchReference, nodeRouteFromHref } from "../web/src/features/refs/routes";
+import { expect, test } from "./online";
 import { commentField, isKeywords, refPicker } from "./ref-picker";
 
 // A Playwright trace records typed queries and server responses, which can contain private data.

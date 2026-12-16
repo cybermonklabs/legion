@@ -8,7 +8,6 @@
  *  the controller finds the finding by, the question, a link, a `Ref:` line and a picture line,
  *  each of which a rewrite keeps.
  */
-import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { Actor, Ask, AskOption } from "../web/src/api/types";
 import { type FakeSession, getSentMessages } from "./agents";
@@ -27,6 +26,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { expect, type Locator, type Page, test } from "./online";
 
 /** The deployment Rewrite and Define's model group names in the harness (`e2e/run-server.sh`),
  *  which every one of their calls to the stand-in carries as its model. */

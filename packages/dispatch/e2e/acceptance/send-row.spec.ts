@@ -8,10 +8,9 @@
 
 import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
-import { expect, type Page, type Response, test } from "@playwright/test";
-
 import { SEND_DEADLINE_MS } from "../../web/src/features/writes/keyed-write";
 import { nextFrames } from "../frames";
+import { expect, type Page, type Response, test } from "../online";
 import { MESSAGE_REFUSED, refusePosts } from "../sends";
 import { contextOptions, input, origin } from "./live-stack";
 

@@ -40,9 +40,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Page } from "@playwright/test";
-
 import { isLiveSocketUrl } from "../live-socket-watch";
+import { test as base, type Page } from "../online";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import { type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";

@@ -4,12 +4,11 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
-import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
-
 import type { LiveServerFrame } from "../../web/src/api/types";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { nextFrames } from "../frames";
 import { isLiveSocketUrl } from "../live-socket-watch";
+import { type Browser, expect, type Locator, type Page, test } from "../online";
 import { contextOptions, input, origin } from "./live-stack";
 
 const session = input("SEND_ROW_OMP");

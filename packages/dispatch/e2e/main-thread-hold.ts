@@ -5,7 +5,7 @@
 // against the same bound (sjawhar/legion#2612).
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "./online";
 
 declare global {
   interface Window {

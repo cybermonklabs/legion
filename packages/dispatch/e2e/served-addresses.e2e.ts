@@ -10,13 +10,12 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
-import { expect, type Locator, type Page, test } from "@playwright/test";
-
 import { createIssue, createProject } from "./api";
 import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
+import { expect, type Locator, type Page, test } from "./online";
 import { dropDatabase, sqlAt } from "./psql";
 
 /**

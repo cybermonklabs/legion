@@ -2,11 +2,9 @@
  *  refused for good: the restore brings the document back as it stood at the delete, and no
  *  keystroke the room was sent while the document was deleted reaches the store, then or later */
 import { setTimeout as sleep } from "node:timers/promises";
-
-import { expect, type Page, test } from "@playwright/test";
-
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { documentEditor } from "./editor";
+import { expect, type Page, test } from "./online";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 

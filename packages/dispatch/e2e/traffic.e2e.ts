@@ -11,7 +11,7 @@
 
 import { createServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./online";
 
 import { expectLoadSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
 

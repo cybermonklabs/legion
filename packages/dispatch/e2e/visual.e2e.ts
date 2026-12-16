@@ -82,10 +82,9 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Browser, expect, test } from "@playwright/test";
-
 import { setLiveSessions } from "./agents";
 import { nextFrames, settledPageHeight, settledScrollTop } from "./frames";
+import { type Browser, expect, test } from "./online";
 import {
   listedRequests,
   phoneShotRoutes,

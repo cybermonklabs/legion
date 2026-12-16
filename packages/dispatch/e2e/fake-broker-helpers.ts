@@ -1,5 +1,3 @@
-import { test } from "@playwright/test";
-
 import type { RecordResponse } from "../web/src/api/types";
 import type {
   FakeDecision,
@@ -11,6 +9,7 @@ import type {
 } from "./fake-broker";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
+import { test } from "./online";
 
 async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
   const response = await fetch(

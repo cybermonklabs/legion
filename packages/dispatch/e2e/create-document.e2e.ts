@@ -1,7 +1,6 @@
 /** @stack real makes a document and then reads its own write - the versions it holds, the list it
  *  is listed in and the line typed into its live editor after a reload; the double press is
  *  answered by the server's idempotency key */
-import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import {
   createIssue,
@@ -14,6 +13,7 @@ import {
 import { documentEditor } from "./editor";
 import { barAction } from "./filters";
 import { watchWrites } from "./keyed-writes";
+import { expect, type Locator, type Page, test } from "./online";
 import { resetDatabase } from "./reset";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";

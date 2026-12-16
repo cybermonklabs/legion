@@ -3,14 +3,6 @@
  *  the agent's turn the reader's reply hands back, the decision blocks' asks indexed out of the
  *  spec, and the ask a closed issue's close resolves - and the margin card's and the decision
  *  block's headers are drawn inside the live document, whose Yjs socket no recording replays. */
-import {
-  type Browser,
-  type BrowserContextOptions,
-  expect,
-  type Locator,
-  type Page,
-  test,
-} from "@playwright/test";
 
 import { ASK_LINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import {
@@ -61,6 +53,14 @@ import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor"
 import { askCard, inboxPane, inboxRow, readingView } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
+import {
+  type Browser,
+  type BrowserContextOptions,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "./online";
 import { sql } from "./psql";
 import { asUser } from "./users";
 

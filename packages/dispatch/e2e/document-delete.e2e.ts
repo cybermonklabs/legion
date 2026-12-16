@@ -4,7 +4,6 @@
  *  plan.md are not deletable, and that the restore brings back the text it kept; a reference to it
  *  reads its mark from the names read; each row reads back its own delete and restore on the open
  *  page */
-import { expect, type Page, test } from "@playwright/test";
 
 import {
   changeIssueStatus,
@@ -15,6 +14,7 @@ import {
   listIssueArtifacts,
 } from "./api";
 import { documentEditor } from "./editor";
+import { expect, type Page, test } from "./online";
 import { resetDatabase } from "./reset";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";

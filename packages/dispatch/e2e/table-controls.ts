@@ -3,7 +3,6 @@
  * The shared bar assertions let both suites expect the same layout. The openers wait for
  * each surface to draw before a test reads it.
  */
-import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { CONTROL, type ControlName, NARROW_BELOW } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
@@ -28,6 +27,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
+import { expect, type Locator, type Page, test } from "./online";
 import { isPhone } from "./reading-pane";
 import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import type { CoverageSpot } from "./table-controls-coverage";

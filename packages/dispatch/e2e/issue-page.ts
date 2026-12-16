@@ -1,12 +1,3 @@
-import {
-  type Browser,
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
-
 import { CONTROL } from "../web/src/components/control-names";
 import {
   CONTROL_LABELS,
@@ -14,6 +5,7 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { withIssuePage } from "./issue-page-option";
+import { type Browser, expect, type Locator, type Page, type TestInfo, test } from "./online";
 import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 

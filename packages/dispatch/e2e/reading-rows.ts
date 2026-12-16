@@ -3,8 +3,6 @@ import {
   DISPATCH_READING_SURFACES,
   type DispatchReadingForm,
 } from "@legion/contracts";
-import { expect, type Locator, test } from "@playwright/test";
-
 import type { Issue } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -14,6 +12,7 @@ import {
   dashboardOrigin,
   getDocumentQuestions,
 } from "./api";
+import { expect, type Locator, test } from "./online";
 import { expectStatusMark, issueReferenceName } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
 

@@ -1360,6 +1360,24 @@ Each `describe` starts only the fixture runs its rows read.
 
 The collector's timings guide which setup to cut; they decide no merge.
 
+## The browser's online state
+
+A row's pages are online unless the row declares otherwise, whatever network the machine has.
+`e2e/online.ts` holds every context to that: its `test` is the base of `e2e/test.ts`, of
+`e2e/stub/stub-test.ts` and of every spec that takes Playwright's own, and
+`e2e/__tests__/online-import.test.ts` refuses a module that would take Playwright's `test` instead.
+A Bazel test in the sandbox runs in a network namespace that holds loopback alone, and there
+Chromium and WebKit would report themselves offline: Chromium is set online per page through
+DevTools network conditions, and WebKit through the group targets' `GIO_USE_NETWORK_MONITOR=base`.
+
+A row whose outcome turns on the state declares it: `declareOnline(context, online)`, or
+`context.setOffline(offline)`, which the fixture takes as the same declaration. The chunk-recovery
+rows of `shell.e2e.ts` and `shell.stub.e2e.ts` declare online, so a "no reload" among them cannot
+pass because the browser happened to be offline, and the offline row declares offline as the entry
+chunk fails. Each document of a page's main frame reports `navigator.onLine` as it starts, and the
+row fails after its body when one differs from its declaration; the check's own row in
+`shell.stub.e2e.ts` shows it firing.
+
 ## The Playwright configuration
 
 Each paragraph below holds the record of one setting of `e2e/playwright.config.ts`, named by the setting.
