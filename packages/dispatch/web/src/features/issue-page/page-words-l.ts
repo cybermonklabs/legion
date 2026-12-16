@@ -332,7 +332,9 @@ export const BOX_PICKER_NAMES = freeze({
  * (`instruction`), that no row matches (`empty`), that an opened row holds no parts
  * (`parts_none`), where the agent list behind the agent and role rows stands (`agents`), said of
  * the list and of no part of the system behind it, and what a role's row says of a role no
- * running session holds (`stopped_role`). The list's loading line and its failed read are the
+ * running session holds (`stopped_role`): the box's comment is kept for that role's next session
+ * within the hour, as `REF_PICKER_COMMENT_STOPPED_ROLE` says in an issue's other comment box,
+ * whose words these are. The list's loading line and its failed read are the
  * page's own `ANSWER_LINES.references_loading` and `references_unreadable`, which
  * `IssueComposer.tsx` hands the picker beside these.
  */
@@ -345,7 +347,7 @@ export const BOX_PICKER_LINES = freeze({
   empty: "Nothing matches what you typed.",
   instruction: "Type to search.",
   parts_none: { blocks: "This holds no parts.", documents: "This agent holds no documents." },
-  stopped_role: "not running, so not told",
+  stopped_role: "not running: a mention waits an hour for it",
 } as const);
 
 export default {

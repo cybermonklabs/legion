@@ -64,6 +64,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
@@ -2286,6 +2287,31 @@ test("stopped role options leave out held roles and name each role once", () => 
     ["role:legion-planner", "old-planner"],
     ["role:legion-p-core-1-reviewer", "new-reviewer"],
   ]);
+});
+
+// A comment of the issue keeps its mention of the issue's own role nobody holds for the role's
+// next session within the listener's hour (`keptForIssueRole` in the Go API), so the issue's
+// comment composer says that of the role's row, in the words the issue page's box says too, and
+// not the `not told` a message box says (`REF_PICKER_COMMENT_WORDS`).
+test("an issue's comment composer says a mention of a role nobody runs waits for its next session", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  collaboratorsRead.mockResolvedValue(
+    issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
+  );
+  const { view } = renderComposer();
+
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("@");
+    const reviewer = await screen.findByRole("option", { name: /legion-p-core-1-reviewer/ });
+    expect(collaboratorsRead).toHaveBeenCalledWith("CORE-1");
+    expect(reviewer.textContent).toContain(`reviewer · ${REF_PICKER_COMMENT_STOPPED_ROLE}`);
+    expect(reviewer.textContent).not.toContain("not told");
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
 });
 
 // A token the answer records only by replaced sessions - its newest one gone from the registry's

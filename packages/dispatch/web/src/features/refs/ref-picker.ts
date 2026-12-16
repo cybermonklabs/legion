@@ -465,10 +465,20 @@ export const REF_PICKER_PARTS_WORDS: Record<
 export const REF_PICKER_INSTRUCTION = "Type to search.";
 
 /** What a role's row says after its role where no running session holds it, in the picker's own
- *  words. It is true of every box but the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`):
- *  a comment's mention of such a role is refused at once rather than kept for its next session
- *  (`resolveDeliveryTarget` in the Go API), and every other write tells nobody it names. */
+ *  words. It is true of every box that writes no comment of the issue the role is of: a message,
+ *  and every other write but a comment or an answer, tells nobody it names. A comment box of an
+ *  issue says `REF_PICKER_COMMENT_WORDS`'s words, and the ask card's answer box
+ *  `REF_PICKER_ASK_ANSWER_WORDS`'s. */
 const REF_PICKER_STOPPED_ROLE = "not running, not told";
+
+/** What a role's row says of a role no running session holds in a box that writes a comment of
+ *  the issue the role is of: the conversation's composer of an issue (`MentionComposer`) and the
+ *  issue page's box (`BOX_PICKER_LINES.stopped_role`, the same words). Every role such a box offers
+ *  as not running is one of the issue's own (`stoppedRoleOptions`), and Dispatch keeps a comment's
+ *  mention of an unheld role of the comment's own issue for the role's first holder, whom the
+ *  listener hands it within its one-hour keep (`keptForIssueRole` in the Go API's
+ *  comment_delivery.go), as the ask card's answer box says of an answer. */
+export const REF_PICKER_COMMENT_STOPPED_ROLE = "not running: a mention waits an hour for it";
 
 /**
  * The picker's words, including the kind names a screen reader reads for its flat list.
@@ -501,7 +511,8 @@ export interface RefPickerWords {
 
 /** The picker's own words: the constants above, and the refilling notice every view of the agent
  *  list says (`AGENT_LIST_REFILLING`). Every host draws them but the issue page's box, which has
- *  its own, and the ask card's answer box, which says its own of a stopped role. */
+ *  its own, and the boxes that say their own of a stopped role: an issue's comment composer
+ *  (`REF_PICKER_COMMENT_WORDS`) and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). */
 export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
   instruction: REF_PICKER_INSTRUCTION,
   kinds: REF_PICKER_KIND_NAMES,
@@ -512,15 +523,23 @@ export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
   stoppedRole: REF_PICKER_STOPPED_ROLE,
 };
 
+/** The picker's own words in a comment composer of an issue, but for what a role's row says of a
+ *  role no running session holds (`REF_PICKER_COMMENT_STOPPED_ROLE`). */
+export const REF_PICKER_COMMENT_WORDS: RefPickerWords = {
+  ...REF_PICKER_DEFAULT_WORDS,
+  stoppedRole: REF_PICKER_COMMENT_STOPPED_ROLE,
+};
+
 /** The picker's own words in the ask card's answer box, but for what a role's row says of a role
- *  no running session holds. That box makes two writes, which treat such a role apart. Answer
- *  goes to each agent and role its text names (`answerPartiesOf` in the Go API's
+ *  no running session holds. That box makes two writes, and both keep what they send for such a
+ *  role. Answer goes to each agent and role its text names (`answerPartiesOf` in the Go API's
  *  ask_transitions.go), and the outbox keeps the answer for a role nobody holds, so a session that
  *  claims the role within three hours is handed it (`maxRoleKeeps` in outbox/role_expiry.go, of
- *  the listener's one-hour `roleKeepWindow`). Ask back is a comment, whose mention of such a role
- *  is refused at once and kept for no later holder (`resolveDeliveryTarget`). So `not told` would
- *  be false of the answer. */
+ *  the listener's one-hour `roleKeepWindow`). Ask back is a comment of the ask's issue, and every
+ *  role the box offers as not running is one of that issue's own, so its mention is kept for the
+ *  role's first holder within the listener's one-hour keep (`keptForIssueRole`). So `not told`
+ *  would be false of both. */
 export const REF_PICKER_ASK_ANSWER_WORDS: RefPickerWords = {
   ...REF_PICKER_DEFAULT_WORDS,
-  stoppedRole: "not running: an answer waits for it, Ask back does not tell it",
+  stoppedRole: "not running: an answer and Ask back wait for it",
 };
