@@ -43,10 +43,10 @@ import (
 // A marked person's Send the bridge wrote and answered codeTranscriptUnread at its bound keeps an
 // owed mark (markUnread), as one a restart whose read failed keeps (recoverAttempt). The later
 // take that decides it owes its client a settled line, and a later non-take a refused line: a read
-// that finds its row (decideLate), Claude Code's drop of it unrun at a stop's own cancel
-// (lateDropped), a restart's read, or a replay's own evidence. While such a mark waits, the bridge
-// reads the transcript again on its clock (rereadOwed), so a session that reads it for nothing
-// else still decides the Send.
+// that finds its row (decideLate), a read after a UserPromptSubmit hook's drop of it (decideLate),
+// Claude Code's drop of it unrun at a stop's own cancel (lateDropped), a restart's read, or a
+// replay's own evidence. While such a mark waits, the bridge reads the transcript again on its
+// clock (rereadOwed), so a session that reads it for nothing else still decides the Send.
 //
 // A line marked row_seen is a marked person's Send whose client recorded Claude Code's own row of
 // it while no take of its line reached the client: the bridge that took the line ended before it
@@ -641,41 +641,58 @@ func (b *bridge) oweSeen(d delivery) {
 		}})
 }
 
-// decideLate takes each person's Send an owed mark keeps that no take or refused record answers
+// decideLate decides each person's Send an owed mark keeps that no take or refused record answers
 // (Journal.owedSends) and nothing else of the bridge holds (holdsDelivery, decisionQueued), at the
-// end of a read that succeeded, where the loaded snapshot records its row: its take, once durable,
-// ends its hold and sends its settled line (answerTaken). Nothing here refuses one. The absence of
-// its row proves no non-take: the row can come later, and a fold carries a Send with no row of its
-// own. Nor does a final state of its own alone, started or not. The capture's witness that no
-// model answered after its hand-over would prove one only once the Claude Code it went to is gone,
-// since a live Claude Code may still hold the frame queued, and it needs the sidechain files no
-// read here reads (absenceUnproved). So the bridge, which may refuse by the witness but need not,
-// never does: such a Send stays owed until its row, a stop's cancel drop (lateDropped) or the next
-// restart decides it (recoverAttempt), however many reads find no row (rereadOwed).
+// end of a read that succeeded. Where the loaded snapshot records its row, its take, once durable,
+// ends its hold and sends its settled line (answerTaken). Where it records none, and a
+// UserPromptSubmit hook took the newest line of it the bridge wrote out of Claude Code's queue
+// unrun, by the transcript's removal of that line or a block of it at its own turn's start
+// (dropByHook, dropBlockedByHook), Claude Code never runs that line in this process
+// (lastingDrops): the Send is not taken, and its refusal, naming the hook's drop, sends its refused
+// line once durable (answerNotTaken). This bridge hands it over no more, since its client, told
+// that whether it arrived cannot be told, is then told the session never took it, and its person
+// may send it again.
+//
+// Nothing else here refuses one. The absence of its row proves no non-take: the row can come later,
+// and a fold carries a Send with no row of its own. Nor does a final state of its own alone, started
+// or not. The capture's witness that no model answered after its hand-over would prove one only
+// once the Claude Code it went to is gone, since a live Claude Code may still hold the frame queued,
+// and it needs the sidechain files no read here reads (absenceUnproved). So the bridge, which may
+// refuse by the witness but need not, never does: such a Send stays owed until its row, a hook's
+// drop, a stop's cancel drop (lateDropped), which its stop's outcome decides, or the next restart
+// decides it (recoverAttempt), however many reads find no row (rereadOwed).
 func (b *bridge) decideLate() {
 	if b.journal == nil {
 		return
 	}
 	for _, late := range b.journal.owedSends() {
 		a := late.attempt
-		if _, written := b.native[a.UUID]; !written || b.holdsDelivery(a.UUID) || b.decisionQueued(a) {
+		if b.holdsDelivery(a.UUID) || b.decisionQueued(a) {
 			continue
 		}
-		b.log.Printf("Envoy delivery %s, which an owed mark keeps, is in the native transcript, so Claude Code took it: a settled line follows once its take is durable", a.ID)
-		delete(b.handed, a.UUID)
-		b.answerTaken(delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true}, JournalEvidenceRow)
+		d := delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true}
+		_, written := b.native[a.UUID]
+		switch {
+		case written:
+			b.log.Printf("Envoy delivery %s, which an owed mark keeps, is in the native transcript, so Claude Code took it: a settled line follows once its take is durable", a.ID)
+			delete(b.handed, a.UUID)
+			b.answerTaken(d, JournalEvidenceRow)
+		case b.left[cmp.Or(b.rowUUIDs[a], a.UUID)]&(dropByHook|dropBlockedByHook) != 0:
+			b.log.Printf("Envoy delivery %s, which an owed mark keeps, was dropped unrun by a UserPromptSubmit hook, so Claude Code did not take it: a refused line follows once its refusal is durable", a.ID)
+			delete(b.handed, a.UUID)
+			b.answerNotTaken(d, droppedByHook)
+		}
 	}
 }
 
 // lateDropped is the owed Send of the frame uuid, one an owed mark keeps that no take or refused
 // record answers and nothing else of the bridge holds, with its exact frame, which Claude Code
-// dropped unrun at a stop's own cancel (withdrawCancelled): its word that the frame never ran, the
-// one positive evidence of a non-take this bridge reads. The stop holds it as it holds each line of
-// a frame it cancelled, until its outcome: where it took, it records the withdrawal of the Send's
-// message, so no later restart hands it over again after its client was told to send it again,
-// and its refusal with the stop's words, whose refused line says the stop withdrew it, as a
-// restart's withdrawal of a Send a stop targeted records (withdrawStopped); where it did not, the
-// frame goes back to the queue (giveBack).
+// dropped unrun at a stop's own cancel (withdrawCancelled): its word that the frame never ran. The
+// stop holds it as it holds each line of a frame it cancelled, until its outcome: where it took, it
+// records the withdrawal of the Send's message, so no later restart hands it over again after its
+// client was told to send it again, and its refusal with the stop's words, whose refused line says
+// the stop withdrew it, as a restart's withdrawal of a Send a stop targeted records
+// (withdrawStopped); where it did not, the frame goes back to the queue (giveBack).
 func (b *bridge) lateDropped(uuid string) []delivery {
 	h := b.handed[uuid]
 	if b.journal == nil || h == nil || h.stop == nil {

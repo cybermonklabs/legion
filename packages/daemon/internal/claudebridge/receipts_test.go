@@ -370,28 +370,46 @@ func lateOwedBridge(t *testing.T) *bridge {
 	return b
 }
 
-// Of the lifecycle states Claude Code reports of a Send answered transcript_unread, only its drop
-// of the frame unrun at a stop's own cancel, a cancelled state or a cancel answered cancelled, is
-// positive evidence that it never ran: where that stop has its result, the withdrawal of its
-// message and its refusal with the stop's words are recorded, which owes one refused line that
-// says the stop withdrew it. A cancelled state with no stop's cancel, and one after a start, prove
-// neither take nor non-take, so the Send stays owed and nothing is recorded.
-func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) {
+// Of what Claude Code shows of a Send answered transcript_unread, a UserPromptSubmit hook's drop of
+// the line the bridge wrote, the transcript's removal of it or a block of it at its own turn's
+// start, and its drop unrun at a stop's own cancel, a cancelled state or a cancel answered
+// cancelled, are positive evidence that it never ran. At the read after a hook's drop, its refusal
+// naming that drop is recorded, which owes one refused line naming it, and nothing queues it to be
+// handed over again. Where the stop has its result, the withdrawal of its message and its refusal
+// with the stop's words are recorded, which owes one refused line that says the stop withdrew it.
+// A cancelled state with no stop's cancel, and one after a start, prove neither take nor non-take,
+// so the Send stays owed and the read records nothing. A head that reads only a stop's cancel drop
+// as a non-take of such a Send records nothing after a hook's drop; one that reads every lasting
+// drop at the read refuses the Send after a cancelled state no stop asked for.
+func TestAHooksDropOrAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) {
+	const reason = "withdrawn by a stop of turn turn"
+	withdrawn := []JournalRecord{
+		{Kind: JournalWithdrawn, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Stop: "stop-1", Reason: reason},
+		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Reason: reason},
+	}
+	withdrawnLine := receiptLine{Kind: JournalAckRefused, ID: "send", UUID: dispatchUUID, Error: reason, Count: 1, Withdrawn: true}
+	hooked := []JournalRecord{{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Drop: droppedByHook}}
+	hookedLine := receiptLine{Kind: JournalAckRefused, ID: "send", UUID: dispatchUUID, Error: refusedReason, Count: 1, Drop: droppedByHook}
 	for _, row := range []struct {
 		name     string
+		hook     dropSigns
 		cancel   bool
 		answered bool
 		states   []string
-		refused  bool
+		records  []JournalRecord
+		line     receiptLine
 	}{
-		{name: "a stop's cancel, then cancelled", cancel: true, states: []string{"cancelled"}, refused: true},
-		{name: "a stop's cancel answered cancelled", cancel: true, answered: true, refused: true},
+		{name: "a hook's removal", hook: dropByHook, records: hooked, line: hookedLine},
+		{name: "a hook's block at its turn's start", hook: dropBlockedByHook, records: hooked, line: hookedLine},
+		{name: "a stop's cancel, then cancelled", cancel: true, states: []string{"cancelled"}, records: withdrawn, line: withdrawnLine},
+		{name: "a stop's cancel answered cancelled", cancel: true, answered: true, records: withdrawn, line: withdrawnLine},
 		{name: "cancelled with no stop's cancel", states: []string{"cancelled"}},
 		{name: "a stop's cancel, then started and cancelled", cancel: true, states: []string{"started", "cancelled"}},
 		{name: "started, then cancelled", states: []string{"started", "cancelled"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			b := lateOwedBridge(t)
+			b.wrote = map[string]struct{}{dispatchUUID: {}}
 			if row.cancel {
 				p := &turnStop{id: "stop-1", requests: []stopRequest{{id: "stop", turn: "turn"}}, resulted: true}
 				b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
@@ -403,32 +421,82 @@ func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) 
 			for _, state := range row.states {
 				b.frameLifecycle(dispatchUUID, state)
 			}
-			if !row.refused {
-				if len(b.journalOps) > 0 || b.journalFlight != nil {
+			switch row.hook {
+			case dropByHook:
+				// What a read keeps of the transcript's removal row before it decides the owed Sends
+				// (reconciled).
+				b.leftQueue(dispatchUUID, dropByHook)
+			case dropBlockedByHook:
+				b.resultEvidence(resultInputs{listed: true, named: []string{dispatchUUID}, blocked: true})
+			}
+			// The end of the next read that succeeds and finds no row of the Send.
+			b.decideLate()
+			recorded := len(b.journalOps) > 0 || b.journalFlight != nil
+			if row.records == nil {
+				if recorded {
 					t.Fatalf("the bridge records %+v of a Send no evidence decided", append(b.journalOps, b.journalFlight...))
 				}
 				return
 			}
-			settleJournal(t, b)
-			const reason = "withdrawn by a stop of turn turn"
-			records := b.journal.Records()
-			tail := records[max(len(records)-2, 0):]
-			wantTail := []JournalRecord{
-				{Kind: JournalWithdrawn, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Stop: "stop-1", Reason: reason},
-				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Reason: reason},
+			if !recorded {
+				t.Fatalf("the bridge records nothing of the Send after %s and the read that followed; the queue holds %+v", row.name, b.queue)
 			}
+			settleJournal(t, b)
+			records := b.journal.Records()
+			tail := records[max(len(records)-len(row.records), 0):]
 			for i := range tail {
 				tail[i].Seq, tail[i].At = 0, time.Time{}
 			}
-			if !reflect.DeepEqual(tail, wantTail) {
-				t.Fatalf("the journal ends with %+v, want %+v", tail, wantTail)
+			if !reflect.DeepEqual(tail, row.records) {
+				t.Fatalf("the journal ends with %+v, want %+v", tail, row.records)
+			}
+			if row.hook != 0 && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid == dispatchUUID }) {
+				t.Fatalf("the refused Send waits in the queue to be handed over again: %+v", b.queue)
 			}
 			w := newReceiptsWatch("receipts")
 			b.addReceipts(w)
-			want := receiptLine{Kind: JournalAckRefused, ID: "send", UUID: dispatchUUID, Error: reason, Count: 1, Withdrawn: true}
-			if got := testwait.Receive(t, "the refused line", w.lines); got != want {
-				t.Fatalf("the receipts connection got %+v, want %+v", got, want)
+			if got := testwait.Receive(t, "the refused line", w.lines); got != row.line {
+				t.Fatalf("the receipts connection got %+v, want %+v", got, row.line)
 			}
+		})
+	}
+}
+
+// A person's Send answered transcript_unread that a UserPromptSubmit hook then drops unrun, by the
+// transcript's removal of its line or a block of it at its own turn's start, is refused at the
+// next read the bridge's clock makes for its owed mark: the receipts connection gets one refused
+// line, which names the hook's drop, the journal holds that one refusal and no take, and Claude
+// Code was written the Send once. A head that leaves such a Send owed sends no line.
+func TestAHooksDropRefusesASendAnsweredTranscriptUnreadAtTheNextRead(t *testing.T) {
+	// The shape of a hook's removal in Claude Code 2.1.310's transcript (cg/fold-withheld-310,
+	// transcript line 46), naming the Send's line.
+	removal := `{"type":"queue-operation","operation":"remove","timestamp":"2026-12-13T18:46:40.512Z","sessionId":"s","commandUuid":"` +
+		dispatchUUID + `","reason":"dropped_by_hook"}` + "\n"
+	for _, row := range []struct {
+		name, content, rows string
+		block               bool
+	}{
+		{name: "the transcript's removal of its line", content: "dropped by a hook", rows: removal},
+		{name: "a hook's block at its turn's start", content: "script init,result:both:1,gate:turn,blocked,result:self:0", block: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, clock, held := unreadAlone(t, row.content)
+			receipts := r.receiptClient("receipts")
+			receipts.noAnswer()
+			if row.block {
+				// Claude Code starts the Send's own turn only now, and the hook blocks it there.
+				r.release("turn")
+				r.logged("ignoring a success result outside any turn")
+			}
+			r.owedWait(1, readBackoff(1))
+			clock.raise(unreadBound + readBackoff(1))
+			r.readSucceeds(held, row.rows, 2)
+			if got := receipts.receipt(JournalAckRefused, "send", dispatchUUID, 1); got.Drop != droppedByHook {
+				t.Fatalf("the refused line names the drop %q, want %q", got.Drop, droppedByHook)
+			}
+			r.quiet()
+			receipts.noAnswer()
+			r.lateDecisions(0, 1)
 		})
 	}
 }
