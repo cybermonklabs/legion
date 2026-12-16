@@ -1991,11 +1991,14 @@ func (e *Engine) holdsOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, h
 // dequeued writes the daemon's one read of a pull request that GitHub reports left the merge
 // queue (intake.PullRequestDequeued, record.MergeQueueRead), while the issue stands in merging at
 // the head the event names (MergingAt). A removal GitHub gives the reason intake.DequeuedByMerge
-// for is the merge itself, which the pull request's closed applies (merged), so it writes no read
-// and the merger is told nothing; a closed that never arrives is applied by the read of the base
-// that the merge's own push asks for (basePush), by Dispatch's redelivery sweep, or by the
-// daemon's per-issue read at its next start. Any other reason, or none from a listener that
-// relays none, writes the read.
+// for is the merge itself, so it writes no read and the merger is told nothing. GitHub sends that
+// removal once it has recorded the merge, so it reports the merge (intake.PullRequestDequeued.Merge),
+// which is applied here as the pull request's closed applies it (merged); whichever of the two comes
+// second finds the pull request merged, or the issue out of merging, and changes nothing. A removal
+// by the merge that reports none leaves the merge to the closed, and a closed that never arrives is
+// applied by the read of the base that the merge's own push asks for (basePush), by Dispatch's
+// redelivery sweep, or by the daemon's per-issue read at its next start. Any other reason, or none
+// from a listener that relays none, writes the read.
 func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDequeued) (intake.Result, error) {
 	pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {
@@ -2012,6 +2015,11 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 		return intake.Result{}, nil
 	}
 	if fact.Reason == intake.DequeuedByMerge {
+		if fact.Merge != nil {
+			e.logOnCommit(ctx, "workflow: a pull request in merging left the merge queue by its merge, which the event reports; the merge is applied, and nothing is read",
+				"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA, "mergeCommit", fact.Merge.MergeSHA)
+			return e.merged(ctx, tx, *fact.Merge)
+		}
 		e.logOnCommit(ctx, "workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge",
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA)
 		return intake.Result{}, nil
