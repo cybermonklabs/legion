@@ -221,9 +221,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":admit"],
-    # testnats's own nats-server processes, not the job's NATS: that is core-only nats 2.15.1,
-    # shared by every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary
-    # at a time.
+    # Its pool is testnats' own, not the job's NATS: that is core-only nats 2.15.1, shared by every
+    # test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
     env = {
         "LEGION_TEST_NATS_MONITOR_URL": "",
         "LEGION_TEST_NATS_URL": "",

@@ -39,10 +39,13 @@ go_test(
     # It inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests
     # read LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty,
     # so its cache key is one for both.
-    # Its tests start nats-server processes of the declared releases (testnats, testnkeys), each at
-    # a loopback address of its own, so it runs in a network namespace of its own and reaches no
-    # server a job runs. The releases have arm64 builds, so it needs no x86_64 runner.
-    tags = ["block-network"],  # keep
+    env_inherit = [],
+    # Its pool tests (URL) take the nats_jetstream server of the target's own, and its nkey tests
+    # run their servers in the test process (testnats' in-process nkey starts); it starts no
+    # container and reaches no server a job runs, so it runs in the sandbox under block-network and
+    # needs no x86_64 runner.
+    services = ["nats_jetstream"],
+    tags = [],  # keep
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/notify",

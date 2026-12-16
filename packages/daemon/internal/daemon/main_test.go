@@ -54,8 +54,8 @@ var processDSN string
 // drops the migrated template testDSN and isolatedOutboxPool clone their databases from
 // (testpg.Main), drops the one template each scratch Dispatch of this process's build clones its
 // database from (scratchDispatchTemplateMain), removes the directory the tests' Envoy binaries
-// were built into (testbuild.Main), and stops the nats-server processes the package's tests share
-// (testnats.Main).
+// were built into (testbuild.Main), and removes the nats-server containers the package's tests
+// share (testnats.Main).
 //
 // It names one gh for every daemon the tests boot, LEGION_GH_PATH, this test binary: a boot
 // resolves gh from the process's environment (resolveTools), and the first gh on a machine's PATH

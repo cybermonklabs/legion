@@ -2,15 +2,13 @@ load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# The NATS service a target names (bazel/go/services.bzl): nats-server 2.15.1, the VM hub's release
-# and the one CI's jobs ran as their NATS service, from bazel/tools' declared release for the
-# host's CPU type. packages/daemon/internal/testnats starts each declared release
-# (//bazel/tools:nats_server_2_15_3, :nats_server_2_15_1, :nats_server_2_10_29) as a process of
-# its own.
+# The NATS services a target names (bazel/go/services.bzl), each from bazel/tools' declared release
+# for the host's CPU type: nats, nats-server 2.15.1, the VM hub's release and the one CI's jobs ran
+# as their NATS service; nats_jetstream, nats-server 2.15.3, the clustered hub's, with JetStream,
+# the pool of the daemon's NATS fixture (packages/daemon/internal/testnats).
 sh_binary(
     name = "nats_server",
     srcs = ["nats_server.sh"],
-    data = ["//bazel/tools:nats_server_2_15_1"],
 )
 
 # The one server of a target that names bazel/go/services.bzl's nats service, which gives the test
@@ -41,13 +39,55 @@ itest_service(
     visibility = ["//visibility:public"],
 )
 
-# The nats service as a test of a target that names it sees it: both of its variables, each
-# answering as the server they name, nats-server 2.15.1 with no JetStream, on the test's own
-# loopback.
+# The one server of a target that names the nats_jetstream service, as :server but nats-server
+# 2.15.3 with JetStream, its store in $TEST_TMPDIR: the oldest release the fixture's pool takes
+# (testnats' oldestServer). /healthz answers 200 once JetStream is up too.
+itest_service(
+    name = "server_jetstream",
+    args = [
+        "-p",
+        "$${@@//bazel/nats:server_jetstream.client}",
+        "-m",
+        "$${@@//bazel/nats:server_jetstream.monitor}",
+    ],
+    data = ["//bazel/tools:nats_server_2_15_3"],
+    env = {
+        "NATS_JETSTREAM": "1",
+        "NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_3)",
+    },
+    exe = ":nats_server",
+    health_check_timeout = "60s",
+    http_health_check_address = "http://127.0.0.1:$${@@//bazel/nats:server_jetstream.monitor}/healthz",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "monitor",
+    ],
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+# Each NATS service as a test of a target that names it sees it: both of its variables, each
+# answering as the server they name, of the release and with or without JetStream as the service
+# says, on the test's own loopback.
 harness_test(
     name = "server_test",
     src = "server.test.sh",
+    env = {
+        "NATS_EXPECT_JETSTREAM": "0",
+        "NATS_EXPECT_RELEASE": "2.15.1",
+    },
     services = ["nats"],
+)
+
+harness_test(
+    name = "server_jetstream_test",
+    src = "server.test.sh",
+    env = {
+        "NATS_EXPECT_JETSTREAM": "1",
+        "NATS_EXPECT_RELEASE": "2.15.3",
+    },
+    services = ["nats_jetstream"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

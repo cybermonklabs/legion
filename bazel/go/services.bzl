@@ -44,6 +44,17 @@ SERVICES = {
         },
         data = [],
     ),
+    # nats-server 2.15.3 with JetStream and no users (bazel/nats/nats_server.sh): the pool of the
+    # daemon's NATS fixture (packages/daemon/internal/testnats), which takes the server these two
+    # variables name, empties it for each test and holds it for one test at a time.
+    "nats_jetstream": struct(
+        label = "//bazel/nats:server_jetstream",
+        env = {
+            "LEGION_TEST_NATS_MONITOR_URL": "http://127.0.0.1:$${@@//bazel/nats:server_jetstream.monitor}",
+            "LEGION_TEST_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server_jetstream.client}",
+        },
+        data = [],
+    ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
     # is set: its endpoint; its master's and its filer's addresses in weed's own form,
     # <host>:<port>.<gRPC port>, which one-collection.sh takes; its log, in svcinit's socket

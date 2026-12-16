@@ -113,6 +113,7 @@ _ENVOY_BINARIES = [
     "//packages/envoy/cmd/listener:listener_test_plain",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+    "//packages/envoy/internal/testnats/cmd/natsimage",
 ]
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
@@ -264,9 +265,10 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
-    # testnats's own nats-server processes, not the job's NATS: that is core-only nats 2.15.1,
-    # shared by every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary
-    # at a time.
+    # Its pool is testnats' own, not the job's NATS: that is core-only nats 2.15.1, shared by every
+    # test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time. Its
+    # real-server grant rows start nats-server containers of the two hub releases through the image
+    # helper, which needs the host's Docker socket.
     # The test binaries the daemon's tests start come from Bazel (_ENVOY_BINARIES), named here.
     # The groups 1 to 5 and daemon_kept_property_test inherit this env.
     env = {
@@ -276,6 +278,7 @@ go_test(
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
         "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
         "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
+        "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
         "LEGION_TEST_NATS_MONITOR_URL": "",
         "LEGION_TEST_NATS_URL": "",
     },

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The nats service (bazel/go/services.bzl, //bazel/nats:server) as a test that names it sees it:
-# LEGION_TEST_NATS_URL is a client URL on 127.0.0.1 whose server greets a client as nats-server
-# 2.15.1 with no JetStream and no authentication, and answers a client that presents no credential
-# (CONNECT, PING) with PONG, and LEGION_TEST_NATS_MONITOR_URL is the base URL of that same server's
-# monitoring endpoint, whose /varz names the same release and the client URL's port. It reads both
-# with bash alone, through /dev/tcp, so the test runs no program the runner provides.
+# A NATS service (bazel/go/services.bzl, //bazel/nats:server or :server_jetstream) as a test that
+# names it sees it: LEGION_TEST_NATS_URL is a client URL on 127.0.0.1 whose server greets a client
+# as nats-server $NATS_EXPECT_RELEASE, with JetStream exactly when NATS_EXPECT_JETSTREAM is 1, and
+# no authentication, and answers a client that presents no credential (CONNECT, PING) with PONG,
+# and LEGION_TEST_NATS_MONITOR_URL is the base URL of that same server's monitoring endpoint,
+# whose /varz names the same release and the client URL's port. It reads both with bash alone,
+# through /dev/tcp, so the test runs no program the runner provides.
 set -euo pipefail
 
 fail() {
@@ -12,7 +13,8 @@ fail() {
   exit 1
 }
 
-release=2.15.1
+release=${NATS_EXPECT_RELEASE:?NATS_EXPECT_RELEASE names no release for the test to expect}
+jetstream=${NATS_EXPECT_JETSTREAM:?NATS_EXPECT_JETSTREAM is neither 0 nor 1}
 client=${LEGION_TEST_NATS_URL:?LEGION_TEST_NATS_URL is unset: the target starts no nats service}
 monitor=${LEGION_TEST_NATS_MONITOR_URL:?LEGION_TEST_NATS_MONITOR_URL is unset: the target starts no nats service}
 [[ $client =~ ^nats://127\.0\.0\.1:([0-9]+)$ ]] || fail "LEGION_TEST_NATS_URL is $client, want nats://127.0.0.1:<port>"
@@ -27,8 +29,12 @@ exec 3<>"/dev/tcp/127.0.0.1/$client_port" || fail "nothing answers at $client"
 IFS= read -r -t 10 info <&3 || fail "the server at $client sent no line within 10 s"
 [[ $info == INFO\ * ]] || fail "the server at $client greeted a client with $info, not its INFO"
 [[ $info == *"\"version\":\"$release\""* ]] || fail "the server at $client is not nats-server $release: $info"
-[[ $info != *'"jetstream":true'* ]] || fail "the server at $client runs JetStream, which the job's NATS service did not: $info"
-[[ $info != *'"auth_required":true'* ]] || fail "the server at $client asks for a credential, which the job's NATS service did not: $info"
+if [ "$jetstream" = 1 ]; then
+  [[ $info == *'"jetstream":true'* ]] || fail "the server at $client runs no JetStream: $info"
+else
+  [[ $info != *'"jetstream":true'* ]] || fail "the server at $client runs JetStream, which the job's NATS service did not: $info"
+fi
+[[ $info != *'"auth_required":true'* ]] || fail "the server at $client asks for a credential: $info"
 printf 'CONNECT {"verbose":false,"pedantic":false}\r\nPING\r\n' >&3
 IFS= read -r -t 10 answer <&3 || fail "the server at $client did not answer a PING within 10 s"
 answer=${answer%$'\r'}
@@ -47,4 +53,4 @@ exec 4<&-
 [[ $varz == *"\"version\": \"$release\""* || $varz == *"\"version\":\"$release\""* ]] || fail "$monitor/varz names no version $release:"$'\n'"$varz"
 [[ $varz =~ \"port\":\ ?([0-9]+) ]] || fail "$monitor/varz names no client port:"$'\n'"$varz"
 [ "${BASH_REMATCH[1]}" = "$client_port" ] || fail "$monitor/varz is the monitor of a server on port ${BASH_REMATCH[1]}, not of the one at $client"
-echo "server.test.sh: $client is nats-server $release with no JetStream, and $monitor is its monitoring endpoint"
+echo "server.test.sh: $client is nats-server $release (JetStream $jetstream), and $monitor is its monitoring endpoint"
