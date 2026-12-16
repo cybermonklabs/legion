@@ -285,15 +285,21 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 		t.Logf("the first pull did not start before the shared wait's give-up: %v", err)
 		p = nil
 	}
-	window := forcedWindow
+	// One deadline decides the read: the moment it is taken plus the window, checked against the
+	// cutoff and then given to the context, so nothing happens between the check and the bound. A
+	// message is counted only while the deadline is still ahead, since a pull hands back what it
+	// holds before it reads its context (SessionPull.take) and a descheduled reader can take one
+	// after the deadline passed; a message read past it is dropped, and the row then fails on the
+	// sequences it is missing rather than on a redelivery it counted.
+	end := time.Now().Add(forcedWindow)
 	if !pending.IsZero() {
-		left := time.Until(pending.Add(SessionConsumerAckWait - forcedStoredSecond))
-		if left < window {
+		cutoff := pending.Add(SessionConsumerAckWait - forcedStoredSecond)
+		if end.After(cutoff) {
 			t.Fatalf("UNKNOWN: %s (nats-server %s): the setup outlasted the ack wait: %s of the consumers' %s is left since the predecessor's delivery, less than the %s window this read needs, so a message the server sends again would read as one this consumer delivered and the row can judge nothing",
-				t.Name(), natsserver.VERSION, left.Round(time.Millisecond), SessionConsumerAckWait, forcedWindow)
+				t.Name(), natsserver.VERSION, time.Until(cutoff).Round(time.Millisecond), SessionConsumerAckWait, forcedWindow)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), window)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	var seqs []uint64
 	complete := func() bool {
@@ -319,6 +325,10 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 					p.Stop()
 					t.Fatalf("%s (nats-server %s): the pull of %s ended: %v (delivered %v of %v)", t.Name(), natsserver.VERSION, p.name, err, seqs, until)
 				}
+				break
+			}
+			if time.Now().After(end) {
+				t.Logf("%s: a message of %s arrived after the read's deadline and is left out: it can be one the server sent again", t.Name(), p.name)
 				break
 			}
 			seqs = append(seqs, msg.StreamSeq)
