@@ -12,6 +12,7 @@ import {
   drawnBelowReplay,
   drawnLines,
   earlierTurnsProblems,
+  frameBody,
   type HistoryProbeRecord,
   journalOrderInversions,
   literalTagsExposed,
@@ -27,9 +28,21 @@ import {
   stillUndrawn,
   takePlaceInversions,
 } from "./live-conversation-check";
-import { codexMergeBase, oldPluginRefusals, personLiveSocket } from "./live-conversation-codex";
-import { type Fields, fields, type TranscriptRow } from "./live-conversation-runtime";
-import { enteredConversation } from "./live-conversation-send-order";
+import {
+  codexMergeBase,
+  OLD_HOST_FRAME_SHAPE,
+  oldHostWitness,
+  oldPluginRefusals,
+  personLiveSocket,
+} from "./live-conversation-codex";
+import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
+import {
+  cardTakeReloaded,
+  enteredConversation,
+  namedOrder,
+  peerLanding,
+  unansweredReplies,
+} from "./live-conversation-send-order";
 import { busyPaneFailure, paneDelivery, paneSendRow } from "./live-conversation-sender-origin";
 import { liveSocketURL } from "./live-socket";
 
@@ -297,6 +310,58 @@ test("A baseline still detects an expected-missing event drawn under its legacy 
   expect(problems(result, "missing")).toEqual([
     "the baseline was expected to omit this native event",
   ]);
+});
+
+test("A frame's own literal words are its body part where it is a card that names its sender, and its one text part otherwise", () => {
+  const body = "<local-command-stdout>pasted\n  command words</local-command-stdout>";
+  const inputs = [{ body, dispatchMessageId: "send-a" }];
+  const exposed = (message: Fields) =>
+    literalTagsExposed(inputs, {
+      id: text(message.id),
+      value: JSON.stringify(message),
+      dispatchMessageId: text(message.dispatchMessageId) || undefined,
+      body: frameBody(message),
+    });
+  // The card a Send was taken as: its heading, the Send's words, then a note of the card's.
+  const card: Fields = {
+    ...fields(
+      frame("c1796614355037:send-a", "Envoy message from person@example.test:", "send-a").message
+    ),
+    sender: "person@example.test",
+    parts: [
+      { type: "text", text: "Envoy message from person@example.test:" },
+      { type: "text", text: body },
+      { type: "text", text: "Reply in Dispatch." },
+    ],
+  };
+  expect(frameBody(card)).toBe(body);
+  expect(exposed(card)).toBe(false);
+  // Another part of the card holding the tags is still exposure.
+  const noted: Fields = {
+    ...card,
+    parts: [...blocks(card.parts), { type: "text", text: "<local-command-stdout>x" }],
+  };
+  expect(exposed(noted)).toBe(true);
+  // A card whose first part is not its sender's heading has no body part.
+  expect(
+    frameBody({
+      ...card,
+      parts: [{ type: "text", text: "Envoy message:" }, ...blocks(card.parts).slice(1)],
+    })
+  ).toBeUndefined();
+  // A frame that names no sender: its one text part, and none where it holds two.
+  const own = fields(frame("native-a", body, "send-a").message);
+  expect(frameBody(own)).toBe(body);
+  expect(exposed(own)).toBe(false);
+  const split: Fields = {
+    ...own,
+    parts: [
+      { type: "text", text: "Envoy message from person@example.test:" },
+      { type: "text", text: body },
+    ],
+  };
+  expect(frameBody(split)).toBeUndefined();
+  expect(exposed(split)).toBe(true);
 });
 
 test("A stored Send's restored dispatch:<id> row keeps only its own literal words and refuses another Send's identity", () => {
@@ -1406,6 +1471,40 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
   }
 });
 
+test("The older Codex host's step counts frames named by their host's time, which the head's host never writes, from a host built from the merge base", () => {
+  const mergeBase = "0ba29150f1a6c816d40dc334862d9d62fc20564a";
+  const wire = (id: string, mode: Wire["mode"] = "frame"): Wire => ({
+    frame: frame(id, "CONVERSATION-CODEX-OLD-PLUGIN-OPENED"),
+    mode,
+  });
+  const host = { revision: mergeBase, mergeBase };
+  // The merge base's host hands its publisher no row id, so each frame takes the row's time.
+  const older = oldHostWitness(
+    [wire("a1796614355037"), wire("u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c")],
+    [wire("u1796614355001", "replay")],
+    host
+  );
+  expect(older.failures).toEqual([]);
+  expect(older.shaped).toEqual({
+    live: ["a1796614355037", "u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c"],
+    replay: ["u1796614355001"],
+  });
+  // The head's host names each row by the rollout's own id, so a run on it fails the step.
+  const head = oldHostWitness(
+    [wire("msg_0a1b2c"), wire("e:msg_0a1b2c:0")],
+    [wire("019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", "replay")],
+    host
+  );
+  expect(head.failures).toEqual([
+    `no frame in the shape the merge base's Codex host writes and the head's does not (${OLD_HOST_FRAME_SHAPE}) crossed the transport`,
+  ]);
+  // So does a host the stack built from another revision.
+  const other = "bc78528942a7c1f03e2d5b6a4c8e9f0d1a2b3c4d";
+  expect(
+    oldHostWitness([wire("a1796614355037")], [], { revision: other, mergeBase }).failures
+  ).toEqual([`the Codex host was built from ${other}, not the merge base ${mergeBase}`]);
+});
+
 test("The copied-row watch refuses a copy drawn beside its original, and a watch that read nothing", () => {
   const markers = ["CONVERSATION-CTX-VISIBLE", "CONVERSATION-CTX-NOTE"];
   const watch = (): RowWatch => ({ markers, changes: 0, seen: {}, doubled: [] });
@@ -1507,6 +1606,28 @@ test("The Codex host's revision is the checkout's merge base with origin/main, w
   await expect(codexMergeBase(alone, gitEnvironment(home))).rejects.toThrow("--plugins-from");
 });
 
+test("The Codex host's revision is the merge base with origin's main of now, not with a stale origin/main", async () => {
+  const directory = temporary();
+  const home = join(directory, "home");
+  mkdirSync(home);
+  const origin = join(directory, "origin");
+  git(home, ["init", "--quiet", "--initial-branch=main", origin]);
+  const older = commit(home, origin, "main when the clone was made\n");
+  git(home, ["-C", origin, "update-ref", "refs/heads/main", older]);
+  const clone = join(directory, "clone");
+  git(home, ["clone", "--quiet", origin, clone]);
+  // main then moved on, and the issue branch started from its newer commit.
+  const main = commit(home, origin, "main now\n", older);
+  const head = commit(home, origin, "the branch's head\n", main);
+  git(home, ["-C", origin, "update-ref", "refs/heads/main", main]);
+  git(home, ["-C", origin, "update-ref", "refs/heads/legion/LINUX-1", head]);
+  git(home, ["-C", clone, "fetch", "--quiet", "origin", "refs/heads/legion/LINUX-1"]);
+  git(home, ["-C", clone, "checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+  expect(git(home, ["-C", clone, "rev-parse", "refs/remotes/origin/main"])).toBe(older);
+
+  expect(await codexMergeBase(clone, gitEnvironment(home))).toBe(main);
+});
+
 test("A pasted card's case reads the pane's row written after the Send, never the card's own row", () => {
   const card = [
     "Envoy message from conversation-driver",
@@ -1555,11 +1676,12 @@ const paneCarriers = [
 ].filter((row) => paneSendRow(row, paneSend.body, 5, undefined));
 
 test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
-  const turn = (id: string) => `[claude-bridge] Envoy delivery ${id} starts a turn`;
-  // The launch before the restart and the one after it each started a turn for the Send.
+  const line = (id: string, form: string) => `[claude-bridge] Envoy delivery ${id} ${form}`;
+  // The launch before the restart started a turn with the Send, and the one after it got the Send
+  // again during a turn.
   const bridge = [
-    `${turn(paneSend.id)}\n${turn("019b2c4e-0000-7000-8000-000000000001")}\n`,
-    `[claude-bridge] resumed session\n${turn(paneSend.id)}\n`,
+    `${line(paneSend.id, "starts a turn")}\n${line("019b2c4e-0000-7000-8000-000000000001", "starts a turn")}\n`,
+    `[claude-bridge] resumed session\n${line(paneSend.id, "waits for the next step")}\n`,
   ];
   const accept = (id: string, attempt: number, status: number) =>
     `time=2026-12-16T10:00:0${attempt}Z level=INFO msg="dispatch: request" method=POST route=/api/v1/messages/{id}/deliveries/{attempt}/accept path=/api/v1/messages/${id}/deliveries/${attempt}/accept caller_kind=shared-token status=${status} elapsed_ms=3`;
@@ -1571,7 +1693,7 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
   expect(paneCarriers.map(({ uuid }) => uuid)).toEqual(["first-delivery", "second-delivery"]);
   expect(paneDelivery(paneSend.id, bridge, dispatch, paneCarriers.length)).toEqual({
     deliveryId: paneSend.id,
-    bridgeTurns: 2,
+    bridgeDeliveries: 2,
     accepts: [
       [1, 200],
       [2, 409],
@@ -1579,14 +1701,14 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     transcriptRows: 2,
   });
   // A card records no accepts.
-  expect(paneDelivery("evt-card", [turn("evt-card")], undefined, 1)).toEqual({
+  expect(paneDelivery("evt-card", [line("evt-card", "starts a turn")], undefined, 1)).toEqual({
     deliveryId: "evt-card",
-    bridgeTurns: 1,
+    bridgeDeliveries: 1,
     transcriptRows: 1,
   });
 });
 
-test("A pane Send is drawn as one person's row however many transcript rows carry it", () => {
+test("Each transcript row that carries a pane Send is drawn by one row of its own, as the person's", () => {
   const send: Check = {
     baseline: "missing",
     dispatch: paneSend,
@@ -1595,18 +1717,17 @@ test("A pane Send is drawn as one person's row however many transcript rows carr
     role: "user",
     testId: "agent-message-user",
   };
+  // The session names the Send's stored message on each row that carries it.
+  const sent = ["u:first-delivery", "u:second-delivery"].map(
+    (id) => [id, frame(id, paneSend.body, paneSend.id)] as const
+  );
   const judge = (drawn: Row[]) =>
     problems(
       assess(
         send,
         { row: paneCarriers[0], carriers: paneCarriers },
         drawn,
-        {
-          messages: new Map([
-            ["u:first-delivery", frame("u:first-delivery", paneSend.body, paneSend.id)],
-          ]),
-          results: new Map(),
-        },
+        { messages: new Map(sent), results: new Map() },
         "shown",
         new Set(),
         false,
@@ -1614,21 +1735,31 @@ test("A pane Send is drawn as one person's row however many transcript rows carr
       ),
       "shown"
     );
-  const own = row("u:first-delivery", paneSend.body, paneSend.id);
-  // Two rows carry the Send and the thread draws it once, as the person's own row.
-  expect(judge([own])).toEqual([]);
-  // The second delivery drawn as an event row is not the person's own.
+  const first = row("u:first-delivery", paneSend.body, paneSend.id);
+  const second = row("u:second-delivery", paneSend.body, paneSend.id);
+  // Two rows carry the Send, and each is drawn once, as the person's own row.
+  expect(judge([first, second])).toEqual([]);
+  // The Send's own row, under the view's key, draws the first row the session named it on.
+  expect(judge([row("send-local-key", paneSend.body, paneSend.id), second])).toEqual([]);
+  // A row that carries the Send and is drawn nowhere.
+  expect(judge([first])).toContain(
+    "a transcript row that carries the Send is not drawn: second-delivery"
+  );
+  // One carrier drawn by two rows, and one drawn beside Dispatch's own copy of the Send.
+  expect(judge([first, second, second])).toContain(
+    "a transcript row that carries the Send is drawn twice: second-delivery (u:second-delivery, u:second-delivery)"
+  );
+  expect(judge([row(`dispatch:${paneSend.id}`, paneSend.body), first, second])).toContain(
+    `a transcript row that carries the Send is drawn beside Dispatch's own copy: first-delivery (dispatch:${paneSend.id})`
+  );
+  // A carrier drawn as an event row is not the person's own.
   const event: Row = {
     ...row("e:second-delivery", paneSend.body),
     testId: "agent-message-event",
     event: { source: "Claude Code command output", body: paneSend.body, expanded: null },
   };
-  expect(judge([own, event])).toContain(
+  expect(judge([first, event])).toContain(
     "a row that carries the Send is not drawn as the person's own: e:second-delivery"
-  );
-  // The second delivery drawn as a second person's row draws the Send twice.
-  expect(judge([own, row("u:second-delivery", paneSend.body)])).toContain(
-    "2 matching rendered rows, expected one"
   );
 });
 
@@ -1638,7 +1769,7 @@ test("A pane left busy after the bridge's deliveries fails naming each Send it r
       kind: "pasted Claude Code command-output block",
       delivery: {
         deliveryId: paneSend.id,
-        bridgeTurns: 7,
+        bridgeDeliveries: 7,
         accepts: [
           [1, 200],
           [2, 200],
@@ -1650,18 +1781,18 @@ test("A pane left busy after the bridge's deliveries fails naming each Send it r
       kind: "typed Dispatch item header inside a message",
       delivery: {
         deliveryId: "019b2c4e-0000-7000-8000-000000000002",
-        bridgeTurns: 1,
+        bridgeDeliveries: 1,
         accepts: [[1, 200]] as [number, number][],
         transcriptRows: 1,
       },
     },
   ];
   expect(busyPaneFailure("prompt refused (session_busy)", deliveries)).toBe(
-    `the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): pasted Claude Code command-output block (${paneSend.id}): 7 bridge turns, 2 accepts, 7 transcript rows`
+    `the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): pasted Claude Code command-output block (${paneSend.id}): 7 bridge deliveries, 2 accepts, 7 transcript rows`
   );
   // Where the bridge redelivered nothing, every delivery's counts are named.
   expect(busyPaneFailure("prompt refused (session_busy)", deliveries.slice(1))).toBe(
-    "the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): typed Dispatch item header inside a message (019b2c4e-0000-7000-8000-000000000002): 1 bridge turns, 1 accepts, 1 transcript rows"
+    "the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): typed Dispatch item header inside a message (019b2c4e-0000-7000-8000-000000000002): 1 bridge deliveries, 1 accepts, 1 transcript rows"
   );
 });
 
@@ -1727,6 +1858,81 @@ test("Case 4 counts a card that delivers the withdrawn Send as the Send entering
     data: { message_id: stored.id },
   };
   expect(enteredConversation(pi, attempt, stored)).toBe(false);
+});
+
+test("After a reload, case 2's Send stands below the peer's Envoy message, at its card", () => {
+  const stored = { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." };
+  const peer = "CONVERSATION-PI-ORDER-CASE2-PEER";
+  const held = row("u:held-prompt", "read -r _ < ./local-order-case2; printf HELD");
+  const card: Row = {
+    ...row("c1796614355037:019b2c4e-0000-7000-8000-00000000beef", `Reply ${peer}-ACK.`),
+    testId: "agent-message-event",
+    event: {
+      source: "Envoy message from conversation-driver",
+      body: `Reply ${peer}-ACK.`,
+      expanded: null,
+    },
+  };
+  const send = row(`dispatch:${stored.id}`, stored.body);
+  const answer = { ...reply("a:card-reply"), text: ["CONVERSATION-PI-ORDER-CASE2-ACK"] };
+  const judge = (drawn: Row[]) =>
+    namedOrder(
+      "after a reload",
+      drawn,
+      cardTakeReloaded(stored, peer, "CONVERSATION-PI-ORDER-CASE2-ACK")
+    );
+  // The Send at its card, which the session took after the peer's message.
+  expect(judge([held, card, send, answer]).failures).toEqual([]);
+  // A Send drawn at its press time stands above the peer's message.
+  expect(judge([held, send, card, answer]).failures).toEqual([
+    "after a reload: the Send is drawn above the peer's Envoy message",
+  ]);
+});
+
+test("Case 2's peer message must land in the journal between the press and the card, or the run is invalid", () => {
+  // The press came after line 10, and the card that took the Send is line 15.
+  expect(peerLanding(12, 10, 15)).toEqual([]);
+  expect(peerLanding(16, 10, 15)).toEqual([
+    "the peer's Envoy message landed at journal line 16, after the card at line 15, so the reload cannot tell the card's place from the press time",
+  ]);
+  expect(peerLanding(9, 10, 15)).toEqual([
+    "the peer's Envoy message landed at journal line 9, before the press after line 10, so the reload cannot tell the card's place from the press time",
+  ]);
+});
+
+test("Each reply a held turn asked for and the session never gave is owed before the next case's hold", () => {
+  const assistantText = (line: number, words: string): TranscriptRow => ({
+    line,
+    type: "message",
+    message: { role: "assistant", content: [{ type: "text", text: words }] },
+  });
+  const prompt: TranscriptRow = {
+    line: 9,
+    type: "message",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: "Then reply CONVERSATION-PI-ORDER-CASE1-FIRST-ACK only." }],
+    },
+  };
+  const held = [
+    { line: 10, reply: "CONVERSATION-PI-ORDER-CASE1-FIRST-ACK" },
+    { line: 40, reply: "CONVERSATION-PI-ORDER-CASE3-HELD-ACK" },
+  ];
+  // Case 1's held turn replied to its Send but never gave its own reply; the prompt that asked for
+  // it holds the words too, and is no reply.
+  const rows = [
+    prompt,
+    assistantText(5, "CONVERSATION-PI-ORDER-CASE1-FIRST-ACK"),
+    assistantText(30, "CONVERSATION-PI-ORDER-CASE1-SEND-ACK"),
+    assistantText(45, "CONVERSATION-PI-ORDER-CASE3-HELD-ACK"),
+  ];
+  expect(unansweredReplies(rows, held)).toEqual(["CONVERSATION-PI-ORDER-CASE1-FIRST-ACK"]);
+  expect(
+    unansweredReplies(
+      [...rows, assistantText(50, "CONVERSATION-PI-ORDER-CASE1-FIRST-ACK\n\nmore words")],
+      held
+    )
+  ).toEqual([]);
 });
 
 test("The driver's own live socket names a page build, as Dispatch requires of a person's socket", () => {

@@ -1,4 +1,9 @@
-import { isAgentStreamEventId, isAgentStreamPiCardId } from "@legion/contracts";
+import {
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  agentStreamCardOrigin,
+  isAgentStreamEventId,
+  isAgentStreamPiCardId,
+} from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
   type AttachmentExpectation,
@@ -116,8 +121,8 @@ export type Check = {
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
   dispatch?: StoredSend;
   /**
-   * Each row of the transcript that carries the case's delivery, a redelivery among them: the
-   * thread must draw them all as the case's one row, and, for a Send, as the person's own.
+   * Each row of the transcript that carries the case's delivery, a redelivery among them: each
+   * must be drawn by one row, and, for a Send, as the person's own (`carrierProblems`).
    */
   carriers?: (rows: TranscriptRow[]) => TranscriptRow[];
   queue?: QueueWitness;
@@ -245,6 +250,25 @@ export function literalTagsExposed(
   }
   return excludedMarkers.some((marker) => remaining.includes(marker));
 }
+
+/**
+ * The words of a person's message a frame carries, which `literalTagsExposed` removes from it: a
+ * card that delivers a Dispatch message names its `sender`, and holds the heading
+ * `Envoy message from <sender>:` as its first text part and the message's words as its second; any
+ * other frame holds them as its one text part.
+ */
+export function frameBody(message: Fields): string | undefined {
+  const parts = blocks(message.parts);
+  if (typeof message.sender === "string") {
+    const [heading, body] = parts;
+    const own = `${agentStreamCardOrigin(message.sender)}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+    return heading?.type === "text" && heading.text === own && body?.type === "text"
+      ? text(body.text)
+      : undefined;
+  }
+  return parts.length === 1 && parts[0]?.type === "text" ? text(parts[0].text) : undefined;
+}
+
 // A Send made from this view keeps its local key and names its Dispatch message in
 // `data-dispatch-turn`.
 const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
@@ -444,6 +468,79 @@ function firstLine(row: Row): string {
   return normalize(end < 0 ? words : words.slice(0, end));
 }
 
+/**
+ * Why the rows the thread draws of a case's carriers (`carriers`, `Check.carriers`) fail the case.
+ * The thread draws a transcript row under its uuid (`u:<uuid>`, or `e:<uuid>` as an event), and a
+ * Send's own row, under the view's key or `dispatch:<id>`, draws the first carrier that has no row
+ * of its own and whose frame names the Send's stored message. Each carrier must be drawn by one
+ * row, and for a Send (`dispatch`) as the person's own and never beside Dispatch's own copy of the
+ * Send, a row of the Send that no carrier's frame took over. Any other row `assess` takes for the
+ * case (`matched`, indexes into `rows`) draws it twice too.
+ */
+function carrierProblems(
+  carriers: readonly TranscriptRow[],
+  rows: readonly Row[],
+  frames: Captured,
+  dispatch: StoredSend | undefined,
+  matched: readonly number[]
+): string[] {
+  const what = dispatch === undefined ? "the delivery" : "the Send";
+  const uuids = carriers.flatMap((carrier) => (text(carrier.uuid) ? [text(carrier.uuid)] : []));
+  const drawsCarrier = (shown: Row) => uuids.some((uuid) => shown.id.endsWith(`:${uuid}`));
+  const sendRows =
+    dispatch === undefined
+      ? []
+      : rows.filter(
+          (shown) => dispatchKey(shown) === `dispatch:${dispatch.id}` && !drawsCarrier(shown)
+        );
+  const named = (uuid: string) =>
+    dispatch !== undefined &&
+    [...frames.messages.values()].some(({ message }) => {
+      const sent = fields(message);
+      return text(sent.id).endsWith(`:${uuid}`) && sent.dispatchMessageId === dispatch.id;
+    });
+  let taken = false;
+  const drawn = uuids.map((uuid) => {
+    const own = rows.filter((shown) => shown.id.endsWith(`:${uuid}`));
+    if (own.length > 0 || taken || sendRows.length === 0 || !named(uuid)) return { uuid, own };
+    taken = true;
+    return { uuid, own: sendRows };
+  });
+  const copies = taken ? [] : sendRows;
+  const ids = (shown: readonly Row[]) => shown.map(({ id }) => id).join(", ");
+  const failures: string[] = [];
+  for (const { uuid, own } of drawn) {
+    if (own.length === 0) {
+      failures.push(`a transcript row that carries ${what} is not drawn: ${uuid}`);
+      continue;
+    }
+    if (own.length > 1) {
+      failures.push(`a transcript row that carries ${what} is drawn twice: ${uuid} (${ids(own)})`);
+    }
+    if (copies.length > 0) {
+      failures.push(
+        `a transcript row that carries ${what} is drawn beside Dispatch's own copy: ${uuid} (${ids(copies)})`
+      );
+    }
+    const otherwise =
+      dispatch === undefined ? [] : own.filter((shown) => shown.testId !== personRow);
+    if (otherwise.length > 0) {
+      failures.push(
+        `a row that carries the Send is not drawn as the person's own: ${ids(otherwise)}`
+      );
+    }
+  }
+  const ofCarriers = new Set([...drawn.flatMap(({ own }) => own), ...copies]);
+  const extra = matched.flatMap((at) => {
+    const shown = rows[at];
+    return shown && !ofCarriers.has(shown) ? [shown] : [];
+  });
+  if (extra.length > 0) {
+    failures.push(`${what} is also drawn as ${ids(extra)}, which no row that carries it draws`);
+  }
+  return failures;
+}
+
 export function assess(
   check: Check,
   selected: Selected,
@@ -551,17 +648,8 @@ export function assess(
   const call = callParts[slot];
   const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
   const result = fields(resultFrame?.result);
-  // The thread draws a transcript row under its uuid (`u:<uuid>`, or `e:<uuid>` as an event), so
-  // each row drawn of a carrier of the delivery, a redelivery's among them, is a row of this case.
-  const carried = new Set(
-    (selected.carriers ?? []).flatMap((carrier) => (text(carrier.uuid) ? [text(carrier.uuid)] : []))
-  );
-  const carries = (shown: Row) =>
-    shown.id.includes(":") && carried.has(shown.id.slice(shown.id.lastIndexOf(":") + 1));
   const matchesDom = rows.flatMap((shown, index) => {
-    if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId) || carries(shown)) {
-      return [index];
-    }
+    if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
     // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
     // session's row of it is expected missing or absent (`withheld`), that copy is not counted.
     if (
@@ -609,12 +697,9 @@ export function assess(
     return [];
   });
   const index = matchesDom[0] ?? -1;
-  const carriedOtherwise = dispatch
-    ? matchesDom.flatMap((at) => {
-        const shown = rows[at];
-        return shown && carries(shown) && shown.testId !== personRow ? [shown.id] : [];
-      })
-    : [];
+  const carried = selected.carriers?.length
+    ? carrierProblems(selected.carriers, rows, frames, dispatch, matchesDom)
+    : undefined;
   const dom = rows[index];
   const domText = dom?.text.map(normalize) ?? [];
   const first = wireText[0];
@@ -778,7 +863,7 @@ export function assess(
         openedFromFolded,
       }),
     ...(projected && { domDigest: digest(projected) }),
-    ...(carriedOtherwise.length > 0 && { carriedOtherwise }),
+    ...(carried !== undefined && { carried }),
   };
 }
 
@@ -800,8 +885,8 @@ type Result = {
    * drawn, whitespace aside (`drawn`), and whether those are the frame's words (`own`).
    */
   words?: { frame: string; drawn: string; own: boolean };
-  /** The drawn rows of a Send's carriers (`Check.carriers`) that are not the person's own. */
-  carriedOtherwise?: string[];
+  /** Why the rows drawn of the case's carriers (`Check.carriers`) fail it, by `carrierProblems`. */
+  carried?: string[];
 };
 
 function nativeWitness(row: TranscriptRow): NativeWitness {
@@ -884,11 +969,14 @@ export function problems(observed: Result, expected: Baseline): string[] {
   }
   const failures: string[] = [];
   if (!observed.transport) failures.push("no matching frame");
-  if (observed.count !== 1) failures.push(`${observed.count} matching rendered rows, expected one`);
-  if (observed.carriedOtherwise !== undefined) {
-    failures.push(
-      `a row that carries the Send is not drawn as the person's own: ${observed.carriedOtherwise.join(", ")}`
-    );
+  // Where transcript rows carry the case, each has its own row and frame, so the case is judged by
+  // carrier, not by one count of its rows and frames.
+  if (observed.carried === undefined) {
+    if (observed.count !== 1) {
+      failures.push(`${observed.count} matching rendered rows, expected one`);
+    }
+  } else {
+    failures.push(...observed.carried);
   }
   if (observed.count > 0 && !observed.source) {
     failures.push(
@@ -897,7 +985,9 @@ export function problems(observed: Result, expected: Baseline): string[] {
         : "wrong frame shape, source or rendered content"
     );
   }
-  if (observed.wireKeys.length > 1) failures.push("duplicate wire identities");
+  if (observed.carried === undefined && observed.wireKeys.length > 1) {
+    failures.push("duplicate wire identities");
+  }
   return failures;
 }
 
@@ -1714,7 +1804,6 @@ export async function checkPhase({
             if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
             const found = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
             if (found && reveals(found, stringLeaves(message))) return true;
-            const parts = blocks(message.parts);
             return (
               message.role === "user" &&
               exposes(
@@ -1722,7 +1811,7 @@ export async function checkPhase({
                 raw,
                 isAgentStreamEventId(id),
                 text(message.dispatchMessageId) || undefined,
-                parts.length === 1 && parts[0]?.type === "text" ? text(parts[0].text) : undefined
+                frameBody(message)
               )
             );
           });

@@ -97,12 +97,12 @@ export function paneSendRow(
 /**
  * What the bridge, Dispatch and the transcript hold of one delivery to the pane, which a case's
  * report records and nothing is judged by: the delivery's id, a Send's stored message or the
- * card's listener event; the bridge's `Envoy delivery <id> starts a turn` lines; a Send's accepts
- * in Dispatch's log, each `[attempt, status]`; and the transcript rows that carry it.
+ * card's listener event; the bridge's deliveries of it; a Send's accepts in Dispatch's log, each
+ * `[attempt, status]`; and the transcript rows that carry it.
  */
 export type PaneDelivery = {
   deliveryId: string;
-  bridgeTurns: number;
+  bridgeDeliveries: number;
   accepts?: [attempt: number, status: number][];
   transcriptRows: number;
 };
@@ -110,7 +110,9 @@ export type PaneDelivery = {
 /**
  * `PaneDelivery` of `deliveryId` from the bridge's log of each launch of the pane (`bridge`),
  * Dispatch's log for a Send (`dispatch`, undefined for the card) and the count of transcript rows
- * that carry the delivery (`carriers`).
+ * that carry the delivery (`carriers`). The bridge logs each delivery once: `Envoy delivery <id>
+ * starts a turn` where the pane is idle, and `Envoy delivery <id> waits for the next step` where a
+ * turn runs (`deliver` in packages/daemon/internal/claudebridge/bridge.go).
  */
 export function paneDelivery(
   deliveryId: string,
@@ -118,12 +120,15 @@ export function paneDelivery(
   dispatch: string | undefined,
   carriers: number
 ): PaneDelivery {
-  const turn = `[claude-bridge] Envoy delivery ${deliveryId} starts a turn`;
-  const bridgeTurns = bridge.reduce(
-    (sum, log) => sum + log.split("\n").filter((line) => line.includes(turn)).length,
+  const forms = ["starts a turn", "waits for the next step"].map(
+    (form) => `[claude-bridge] Envoy delivery ${deliveryId} ${form}`
+  );
+  const bridgeDeliveries = bridge.reduce(
+    (sum, log) =>
+      sum + log.split("\n").filter((line) => forms.some((form) => line.includes(form))).length,
     0
   );
-  if (dispatch === undefined) return { deliveryId, bridgeTurns, transcriptRows: carriers };
+  if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
   const path = ` path=/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
     const at = line.indexOf(path);
@@ -132,7 +137,7 @@ export function paneDelivery(
     const status = /\bstatus=(\d+)\b/.exec(line)?.[1];
     return attempt === undefined || status === undefined ? [] : [[Number(attempt), Number(status)]];
   });
-  return { deliveryId, bridgeTurns, accepts, transcriptRows: carriers };
+  return { deliveryId, bridgeDeliveries, accepts, transcriptRows: carriers };
 }
 
 /**
@@ -146,11 +151,13 @@ export function busyPaneFailure(
 ): string {
   const again = deliveries.filter(
     ({ delivery }) =>
-      delivery.bridgeTurns > 1 || delivery.transcriptRows > 1 || (delivery.accepts?.length ?? 0) > 1
+      delivery.bridgeDeliveries > 1 ||
+      delivery.transcriptRows > 1 ||
+      (delivery.accepts?.length ?? 0) > 1
   );
   const named = (again.length > 0 ? again : deliveries).map(
     ({ kind, delivery }) =>
-      `${kind} (${delivery.deliveryId}): ${delivery.bridgeTurns} bridge turns, ${delivery.accepts?.length ?? 0} accepts, ${delivery.transcriptRows} transcript rows`
+      `${kind} (${delivery.deliveryId}): ${delivery.bridgeDeliveries} bridge deliveries, ${delivery.accepts?.length ?? 0} accepts, ${delivery.transcriptRows} transcript rows`
   );
   return `the Claude Code pane stayed busy after the bridge's deliveries (${answer}): ${named.join("; ")}`;
 }

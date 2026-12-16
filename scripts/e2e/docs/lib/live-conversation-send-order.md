@@ -19,6 +19,7 @@ Order is then read from the drawn rows once they hold still for 900 ms, and each
 A thread that never settles for those 900 ms fails the case, on the head and the baseline.
 Before writing a native RPC command, the driver reads the log's size and starts the response reader at that byte offset.
 Closing a held turn aborts its unused `prompt_result` waiter, including when the session was killed and resumed.
+Before each case the driver asks the session for each reply an earlier held turn asked for and the session never gave, and waits for it (`unansweredReplies`, `answerOwed`): a model that still owes one can give it in place of what the next case asks, and make no call.
 
 - Case 1, a later Aside taken before an earlier Send that waits.
 
@@ -32,11 +33,14 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
 
 - Case 2, a Send the session takes as a card after its relay closed.
 
-  The Send is pressed while a held call runs, and the session holds it accepted and unwritten: Oh My Pi in its steering queue, with the attempt's `envoy-dispatch-handled-attempt` entry in its journal, and the pane in the bridge's queue, with the bridge's `waits for the next step` line and Dispatch's `accepted_at`.
+  Once a held call runs, the driver has the listener deliver a peer's Envoy message to the session, as any peer's message reaches it, and on the pane waits for the bridge's `waits for the next step` line of it, so that message waits ahead of the Send.
+  The Send is then pressed, and the session holds it accepted and unwritten: Oh My Pi in its steering queue, with the attempt's `envoy-dispatch-handled-attempt` entry in its journal, and the pane in the bridge's queue, with the bridge's `waits for the next step` line and Dispatch's `accepted_at`.
   The session is then killed and resumed under the same id (`restartSession`: SIGUSR2 for Oh My Pi, SIGUSR1 for Claude Code), which closes the relay before the session took the Send.
   The listener sends the frame again, the plugin finds the attempt handled, and the session takes it as a card: Oh My Pi's `envoy-message` with `details.dispatchMessageId`, or the pane's card row holding the Send's words.
   Oh My Pi's held-call prompt asks it to answer first a newer request delivered after the call is interrupted, as the card is.
   The journal must hold no turn of the Send, and the Send must stand below the held turn's prompt and above the card's reply, live and after a reload.
+  The peer's row, which the session writes after the restart and ahead of the card, must stand in the journal after the press and before the card, and where it stands anywhere else the run is invalid, naming its line (`peerLanding`).
+  After the reload, and again once "Load earlier turns" has been pressed, the Send must stand below the peer's row, at the card's place, since a Send drawn at its press time stands above it (`cardTakeReloaded`).
 
 - Case 3, a taken Send whose turn the replay no longer holds, then a reload.
 

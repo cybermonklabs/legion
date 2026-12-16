@@ -80,17 +80,17 @@ or --copied-rows with another of these steps names --plugins-from.
 --sender-origin (c-sender-origin), --send-order (c-send-order) and --codex-history
 (c-codex-history) run on a stack with a Codex session, alone or together, without the other
 steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-history's to the
-merge base, git merge-base origin/main HEAD (main fetched from origin first where the clone has no
-origin/main); a baseline of --codex-history with --sender-origin names --plugins-from.
+merge base, git merge-base origin/main HEAD with main fetched from origin first; a baseline of
+--codex-history with --sender-origin names --plugins-from.
 --send-order's --baseline names --plugins-from and --web-dist, the head and its patched web.
 --sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
 Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
 LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
---codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host of that merge base unless
---plugins-from names another, with the web app --web-dist names. With --older-dispatch it
-records the rows the merge base's own Dispatch and web draw; with --codex-reference FILE, that
-run's report, it requires each of those rows. Each run that derives the merge base prints it and
-records it in its report (mergeBase).
+--codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host built from that merge base
+(--plugins-from may name it), with the web app --web-dist names, and fails on a host built from
+another revision. With --older-dispatch it records the rows the merge base's own Dispatch and web
+draw; with --codex-reference FILE, that run's report, it requires each of those rows. Each run
+that derives the merge base prints it and records it in its report (mergeBase).
 --older-dispatch: explicitly names a web that predates event rows (c-old-clients step 2 or
 the original-main omission control). Expect its legacy person style while retaining every
 sender, word, identity and order check. Omit it for the head web, even with old plugins.
@@ -253,11 +253,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
   ]);
-  // The plugins' revision when --plugins-from names none: the merge base for the older Codex host
-  // and for c-codex-history's control, and each other step's own control for a baseline.
+  // The merge base: the plugins' revision when --plugins-from names none, for the older Codex host
+  // and for c-codex-history's control, and for the older host the revision its build must match.
+  // Each other step's own control sets a baseline's plugins.
   const mergeBase =
-    values["plugins-from"] === undefined &&
-    (oldPlugin || (values.baseline === true && codexSteps.includes("codex-history")))
+    oldPlugin ||
+    (values["plugins-from"] === undefined &&
+      values.baseline === true &&
+      codexSteps.includes("codex-history"))
       ? await codexMergeBase(resolve(import.meta.dir, "../.."))
       : undefined;
   if (mergeBase !== undefined)
@@ -429,7 +432,10 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         historyProbeResponses = view.historyProbeResponses;
         historyProbeFailures = view.historyProbeFailures;
         view.olderDispatch = values["older-dispatch"] === true;
-        if (oldPlugin) return codexOldPluginScenario(view, checkedRig, reference);
+        if (oldPlugin) {
+          if (mergeBase === undefined) throw new Error("The older Codex host has no merge base");
+          return codexOldPluginScenario(view, checkedRig, reference, mergeBase);
+        }
         if (codexSteps.length > 0) {
           const baseline = values.baseline === true;
           const reports: Report[] = [];

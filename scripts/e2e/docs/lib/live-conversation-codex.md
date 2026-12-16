@@ -34,7 +34,8 @@ The driver writes the other half and a second marker, which must arrive as a liv
 After reload, the replay must contain both markers' captured wire IDs.
 Neither marker counts as the required live fixture frame.
 
-It records the host's version and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, what the transport carried by mode and kind, and the message frames that carried no `order`, of which there must be some.
+It records the host's version, the revision the stack built it from, the merge base the driver derived, and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, and what the transport carried by mode and kind.
+It fails unless that revision is the merge base, and unless frames in the shape the merge base's host writes and the head's does not crossed the transport (`OLD_HOST_FRAME_SHAPE`, `oldHostWitness`): message frames named by their row's time, `u<ms>`, `u<ms>:<tag>` or `a<ms>`, since the merge base's host hands the shared publisher no row id and the head's hands it each row's rollout id.
 It reads `dispatch.log` only from the byte offset recorded at the start of the step.
 It fails on a browser error and on a line there that `dispatchLogRefusals` refuses: an error, a warning that names an agent, a frame or a stream, or a request answered 4xx or 5xx.
 The one exception is a reference run's console error for the merge base's own history support probe, which that web sends and its Dispatch answers 409 for a host with no history responder, and that Dispatch's log lines of those answers (`oldPluginRefusals`).

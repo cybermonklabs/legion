@@ -61,10 +61,11 @@ export function codexOf(rig: Rig): CodexRuntime {
 }
 
 /**
- * The merge base on `main` of the checkout at `checkout`, `git merge-base origin/main HEAD`: the
- * Codex host whose frames carry no `order` (c-codex-old-plugin) and that answers no history page
- * (c-codex-history's control). A clone that holds no `origin/main` fetches `main` from `origin` by
- * name first, since a clone can hold only the branches it was made for. `env` is git's.
+ * The merge base on `main` of the checkout at `checkout`, `git merge-base origin/main HEAD`, with
+ * `main` fetched from `origin` by name first, since a clone's `origin/main` can be older than the
+ * `main` the change merges onto, or missing where the clone holds only its own branches: the Codex
+ * host of c-codex-old-plugin, and of c-codex-history's control, which answers no history page.
+ * `env` is git's.
  */
 export async function codexMergeBase(
   checkout: string,
@@ -85,20 +86,15 @@ export async function codexMergeBase(
     return { status, out: out.trim(), err: err.trim() };
   };
   const instead = "name the Codex host's revision with --plugins-from";
-  const held = await git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}");
-  if (held.status !== 0) {
-    const fetched = await git(
-      "fetch",
-      "--quiet",
-      "--no-tags",
-      "origin",
-      "+refs/heads/main:refs/remotes/origin/main"
-    );
-    if (fetched.status !== 0) {
-      throw new Error(
-        `git fetch of origin's main in ${checkout} failed: ${fetched.err}; ${instead}`
-      );
-    }
+  const fetched = await git(
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "origin",
+    "+refs/heads/main:refs/remotes/origin/main"
+  );
+  if (fetched.status !== 0) {
+    throw new Error(`git fetch of origin's main in ${checkout} failed: ${fetched.err}; ${instead}`);
   }
   const base = await git("merge-base", "origin/main", "HEAD");
   if (base.status !== 0 || base.out === "") {
@@ -940,19 +936,62 @@ function wireId({ frame }: Wire): string {
   );
 }
 
-/** What one observation's capture says the transport carried, by mode and kind, and how many
- *  message frames carried no `order`, which the merge base's host never writes. */
-function carried(wires: readonly Wire[]): { counts: Record<string, number>; unordered: string[] } {
+/**
+ * The shape of a frame the merge base's Codex host writes and the head's does not. The merge
+ * base's host hands the shared publisher its rows with no id, so the publisher names each by the
+ * row's time (`keyFor` in packages/pi-shared/src/agent-stream.ts); the head's hands it each row's
+ * rollout id, and names an event `e:<id>`.
+ */
+export const OLD_HOST_FRAME_SHAPE =
+  "a message frame whose id is its row's time, u<ms>, u<ms>:<tag> or a<ms>";
+const oldHostFrameId = /^[ua]\d+(?::|$)/;
+
+/** What one observation's capture says the transport carried, by mode and kind, and the message
+ *  frames in `OLD_HOST_FRAME_SHAPE`. */
+type Carried = { counts: Record<string, number>; shaped: string[] };
+
+function carried(wires: readonly Wire[]): Carried {
   const counts: Record<string, number> = {};
-  const unordered: string[] = [];
+  const shaped: string[] = [];
   for (const wire of wires) {
     const key = `${wire.mode} ${text(wire.frame.kind)}`;
     counts[key] = (counts[key] ?? 0) + 1;
-    if (wire.frame.kind === "message" && fields(wire.frame.message).order === undefined) {
-      unordered.push(wireId(wire));
+    if (wire.frame.kind === "message" && oldHostFrameId.test(wireId(wire))) {
+      shaped.push(wireId(wire));
     }
   }
-  return { counts, unordered };
+  return { counts, shaped };
+}
+
+/**
+ * What crossed the transport from the older host in the live and the replay observations, and
+ * why the step fails on it: no frame in `OLD_HOST_FRAME_SHAPE` crossed, or the stack built the
+ * host from another revision (`host.revision`, the first word of `Rig.plugins`) than the merge
+ * base the driver derived.
+ */
+export function oldHostWitness(
+  live: readonly Wire[],
+  replay: readonly Wire[],
+  host: { revision: string; mergeBase: string }
+): {
+  transport: { live: Carried; replay: Carried };
+  shaped: { live: string[]; replay: string[] };
+  failures: string[];
+} {
+  const transport = { live: carried(live), replay: carried(replay) };
+  const shaped = { live: transport.live.shaped, replay: transport.replay.shaped };
+  const failures: string[] = [];
+  if (shaped.live.length === 0 && shaped.replay.length === 0) {
+    failures.push(
+      `no frame in the shape the merge base's Codex host writes and the head's does not (${OLD_HOST_FRAME_SHAPE}) crossed the transport`
+    );
+  }
+  if (host.revision !== host.mergeBase) {
+    failures.push(
+      `the Codex host was built from ${host.revision}, not the merge base ${host.mergeBase}`
+    );
+  }
+  return { transport, shaped, failures };
 }
 
 /**
@@ -987,20 +1026,21 @@ export function oldPluginRefusals(
 export const codexOldPluginPhase = "Codex host of an older plugin";
 
 /**
- * c-codex-old-plugin: the Codex host the stack built from `--plugins-from` (the merge base),
- * driven by its real rollout follower with the c-codex-frames rollout, publishing through the
- * listener and NATS to the Dispatch server and web under test. Half the fixture is written before
- * the view opens and half after, so those rows arrive live, then a reload asks for the replay. An
- * assistant row of the driver's own after each half says the follower has read that far. No
- * browser error, no refusal in Dispatch's log, and message frames with no `order` must have
- * crossed the transport. A run against the merge base's own Dispatch and web (no `reference`)
- * records the rows that view draws; a run with a `reference` requires each of those rows, by its
- * id and its words, live and after the reload.
+ * c-codex-old-plugin: the Codex host the stack built from the merge base (`mergeBase`), driven by
+ * its real rollout follower with the c-codex-frames rollout, publishing through the listener and
+ * NATS to the Dispatch server and web under test. Half the fixture is written before the view
+ * opens and half after, so those rows arrive live, then a reload asks for the replay. An assistant
+ * row of the driver's own after each half says the follower has read that far. No browser error
+ * and no refusal in Dispatch's log, frames in `OLD_HOST_FRAME_SHAPE` must have crossed the
+ * transport, and the stack must have built the host from `mergeBase`. A run against the merge
+ * base's own Dispatch and web (no `reference`) records the rows that view draws; a run with a
+ * `reference` requires each of those rows, by its id and its words, live and after the reload.
  */
 export async function codexOldPluginScenario(
   view: ConversationPage,
   rig: Rig,
-  reference: { path: string; report: Fields } | undefined
+  reference: { path: string; report: Fields } | undefined,
+  mergeBase: string
 ): Promise<Report[]> {
   const codex = codexOf(rig);
   const { signal } = view;
@@ -1008,6 +1048,8 @@ export async function codexOldPluginScenario(
   const evidence: Record<string, unknown> = {};
   const fixture = await codexFixtureLines();
   const logFrom = (await stat(rig.dispatchLog)).size;
+  // The revision the stack built the plugins from (`--plugins-from`), the first word it names.
+  const revision = rig.plugins.split(" ", 1)[0] ?? "";
   const half = Math.floor(fixture.lines.length / 2);
   const opened = "CONVERSATION-CODEX-OLD-PLUGIN-OPENED";
   const ended = "CONVERSATION-CODEX-OLD-PLUGIN-ENDED";
@@ -1079,15 +1121,14 @@ export async function codexOldPluginScenario(
       signal
     );
     reload = await settledRows(view);
-    const transport = { live: carried(liveWires), replay: carried(view.frames) };
+    const witness = oldHostWitness(liveWires, view.frames, { revision, mergeBase });
     const fixtureLive = liveWires.filter(
       (wire) => wire.mode === "frame" && !markerIds.includes(wireId(wire))
     );
     if (fixtureLive.length === 0) failures.push("no fixture row arrived as a live frame");
-    if (transport.live.unordered.length === 0 && transport.replay.unordered.length === 0) {
-      failures.push("no message frame without order crossed the transport");
-    }
-    evidence.transport = transport;
+    failures.push(...witness.failures);
+    evidence.shape = OLD_HOST_FRAME_SHAPE;
+    evidence.transport = witness.transport;
   } catch (error) {
     signal.throwIfAborted();
     failures.push(`native operation: ${error instanceof Error ? error.message : String(error)}`);
@@ -1114,6 +1155,8 @@ export async function codexOldPluginScenario(
   };
   evidence.host = {
     plugins: rig.plugins,
+    revision,
+    mergeBase,
     version: codex.pluginVersion,
     channelSha256: await hash(join(codex.plugin, "dist/envoy-channel.js")),
     standInSha256: await hash(codex.standin),
