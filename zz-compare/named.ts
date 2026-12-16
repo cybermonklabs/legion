@@ -59,6 +59,10 @@ export interface Compared {
   readonly editorMarkdown: string;
   readonly editorItems: readonly GfmItem[];
   readonly editorBlocks: readonly Block[];
+  /** Where the comparison is judged against the editor's own document (plan v256): that
+   *  document's leaves of each item's first paragraph, which difference (9)'s test reads in place
+   *  of the stored Markdown's, the writer having lost what they hold. */
+  readonly editorLeaves?: readonly (readonly Leaf[])[];
   /** A failed checked HTML-reading condition is not excused by a named difference. A key that
    *  changes nothing under R2 or R7 (`noOp`) is held to no editor result, so this reading is not
    *  read there. */
@@ -1064,12 +1068,14 @@ export const NAMED: readonly NamedDifference[] = [
       "Markdown syntax that the person types or pastes, such as a leading `- ` or `1. `, a mark's delimiters, a blank line typed in one text, or an indent that the words typed in an empty item make mean a later block of it: a textarea holds Markdown, so that syntax stays syntax there and a blank line stays a paragraph break; the editor writes typed syntax as literal words and a typed blank line as line breaks inside one paragraph, reads a paste as Markdown, which also drops the blanks at both ends of the pasted words, and keeps a block it read outside the list there",
     comparesBlocks: true,
     test: (compared) => {
-      const { typing, typedAt, editorItems, editorBlocks, read, readBlocks } = compared;
+      const { typing, typedAt, read, readBlocks } = compared;
       if (!compared.afterTyping || typing === undefined) return false;
       if (typedBreaksAlike(compared)) return true;
       if (typedAt === undefined) return false;
-      const readsAsEditor = (edited: string) =>
-        sameItems(read(edited), editorItems) && sameBlocks(readBlocks(edited), editorBlocks);
+      const readsAsEditor = (edited: string) => {
+        const { items: editorItems, blocks: editorBlocks } = typedLineFeedsAsBreaks(compared, edited);
+        return sameItems(read(edited), editorItems) && sameBlocks(readBlocks(edited), editorBlocks);
+      };
       // The one edit, and nothing else: the typed words as the editor holds them.
       const edited = typedSyntaxEdit(compared);
       if (edited !== undefined) return readsAsEditor(edited);
@@ -1285,8 +1291,64 @@ function typedBreaksAlike(compared: Compared): boolean {
     };
   };
   const box = located(compared.read(compared.textareaText), compared.textareaBlocks, compared.leaves(compared.textareaText));
-  const editor = located(compared.editorItems, compared.editorBlocks, compared.leaves(compared.editorMarkdown));
+  const editor = located(compared.editorItems, compared.editorBlocks, compared.editorLeaves ?? compared.leaves(compared.editorMarkdown));
   return box !== undefined && editor !== undefined && sameItems(box.items, editor.items) && sameBlocks(box.blocks, editor.blocks);
+}
+
+/** Difference (9)'s editor side where the comparison is judged against the editor's own document
+ *  (`Compared.editorLeaves`, plan v256): a line feed the person typed is a character of the
+ *  document's words, which Markdown can hold inside one paragraph only as a hard break, the
+ *  spelling (9)'s one edit writes (`blankLineEdit`). So inside the typed words as `text`, the
+ *  text (9) compares, holds them (`typedSpan`, else from the typing step's own place,
+ *  `typedWordsSpan`), and outside code, each such line feed reads as that hard break; every other
+ *  word, and the item's name as the parent of the items and blocks under it, follows. Elsewhere,
+ *  and where the stored Markdown is the editor's side, the editor's items and blocks as they are. */
+function typedLineFeedsAsBreaks(compared: Compared, text: string): { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] } {
+  const { editorItems: items, editorBlocks: blocks, editorLeaves } = compared;
+  const span = editorLeaves === undefined ? undefined : (typedSpan(compared, text) ?? typedWordsSpan(compared, text));
+  const pieces = span === undefined ? undefined : editorLeaves?.[span.item];
+  const own = span === undefined ? undefined : items[span.item];
+  if (span === undefined || pieces === undefined || own === undefined) return { items, blocks };
+  let at = 0;
+  const hard: Leaf[] = [];
+  for (const leaf of pieces) {
+    if (leaf.kind === "atom" || leaf.marks.includes("code")) {
+      hard.push(leaf);
+      at += leaf.kind === "atom" ? Number(leaf.value.trim() !== "") : [...leaf.value].filter((each) => !noCharacter(each)).length;
+      continue;
+    }
+    let run = "";
+    for (const each of leaf.value) {
+      if (each === "\n" && at > span.from && at < span.to) {
+        if (run !== "") hard.push({ ...leaf, value: run });
+        hard.push({ kind: "atom", marks: [], value: HARD_BREAK });
+        run = "";
+        continue;
+      }
+      run += each;
+      if (!noCharacter(each)) at++;
+    }
+    if (run !== "") hard.push({ ...leaf, value: run });
+  }
+  const words = serializeLeaves(hard);
+  return {
+    blocks: blocks.map(([kind, each, parent, depth, quotes, count]): Block => [kind, each, parent === own[0] ? words : parent, depth, quotes, count]),
+    items: items.map(([each, parent, depth, checked], index): GfmItem => [index === span.item ? words : each, parent === own[0] ? words : parent, depth, checked]),
+  };
+}
+
+/** The typed words in `text`'s item whose first paragraph holds them from the typing step's own
+ *  place (`Compared.typedAt`), counted as `typedSpan` counts them: from the characters before that
+ *  place to past every character of the words. Undefined where no item's first paragraph holds
+ *  that place, or the words do not fit in it. */
+function typedWordsSpan(compared: Compared, text: string): Pick<TypedSpan, "from" | "item" | "to"> | undefined {
+  const { typedAt, typing } = compared;
+  if (typedAt === undefined || typing === undefined) return undefined;
+  const box = itemLeavesAt(text, compared.parse, typedAt);
+  if (box === undefined) return undefined;
+  const from = charactersBefore(box.pieces, typedAt);
+  const to = from + [...typing.words].filter((each) => !noCharacter(each)).length;
+  return to <= characters(box.pieces).length ? { from, item: box.item, to } : undefined;
 }
 
 /** Words typed into an item that held no words right before typing, as its whole first paragraph.
@@ -1700,6 +1762,9 @@ export function classify(
     readonly markdown: string | undefined;
     /** The editor's own items and blocks, read from its document, not from its Markdown. */
     readonly document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] };
+    /** That document's leaves of each item's first paragraph, where it stands in the stored
+     *  Markdown's place (`againstOwnDocument`). */
+    readonly leaves?: readonly (readonly Leaf[])[];
   },
   textareaTaken: boolean,
   editorTaken: boolean
@@ -1787,7 +1852,7 @@ export function classify(
   // Markdown with the editor document's empty-task boxes put back (`withDocumentBoxes`), so no
   // named difference excuses a box the textarea lost, or counts one it kept as a difference.
   const restored = withDocumentBoxes(items, document.items);
-  const stored: Compared = { ...compared, editorBlocks: blocks, editorItems: items, editorMarkdown: markdown };
+  const stored: Compared = { ...compared, editorBlocks: blocks, editorItems: items, editorLeaves: editor.leaves, editorMarkdown: markdown };
   const full: Compared = { ...stored, editorItems: restored, read: (text) => (text === markdown ? restored : compared.read(text)) };
   // The writer cannot write an empty task's box, so the stored Markdown hides a box the textarea
   // lost or changed: at the key and after typing, whether or not the two read alike, each empty
@@ -1867,13 +1932,16 @@ export function classify(
  *  `CheckedHtml.asGfm`), with the HTML reading's round trip, the writer's, not counted. That
  *  document stands in the stored Markdown's place and is the document every check reads, so a
  *  check that folds the document (`blankParagraphCarried`) meets the HTML block that the round
- *  trip lost, not a paragraph; the stored Markdown is kept for the writer's own spelling. */
+ *  trip lost, not a paragraph; the stored Markdown is kept for the writer's own spelling, and the
+ *  document's own leaves (`leaves`, plan v256) for difference (9)'s test, which reads the words
+ *  the writer lost. */
 export function againstOwnDocument(
   own: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
   markdown: string | undefined,
-  reading: HtmlReading
+  reading: HtmlReading,
+  leaves?: readonly (readonly Leaf[])[]
 ): { readonly editor: Parameters<typeof classify>[1]; readonly htmlReading: HtmlReading } {
-  return { editor: { blocks: own.blocks, document: own, items: own.items, markdown }, htmlReading: { ...reading, roundTripDiffers: 0 } };
+  return { editor: { blocks: own.blocks, document: own, items: own.items, leaves, markdown }, htmlReading: { ...reading, roundTripDiffers: 0 } };
 }
 
 /** Difference (3)'s key-stage state: the newline key made an item whose first paragraph is empty

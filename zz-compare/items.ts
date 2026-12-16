@@ -520,6 +520,23 @@ export interface CheckedHtml {
   readonly prefixesRestored: number;
 }
 
+/** Whether a text's start fails its checked HTML reading on the text or the editor's document
+ *  (`notHtmlOnly`, `valueDiffers`), which skips its cases. A round trip that only the writer's
+ *  stored Markdown fails (`roundTripDiffers`) is the writer's, and the cases are compared against
+ *  the editor's document (plan v255). */
+export function startHtmlFails(reading: HtmlReading): boolean {
+  return reading.notHtmlOnly + reading.valueDiffers > 0;
+}
+
+/** A document's multiline HTML values whose later lines LINUX-3831 R1's loss can drop: each
+ *  HTML-only paragraph's, and each item's whose first paragraph is HTML-only (`htmlFirst`). */
+export function htmlValuesOf(document: readonly Block[], docItems: readonly GfmItem[] | undefined, htmlFirst: readonly number[]): string[] {
+  return [
+    ...document.filter(([kind]) => kind === HTML_PARAGRAPH).map(([, words]) => words),
+    ...htmlFirst.flatMap((index) => (docItems?.[index] === undefined ? [] : [docItems[index][0]])),
+  ];
+}
+
 /** A line's quotes and list markers before its content, and the same as a continuation line's
  *  prefix: each list marker written as spaces of its width, every quote and blank kept. */
 const LINE_PREFIX = /^(?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*$/;
@@ -528,20 +545,24 @@ const continuationOf = (prefix: string) => prefix.replace(/(?:[-+*]|\d{1,9}[.)])
 /** The Go renderer's loss that LINUX-3831 R1 carries: it writes a multiline HTML value's first
  *  line after its container's prefix and every later line with no prefix at all, so a reader ends
  *  the item or quote there. For each value of `values` (an HTML-only paragraph's joined value),
- *  each place where `markdown` holds its first line after a line prefix, and right after it its
- *  later lines exactly with none, gets those lines' prefix back: the first line's, with list
- *  markers as spaces (a blank value line takes that prefix without its trailing blanks). The
- *  restored Markdown and the count of restored values; undefined where none is found. */
+ *  each place where `markdown` holds its first line after a line prefix, as written or without
+ *  the up to three leading spaces that plan v101 item 33 lets a writer drop (`sameHtmlValue`),
+ *  and right after it its later lines exactly with none, gets those lines' prefix back: the first
+ *  line's, with list markers as spaces (a blank value line takes that prefix without its trailing
+ *  blanks). The restored Markdown and the count of restored values; undefined where none is
+ *  found. */
 export function restoreHtmlPrefixes(markdown: string, values: readonly string[]): { readonly markdown: string; readonly restored: number } | undefined {
   const lines = markdown.split("\n");
   let restored = 0;
   for (const value of new Set(values)) {
     const [first, ...later] = value.split("\n");
     if (later.length === 0 || first === "") continue;
+    const firsts = [...new Set([first, first.replace(/^ {1,3}/, "")])];
     for (let at = 0; at + later.length < lines.length; at++) {
       const line = lines[at];
-      if (!line.endsWith(first)) continue;
-      const prefix = line.slice(0, line.length - first.length);
+      const head = firsts.find((each) => line.endsWith(each));
+      if (head === undefined) continue;
+      const prefix = line.slice(0, line.length - head.length);
       if (prefix === "" || !LINE_PREFIX.test(prefix) || !later.every((each, index) => lines[at + 1 + index] === each)) continue;
       const continuation = continuationOf(prefix);
       for (const [index, each] of later.entries())
@@ -584,19 +605,20 @@ export function checkedHtmlBlocks(
 ): CheckedHtml {
   const raw = checkHtml(document, gfm, stored, storedMarkdown, docItems, htmlFirst, readStored);
   const { reading } = raw;
-  // Plan v248: a stored Markdown that fails the round trip only through LINUX-3831 R1's loss is
-  // taken with that loss undone, where it then reads exactly as the document: every item, and
-  // every block with each HTML-only paragraph as the GFM block it faces.
-  if (reading.roundTripDiffers === 0 || reading.notHtmlOnly + reading.valueDiffers > 0) return raw;
+  // Plans v248 and v255: a stored Markdown that reads otherwise than the document only through
+  // LINUX-3831 R1's loss is taken with that loss undone, where it then reads exactly as the
+  // document: every item, and every block with each HTML-only paragraph as the HTML block GFM
+  // reads at its own holder and place in that Markdown. The compared text's reading does not
+  // decide that: difference (2) or (9) can hold the text's HTML block at another place than the
+  // document's paragraph, which then faces no block in it.
+  if (reading.notHtmlOnly + reading.valueDiffers > 0) return raw;
   if (stored === null || storedMarkdown === undefined || readStored === undefined) return raw;
-  const values = [
-    ...document.filter(([kind]) => kind === HTML_PARAGRAPH).map(([, words]) => words),
-    ...htmlFirst.flatMap((index) => (docItems?.[index] === undefined ? [] : [docItems[index][0]])),
-  ];
-  const repaired = restoreHtmlPrefixes(storedMarkdown, values);
+  const repaired = restoreHtmlPrefixes(storedMarkdown, htmlValuesOf(document, docItems, htmlFirst));
   if (repaired === undefined) return raw;
   const back = readStored(repaired.markdown);
-  if (!sameItems(back.items, raw.items ?? docItems ?? []) || !sameBlocks(back.blocks, raw.asGfm)) return raw;
+  const own = checkHtml(document, back.blocks, back.blocks, repaired.markdown, docItems, htmlFirst, readStored);
+  const ownFails = own.reading.notHtmlOnly + own.reading.valueDiffers + own.reading.roundTripDiffers > 0;
+  if (ownFails || !sameItems(back.items, own.items ?? docItems ?? []) || !sameBlocks(back.blocks, own.asGfm)) return raw;
   const checked = checkHtml(document, gfm, back.blocks, repaired.markdown, docItems, htmlFirst, readStored);
   const failed = checked.reading.notHtmlOnly + checked.reading.valueDiffers + checked.reading.roundTripDiffers > 0;
   return failed ? raw : { ...checked, prefixesRestored: repaired.restored };

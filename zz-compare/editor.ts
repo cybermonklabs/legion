@@ -209,6 +209,9 @@ export interface EditorItem {
    *  first of those HTML nodes, read as an item's words are, and the HTML nodes' joined value.
    *  Undefined for any other paragraph, an HTML-only one included (`htmlTail`). */
   readonly htmlTail: { readonly words: string; readonly html: string } | undefined;
+  /** The leaves of the item's first paragraph, read from the document (`editorLeaves`); none
+   *  where the item opens with another block. */
+  readonly leaves: readonly Leaf[];
 }
 
 /** Whether `paragraph` holds HTML nodes alone, with no words or marks outside them: how the editor
@@ -254,7 +257,8 @@ export function editorItems(doc: PmNode): EditorItem[] {
       if (child.type.name === "list_item") {
         const first = child.firstChild;
         const paragraph = first?.type.name === "paragraph" ? first : null;
-        const words = paragraph === null ? "" : serializeLeaves(editorLeaves(paragraph));
+        const leaves = paragraph === null ? [] : editorLeaves(paragraph);
+        const words = serializeLeaves(leaves);
         const checked = child.attrs.checked;
         const ownParagraphs: { block: number; start: number }[] = [];
         let block = 0;
@@ -266,6 +270,7 @@ export function editorItems(doc: PmNode): EditorItem[] {
           htmlOnly: paragraph !== null && htmlOnly(paragraph),
           htmlTail: paragraph === null ? undefined : htmlTail(paragraph),
           item: [words, parent, depth + 1, typeof checked === "boolean" ? checked : null],
+          leaves,
           paragraphSize: paragraph?.content.size ?? 0,
           paragraphStart: paragraph === null ? undefined : at + 2,
           ownParagraphs,

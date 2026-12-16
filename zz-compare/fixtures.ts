@@ -37,8 +37,11 @@ import {
   paragraphOwnership,
   proseWords,
   quotedEmptyItemAsWords,
+  restoreHtmlPrefixes,
   sameBlocks,
   sameItems,
+  serializeLeaves,
+  startHtmlFails,
   joinLinksSplitAtBreaks,
   linkSplitAlike,
   terminalItemRunsBackslashed,
@@ -7242,6 +7245,116 @@ for (const [group, carrier, items, blocks, stored] of [
     writerChecks.filter(([, carried]) => carried(own, stored)).map(([name]) => name),
   ], [false, [carrier]]);
 }
+// Plan v255: an HTML-only paragraph that difference (2) leaves at another place in the textarea
+// (`top-bullet-html`, Tab: `- z` / `  - ` reads as a heading) faces no block of the textarea's, so
+// the prefix restore reads it at its own holder and place in the restored Markdown. Only the
+// located loss is undone: Go's Markdown with an HTML line or an item's word changed is not
+// restored, and the case still fails.
+const ownPlaceText = "- z\n-\n  <div>\n  x\n  </div>";
+const ownPlaceBox = "- z\n  - \n    <div>\n    x\n    </div>";
+const ownPlaceGo = "- z\n  - <div>\nx\n</div>\n";
+let ownPlace: { blocks: Block[]; items: GfmItem[]; htmlFirst: number[] } = { blocks: [], items: [], htmlFirst: [] };
+await editor.open(ownPlaceText, ({ view }) => {
+  const at = editorPlaceOf(ownPlaceText, adHoc(ownPlaceText).items, editorItems(view.state.doc), { item: 1, name: "line-start" }, "Tab", "caret", true);
+  editor.select(view, at, at);
+  editor.pressKey(view, "Tab");
+  const items = editorItems(view.state.doc);
+  ownPlace = { blocks: editorBlocks(view.state.doc), items: items.map((each) => each.item), htmlFirst: items.flatMap((each, index) => (each.htmlOnly ? [index] : [])) };
+});
+const ownPlaceClass = (stored: string) => {
+  const reading = htmlReadingOfBox(ownPlaceBox, parse, readBlocks, (blocks) =>
+    checkedHtmlBlocks(ownPlace.blocks, blocks, readBlocks(stored), stored, ownPlace.items, ownPlace.htmlFirst, readStored));
+  return [reading.prefixesRestored, classOf({
+    beforeKey: ownPlaceText, box: ownPlaceBox, docBlocks: ownPlace.blocks, docItems: ownPlace.items, editor: reading.markdown ?? stored,
+    editorBlocks: reading.stored ?? undefined, htmlReading: reading.reading, key: "Tab",
+  })];
+};
+want("v255 R1 restore at the HTML's own place: Go's prefix loss alone is undone, another change is not", [
+  ownPlaceClass(ownPlaceGo),
+  ownPlaceClass(ownPlaceGo.replace("\nx\n", "\ny\n")),
+  ownPlaceClass(ownPlaceGo.replace("- z", "- q")),
+], [[1, "tab-empty-under-words"], [0, "differs"], [0, "differs"]]);
+want("v255 R1 restore finds a first line whose leading indent the writer dropped (item 33), and only with the later lines exact", [
+  restoreHtmlPrefixes("9. a\n    > <pre>\n  code\n  </pre>\n", ["  <pre>\n  code\n  </pre>"])?.markdown,
+  restoreHtmlPrefixes("9. a\n    > <pre>\n  codes\n  </pre>\n", ["  <pre>\n  code\n  </pre>"]),
+], ["9. a\n    > <pre>\n    >   code\n    >   </pre>\n", undefined]);
+// Plan v255: a start whose checked HTML reading fails only in the writer's round trip is compared
+// case by case against the editor's document (`task/dimensions/empty-last/html-1`: Go drops the
+// empty task's box and the HTML block's prefix). In that text, Enter after `Bravo` judged against
+// the document reads as it; a textarea that moved the HTML block out of the item still fails.
+const goStartText = "- [ ] Alpha\n- [x] Bravo\n- [ ] \n\n  <pre>\n  literal\n  </pre>";
+const goStartStored = "- [ ] Alpha\n- [x] Bravo\n- <pre>\nliteral\n</pre>\n";
+const goStartPlan = adHoc(goStartText);
+let goStart: { blocks: Block[]; items: GfmItem[]; htmlFirst: number[] } = { blocks: [], items: [], htmlFirst: [] };
+let goEnter: { blocks: Block[]; items: GfmItem[]; htmlFirst: number[] } = { blocks: [], items: [], htmlFirst: [] };
+await editor.open(withPlaceholders(goStartText, goStartPlan.items), ({ view }) => {
+  const ownOf = () => {
+    const items = editorItems(view.state.doc);
+    return { blocks: editorBlocks(view.state.doc), items: items.map((each) => each.item), htmlFirst: items.flatMap((each, index) => (each.htmlOnly ? [index] : [])) };
+  };
+  goStart = ownOf();
+  const at = editorPlaceOf(goStartText, goStartPlan.items, editorItems(view.state.doc), { item: 1, name: "line-end" }, "Enter", "caret", true);
+  editor.select(view, at, at);
+  editor.pressKey(view, "Enter");
+  goEnter = ownOf();
+});
+const goStartReading = checkedHtmlBlocks(goStart.blocks, readBlocks(goStartText), readBlocks(goStartStored), goStartStored, goStart.items, goStart.htmlFirst, readStored).reading;
+const goEnterStored = "- [ ] Alpha\n- [x] Bravo\n- \n- <pre>\nliteral\n</pre>\n";
+const goEnterAgainst = (box: string) => {
+  const checked = htmlReadingOfBox(box, parse, readBlocks, (blocks) =>
+    checkedHtmlBlocks(goEnter.blocks, blocks, readBlocks(goEnterStored), goEnterStored, goEnter.items, goEnter.htmlFirst, readStored));
+  const judged = againstOwnDocument({ blocks: checked.asGfm, items: checked.items ?? goEnter.items }, goEnterStored, checked.reading);
+  return classify({
+    afterTyping: false, atKey: undefined, beforeKey: goStartText, beforeTyping: undefined, docItems: goEnter.items, htmlReading: judged.htmlReading,
+    key: "Enter", keyCaret: undefined, keyItem: 2, leaves, parse, read, readBlocks, scope: "caret", shape: "fixture",
+    textareaBlocks: readBlocks(box), textareaItems: read(box), textareaText: box, typedAt: undefined,
+  }, judged.editor, true, true);
+};
+want("v255 writer-only start: compared; judged against the document, Enter reads as it, a moved HTML block fails", [
+  goStartReading.roundTripDiffers > 0,
+  startHtmlFails(goStartReading),
+  startHtmlFails({ ...goStartReading, valueDiffers: 1 }),
+  goEnterAgainst("- [ ] Alpha\n- [x] Bravo\n- [ ] \n- [ ] \n\n  <pre>\n  literal\n  </pre>"),
+  goEnterAgainst("- [ ] Alpha\n- [x] Bravo\n- [ ] \n- [ ] \n\n<pre>\nliteral\n</pre>"),
+], [true, false, true, "same", "differs"]);
+// Plan v256 (F3, `thematic-marker/dash-recursive`, Enter in the third marker): Go writes the three
+// empty nested items as `- - - `, a thematic break, LINUX-3425 R1's shape, which has no located
+// restore. Judged against the editor's document, difference (9) reads that document's own leaves
+// (`againstOwnDocument`'s `leaves`): a pasted line break the editor holds as a hard break, and a
+// blank line typed in one text that it holds as line feeds, which Markdown writes as hard breaks.
+// Without those leaves the case fails; a textarea that lost `Delta`, or a changed word, still fails.
+const thematicGo = "- - - \n    - Zed\\\n      \\\n      More\n      - Bravo\n      - Charlie\n      * Delta\n";
+const thematicBefore = { caret: 13, text: "- - * \n    * \n      - Bravo\n      - Charlie\n      * Delta" };
+const thematicCase = (words: string, path: NonNullable<Compared["typing"]>["path"], held: Leaf[]) => {
+  const typed = serializeLeaves(held);
+  const own = {
+    blocks: [] as Block[],
+    items: [["", null, 1, null], ["", "", 2, null], ["", "", 3, null], [typed, "", 3, null], ["Bravo", typed, 4, null], ["Charlie", typed, 4, null], ["Delta", typed, 4, null]] as GfmItem[],
+  };
+  const documentLeaves: Leaf[][] = [[], [], [], held, ...["Bravo", "Charlie", "Delta"].map((value): Leaf[] => [{ kind: "text", marks: [], value }])];
+  return (textarea: string, withLeaves = true) => {
+    const judged = againstOwnDocument(own, thematicGo, { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 }, withLeaves ? documentLeaves : undefined);
+    return classify({
+      afterTyping: true, atKey: undefined, beforeKey: "- - - - Bravo\n      - Charlie\n      * Delta", beforeTyping: thematicBefore, docItems: own.items,
+      htmlReading: judged.htmlReading, key: "Enter", keyCaret: undefined, keyItem: 3, leaves, parse, read, readBlocks, scope: "caret", shape: "fixture",
+      textareaBlocks: readBlocks(textarea), textareaItems: read(textarea), textareaText: textarea, typedAt: textarea.indexOf("Zed"),
+      typing: { path, pathDiffers: false, words },
+    }, judged.editor, true, true);
+  };
+};
+const thematicBlank = thematicCase("Zed\n\nMore", "insert-text", [{ kind: "text", marks: [], value: "Zed\n\nMore" }]);
+const thematicPasted = thematicCase("Zed\nMore", "paste", [{ kind: "text", marks: [], value: "Zed" }, { kind: "atom", marks: [], value: HARD_BREAK }, { kind: "text", marks: [], value: "More" }]);
+const thematicBlankBox = "- - * \n    * Zed\n\n      More\n      - Bravo\n      - Charlie\n      * Delta";
+const thematicPastedBox = "- - * \n    * Zed\n      More\n      - Bravo\n      - Charlie\n      * Delta";
+want("v256 F3 (9) judged against the document reads its own leaves; without them, with Delta lost, or another word, it fails", [
+  thematicBlank(thematicBlankBox),
+  thematicPasted(thematicPastedBox),
+  thematicBlank(thematicBlankBox, false),
+  thematicPasted(thematicPastedBox, false),
+  thematicBlank(thematicBlankBox.replace("\n      * Delta", "")),
+  thematicPasted(thematicPastedBox.replace("\n      * Delta", "")),
+  thematicBlank(thematicBlankBox.replace("Bravo", "Bravx")),
+], ["typed-syntax", "typed-syntax", "differs", "differs", "differs", "differs", "differs"]);
 const thematicPlans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/thematic-marker/"));
 const thematicCases = thematicPlans.flatMap(({ specs }) => specs.map(({ id }) => id)).sort((a, b) => a - b);
 const intentLastCase = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/newline-intent/"))

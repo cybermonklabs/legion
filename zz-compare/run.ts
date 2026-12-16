@@ -45,6 +45,7 @@ import {
   emptyItemHoldsMore,
   type HtmlReading,
   htmlStartAsBlock,
+  htmlValuesOf,
   type HtmlTail,
   joinLinksSplitAtBreaks,
   laterBlockReadAsLazyLine,
@@ -62,8 +63,10 @@ import {
   paragraphOwnership,
   personCaret,
   quotedEmptyItemAsWords,
+  restoreHtmlPrefixes,
   sameBlocks,
   sameItems,
+  startHtmlFails,
   terminalItemRunsBackslashed,
   terminalItemRunsDropped,
   terminalLinkBreakDropped,
@@ -410,6 +413,9 @@ interface EditorState {
   readonly docBlocks: readonly Block[];
   readonly docHtmlFirst: readonly number[];
   readonly docHtmlTails: readonly HtmlTail[];
+  /** Each item's first-paragraph leaves (`EditorItem.leaves`), which difference (9)'s test reads
+   *  where a comparison is judged against the document (plan v256). */
+  readonly docLeaves: readonly (readonly Leaf[])[];
   readonly standIn: string;
 }
 
@@ -438,6 +444,7 @@ function documentStore(): DocumentStore {
       docHtmlFirst: htmlFirstOf(own),
       docHtmlTails: own.flatMap((each, index) => (each.htmlTail === undefined ? [] : [[index, each.htmlTail.words, each.htmlTail.html] as const])),
       docItems: own.map((item) => item.item),
+      docLeaves: own.map((item) => item.leaves),
       standIn: handle.getMarkdown(),
     });
     return documents.push(json) - 1;
@@ -883,6 +890,9 @@ interface Comparison {
     readonly carrier?: string;
     /** Those writer paths, as `WRITER_PATHS` words them. */
     readonly writerPaths?: readonly string[];
+    /** How many HTML values' later lines LINUX-3831 R1's located loss left without their
+     *  container's prefix where the class is the one with that loss alone undone (plan v256). */
+    readonly prefixLossUndone?: number;
   };
   /** The editor's rendering over the text as it parses it, for a text with a box-only line. */
   readonly editorAsParsed: { readonly markdown: string | undefined } | undefined;
@@ -1018,14 +1028,15 @@ async function compare(args: Args) {
   const { gfmItems } = readers;
   const { cases, texts: collectedTexts, validations } = readShards(args.out, args.mode);
   // Collection can check only getMarkdown(). Check the selected writer's round trip again here,
-  // so a Go rendering that changes HTML cannot pass by the stand-in's earlier baseline.
+  // so a Go rendering that changes HTML is read as the writer's (plan v255): the text's cases are
+  // compared against the editor's document, and only a start whose own reading fails is skipped.
   const texts = collectedTexts.map((text) => {
     const stored = text.startRendering.error === undefined ? blocksAsTasks(readers.blocks(text.startRendering.markdown)) : null;
     const checked = checkedHtmlBlocks(
       text.startState.docBlocks, text.expectedBlocks, stored, text.startRendering.markdown, text.startState.docItems, text.startState.docHtmlFirst,
       (source) => ({ items: asTasks(readers.items(source)), blocks: blocksAsTasks(readers.blocks(source)) })
     );
-    const failed = checked.reading.notHtmlOnly + checked.reading.valueDiffers + checked.reading.roundTripDiffers > 0;
+    const failed = startHtmlFails(checked.reading);
     return {
       prefixesRestored: checked.prefixesRestored,
       ...text,
@@ -1114,6 +1125,10 @@ async function compare(args: Args) {
   say(
     `HTML PREFIXES RESTORED at the baseline (plan v248, LINUX-3831 R1): ${restoredTexts.length} texts whose untouched document's stored Markdown reads as the document only with a multiline HTML value's later lines given back their container's prefix; compared, the loss counted apart`
   );
+  const writerStarts = texts.filter((text) => text.current.baseline === "ok" && (text.current.html?.roundTripDiffers ?? 0) > 0);
+  say(
+    `START ROUND TRIP (plan v255): ${writerStarts.length} texts whose untouched document's stored Markdown fails the checked HTML reading's round trip alone, the writer's: compared case by case against the editor's document (${writerStarts.map((text) => text.textId).join(", ")})`
+  );
   const placeholderTexts = texts.filter((text) => text.asParsed !== undefined);
   say(
     `texts with a box-only line, whose editor is seeded with placeholders: ${placeholderTexts.length} (${placeholderTexts.map((text) => text.textId).join(", ")})`
@@ -1186,6 +1201,9 @@ async function compare(args: Args) {
   // Comparisons whose stored Markdown read as the document only with LINUX-3831 R1's loss undone,
   // by class: editor-defect where the textarea reads as the document, else its own class.
   const htmlPrefixRestored = new Map<string, number>();
+  // Failing comparisons that pass once LINUX-3831 R1's located loss alone is undone in their stored
+  // Markdown (plan v256), by the class the ordinary classifier then gives.
+  const htmlPrefixUndone = new Map<string, number>();
   // Failing comparisons that pass once judged against the editor's own document (plan v248), by
   // the class that judgment gives; and editor defects no writer path or requirement carries, by
   // key, stage and family, which come to the architect.
@@ -1291,26 +1309,6 @@ async function compare(args: Args) {
       linkSplitTexts.has(record.textId) ? joinLinksSplitAtBreaks(items) : items;
     const textareaItems = readItems(textareaText);
     const textareaBlocks = readOwnBlocks(textareaText);
-    const document = htmlReadingOfBox(textareaText, readers.parse, readOwnBlocks, (gfmBlocks) => checkedHtmlBlocks(
-      state.docBlocks, gfmBlocks, rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null, rendering.markdown, state.docItems, state.docHtmlFirst,
-      (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
-    ), { typedAt: stage.typedAt, typing: stage.typing });
-    countHtml(document.reading, record);
-    const typedBeforeHtml = wordsBeforeHtml({ blocks: document.blocks, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
-    const docItems = normalize(typedBeforeHtml.items);
-    const docBlocks = typedBeforeHtml.blocks;
-    // The stored Markdown with LINUX-3831 R1's located loss undone, where only that loss kept it
-    // from reading as the document (`checkedHtmlBlocks`); else the rendering as written.
-    const storedMarkdown = rendering.error === undefined ? document.markdown : undefined;
-    const items = storedMarkdown === undefined ? null : readItems(storedMarkdown);
-    const blocks = storedMarkdown === undefined ? null : readOwnBlocks(storedMarkdown);
-    const renderedAsDocument = (renderedItems: readonly GfmItem[], renderedBlocks: readonly Block[]) => {
-      const rendered = checkedHtmlBlocks(
-        state.docBlocks, renderedBlocks, renderedBlocks, undefined, state.docItems, state.docHtmlFirst,
-        (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
-      );
-      return sameItems(renderedItems, rendered.items ?? state.docItems) && sameBlocks(renderedBlocks, rendered.blocks);
-    };
     const atKeyOf = (editorAtKey: EditorAt | undefined) =>
       record.key !== "Enter" || editorAtKey?.rendering.markdown === undefined
         ? undefined
@@ -1320,35 +1318,72 @@ async function compare(args: Args) {
             textareaText: record.textarea.text,
           };
     const { pathDiffersAsParsed, typing, ...rest } = stage;
-    const compared = {
-      ...rest,
-      beforeKey: record.text,
-      docItems,
-      key: record.key,
-      keyCaret: keyCaretOf(record),
-      keyItem: keyItemOf(record),
-      leaves: readers.leaves,
-      parse: readers.parse,
-      scope: record.scope,
-      shape: record.shape,
-      textareaText,
+    // The comparison with `markdown` as the stored Markdown: the editor's checked HTML reading of
+    // its document against the textarea, the document so read, and the ordinary classifier's class.
+    const readAt = (markdown: string | undefined) => {
+      const document = htmlReadingOfBox(textareaText, readers.parse, readOwnBlocks, (gfmBlocks) => checkedHtmlBlocks(
+        state.docBlocks, gfmBlocks, markdown === undefined ? null : readOwnBlocks(markdown), markdown, state.docItems, state.docHtmlFirst,
+        (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
+      ), { typedAt: stage.typedAt, typing: stage.typing });
+      const typedBeforeHtml = wordsBeforeHtml({ blocks: document.blocks, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
+      const docItems = normalize(typedBeforeHtml.items);
+      const docBlocks = typedBeforeHtml.blocks;
+      // The stored Markdown with LINUX-3831 R1's located loss undone, where only that loss kept it
+      // from reading as the document (`checkedHtmlBlocks`); else the Markdown as given.
+      const storedMarkdown = markdown === undefined ? undefined : document.markdown;
+      const items = storedMarkdown === undefined ? null : readItems(storedMarkdown);
+      const blocks = storedMarkdown === undefined ? null : readOwnBlocks(storedMarkdown);
+      const compared = {
+        ...rest,
+        beforeKey: record.text,
+        docItems,
+        key: record.key,
+        keyCaret: keyCaretOf(record),
+        keyItem: keyItemOf(record),
+        leaves: readers.leaves,
+        parse: readers.parse,
+        scope: record.scope,
+        shape: record.shape,
+        textareaText,
+      };
+      const classifiedOf = (editor: Parameters<typeof classify>[1], htmlReading = document.reading) => classify(
+        {
+          ...compared,
+          htmlReading,
+          atKey: atKeyOf(record.at),
+          read: readItems,
+          readBlocks: readOwnBlocks,
+          textareaBlocks,
+          textareaItems,
+          typing,
+        },
+        editor,
+        record.textarea.taken,
+        record.editor.taken
+      );
+      const classified = classifiedOf({ blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: storedMarkdown });
+      return { blocks, classified, classifiedOf, compared, docBlocks, docItems, document, items, storedMarkdown, typedBeforeHtml };
     };
-    const classifiedOf = (editor: Parameters<typeof classify>[1], htmlReading = document.reading) => classify(
-      {
-        ...compared,
-        htmlReading,
-        atKey: atKeyOf(record.at),
-        read: readItems,
-        readBlocks: readOwnBlocks,
-        textareaBlocks,
-        textareaItems,
-        typing,
-      },
-      editor,
-      record.textarea.taken,
-      record.editor.taken
-    );
-    const classified = classifiedOf({ blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: storedMarkdown });
+    const written = readAt(rendering.error === undefined ? rendering.markdown : undefined);
+    // Plan v256: where the comparison fails and the stored Markdown holds LINUX-3831 R1's located
+    // loss, the ordinary classifier runs again on that Markdown with that loss alone undone, and
+    // the case takes the class it gives where it passes; the loss is counted apart, that issue
+    // its carrier. Every other part of the writer's Markdown stays as it wrote it.
+    const undone = written.storedMarkdown !== undefined && FAILING.includes(written.classified)
+      ? restoreHtmlPrefixes(written.storedMarkdown, htmlValuesOf(state.docBlocks, state.docItems, state.docHtmlFirst))
+      : undefined;
+    const retried = undone === undefined ? undefined : readAt(undone.markdown);
+    const chosen = retried !== undefined && !FAILING.includes(retried.classified) ? retried : written;
+    const lossUndone = chosen === retried ? (undone?.restored ?? 0) : 0;
+    const { blocks, classified, classifiedOf, compared, docBlocks, docItems, document, items, storedMarkdown, typedBeforeHtml } = chosen;
+    countHtml(document.reading, record);
+    const renderedAsDocument = (renderedItems: readonly GfmItem[], renderedBlocks: readonly Block[]) => {
+      const rendered = checkedHtmlBlocks(
+        state.docBlocks, renderedBlocks, renderedBlocks, undefined, state.docItems, state.docHtmlFirst,
+        (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
+      );
+      return sameItems(renderedItems, rendered.items ?? state.docItems) && sameBlocks(renderedBlocks, rendered.blocks);
+    };
     // The editor's own document as GFM reads it, an HTML-only paragraph as the block it faces, with
     // the textarea's and the stored Markdown's readings beside it (plan v248).
     const own = wordsBeforeHtml({ blocks: document.asGfm, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
@@ -1358,9 +1393,10 @@ async function compare(args: Args) {
     // Plan v248 and v250: c-list-continue judges the textarea against the editor's own document.
     // Where the comparison fails and the stored Markdown reads otherwise than that document, it is
     // judged again with the document in the stored Markdown's place, the HTML round trip being the
-    // writer's (`againstOwnDocument`): a pass there is the writer's defect, the same as
-    // editor-defect and a named difference as its class, counted apart (`JUDGED AGAINST THE DOCUMENT`).
-    const again = againstOwnDocument(ownDocument, storedMarkdown, document.reading);
+    // writer's (`againstOwnDocument`), and difference (9)'s test reading the document's own leaves
+    // (plan v256): a pass there is the writer's defect, the same as editor-defect and a named
+    // difference as its class, counted apart (`JUDGED AGAINST THE DOCUMENT`).
+    const again = againstOwnDocument(ownDocument, storedMarkdown, document.reading, state.docLeaves);
     const againstDocument = !FAILING.includes(classified) || storedReading === null || sameReading(storedReading, ownDocument)
       ? classified
       : classifiedOf(again.editor, again.htmlReading);
@@ -1372,6 +1408,7 @@ async function compare(args: Args) {
       ? EDITOR_DEFECT
       : judgedAgainstDocument ? againstDocument : classified;
     if (restored) countUp(htmlPrefixRestored, current);
+    if (lossUndone > 0) countUp(htmlPrefixUndone, current);
     if (judgedAgainstDocument) countUp(againstDocumentClasses, current);
     // Before: plain gfmItems and blocks on both sides, and the editor over the text as it parses it,
     // with that editor's own document.
@@ -1461,6 +1498,9 @@ async function compare(args: Args) {
       for (const [path, carried] of found) if (carried) carriedPaths.push(path);
     }
     if (current === EDITOR_DEFECT && carriedPaths.length === 0) countUp(uncarried, `${record.key} ${record.scope}${stage.typing === undefined ? "" : " typed"} | ${record.textId.includes("/dimensions/") ? record.textId.split("/").slice(0, 3).join("/") : record.textId}`);
+    // Plan v256: LINUX-3831 R1 carries the loss undone before the class was given, counted apart;
+    // the editor defect that remains with that loss undone needs a carrier of its own above.
+    if (current === EDITOR_DEFECT && lossUndone > 0) carriedPaths.unshift(WRITER_PATHS.htmlPrefix);
     if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);
     countV129(typedBeforeHtml.read.length > 0, document.reading.leadingBreaks, current, carriedPaths);
     const ownership = paragraphOwnership({ blocks: textareaBlocks, items: textareaItems }, { blocks: docBlocks, items: docItems });
@@ -1485,6 +1525,7 @@ async function compare(args: Args) {
         ...(carriedPaths.length > 0
           ? { carrier: [...new Set(carriedPaths.map(([carrier]) => carrier))].join(", "), writerPaths: carriedPaths.map(([, path]) => path) }
           : {}),
+        ...(lossUndone > 0 ? { prefixLossUndone: lossUndone } : {}),
       },
       editorAsParsed: asParsedAt === undefined ? undefined : { markdown: asParsedAt.rendering.markdown },
       ...(ownership.length > 0 ? { ownership } : {}),
@@ -1716,6 +1757,7 @@ async function compare(args: Args) {
   );
   say(`EDITOR DEFECT CARRIERS: carried editor-defect comparisons by recorded carrier and writer path: ${classCounts(v129.carried)}`);
   say(`HTML PREFIXES RESTORED (plan v248, LINUX-3831 R1): comparisons whose stored Markdown read as the editor's document only with a multiline HTML value's later lines given back their container's prefix, by class: ${classCounts(htmlPrefixRestored)}`);
+  say(`HTML PREFIX LOSS UNDONE (plan v256, LINUX-3831 R1): failing comparisons that the ordinary classifier passes once that located loss alone is undone in their stored Markdown, the loss counted apart, by class: ${classCounts(htmlPrefixUndone)}`);
   say(`JUDGED AGAINST THE DOCUMENT (plan v248): failing comparisons whose stored Markdown reads otherwise than the editor's own document and that pass judged against that document, by the class that gives: ${classCounts(againstDocumentClasses)}`);
   const uncarriedTotal = [...uncarried.values()].reduce((sum, count) => sum + count, 0);
   say(`EDITOR DEFECT UNCARRIED: ${uncarriedTotal} editor-defect comparisons no writer path or requirement carries, by key, stage and family: ${[...uncarried].sort(([, a], [, b]) => b - a).map(([group, count]) => `${group} ${count}`).join("; ") || "none"}`);
@@ -1750,11 +1792,8 @@ async function compare(args: Args) {
   const ranked = [...splitGroups].sort(([left, a], [right, b]) => b.length - a.length || left.localeCompare(right));
   for (const [group, views] of ranked)
     say(`  ${String(views.length).padStart(7)} ${group} (${casesOf(views)} cases, ${new Set(views.map((view) => view.result.textId)).size} texts; e.g. ${views[0].result.textId} ${views[0].result.place})`);
-  const writerOnly = (text: (typeof skipped)[number]) =>
-    text.current.reason === "checked HTML paragraph reading failed" && text.current.html !== undefined &&
-    text.current.html.notHtmlOnly + text.current.html.valueDiffers === 0 && text.current.html.roundTripDiffers > 0;
   say(
-    `SPLIT BASELINE (plan v248): of ${skipped.length} baseline-differs texts, ${skipped.filter(writerOnly).length} differ only in the stored Markdown (the checked HTML reading's round trip alone) and ${skipped.filter((text) => !writerOnly(text)).length} in the editor's document: ${[...new Set(skipped.filter((text) => !writerOnly(text)).map((text) => text.textId))].sort().join(", ") || "none"}`
+    `SPLIT BASELINE (plan v255): ${skipped.length} baseline-differs texts, each failing its start's reading in the text or the editor's document: ${[...new Set(skipped.map((text) => text.textId))].sort().join(", ") || "none"}`
   );
   writeFileSync(
     join(dir, "split.txt"),
