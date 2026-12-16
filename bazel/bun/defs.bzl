@@ -13,7 +13,8 @@ bun_build: a package script that writes a directory (a web app's bundle), as a b
   the build.
 bun_output: the same build action for a command that writes a directory outside the checkout it
   runs in (a plugin's release pack, claude-envoy's built plugin), given that directory as its last
-  argument.
+  argument; its `tools` are programs of this repository's pins (//bazel/tools:jq) the command finds
+  first on its PATH, in place of the host's.
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
@@ -283,13 +284,16 @@ def _bun_output_impl(ctx):
             output.path,
         ] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools,
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
         # No PATH of the host's beyond the system directories: output.sh puts the pinned Bun first,
-        # as bun, bunx and node.
-        env = {"PATH": "/usr/bin:/bin"},
+        # as bun, bunx and node, and each of tools under its own name.
+        env = {
+            "BUN_OUTPUT_TOOLS": " ".join([file.path for file in ctx.files.tools]),
+            "PATH": "/usr/bin:/bin",
+        },
         mnemonic = "BunOutput",
         progress_message = "Building %%{label} (%s)" % " ".join(ctx.attr.command),
     )
@@ -306,6 +310,11 @@ bun_output = rule(
         "command": attr.string_list(
             mandatory = True,
             doc = "The command, run from the copy's root; the output directory is its last argument.",
+        ),
+        "tools": attr.label_list(
+            allow_files = True,
+            cfg = "exec",
+            doc = "Programs the command runs, each one executable file, put first on its PATH under its own name: a tool of this repository's pins (//bazel/tools:jq) in place of the host's.",
         ),
         "_output": attr.label(default = "//bazel/bun:output.sh", executable = True, cfg = "exec", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
