@@ -418,8 +418,13 @@ interface TakenBlocks {
   readonly elsewhere: ReadonlySet<number>;
 }
 
+/** The read-back reason of the architect's ruling on PL5: where a line the newline key moves keeps
+ *  the bytes of a task's `[\t]` box (R2), and the move would make that box words, the key changes
+ *  nothing. It runs through X1's code path, every form rejected, under a name of its own. */
+export const KEPT_TAB_BOX = "R2 kept bytes (moved [\\t] box)";
+
 /** The reasons of a `read-back-refusal`. */
-export const READ_BACK_REASONS = ["outside-block-changed", "moved-item-not-preserved", "typed-word-changes-later-block", "empty-item-read-as-words"] as const;
+export const READ_BACK_REASONS = ["outside-block-changed", "moved-item-not-preserved", "typed-word-changes-later-block", "empty-item-read-as-words", KEPT_TAB_BOX] as const;
 
 /** Evidence for a `read-back-refusal`: the first outside unit the plain move changes, or the
  *  first adopted parent block that no longer reads inside the lifted item; for the newline key,
@@ -606,6 +611,16 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
       const other = afterById.get(opened.id);
       return { actual: other === undefined ? null : readingOf(other, other.container), expected: readingOf(opened, opened.container), reason: "moved-item-not-preserved", unit: opened.id };
     }
+  }
+  // GFM reads `[\t]` as a task's box only where its tab takes one column, so an item on a moved line
+  // whose `[\t]` box the move keeps, R2's bytes, can read as a task on one side and as words on the
+  // other; then the key changes nothing (the architect's ruling on PL5 names the newline key's such
+  // refusal on its own, `KEPT_TAB_BOX`).
+  for (const unit of [...was.values()].flat()) {
+    const other = afterById.get(unit.id);
+    if (other === undefined || !/^(?:[-+*]|\d{1,9}[.)])[ \t]+\[\t\]/.test(reading.text.slice(unit.node.position?.start.offset ?? 0))) continue;
+    if ((typeof unit.node.checked === "boolean") !== (typeof other.node.checked === "boolean"))
+      return { actual: readingOf(other, other.container), expected: readingOf(unit, unit.container), reason: "moved-item-not-preserved", unit: unit.id };
   }
   if (!heldBlocks) return undefined;
   // A run goes on through the lines of list markers alone right under its topmost line, as the
@@ -1774,7 +1789,9 @@ function removedMarkerLine(lines: readonly string[], items: readonly ListItem[],
   if (parent.startLine === item.startLine)
     return quotes(own.slice(own.findIndex((each) => each.item === parent) + 1)) > 0 ? written.trimEnd() : written;
   const above = containersOn(lines[parent.startLine], items.filter((each) => each.startLine === parent.startLine), parent.markerIndex);
-  if (quotes(own) > quotes(above)) return written.trimEnd();
+  // A quote the parent's line does not open ends the emptied line with its `>` and one space, as
+  // at the top level.
+  if (quotes(own) > quotes(above)) return written;
   const quoteContent = above.findLast(isQuote)?.content ?? 0;
   return `${written}${" ".repeat(widthOf(lines[parent.startLine].slice(0, parent.markerIndex)) - parent.labelShift + parent.width - quoteContent)}`;
 }
@@ -4012,6 +4029,69 @@ function openHtmlBefore(reading: BoxReading, at: number): Unit | undefined {
   return kind !== undefined && !kind[1].test(value) ? last : undefined;
 }
 
+/** GFM reads `[\t]` as a task's box only where its tab takes one column, so a line's move can make
+ *  such a box words, or words such a box. The offsets in `text` of each list item's `[\t]` box that
+ *  GFM reads as a task's in `tree`, its box between the item's marker and its first paragraph. */
+function tabBoxTasks(text: string, tree: MdNode): Set<number> {
+  const found = new Set<number>();
+  const visit = (node: MdNode) => {
+    if (node.type === "listItem" && typeof node.checked === "boolean") {
+      const from = node.position?.start.offset ?? 0;
+      const to = node.children?.[0]?.position?.start.offset ?? from;
+      const at = text.slice(from, to).lastIndexOf("[\t]");
+      if (at !== -1) found.add(from + at);
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(tree);
+  return found;
+}
+
+/** The offset in `form`'s text of the box at `at`, an offset of the box reading's text, where
+ *  `form` keeps that box's line with every byte from the box on: the line whose source is the
+ *  box's, `form`'s new item's line aside. */
+function boxInForm(reading: BoxReading, form: NewlineForm, at: number): number | undefined {
+  const starts = lineStarts(reading.text);
+  const line = lineOf(starts, at);
+  const rest = reading.text.split("\n")[line].slice(at - starts[line]);
+  const formLine = form.sources.indexOf(reading.sourceLines[line]);
+  const written = form.text.split("\n")[formLine];
+  if (formLine === -1 || formLine === form.madeLine || !written.endsWith(rest)) return undefined;
+  return lineStarts(form.text)[formLine] + written.length - rest.length;
+}
+
+/** `form` with a backslash before each `[\t]` box that opened an item's words as words before the
+ *  key, on a line `form` moves to a column where GFM reads the box as a task's (the architect's
+ *  ruling on PL5): the box keeps its bytes, R2's, and stays words, as the editor escapes it. */
+function movedTabBoxesKept(model: KeyModel, form: NewlineForm, parse: (text: string) => MdNode): NewlineForm {
+  const { reading } = model;
+  const tasks = tabBoxTasks(form.text, parse(form.text));
+  const escaped = reading.items
+    .flatMap((item) => {
+      const first = item.node.children?.[0];
+      const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+      if (typeof item.node.checked === "boolean" || at === undefined || !reading.text.startsWith("[\t]", at)) return [];
+      const moved = boxInForm(reading, form, at);
+      return moved !== undefined && tasks.has(moved) ? [moved] : [];
+    })
+    .sort((a, b) => b - a);
+  if (escaped.length === 0) return form;
+  let text = form.text;
+  for (const at of escaped) text = `${text.slice(0, at)}\\${text.slice(at)}`;
+  return { ...form, caret: form.caret + escaped.filter((at) => at < form.caret).length, text };
+}
+
+/** Whether `failure`, a form's read-back failure, is that form's move of a task's `[\t]` box that
+ *  keeps the box's bytes on a line where GFM reads it as words (`KEPT_TAB_BOX`). */
+function lostTabBox(reading: BoxReading, form: NewlineForm, failure: ReadBackRefusal, parse: (text: string) => MdNode): boolean {
+  const unit = reading.units.find((each) => each.id === failure.unit);
+  if (unit?.kind !== "item") return false;
+  const from = unit.node.position?.start.offset ?? 0;
+  const box = [...tabBoxTasks(reading.text, reading.tree)].find((at) => at >= from && at < (unit.node.children?.[0]?.position?.start.offset ?? from));
+  const moved = box === undefined ? undefined : boxInForm(reading, form, box);
+  return moved !== undefined && !tabBoxTasks(form.text, parse(form.text)).has(moved);
+}
+
 function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) => MdNode): NewlineDecision | undefined {
   const { reading } = model;
   if (model.touched.length === 0) return undefined;
@@ -4073,23 +4153,23 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
   }
   const runLines = formRunLines(model, operation, base, parse);
   const candidates = operation === "O6" || operation === "O7" ? [1, 3] as const : [1, 2, 3, 4] as const;
-  const rejected: { form: number; failure: ReadBackRefusal; frame: boolean }[] = [];
+  const rejected: { form: number; failure: ReadBackRefusal; frame: boolean; tabBox?: boolean }[] = [];
   let typed: ReadBackRefusal | undefined;
   let tried = 0;
   for (const number of candidates) {
     const formed = newlineFormAt(base, number, runLines, parse);
     if (formed === undefined) continue;
-    const form = movedWordsKept(model, formed, parse);
+    const form = movedTabBoxesKept(model, movedWordsKept(model, formed, parse), parse);
     tried++;
     const frame = move.moved.size === 0 && move.inserted.size === 0 ? undefined : readBack(reading, parse, move, model.wordless !== undefined,
       form.text.split("\n").map((text, line) => ({ source: model.wordless !== undefined && line === form.madeLine ? undefined : form.sources[line], text })));
     if (frame !== undefined) {
-      rejected.push({ failure: frame, form: number, frame: frame.reason === "outside-block-changed" });
+      rejected.push({ failure: frame, form: number, frame: frame.reason === "outside-block-changed", tabBox: lostTabBox(reading, form, frame, parse) });
       continue;
     }
     const failure = formFailure(model, form, operation, parse);
     if (failure !== undefined) {
-      rejected.push({ ...failure, form: number });
+      rejected.push({ ...failure, form: number, tabBox: lostTabBox(reading, form, failure.failure, parse) });
       continue;
     }
     const refusal = typedWordRefusal(form.text, form.caret, parse);
@@ -4099,6 +4179,8 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
   const empty = base.left === undefined ? undefined : emptyItemRefusal(model, base.text, base.left, parse);
   if (empty !== undefined) return { form: undefined, operation, refusal: empty, result: base, structural };
   if (typed !== undefined) return { form: undefined, operation, refusal: typed, result: base, structural };
+  if (tried > 0 && rejected.length === tried && rejected.every(({ tabBox }) => tabBox === true))
+    return { form: undefined, operation, refusal: { ...rejected[0].failure, reason: KEPT_TAB_BOX }, result: base, structural };
   const x1 = model.wordless !== undefined || ["O5", "O6", "O7"].includes(operation);
   const laterOutside = rejected.every(({ failure, frame }) => {
     const unit = reading.units.find((unit) => unit.id === failure.unit);

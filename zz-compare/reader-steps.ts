@@ -24,11 +24,14 @@ const FORM_PATHS: Readonly<Record<string, string>> = {
   "both blank lines": "form4",
 };
 const OWN_LINE = "the own-line form with ";
-const PATHS = ["form1", "form2", "form3", "form4", "X1", "X2", "X3", "X4", "browser-owned", "unlisted"] as const;
+// The architect's ruling on PL5 names the refusal of a move that would make a kept `[\t]` box's
+// task words, which runs through X1's code path, apart from X1, and counts it under this name.
+const R2_KEPT_BYTES = "R2 kept bytes (moved [\\t] box)";
+const PATHS = ["form1", "form2", "form3", "form4", "X1", "X2", "X3", "X4", R2_KEPT_BYTES, "browser-owned", "unlisted"] as const;
 type CensusPath = (typeof PATHS)[number];
 type Compiler = typeof TypeScript;
 const PATH_CODES: Readonly<Record<CensusPath, string>> = {
-  form1: "1", form2: "2", form3: "3", form4: "4", X1: "A", X2: "B", X3: "C", X4: "D", "browser-owned": "o", unlisted: "U",
+  form1: "1", form2: "2", form3: "3", form4: "4", X1: "A", X2: "B", X3: "C", X4: "D", [R2_KEPT_BYTES]: "K", "browser-owned": "o", unlisted: "U",
 };
 const GENERATORS: Readonly<Record<"generated" | "1" | "2", readonly string[]>> = {
   generated: ["cases.ts", "items.ts"],
@@ -324,16 +327,18 @@ function instrument(source: CopySource, formNames: string[]): boolean {
     ),
     "form(name, failed)"
   );
-  source.seam(checked, `if (refusal(intent, sublistSplit, failed, plain, first.raw, [empty, left]) !== undefined) {
+  source.seam(checked, `if (refusal(intent, sublistSplit, afterOpenHtml, failed, plain, first.raw, empties) !== undefined) {
     return { caret, end: caret, start: caret, text: "" };
   }`, "named refusal output");
-  const refusal = source.fn("refusal", 6);
+  const refusal = source.fn("refusal", 8);
   // A plan that misplaces a block takes no refusal: the key throws `unlisted`'s error, whose own
   // observation then names this guard.
   source.markReturn(source.seam(refusal, "if (failed.some(({ failure }) => failure.misplaced)) return undefined;", "misplaced plan"), 'guard("misplaced plan", failed)');
   for (const [guard, path] of [
+    ['if (afterOpenHtml) return "laterBlock";', "X1"],
     ['if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";', "X3"],
     ['if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";', "X4"],
+    ['if (failed.every(({ failure }) => failure.keptTabBox)) return "keptTabBox";', R2_KEPT_BYTES],
     ['if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "laterBlock";', "X1"],
     [
       `if (
@@ -346,7 +351,7 @@ function instrument(source: CopySource, formNames: string[]): boolean {
       "X1",
     ],
   ]) {
-    source.markReturn(source.seam(refusal, guard, path), `note("${path}", failed)`);
+    source.markReturn(source.seam(refusal, guard, path), `note(${JSON.stringify(path)}, failed)`);
   }
   source.last(refusal, "return undefined;", "no named refusal");
   const unlisted = source.fn("unlisted", 1);

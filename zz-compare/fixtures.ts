@@ -94,7 +94,7 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, boxReadingText, independentTypingAt, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { boxEmptySinkColumns, boxReadingText, independentTypingAt, KEPT_TAB_BOX, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor, type PmNode } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -365,9 +365,9 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// The seeds, and after them the nested marker-words, footnote-list and list-respell families, are
-// appended after every earlier case so no recorded case id moves, and an appended text that
-// repeats an earlier text would count one shape twice.
+// The seeds, and after them the nested marker-words, footnote-list, list-respell, tab-box and
+// closed-HTML families, are appended after every earlier case so no recorded case id moves, and
+// an appended text that repeats an earlier text would count one shape twice.
 export async function appendedGroupControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
@@ -375,7 +375,7 @@ export async function appendedGroupControls(root: string) {
     { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
     { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
     { holds: (id: string) => id.includes("/footnote-list/"), name: "footnote lists" },
-    { holds: (id: string) => id.includes("/list-respell/"), name: "list respells" },
+    ...["list-respell", "tab-box", "closed-html"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
   ];
   const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
   const all = appended.flat();
@@ -389,7 +389,7 @@ export async function appendedGroupControls(root: string) {
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds, the nested marker-words, footnote-list and list-respell families append both phases after every earlier case, each text with every key family", [
+  want("seeds, the nested marker-words, footnote-list, list-respell, tab-box and closed-HTML families append both phases after every earlier case, each text with every key family", [
     earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
     appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
     texts.size === all.length,
@@ -1921,7 +1921,7 @@ const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions and the
 // groups appended after them.
-const appendedLast = (id: string) => id.startsWith("seeds/") || id.includes("/nested-marker-words/") || id.includes("/footnote-list/") || id.includes("/list-respell/");
+const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/"].some((group) => id.includes(group));
 const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !appendedLast(plan.spec.id));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
@@ -3966,8 +3966,8 @@ for (const dimension of DIMENSIONS) {
   console.log(`matrix ${dimension}: ${cells.length} cells (${cells.filter((cell) => cell.reused).length} reused), ${cells.map((cell) => cell.textId).join(", ")}`);
 }
 const dimensionSpecs = dimensionPlans.flatMap((plan) => plan.specs);
-// The seed group, the nested marker-words group and the footnote-list group come after every other
-// case (`appendedGroupControls`), so the dimension group ends right before them.
+// The seed group and the groups appended after it come after every other case
+// (`appendedGroupControls`), so the dimension group ends right before them.
 const appendedCount = allPlans.filter(({ spec }) => appendedLast(spec.id)).reduce((count, plan) => count + plan.specs.length, 0);
 want(
   "M the dimension group's ids follow every earlier id, each once, with every key family per text",
@@ -7527,6 +7527,7 @@ await footnoteListControls(root);
 await listRespellControls(root);
 await codeBlanksControls(root);
 await openHtmlControls(root);
+await keptTabBoxControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7949,4 +7950,67 @@ export async function openHtmlControls(root: string) {
     enter("[^1]: - y\n      <!-- z -->\n    - \n    - x", 33),
     enter("- y\n  <div>\n- \n- x", 12),
   ], [["O7", null, null, null], ["O7", null, null, null], ["O5", null, null, null], ["O7", null, null, null], ["O7", null, null, null]]);
+}
+
+// The architect's ruling on PL5: GFM reads `[\t]` as a task's box only where its tab takes one
+// column. Where a line the newline key moves keeps a task's `[\t]` box, R2's bytes, and the move
+// makes it words, the key changes nothing, a refusal of its own name (`KEPT_TAB_BOX`). A moved
+// `[ ]` box, and a `[\t]` box whose line keeps its column, move as they stand; a `[\t]` box of
+// words that the move would make a task's takes a backslash before it, and the key moves.
+export async function keptTabBoxControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  // The model's operation at `caret`, its read-back refusal's reason, the no-change condition, the
+  // class of a kept box whose editor moved, which the refusal's witness decides, and the move.
+  const enter = (text: string, caret: number) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" } as const;
+    const refusal = readBackRefusalAt(text, parse, places, spec);
+    const kind = noOpOf(text, parse, places, spec, { after: [], before: [], taken: true });
+    const witness = refusal === undefined ? undefined : { ...refusal, input: text, plainMove: plainMoveAt(text, parse, places, spec) };
+    return [
+      newlineIntentAt(text, parse, places, spec)?.operation ?? null,
+      refusal?.reason ?? null,
+      kind ?? null,
+      kind === undefined ? null : judgedClass(HELD_NO_OP, undefined, { editorChanged: true, kept: true, kind, witness }),
+      kind === undefined ? plainNewlineAt(text, parse, places, spec) ?? null : null,
+    ];
+  };
+  const held = (operation: string) => [operation, KEPT_TAB_BOX, "read-back-refusal", HELD_NO_OP, null];
+  const moves = (operation: string, caret: number, text: string) => [operation, null, null, null, { caret, text }];
+  want(`kept tab box (PL5): a move that would make a task's [\\t] box words changes nothing, as ${KEPT_TAB_BOX}`, [
+    enter("99. a\n    - [\t] b", 0),
+    enter("99. a\n    - [\t] b", 5),
+    enter("[^1]: 99. a\n        - [\t] b", 6),
+  ], [held("O3"), held("O1"), held("O3")]);
+  want("kept tab box (PL5) controls: a moved [ ] box and a [\\t] box whose line keeps its column move as they stand; words a move would make a task's box take a backslash", [
+    enter("99. a\n    - [ ] b", 0),
+    enter("- a\n  - [\t] b", 0),
+    enter("9. a\n   - [\t] b", 0),
+    enter("9. a\n   - [\t] b", 4),
+    enter("[^1]: 9. a\n       - [\t] b", 6),
+  ], [
+    moves("O3", 10, "99. \n100. a\n     - [ ] b"),
+    moves("O3", 5, "- \n- a\n  - [\t] b"),
+    moves("O3", 8, "9. \n10. a\n    - \\[\t] b"),
+    moves("O1", 9, "9. a\n10. \n    - \\[\t] b"),
+    moves("O3", 18, "[^1]: 9. \n    10. a\n        - \\[\t] b"),
+  ]);
+  // Tab and Shift+Tab write no escape: a lift that makes a `[\t]` box's task words, or its words a
+  // task's box, changes nothing (`moved-item-not-preserved`); a `[ ]` box lifts as it stands.
+  const lift = (text: string) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: 1, name: "line-start" }, key: "Shift-Tab", scope: "caret" } as const;
+    return [readBackRefusalAt(text, parse, places, spec)?.reason ?? null, plainMoveAt(text, parse, places, spec)];
+  };
+  want("kept tab box (PL5): Shift+Tab that would make a [\\t] box's task words, or its words a task's, changes nothing; a [ ] box lifts", [
+    lift("99. a\n    - [\t] b"),
+    lift("1. a\n    - [\t] b"),
+    lift("> 9. a\n>      - [\t] b"),
+    lift("99. a\n    - [ ] b"),
+  ], [
+    ["moved-item-not-preserved", "99. a\n100. [\t] b"],
+    ["moved-item-not-preserved", "1. a\n2. [\t] b"],
+    ["moved-item-not-preserved", "> 9. a\n> 10. [\t] b"],
+    [null, "99. a\n100. [ ] b"],
+  ]);
 }

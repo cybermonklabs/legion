@@ -1206,6 +1206,75 @@ export function listRespellTexts(): TextSpec[] {
   );
 }
 
+/** Where `tabBoxTexts` puts its lists: at the top level, in a quote, and in a footnote definition
+ *  whose label line opens them. */
+export const TAB_BOX_HOLDERS = ["top", "quote", "footnote"] as const;
+
+/** The shapes of `tabBoxTexts` (the architect's ruling on PL5). GFM reads `[\t]` as a task's box
+ *  only where its tab takes one column, and tab stops count from the line's start. A split of the
+ *  numbered item `a` whose number gains a digit moves `b`'s line one column right: in `task` that
+ *  move would make a task's box words, so the key changes nothing; in `words` it would make words a
+ *  task's box, so the key writes a backslash before it. `space-box` holds a `[ ]` box, which any
+ *  column reads as a task's, and `kept-column` a task's `[\t]` box under a number that gains no
+ *  digit, whose line keeps its column. Each holder's indent puts the tab where the shape needs it. */
+export const TAB_BOX_SHAPES = ["task", "words", "space-box", "kept-column"] as const;
+const TAB_BOX_LISTS: Readonly<Record<(typeof TAB_BOX_HOLDERS)[number], Readonly<Record<(typeof TAB_BOX_SHAPES)[number], string>>>> = {
+  top: { task: "99. a\n    - [\t] b", words: "9. a\n   - [\t] b", "space-box": "99. a\n    - [ ] b", "kept-column": "1. a\n    - [\t] b" },
+  quote: { task: "> 99. a\n>       - [\t] b", words: "> 9. a\n>      - [\t] b", "space-box": "> 99. a\n>       - [ ] b", "kept-column": "> 1. a\n>       - [\t] b" },
+  footnote: {
+    task: "[^1]: 99. a\n        - [\t] b",
+    words: "[^1]: 9. a\n       - [\t] b",
+    "space-box": "[^1]: 99. a\n        - [ ] b",
+    "kept-column": "[^1]: 1. a\n        - [\t] b",
+  },
+};
+
+/** A numbered item whose later line opens an item's words with a box (`TAB_BOX_LISTS`), in each
+ *  holder of `TAB_BOX_HOLDERS`: only a number moves that line. */
+export function tabBoxTexts(): TextSpec[] {
+  return TAB_BOX_HOLDERS.flatMap((holder) =>
+    TAB_BOX_SHAPES.map((shape) => ({ id: `numbered/tab-box/${holder}-${shape}`, kind: "numbered" as const, shape: "tab-box", text: TAB_BOX_LISTS[holder][shape] }))
+  );
+}
+
+/** The HTML blocks of `closedHtmlTexts`, the controls of the architect's ruling L2: blocks that end
+ *  themselves, so an O5 to O7 change on the empty item right after them still moves; a comment
+ *  closed on its line or on a later one, and a `<div>` (kind 6), which a blank line ends. An open
+ *  block of kinds 1 to 5 has no text here: the editor holds it as a paragraph whose stored
+ *  Markdown reads otherwise, so the comparison cannot judge it (`openHtmlControls` in
+ *  `fixtures.ts` checks the model's rule there). */
+export const CLOSED_HTML_BLOCKS: Readonly<Record<string, readonly string[]>> = {
+  "closed-comment": ["<!-- x -->"],
+  "comment-closed-later": ["<!--", "-->"],
+  div: ["<div>"],
+};
+
+/** Where `closedHtmlTexts` puts its list: at the top level, in an item, in a quote in an item, and
+ *  in a footnote definition whose label line opens it. */
+export const CLOSED_HTML_HOLDERS = ["top", "item", "item-quote", "footnote"] as const;
+
+/** A list `y`, empty, `x` whose item `y` holds an HTML block of `CLOSED_HTML_BLOCKS` right before
+ *  the empty item, in each holder of `CLOSED_HTML_HOLDERS`, in bullet, numbered and task lists; a
+ *  task list's empty item is a bare marker, since a box alone is a line of its own. */
+export function closedHtmlTexts(): TextSpec[] {
+  return (["bullet", "numbered", "task"] as const).flatMap((kind) =>
+    CLOSED_HTML_HOLDERS.flatMap((holder) =>
+      Object.entries(CLOSED_HTML_BLOCKS).map(([block, html]) => {
+        const marker = (number: number) => (kind === "numbered" ? `${number}. ` : "- ");
+        const words = (number: number, word: string) => `${marker(number)}${kind === "task" ? "[ ] " : ""}${word}`;
+        const list = [words(1, "y"), ...html.map((line) => `${" ".repeat(marker(1).length)}${line}`), marker(2), words(3, "x")];
+        const outer = kind === "numbered" ? "1. " : "- ";
+        const lines =
+          holder === "top" ? list
+          : holder === "item" ? [`${outer}a`, ...list.map((line) => `${" ".repeat(outer.length)}${line}`)]
+          : holder === "item-quote" ? list.map((line, index) => `${index === 0 ? outer : " ".repeat(outer.length)}> ${line}`)
+          : list.map((line, index) => (index === 0 ? `[^1]: ${line}` : `    ${line}`));
+        return { id: `${kind}/closed-html/${holder}-${block}`, kind, shape: "closed-html", text: lines.join("\n") };
+      })
+    )
+  );
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -1815,7 +1884,7 @@ export function generateTexts(): TextSpec[] {
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
-  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts());
+  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts(), ...tabBoxTexts(), ...closedHtmlTexts());
   return texts;
 }
 
@@ -2305,8 +2374,10 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const nestedMarkerWords = plans.findIndex(({ spec }) => spec.id.includes("/nested-marker-words/"));
   const footnoteList = plans.findIndex(({ spec }) => spec.id.includes("/footnote-list/"));
   const listRespell = plans.findIndex(({ spec }) => spec.id.includes("/list-respell/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell, plans.length];
+  const tabBox = plans.findIndex(({ spec }) => spec.id.includes("/tab-box/"));
+  const closedHtml = plans.findIndex(({ spec }) => spec.id.includes("/closed-html/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {
