@@ -15,10 +15,12 @@
 # pairing's pair count for a smoke launch. It then runs the blocks
 # `inbox-thread-parity-judge.ts --plan` gives Job <j>, each with A's web dist set to its arm's
 # build. Before each block it stores the block's started.json, and after it the block's
-# pairs.json, both under job-<j>/<block>/.
+# pairs.json, both under job-<j>/<block>/. After the last block, in a Job that
+# timing-job-launch.sh launched, it writes the Job's placement (timing-placement.sh) into
+# builds.json and stores builds.json again.
 # It exits 3 when a build, its record or a block's started.json fails, at once, so the blocks it
-# did not start are the judge's to name; and 1 when a block's rows or its pairs.json store
-# failed, after every block.
+# did not start are the judge's to name; and 1, after every block, when a block's rows or its
+# pairs.json store failed or the placement was not written and stored.
 set -uo pipefail
 
 job="" jobs="" rounds="" pairs="" out=/work/out
@@ -161,4 +163,10 @@ while read -r arm pairing first round runs rows offset; do
   echo "BLOCK $name exit $status in $((SECONDS - block_started)) s"
   ((status == 0)) || rc=1
 done <<<"$plan"
+if [[ -n ${TIMING_PLACEMENT_STATE:-} ]]; then
+  bash e2e/acceptance/timing-placement.sh end /work/builds.json || rc=1
+  if [[ -n ${RT_STORE:-} ]]; then
+    "$RT_STORE" put /work/builds.json "job-$job/builds.json" || rc=1
+  fi
+fi
 exit $rc

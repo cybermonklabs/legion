@@ -1,0 +1,221 @@
+/**
+ * The run terms' check of the timing Jobs' records (inbox-open-press.md, "The timing launch
+ * path"). Each record is a file that holds the Job's `placement` as `timing-placement.sh` writes
+ * it: `run.json` of a c-open Job, `builds.json` of a two-build Job, `placement.json` of any Job.
+ * A record passes when its placement names the issue's timing label, a CPU request of 6 CPU
+ * (6000m), a node that no other timing Job of the issue held in an overlapping window, an ended
+ * run, and the commit its side builds: the posted head or a posted control on the candidate side,
+ * the frozen base on the base side. Two records of one run must hold one placement.
+ *
+ *   bun e2e/acceptance/timing-record-check.ts --label <value> --head <40-hex> [--base <40-hex>] \
+ *     [--control <40-hex>]... [--after <RFC 3339>] <record.json>...
+ *
+ * `--after` names the moment before which no timing Job may start. It prints `pass <file>` or
+ * `fail <file>: <reasons>` for each record, and exits 0 when every record passes, 1 when one
+ * fails and 2 when it cannot read its arguments or a file.
+ */
+
+import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+
+/** The key of the one label every timing Job of the issue carries (`timing-job-launch.sh`). */
+export const TIMING_LABEL_KEY = "theorem.dev/timing-set";
+/** The CPU request, in thousandths of a CPU, that a timing Job's record must show. */
+export const TIMING_CPU_REQUEST_MILLIS = 6000;
+
+/** Where and with what one timing Job ran, as `timing-placement.sh` writes it. */
+export interface Placement {
+  readonly job: string;
+  readonly runId: string;
+  readonly label: { readonly key: string; readonly value: string };
+  readonly node: string;
+  readonly cpuRequestMillis: number | null;
+  readonly builtCommit: string;
+  readonly side: string;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+  readonly pressure: unknown;
+}
+
+/** The posted terms a record is held to. */
+export interface RunTerms {
+  readonly label: string;
+  readonly head: string;
+  readonly base?: string;
+  readonly controls: readonly string[];
+  readonly after?: string;
+}
+
+/** One record file: its name, for the verdict, and its parsed contents. */
+export interface StoredRecord {
+  readonly name: string;
+  readonly record: unknown;
+}
+
+export interface RecordVerdict {
+  readonly name: string;
+  readonly problems: readonly string[];
+}
+
+const COMMIT = /^[0-9a-f]{40}$/;
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+function moment(value: unknown): number | undefined {
+  return typeof value === "string" && RFC3339.test(value) ? Date.parse(value) : undefined;
+}
+
+function text(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
+}
+
+/** The record's placement, typed only once each field is checked below. */
+function placementOf(record: unknown): Placement | undefined {
+  if (typeof record !== "object" || record === null || !("placement" in record)) return undefined;
+  const placement = record.placement;
+  return typeof placement === "object" && placement !== null ? (placement as Placement) : undefined;
+}
+
+/** The problems of each record's placement, alone and against every other record's. */
+export function checkRecords(records: readonly StoredRecord[], terms: RunTerms): RecordVerdict[] {
+  const placements = records.map(({ record }) => placementOf(record));
+  const windows = placements.map((placement) => {
+    const start = moment(placement?.startedAt);
+    const end = moment(placement?.endedAt);
+    return start !== undefined && end !== undefined && end >= start ? { start, end } : undefined;
+  });
+  const labelled = placements.map(
+    (placement) =>
+      placement?.label?.key === TIMING_LABEL_KEY &&
+      placement.label.value === terms.label &&
+      text(placement.node)
+  );
+  return records.map(({ name }, index) => {
+    const placement = placements[index];
+    if (placement === undefined)
+      return {
+        name,
+        problems: [
+          "it holds no placement, so its Job was not launched through timing-job-launch.sh",
+        ],
+      };
+    const problems: string[] = [];
+    if (!text(placement.job)) problems.push("it names no Job");
+    if (!text(placement.runId)) problems.push("it names no run");
+    const label = placement.label;
+    if (label?.key !== TIMING_LABEL_KEY || !text(label.value))
+      problems.push(`its pod carried no ${TIMING_LABEL_KEY} label`);
+    else if (label.value !== terms.label)
+      problems.push(`its pod carried ${TIMING_LABEL_KEY}=${label.value}, not ${terms.label}`);
+    if (!text(placement.node)) problems.push("it names no node");
+    if (placement.cpuRequestMillis !== TIMING_CPU_REQUEST_MILLIS)
+      problems.push(
+        typeof placement.cpuRequestMillis === "number"
+          ? `its CPU request was ${placement.cpuRequestMillis}m (${placement.cpuRequestMillis / 1000} CPU), not ${TIMING_CPU_REQUEST_MILLIS}m`
+          : "it names no CPU request"
+      );
+    const commit = placement.builtCommit;
+    if (typeof commit !== "string" || !COMMIT.test(commit))
+      problems.push("it names no full built commit");
+    else if (placement.side === "candidate") {
+      if (commit !== terms.head && !terms.controls.includes(commit))
+        problems.push(
+          `a candidate Job built ${commit}, which is neither the head ${terms.head} nor a posted control`
+        );
+    } else if (placement.side === "base") {
+      if (terms.base === undefined) problems.push("a base Job ran, and no frozen base was posted");
+      else if (commit !== terms.base)
+        problems.push(`a base Job built ${commit}, not the frozen base ${terms.base}`);
+    } else problems.push(`its side is ${JSON.stringify(placement.side)}, not candidate or base`);
+    const started = moment(placement.startedAt);
+    if (started === undefined) problems.push("it names no RFC 3339 start");
+    else if (terms.after !== undefined && started <= Date.parse(terms.after))
+      problems.push(`it started at ${placement.startedAt}, not after ${terms.after}`);
+    if (placement.endedAt === null || placement.endedAt === undefined)
+      problems.push("its run never ended");
+    else if (windows[index] === undefined)
+      problems.push("it names no RFC 3339 end after its start");
+
+    const window = windows[index];
+    records.forEach((other, at) => {
+      const theirs = placements[at];
+      if (at === index || theirs === undefined) return;
+      if (text(placement.runId) && theirs.runId === placement.runId) {
+        if (JSON.stringify(theirs) !== JSON.stringify(placement))
+          problems.push(`${other.name} holds another placement of the same run`);
+        return;
+      }
+      const overlap = windows[at];
+      if (
+        labelled[index] &&
+        labelled[at] &&
+        theirs.node === placement.node &&
+        window !== undefined &&
+        overlap !== undefined &&
+        window.start < overlap.end &&
+        overlap.start < window.end
+      )
+        problems.push(
+          `node ${placement.node} also ran ${other.name} (Job ${theirs.job}) in an overlapping window`
+        );
+    });
+    return { name, problems };
+  });
+}
+
+function terms(args: string[]): { terms: RunTerms; files: string[] } {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      after: { type: "string" },
+      base: { type: "string" },
+      control: { type: "string", multiple: true },
+      head: { type: "string" },
+      label: { type: "string" },
+    },
+  });
+  const commits = [values.head, values.base, ...(values.control ?? [])].filter(
+    (commit) => commit !== undefined
+  );
+  if (
+    !text(values.label) ||
+    values.head === undefined ||
+    commits.some((commit) => !COMMIT.test(commit)) ||
+    (values.after !== undefined && !RFC3339.test(values.after)) ||
+    positionals.length === 0
+  )
+    throw new Error(
+      "usage: bun e2e/acceptance/timing-record-check.ts --label <value> --head <40-hex> [--base <40-hex>] [--control <40-hex>]... [--after <RFC 3339>] <record.json>..."
+    );
+  return {
+    files: positionals,
+    terms: {
+      after: values.after,
+      base: values.base,
+      controls: values.control ?? [],
+      head: values.head,
+      label: values.label,
+    },
+  };
+}
+
+if (import.meta.main) {
+  let read: { terms: RunTerms; records: StoredRecord[] };
+  try {
+    const parsed = terms(process.argv.slice(2));
+    read = {
+      records: parsed.files.map((name) => ({
+        name,
+        record: JSON.parse(readFileSync(name, "utf8")) as unknown,
+      })),
+      terms: parsed.terms,
+    };
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+  const verdicts = checkRecords(read.records, read.terms);
+  for (const { name, problems } of verdicts)
+    console.log(problems.length === 0 ? `pass ${name}` : `fail ${name}: ${problems.join("; ")}`);
+  process.exitCode = verdicts.every(({ problems }) => problems.length === 0) ? 0 : 1;
+}

@@ -20,7 +20,9 @@
 # gate and profile build the web app, run the spec on one worker in Chromium against a stack of two
 # Dispatch processes of its own, with the stack's output in $OUT/server.log, and write
 # $OUT/report.md and $OUT/report.json, which name beside the verdict the node the run ran on and
-# the node's and the run's own disk and processor pressure over the timed presses. Exit 0 when
+# the node's and the run's own disk and processor pressure over the timed presses. In a Job that
+# timing-job-launch.sh launched, run.json and report.md's first line also hold the Job's placement
+# (timing-placement.sh): its node, CPU request, timing label, side and built commit. Exit 0 when
 # every gate passed, 1 when a gate or the spec failed, 2 when the build failed, 3 when no gate
 # failed but a percentile gate was not decided (the small seed, or fewer presses than the check
 # counts), which is never a pass. PG_DIAG=1 also keeps
@@ -103,7 +105,12 @@ if [[ ! -s "$out/run.json" ]]; then
   echo "the spec wrote no run.json: it did not finish its presses" >&2
   exit 1
 fi
-bun e2e/acceptance/inbox-open-press-report.ts "$out" web/dist >"$out/report.md" 2>"$out/report.err"
+# A Job that timing-job-launch.sh launched records its placement, its node and CPU request among
+# it, in run.json and on report.md's first line.
+placement=$(bash e2e/acceptance/timing-placement.sh end "$out/run.json") ||
+  echo "the run's placement was not written into run.json" >&2
+if [[ -n $placement ]]; then printf '%s\n\n' "$placement"; fi >"$out/report.md"
+bun e2e/acceptance/inbox-open-press-report.ts "$out" web/dist >>"$out/report.md" 2>"$out/report.err"
 verdict=$?
 tail -c 3000 "$out/report.err"
 cat "$out/report.md"

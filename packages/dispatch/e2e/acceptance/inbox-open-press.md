@@ -675,20 +675,21 @@ It then runs its blocks: in each round, every pairing and both controls, each wi
 A control's blocks run only the retention row, with A's web dist set to the control's build.
 Before each block the Job stores the block's `started.json` in the launch's store, and stops if it cannot; the judge names each block of a Job that recorded its builds and never started.
 After each block the Job writes the block's `pairs.json` and stores it in the launch's store.
-`e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in namespace `builds-linux`, with a pod anti-affinity on the launch's label, so no two Jobs of one launch share a node.
-It follows each Job to its end, gathers every `builds.json`, `started.json` and `pairs.json` and runs the judge.
+`e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in namespace `builds-linux`, each through the timing launch path (below) on the candidate's side, so no two timing Jobs of the issue share a node, and each Job writes its placement into its `builds.json` after its last block.
+It waits until the store and the manager show every Job collected, partial or never admitted, gathers every `builds.json`, `started.json` and `pairs.json` and runs the judge.
 From the repository root of a checkout of the commit, first the seed and the chosen pairs to post, then the launch:
 
 ```bash
 packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <commit> \
   --expect-sha256 <the fixed file's sha256> --out <new file>
-LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <commit> \
-    --expect-sha256 <the fixed file's sha256> --jobs <n> --rounds <r> --out <new dir>
+    --expect-sha256 <the fixed file's sha256> --label <timing label value> --jobs <n> \
+    --rounds <r> --out <new dir>
 ```
 
 Both refuse a fixed file at `<commit>` whose sha256 is not the expected one.
-Every form, `--gather` included, refuses a checkout whose judge, comparator, seeded-delay rule or fixed file is not the launch's commit's, since each decides the verdict.
+Every form, `--gather` included, refuses a checkout whose judge, comparator, seeded-delay rule, fixed file or timing launch path is not the launch's commit's, since each decides the verdict.
 The launch also writes the chosen pairs to `<dir>/chosen.json` and prints them before the Jobs start.
 Each pairing's pair count is the fixed file's, and half of each count must split into the Jobs times the rounds.
 The fixed plan runs as `--jobs 45 --rounds 1` where the class places 45 anti-affine pods without long waits, and as `--jobs 15 --rounds 3` otherwise.
@@ -705,3 +706,28 @@ bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>]
 It writes `judge.json` and `judge.md`: the verdict, every finding with its verdict step whichever step decided the verdict, on a no pass whether the excess toward the caps is in candidate/base alone or also in base/base, the fixed inputs and their sha256, how many pairs of each pairing were in each state, per kind every pairing's counts, p, the Holm threshold and the verdict, per kind and pairing the unavailable pairs by state (no record, unsettled, oracle unread, crash after read, paint not captured, check failed), per kind the witness safeguard's counts, p, threshold and verdict, each chosen pair of the positive control with its state and their exact-lag share, every pair in a state the frame count does not measure with its reasons, and each Job's builds.
 It exits 0 on pass, 1 on fail, 3 on no pass and 2 on missing or malformed input.
 `bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules, with one row for each cell of the scoring table.
+
+## The timing launch path
+
+Every timing Job of the Inbox open, the `c-open` gates, profiles and controls, the `c-thread` single builds, the two-build Jobs and the app run, is launched by `e2e/acceptance/timing-job-launch.sh` at a full 40-hex commit, which renders the Job with `legion-remote-test.sh --dry-run` and adds what the runner has no option for:
+the pod label `theorem.dev/timing-set=<value>`, one value for every timing Job of the issue, a required pod anti-affinity on `kubernetes.io/hostname` against it, so no two of them share a node and a wait for a node is a wait, `size.theorem.dev/held` with the reason the launch gives, and, from the downward API, the pod's node (`NODE_NAME`, `spec.nodeName`) and its CPU request after the admission policy (`TIMING_CPU_REQUEST_MILLIS`, `requests.cpu` with divisor `1m`).
+The Job's command runs through `e2e/acceptance/timing-placement.sh`, which writes the Job's placement, one object of the names the record checker reads (`job`, `runId`, `label`, `node`, `cpuRequestMillis`, `builtCommit`, `side`, `startedAt`, `endedAt`, `pressure`), to `placement.json` in the Job's `--artifacts` directory and prints it on one `placement:` line; `inbox-open-press.sh` puts the same object in `run.json` and on the first line of `report.md`, and `inbox-thread-parity-job.sh` in `builds.json`.
+`launch` creates the Job on the manager that `TIMING_KUBECONFIG` names and starts a follower in a session of its own, which the end of the caller's shell does not end; `status` and `wait` decide a launch from the manager's record of the Job and the run's stored pod log and artifacts, never from a runner process, and a step after `wait <dir>... &&` starts only once each launch is collected.
+`e2e/acceptance/timing-record-check.ts` holds each record to the run terms: the label, a 6 CPU request, no other timing Job of the issue on its node in an overlapping window, and the commit its side builds.
+From the repository root, a `c-open` gate at a head, then its record check:
+
+```bash
+TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+  packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <head> --side candidate \
+    --label <timing label value> --held "<reason>" --out <new dir> -- \
+    --browser --namespace builds-linux --class build-nosandbox-spot --cpus 6 --cpu-request 6 \
+    --mem 12Gi --deadline 5400 --artifacts /work/out --sh "bun install --frozen-lockfile && \
+    cd packages/dispatch && OUT=/work/out/press MODE=gate SEED=small bash e2e/acceptance/inbox-open-press.sh"
+TIMING_KUBECONFIG=<manager kubeconfig> \
+  packages/dispatch/e2e/acceptance/timing-job-launch.sh wait <dir> &&
+  tar -xzf <dir>/artifacts.tar.gz -C <dir> &&
+  (cd packages/dispatch && bun e2e/acceptance/timing-record-check.ts --label <timing label value> \
+    --head <head> <dir>/out/press/run.json)
+```
+
+`bun test e2e/__tests__/timing-job-launch.test.ts` renders Jobs from a stored dry run and decides stored launches with stand-ins of the runner, the manager and the store; `bun test e2e/__tests__/timing-record-check.test.ts` holds the checker to stored records.
