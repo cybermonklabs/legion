@@ -94,11 +94,12 @@ test:ci --test_timeout=60,300,900,4200
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
 # servers a job starts reach no test from here: the test macros add them to the env_inherit of an
 # external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
-# test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi, Claude Code,
-# uv and Codex (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_UV, LEGION_TEST_CODEX): each
-# install action puts the pinned bytes at a path that names them (the archive's digest, or the
-# pinned release), and only the targets that run the tool inherit its variable, so a raise of one
-# pin re-keys its readers alone.
+# test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi and uv
+# (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
+# them (the archive's digest, or the pinned release), and only the targets that run the tool
+# inherit its variable, so a raise of one pin re-keys its readers alone. Claude Code and Codex are
+# declared tools of the tests that run them (bazel/tools/defs.bzl), which set LEGION_TEST_CLAUDE
+# and LEGION_TEST_CODEX to the pinned binary, so no leg installs either and no test inherits them.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 # Actual runner executable/shared-library bytes, and the identities of the job's own container.

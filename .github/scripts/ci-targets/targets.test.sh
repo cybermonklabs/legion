@@ -1090,8 +1090,8 @@ class Legs(unittest.TestCase):
         # ci-leg.sh restores installs a tool a test reads from a variable only where this list holds
         # the variable. A wrapper takes its inner's environment: a timed_service_test declares no
         # env_inherit and passes on its service's (bazel/sh/defs.bzl), as
-        # //packages/daemon/internal/daemon:daemon_step_models_chain_test does with Claude Code's and
-        # Oh My Pi's variables, so the list holds what the rules a test's data reaches declare too.
+        # //packages/daemon/internal/daemon:daemon_step_models_chain_test does with Oh My Pi's
+        # variable, so the list holds what the rules a test's data reaches declare too.
         fixture = {
             "//x:claude_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_CLAUDE", "HOME"]},
             "//x:uv_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_UV", "HOME"],

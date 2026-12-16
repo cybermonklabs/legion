@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/ci-leg.sh, the steps of one leg of a test job of ci.yaml:
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
-#     install and setup steps skip on, and empty=false otherwise; claude, codex, uv and
-#     docker-plugin true only where the entry's env_inherit holds that tool's variable whole; the
+#     install and setup steps skip on, and empty=false otherwise; uv and docker-plugin true only
+#     where the entry's env_inherit holds that tool's variable whole, and no output for Claude Code
+#     or Codex, which no leg installs; the
 #     leg numbers the manifest gives accepted and one it does not hold refused by name;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
@@ -1730,34 +1731,31 @@ select_leg test-x86_64 1 '["//packages/daemon/internal/runtime/sandbox:sandbox_t
   '.legs["test-x86_64"]["1"].env_inherit = ["HOME", "LEGION_TEST_OMP", "LEGION_TEST_UV"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes uv=true for the declared LEGION_TEST_UV" "$(has "$(cat "$temp/output")" "uv=true")"
-check "writes claude=false, codex=false and docker-plugin=false for the variables no test declares" \
-  "$(is "$(grep -E '^(claude|codex|docker-plugin)=' "$temp/output")" "claude=false
-codex=false
+check "writes uv=true for the declared LEGION_TEST_UV, and docker-plugin=false for the variable no test declares" \
+  "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output")" "uv=true
 docker-plugin=false")"
-check "says so" "$(contains "$out" "claude=false codex=false uv=true docker-plugin=false")"
+check "says so" "$(contains "$out" "uv=true docker-plugin=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
-select_leg test-arm64 1 '["//packages/claude-envoy:real_test"]' '[]' \
-  '.legs["test-arm64"]["1"].env_inherit = ["LEGION_TEST_CLAUDE", "LEGION_TEST_CODEX"]'
-GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 1
-check "writes claude=true and codex=true where both are declared, and uv=false" \
-  "$(is "$(grep -E '^(claude|codex|uv)=' "$temp/output-arm")" "claude=true
-codex=true
-uv=false")"
 select_leg test-x86_64 1 '["//packages/envoy/infra/host:host_pulumilive_test"]' '[]' \
   '.legs["test-x86_64"]["1"].env_inherit = ["ENVOY_INFRA_DOCKER_PLUGIN"]'
 GITHUB_OUTPUT="$temp/output-plugin" leg restores test-x86_64 1
-check "writes docker-plugin=true where ENVOY_INFRA_DOCKER_PLUGIN is declared" \
-  "$(has "$(cat "$temp/output-plugin")" "docker-plugin=true")"
+check "writes docker-plugin=true where ENVOY_INFRA_DOCKER_PLUGIN is declared, and uv=false" \
+  "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output-plugin")" "uv=false
+docker-plugin=true")"
+select_leg test-arm64 1 '["//packages/claude-envoy:bun_test_alone"]' '[]' \
+  '.legs["test-arm64"]["1"].env_inherit = ["LEGION_TEST_CLAUDE", "LEGION_TEST_CODEX"]'
+GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 1
+check "writes no output for Claude Code or Codex, which no leg installs, whatever the part declares" \
+  "$(is "$(grep -c -E '^(claude|codex)=' "$temp/output-arm" || true)" 0)"
 select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
-  '.legs["test-x86_64"]["1"].env_inherit = ["LEGION_TEST_UVX", "XLEGION_TEST_CLAUDE"]'
+  '.legs["test-x86_64"]["1"].env_inherit = ["LEGION_TEST_UVX", "XENVOY_INFRA_DOCKER_PLUGIN"]'
 GITHUB_OUTPUT="$temp/output-near" leg restores test-x86_64 1
 check "a variable whose name only holds a tool's variable installs nothing" \
   "$(is "$(grep -c '=true$' "$temp/output-near" || true)" 0)"
 select_leg test-x86_64 1 '[]'
 GITHUB_OUTPUT="$temp/output-empty" leg restores test-x86_64 1
 check "an empty part installs none of them" \
-  "$(is "$(grep -E '^(claude|codex|uv|docker-plugin)=' "$temp/output-empty" | tr '\n' ' ')" "claude=false codex=false uv=false docker-plugin=false ")"
+  "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output-empty" | tr '\n' ' ')" "uv=false docker-plugin=false ")"
 
 new_case "a malformed env_inherit fact is refused"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].env_inherit = "LEGION_TEST_UV"'

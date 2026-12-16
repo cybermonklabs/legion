@@ -46,9 +46,9 @@
 #             a variable and puts on no PATH (so the runner's identity, LEGION_RUNNER_TOOLS, is the
 #             same with it or without it), <tool>=true where the entry's env_inherit (the variables
 #             the part's tests, and the rules their data reaches, declare) holds that variable,
-#             else <tool>=false: claude (LEGION_TEST_CLAUDE), codex
-#             (LEGION_TEST_CODEX), uv (LEGION_TEST_UV) and docker-plugin
-#             (ENVOY_INFRA_DOCKER_PLUGIN), so a leg installs only what its tests read. A leg number
+#             else <tool>=false: uv (LEGION_TEST_UV) and docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN),
+#             so a leg installs only what its tests read (Claude Code and Codex are declared tools
+#             of the tests that run them, bazel/tools/defs.bzl, which no leg installs). A leg number
 #             the manifest does not hold fails here, first, as validate says. It runs no Bazel
 #             command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
@@ -1012,7 +1012,7 @@ cmd_verdict() {
 
 # The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_TOOLS=(claude=LEGION_TEST_CLAUDE codex=LEGION_TEST_CODEX uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
+VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
   local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()

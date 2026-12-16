@@ -1018,7 +1018,7 @@ class EmptyLegs(unittest.TestCase):
 
     def ran(self, document, job, leg, empty, **tools):
         """The steps of a leg of job that run on a pull request, where restores wrote empty and,
-        for each variable tool named (claude, codex, uv, docker_plugin), its output."""
+        for each variable tool named (uv, docker_plugin), its output."""
         case = next(case for case in CASES if case.name == "pull request")
         steps = document["jobs"][job]["steps"]
         outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
@@ -1068,14 +1068,11 @@ class EmptyLegs(unittest.TestCase):
         # variable in env_inherit; each install of such a tool runs on that output alone.
         document = load(CI_TEXT)
         installs = {
-            "test-arm64": {"claude": ["./.github/actions/install-claude-code"],
-                           "codex": ["./.github/actions/install-codex"]},
-            "test-x86_64": {"claude": ["./.github/actions/install-claude-code"],
-                            "uv": ["./.github/actions/install-uv"],
+            "test-x86_64": {"uv": ["./.github/actions/install-uv"],
                             "docker_plugin": ["./.github/actions/install-docker-plugin",
                                               "Hand the live tests the docker provider plugin"]},
         }
-        tools = ("claude", "codex", "uv", "docker_plugin")
+        tools = ("uv", "docker_plugin")
         for job, gated in installs.items():
             for tool, names in gated.items():
                 with self.subTest(job=job, tool=tool):
@@ -1085,11 +1082,13 @@ class EmptyLegs(unittest.TestCase):
                         return [step.get("name") or step.get("uses") for step in steps]
                     self.assertEqual([name for name in names if name not in named(wanted)], [])
                     self.assertEqual([name for name in names if name in named(unwanted)], [])
-        # No install of Oh My Pi runs in a test leg: prepare lays it out from Bazel's repository.
+        # No test leg installs Oh My Pi (prepare lays it out from Bazel's repository), Claude Code or
+        # Codex (declared tools of the tests that run them, bazel/tools/defs.bzl).
         for job in TEST_JOBS:
-            with self.subTest(job=job, tool="omp"):
-                self.assertNotIn("./.github/actions/install-omp",
-                                 [str(step.get("uses", "")) for step in document["jobs"][job]["steps"]])
+            for action in ("install-omp", "install-claude-code", "install-codex"):
+                with self.subTest(job=job, action=action):
+                    self.assertNotIn(f"./.github/actions/{action}",
+                                     [str(step.get("uses", "")) for step in document["jobs"][job]["steps"]])
 
     def test_a_variable_tool_install_gated_on_empty_alone_is_caught(self):
         document = load(CI_TEXT)

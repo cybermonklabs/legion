@@ -909,14 +909,14 @@ The job's services are not passed: a test that reads one is
 re-keyed each leg's cacheable tests, which read none of them, at each change of their image.
 No hash of `.github/ci-tools.yaml`, `.github/ci-images.yaml` or `.bazelrc` is a test input either:
 Bazel keys what an option line changes in a test's action, a tool a test runs from the runner is in
-`LEGION_RUNNER_TOOLS` or a declared tool, and the pinned Oh My Pi, Claude Code, uv and Codex are
-installed at a path that names the pinned bytes, which only the targets that run them inherit
-(`LEGION_TEST_OMP`, `LEGION_TEST_CLAUDE`, `LEGION_TEST_UV`, `LEGION_TEST_CODEX`). Since none of
-them is on PATH, the runner's identity is the same in a leg that installs one and a leg that does
-not, so a test leg installs each only where a test of its part, or a rule that test's data reaches
-(a timed service test inherits its service's environment), declares the variable
-(`.github/scripts/ci-leg.sh` restores, from the selection's `env_inherit`; Oh My Pi in the prepare
-step of a test-x86_64 leg, from Bazel's declared repository of it), and so the docker provider plugin
+`LEGION_RUNNER_TOOLS` or a declared tool (Claude Code and Codex among them, `bazel/tools/defs.bzl`),
+and the pinned Oh My Pi and uv are installed at a path that names the pinned bytes, which only the
+targets that run them inherit (`LEGION_TEST_OMP`, `LEGION_TEST_UV`). Since neither is on PATH, the
+runner's identity is the same in a leg that installs one and a leg that does not, so a test leg
+installs each only where a test of its part, or a rule that test's data reaches (a timed service
+test inherits its service's environment), declares the variable (`.github/scripts/ci-leg.sh`
+restores, from the selection's `env_inherit`; Oh My Pi in the prepare step of a test-x86_64 leg,
+from Bazel's declared repository of it), and so the docker provider plugin
 (`ENVOY_INFRA_DOCKER_PLUGIN`). A tool on PATH still installs in every leg that runs a test: a leg
 without it would hash it as missing and re-key every test of the leg.
 Postgres read-back remains a separate check of the requested settings.
