@@ -30,7 +30,7 @@ go_test(
     # runfiles and runs in the sandbox.
     tags = ["x86_64"],  # keep
     deps = [
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_google_cloud_go_storage//:storage",
