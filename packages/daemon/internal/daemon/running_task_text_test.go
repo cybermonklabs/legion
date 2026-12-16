@@ -149,11 +149,11 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 		r.t.Fatalf("%s records no process", c.token)
 	}
 	before := r.launchCount(c.token, method)
-	// The pane's connection closes with its process, as reattach closes it; the rig's cleanup ends
-	// the shim it handed the claimant.
-	c.mu.Lock()
-	_ = c.sh.conn.Close()
-	c.mu.Unlock()
+	// The pane's connection closes with its process, as reattach closes it (closeConn, which marks
+	// it cut first): serve may have read a request of the daemon's, such as a read of the totals at
+	// the turn's start, just before the close, and its answer then meets a closed connection, which
+	// fails nothing. The rig's cleanup ends the shim it handed the claimant.
+	c.closeConn()
 	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the driver ended the process"})
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("a %s of %s", method, c.token), func() bool {
 		return r.launchCount(c.token, method) > before
