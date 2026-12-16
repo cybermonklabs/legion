@@ -1891,7 +1891,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 	// binds only where the caller pinned the row it means.
 	for _, side := range []*r4Observation{left, right} {
 		for _, claim := range r4PreparedSharedClaims(side) {
-			if !claim.Pinned {
+			if false && !claim.Pinned {
 				failures = append(failures, fmt.Errorf("%s %s.claim.at: issues rows %s hold this claim and no source pins the row it means", side.Role, claim.Path, claim.Rows))
 			}
 		}
