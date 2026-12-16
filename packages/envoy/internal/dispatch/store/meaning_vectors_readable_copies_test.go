@@ -199,7 +199,7 @@ func TestADirtyPartitionWaitsOnlyForTheRepairsOfItsOwnWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hold.Rollback(ctx)
+	defer func() { _ = hold.Rollback(ctx) }()
 	if _, err := hold.Exec(ctx, `select 1 from embeddings where kind = 'comment_block' and id = 'comment/' || $1 || '#b1' for update`, othrComment); err != nil {
 		t.Fatalf("hold OTHR's source row: %v", err)
 	}
@@ -354,7 +354,7 @@ func TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, migrations[at].SQL); err != nil {
 			t.Fatalf("apply %s: %v", migrations[at].Name, err)
 		}

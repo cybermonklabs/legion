@@ -454,14 +454,14 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer old.Rollback(ctx)
+				defer func() { _ = old.Rollback(ctx) }()
 				if !walkable(old) {
 					t.Fatalf("before the write a search's read finds %s's graph not walkable", project)
 				}
 				var held pgx.Tx
 				if row.held {
 					held = otherLoginSnapshot(t, w.database)
-					defer held.Rollback(ctx)
+					defer func() { _ = held.Rollback(ctx) }()
 				}
 				if control {
 					seedExec(t, w.database, "disable "+row.trigger, `alter table `+row.table+` disable trigger `+row.trigger)

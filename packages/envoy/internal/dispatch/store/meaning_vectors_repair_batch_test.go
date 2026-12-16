@@ -383,7 +383,7 @@ func TestALargeRepairKeepsItsFirstObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer open.Rollback(ctx)
+	defer func() { _ = open.Rollback(ctx) }()
 	if _, err := open.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}

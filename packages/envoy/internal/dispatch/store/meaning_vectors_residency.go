@@ -272,7 +272,9 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 	if err != nil {
 		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
 	}
-	defer conn.Close(context.WithoutCancel(ctx))
+	// Closing the connection also releases the partition's session advisory lock; an error from the
+	// close has nothing left to undo, since the server ends the session and its locks either way.
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var locked bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2::oid::int)`,
 		meaningVectorCleanLock, int64(index.Graph.PartitionOID)).Scan(&locked); err != nil {

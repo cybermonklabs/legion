@@ -132,7 +132,7 @@ func TestACleanAcceptsAPartitionOnlyOnceVacuumRemovedItsCopies(t *testing.T) {
 			}
 			var old pgx.Tx
 			index := labelGraph(t, db, func() { old = snapshotOf(t, conn) })
-			defer old.Rollback(ctx)
+			defer func() { _ = old.Rollback(ctx) }()
 			if index.Resident || len(index.Dirty) != 1 || index.DirtyThrough == 0 {
 				t.Fatalf("after the delete LABL reads resident %t, dirty rows %v through xid %d; want one dirty row", index.Resident, index.Dirty, index.DirtyThrough)
 			}
@@ -347,7 +347,7 @@ func TestAReEmbedAfterADeletedMarkKeepsItsPartitionDirtyWhileASnapshotSeesTheCop
 	exec("edit the document's window", `update embeddings set text_snapshot = 'text, edited', content_hash = 'h2' where kind = 'document_block' and id = $1 || '#b1'`, document)
 	exec("mark the document deleted", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}')`, document)
 	held := heldByOtherLogin(t, db)
-	defer held.Rollback(ctx)
+	defer func() { _ = held.Rollback(ctx) }()
 	exec("write the edit's new vector, as the embed worker does", `update embeddings
 		set embedding = ('[0,1,' || array_to_string(array_fill(0::real, array[1534]), ',') || ']')::vector, embedded_hash = 'h2', embedded_at = now()
 		where kind = 'document_block' and id = $1 || '#b1'`, document)
@@ -397,7 +397,7 @@ func TestAStaleCopyDeletedByAnotherWriteKeepsItsPartitionDirty(t *testing.T) {
 	}
 	exec("move the issue to OTHR", `update issues set project_key = 'OTHR' where key = 'LABL-1'`)
 	held := heldByOtherLogin(t, db)
-	defer held.Rollback(ctx)
+	defer func() { _ = held.Rollback(ctx) }()
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment); err != nil {
 			return err
@@ -505,7 +505,7 @@ func TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hide.Rollback(ctx)
+	defer func() { _ = hide.Rollback(ctx) }()
 	hideXID := xidOf(t, hide)
 	if _, err := hide.Exec(ctx, `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment); err != nil {
 		t.Fatal(err)
@@ -514,7 +514,7 @@ func TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer inFlight.Rollback(ctx)
+	defer func() { _ = inFlight.Rollback(ctx) }()
 	inFlightXID := xidOf(t, inFlight)
 	var embedXID string
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
@@ -556,7 +556,7 @@ func TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hide.Rollback(ctx)
+	defer func() { _ = hide.Rollback(ctx) }()
 	hideXID := xidOf(t, hide)
 	if _, err := hide.Exec(ctx, `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment); err != nil {
 		t.Fatal(err)
@@ -565,7 +565,7 @@ func TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer locker.Rollback(ctx)
+	defer func() { _ = locker.Rollback(ctx) }()
 	var locked int
 	if err := locker.QueryRow(ctx, `select count(*) from (select 1 from meaning_vectors_p_labl where kind = 'comment_block' and id = $1 for update) l`, window).Scan(&locked); err != nil || locked != 1 {
 		t.Fatalf("lock the comment's copy: %d rows, %v", locked, err)
@@ -574,7 +574,7 @@ func TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer inFlight.Rollback(ctx)
+	defer func() { _ = inFlight.Rollback(ctx) }()
 	inFlightXID := xidOf(t, inFlight)
 	embed, err := db.Pool.Acquire(ctx)
 	if err != nil {
@@ -676,7 +676,7 @@ func TestACopyDeleteInFlightKeepsItsOwnersRepairUnswept(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer write.Rollback(ctx)
+				defer func() { _ = write.Rollback(ctx) }()
 				writeXID := xidOf(t, write)
 				if _, err := write.Exec(ctx, path.write, window); err != nil {
 					t.Fatalf("the write: %v", err)
@@ -768,7 +768,7 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				if _, err := tx.Exec(ctx, statement, window); err != nil {
 					t.Fatalf("the write: %v", err)
 				}
@@ -807,7 +807,7 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 			other := otherLogin(t, db)
 			execFixture(t, ctx, db, "let the other login read", `grant select on all tables in schema public to `+other.Config().User)
 			held := snapshotOf(t, other)
-			defer held.Rollback(ctx)
+			defer func() { _ = held.Rollback(ctx) }()
 			if n := copies(held); n != 0 {
 				t.Fatalf("the other login's snapshot from before the write sees %d copies of the comment", n)
 			}
@@ -845,7 +845,7 @@ func TestThePassesOwnSessionsHoldNoRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer blocker.Rollback(ctx)
+	defer func() { _ = blocker.Rollback(ctx) }()
 	if _, err := blocker.Exec(ctx, `lock table meaning_vectors_p_labl in share update exclusive mode`); err != nil {
 		t.Fatalf("hold LABL's partition against VACUUM: %v", err)
 	}
@@ -896,7 +896,7 @@ func TestThePassesOwnSessionsHoldNoRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer older.Rollback(ctx)
+	defer func() { _ = older.Rollback(ctx) }()
 	if _, err := older.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}

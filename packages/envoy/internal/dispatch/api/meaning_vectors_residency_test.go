@@ -308,7 +308,7 @@ func TestAPassWaitsOnAHeldHorizonOnceAndStillReachesTheColdPartitionAfterIt(t *t
 		t.Fatalf("the pass reads the partitions in the order %v; want the four dirty ones before VWOC, %v", order, want)
 	}
 	inFlight := otherLoginSnapshot(t, w.database)
-	defer inFlight.Rollback(ctx)
+	defer func() { _ = inFlight.Rollback(ctx) }()
 	var xid string
 	if err := inFlight.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
 		t.Fatalf("take the other login's xid: %v", err)
@@ -382,7 +382,7 @@ func TestABusyOrBrieflyHeldPartitionIsLoggedAtInfoAndALongHeldOneWarned(t *testi
 		t.Fatal(err)
 	}
 	inFlight := otherLoginSnapshot(t, w.database)
-	defer inFlight.Rollback(ctx)
+	defer func() { _ = inFlight.Rollback(ctx) }()
 	if _, err := inFlight.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatalf("take the other login's xid: %v", err)
 	}
