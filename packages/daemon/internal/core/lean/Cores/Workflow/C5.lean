@@ -2798,7 +2798,8 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     rw [hw]; exact good_refuse (ok_init _ he)
   · obtain ⟨w, hw⟩ := report_behind (t := e.«at») h
     rw [hw]
-    exact good_refuse (ok_ite (ok_resend (ok_init _ he) rfl) (ok_owe (ok_init _ he) (Or.inr rfl) rfl))
+    exact good_refuse (ok_ite (ok_ite (ok_resend (ok_init _ he) rfl) (ok_owe (ok_init _ he) (Or.inr rfl) rfl))
+      (ok_init _ he))
   · exact good_refShape he (report_later hJ hRL)
   · obtain ⟨st, hout, hok⟩ := taken_ok h he
     rw [hout]
@@ -4111,6 +4112,11 @@ theorem owes_entry_same {s s' : State} {r : Report} {c : String} (hs : SameBut s
     (h : owes s'.owed c (Case.entry s r) = true) : owes s'.owed c (Case.entry s' r) = true := by
   rw [Case.entry_same hs]; exact h
 
+theorem runsFreeAt_same {s s' : State} {r : Report} (hs : SameBut s s') :
+    runsFreeAt s'.tasks (Case.entry s' r).task (Case.entry s' r).place =
+      runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place := by
+  rw [Case.entry_same hs, hs]
+
 /-- C5 (a) for a report refused without spending its key: the same report sent again opens nothing. -/
 theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
   intro s e he hap
@@ -4166,38 +4172,54 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
     exact noOpen_refuse
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
-    cases ho : owes s.owed r.claim (Case.entry s r)
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      have h' : StaleEntryBehind (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-          "HANDOFF_STALE_ENTRY" w).1 r := StaleEntryBehind.same rfl h
-      obtain ⟨w', hw'⟩ := report_behind (t := t) h'
-      rw [hw']
-      have ho' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-          "HANDOFF_STALE_ENTRY" w).1.owed r.claim (Case.entry s r) = true := by
-        simp only [refuse, emit, owe, owes_eq_any, List.any_append, List.any_cons, List.any_nil, staleOwe,
-          beq_self_eq_true, Bool.and_self, Bool.or_true, Bool.or_false]
-      have ho'' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-          "HANDOFF_STALE_ENTRY" w).1.owed r.claim
-          (Case.entry (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-            "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho'
-      rw [ho'']
-      simp only [↓reduceIte]
-      exact noOpen_refuse_resend
-    · simp only [↓reduceIte]
-      have h' : StaleEntryBehind (refuse (emit { s, effects := [], «at» := t }
-          { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-          409 "HANDOFF_STALE_ENTRY" w).1 r := StaleEntryBehind.same rfl h
-      obtain ⟨w', hw'⟩ := report_behind (t := t) h'
-      rw [hw']
-      have ho'' : owes (refuse (emit { s, effects := [], «at» := t }
-          { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-          409 "HANDOFF_STALE_ENTRY" w).1.owed r.claim
-          (Case.entry (refuse (emit { s, effects := [], «at» := t }
+    by_cases hf : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = true
+    · simp only [hf, ↓reduceIte]
+      cases ho : owes s.owed r.claim (Case.entry s r)
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        have h' : StaleEntryBehind (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
+            "HANDOFF_STALE_ENTRY" w).1 r := StaleEntryBehind.same rfl h
+        obtain ⟨w', hw'⟩ := report_behind (t := t) h'
+        have hsame : SameBut s (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
+            "HANDOFF_STALE_ENTRY" w).1 := rfl
+        rw [hw', runsFreeAt_same hsame, hf]
+        have ho' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
+            "HANDOFF_STALE_ENTRY" w).1.owed r.claim (Case.entry s r) = true := by
+          simp only [refuse, emit, owe, owes_eq_any, List.any_append, List.any_cons, List.any_nil, staleOwe,
+            beq_self_eq_true, Bool.and_self, Bool.or_true, Bool.or_false]
+        have ho'' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
+            "HANDOFF_STALE_ENTRY" w).1.owed r.claim
+            (Case.entry (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
+              "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho'
+        rw [ho'']
+        simp only [↓reduceIte]
+        exact noOpen_refuse_resend
+      · simp only [↓reduceIte]
+        have h' : StaleEntryBehind (refuse (emit { s, effects := [], «at» := t }
             { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-            409 "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho
-      rw [ho'']
-      simp only [↓reduceIte]
-      exact noOpen_refuse_resend
+            409 "HANDOFF_STALE_ENTRY" w).1 r := StaleEntryBehind.same rfl h
+        obtain ⟨w', hw'⟩ := report_behind (t := t) h'
+        have hsame : SameBut s (refuse (emit { s, effects := [], «at» := t }
+            { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+            409 "HANDOFF_STALE_ENTRY" w).1 := rfl
+        rw [hw', runsFreeAt_same hsame, hf]
+        have ho'' : owes (refuse (emit { s, effects := [], «at» := t }
+            { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+            409 "HANDOFF_STALE_ENTRY" w).1.owed r.claim
+            (Case.entry (refuse (emit { s, effects := [], «at» := t }
+              { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+              409 "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho
+        rw [ho'']
+        simp only [↓reduceIte]
+        exact noOpen_refuse_resend
+    · have hf' : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
+      simp only [hf', Bool.false_eq_true, ↓reduceIte]
+      have h' : StaleEntryBehind (refuse { s, effects := [], «at» := t } 409 "HANDOFF_STALE_ENTRY" w).1 r :=
+        StaleEntryBehind.same rfl h
+      obtain ⟨w', hw'⟩ := report_behind (t := t) h'
+      have hsame : SameBut s (refuse { s, effects := [], «at» := t } 409 "HANDOFF_STALE_ENTRY" w).1 := rfl
+      rw [hw', runsFreeAt_same hsame, hf']
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact noOpen_refuse
   · have hS := report_later (t := t) hJ hRL
     rcases hS with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw] at hap

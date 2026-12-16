@@ -52,7 +52,9 @@
       "Cores.Workflow.StartOneDecider",
       "Cores.Workflow.StartAgentExclusive",
       "Cores.Workflow.Faults.StartAlwaysWaits",
-      "Cores.Workflow.Faults.StartWhileBusy"
+      "Cores.Workflow.Faults.StartWhileBusy",
+      "Cores.Workflow.StartAgentStep",
+      "Cores.Workflow.Faults.StaleEntryReowes"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -4533,6 +4535,56 @@
       "name": "Workflow.SnapshotFault.snapshot_without_y_breaks",
       "module": "Cores.Workflow.StartAgentExclusive",
       "test": "TestLean_SnapshotFault_snapshot_without_y_breaks"
+    },
+    {
+      "name": "Workflow.StartAgentStep.entered_quiet",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StartAgentStep_entered_quiet"
+    },
+    {
+      "name": "Workflow.StartAgentStep.entered_started",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StartAgentStep_entered_started"
+    },
+    {
+      "name": "Workflow.StartAgentStep.move_entry_keeps",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StartAgentStep_move_entry_keeps"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_waiting_refused",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_waiting_refused"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_attestation_refused",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_attestation_refused"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_children_refused",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_children_refused"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_running_reowes",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_running_reowes"
+    },
+    {
+      "name": "Workflow.Faults.StaleEntryReowes.fires",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "test": "TestLean_Faults_StaleEntryReowes_fires"
+    },
+    {
+      "name": "Workflow.Faults.StaleEntryReowes.refutes",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "test": "TestLean_Faults_StaleEntryReowes_refutes"
+    },
+    {
+      "name": "Workflow.Faults.StaleEntryReowes.control",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "test": "TestLean_Faults_StaleEntryReowes_control"
     }
   ],
   "faults": [
@@ -5772,6 +5824,16 @@
       "test": "TestLean_Faults_StartWhileBusy_refutes",
       "valid": "Workflow.Faults.StartWhileBusy.control",
       "valid_test": "TestLean_Faults_StartWhileBusy_control"
+    },
+    {
+      "id": "stale-entry-reowes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "refutes": "Workflow.StepKeepsOneLiveStart",
+      "witness": "Workflow.Faults.StaleEntryReowes.refutes",
+      "test": "TestLean_Faults_StaleEntryReowes_refutes",
+      "valid": "Workflow.Faults.StaleEntryReowes.control",
+      "valid_test": "TestLean_Faults_StaleEntryReowes_control"
     }
   ]
 }

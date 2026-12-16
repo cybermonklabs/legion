@@ -514,6 +514,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.StaleDropsStarts",
+        "Cores.Workflow.Faults.StaleEntryReowes",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
@@ -534,6 +535,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartAgentExclusive",
+        "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.StartHandedOff",
         "Cores.Workflow.StartOneDecider",
         "Cores.Workflow.Step",
@@ -750,6 +752,9 @@ MODULES = {
     "Cores.Workflow.Faults.StaleDropsStarts": [
         "Cores.Workflow.C5Answers",
     ],
+    "Cores.Workflow.Faults.StaleEntryReowes": [
+        "Cores.Workflow.StartAgentStep",
+    ],
     "Cores.Workflow.Faults.StartAlwaysWaits": [
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.StartHandedOff",
@@ -891,6 +896,9 @@ MODULES = {
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.StartOneDecider",
+    ],
+    "Cores.Workflow.StartAgentStep": [
+        "Cores.Workflow.StartAgentExclusive",
     ],
     "Cores.Workflow.StartHandedOff": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1048,9 +1056,11 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.StartAgentExclusive",
+            "Cores.Workflow.StartAgentStep",
             "Cores.Workflow.StartHandedOff",
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.Witnesses.WorkStandsGap",

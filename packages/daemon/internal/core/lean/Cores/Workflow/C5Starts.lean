@@ -972,7 +972,8 @@ theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (repor
     exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
-    exact keptBy_refuse (keeps_ite (KeepsStarts.emit (KeepsStarts.refl _)) (KeepsStarts.owe (KeepsStarts.refl _))) rfl
+    exact keptBy_refuse (keeps_ite (keeps_ite (KeepsStarts.emit (KeepsStarts.refl _))
+      (KeepsStarts.owe (KeepsStarts.refl _))) (KeepsStarts.refl _)) rfl
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
