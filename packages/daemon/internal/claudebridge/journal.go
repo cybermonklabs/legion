@@ -28,8 +28,9 @@ package claudebridge
 //     then, every Append returns ErrJournalNotWritten.
 //
 // The journal rewrites itself on OpenJournal and after every 256 appends, with
-// JournalOptions.Holds, the latter after the read JournalOptions.Read makes of the transcript, and
-// Rewrite rewrites it now with another predicate. A rewrite keeps every record of an unsettled
+// JournalOptions.Holds, the latter after the read JournalOptions.Read makes of the transcript and
+// once the record JournalOptions.Mark gives of how far that read went is durable, and Rewrite
+// rewrites it now with another predicate. A rewrite keeps every record of an unsettled
 // delivery whole, its handover records with their exact stdin line among them, and every output,
 // sealed and failed_write record that names one. Of the response records it keeps, for each
 // handover of an unsettled delivery, the first one of the capture that handover names after it,
@@ -45,9 +46,10 @@ package claudebridge
 // incomplete, with only a descendant of the take found, or before a sync covered its row: its
 // handover and output records stay until a read finds and a sync covers that row, or for the next
 // restart to judge. An owed record settles nothing.
-// A withdrawn record stays. A held record goes with its settled delivery, and once a withdrawn
-// record that is not provisional names its message. Of the sync_failed records of each transcript
-// file, the one that bars the most stays.
+// A withdrawn record stays, and so does an outnumbered one. A held record goes with its settled
+// delivery, and once a withdrawn record that is not provisional names its message. Of the
+// sync_failed records of each transcript file, the one that bars the most stays; of the
+// transcript_read records, the newest.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -103,7 +105,7 @@ const (
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
 	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
-	// restored row an unjournaled start matched its card or Send to (takeByLegacyRow,
+	// restored row the first-start rule matched its card or Send to (takeByLegacyRow,
 	// takeByRestoredRow).
 	JournalTake JournalKind = "take"
 	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
@@ -202,6 +204,19 @@ const (
 	// connection that reads it (publishReceipts). The settled line stays owed, and goes out once a
 	// sync covers the row, which for a row no sync can cover never happens.
 	JournalUnsynced JournalKind = "unsynced"
+	// JournalOutnumbered is a card or a person's Send the first-start rule refused, which was
+	// never written (decideRestored): ID, UUID, LegacyUUID, Row, a restored row of its words it was
+	// counted against, and Reason, the words of its transcript_read answer. Every later line or
+	// card of its UUID, or of its legacy UUID, is answered transcript_unread with Reason and never
+	// handed over, and no card or Send takes Row. No record settles it, so every rewrite keeps it.
+	JournalOutnumbered JournalKind = "outnumbered"
+	// JournalTranscriptRead is how far a read of the transcript went: Rows, the UUID of the last
+	// row it read in each transcript file. The bridge appends one before each rewrite the journal
+	// makes of its own once its first read of the restored transcript has decided what waited for
+	// it (transcriptRows.mark), so a rewrite drops no record that named a row the newest such
+	// record does not cover. The first-start rule of a later start takes no row up to one of them
+	// (restoredMarks).
+	JournalTranscriptRead JournalKind = "transcript_read"
 )
 
 const (
@@ -266,6 +281,7 @@ type JournalRecord struct {
 	DirectoryFailed   bool             `json:"directory_failed,omitempty"`
 	Provisional       bool             `json:"provisional,omitempty"`
 	Stop              string           `json:"stop,omitempty"`
+	Rows              []string         `json:"rows,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -273,7 +289,7 @@ func (r JournalRecord) attempts() []JournalAttempt {
 	switch r.Kind {
 	case JournalOutput, JournalSealed, JournalFailedWrite:
 		return r.Handovers
-	case JournalCheckpoint, JournalResponse, JournalCaptureStart, JournalSyncFailed:
+	case JournalCheckpoint, JournalResponse, JournalCaptureStart, JournalSyncFailed, JournalTranscriptRead:
 		return nil
 	}
 	return []JournalAttempt{{ID: r.ID, UUID: r.UUID}}
@@ -298,6 +314,8 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a sync_failed record needs its file's inode and a size of zero or more")
 		}
 		return nil
+	case JournalTranscriptRead:
+		return nil
 	case JournalOutput, JournalSealed, JournalFailedWrite:
 		if len(r.Handovers) == 0 {
 			return fmt.Errorf("a %s record names no hand-over", r.Kind)
@@ -318,7 +336,7 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a released record needs its delivery id")
 		}
 		return nil
-	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced:
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalOutnumbered:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
 		}
@@ -331,6 +349,8 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a refused record needs its refusal number")
 		case r.Kind == JournalUnsynced && r.Reason == "":
 			return errors.New("an unsynced record needs its reason")
+		case r.Kind == JournalOutnumbered && (r.Row == "" || r.Reason == ""):
+			return errors.New("an outnumbered record needs its row and its reason")
 		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
 			return errors.New("an ack of a refused line needs its refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckSettled && r.Count != 0:
@@ -403,6 +423,12 @@ type JournalOptions struct {
 	// nothing first: a restart decides each attempt the journal holds from its own read of the
 	// transcript, and needs the records of those whose rows that read finds.
 	Read func()
+	// Mark, where set, answers whether the rewrite after the read Read just made may go on and the
+	// record of how far that read went to append first, nil for none; the rewrite waits, dropping
+	// nothing, where it may not or that append fails. A later start's first-start rule takes no row
+	// up to such a record (JournalTranscriptRead), so a rewrite that drops records naming rows
+	// first records a read that covers those rows.
+	Mark func() (*JournalRecord, bool)
 
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
 	// rewriteEvery, where above zero, replaces journalRewriteEvery, so a test can make the
@@ -459,6 +485,7 @@ type Journal struct {
 	sink     JournalSink
 	holds    JournalHolds
 	read     func()
+	mark     func() (*JournalRecord, bool)
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
 	// rewriteEvery is how many appends the writer makes between its own rewrites.
 	rewriteEvery int
@@ -485,7 +512,7 @@ type Journal struct {
 // OpenJournal opens the journal at opts.Path, restores from opts.Sink what the file lacks, and
 // rewrites it with opts.Holds.
 func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
-	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, read: opts.Read, openFile: opts.openFile, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
+	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, read: opts.Read, mark: opts.Mark, openFile: opts.openFile, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
 	if j.rewriteEvery <= 0 {
 		j.rewriteEvery = journalRewriteEvery
 	}
@@ -682,7 +709,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // unsettled handover keeps the first one of the capture it names after it, which is all that
 // recovery reads of them (ResponseSince); the start of each capture an unsettled handover names,
 // and the newest start, stay. Of the sync_failed records of each transcript file, the one that
-// bars the most stays, the newest of those that bar as much.
+// bars the most stays, the newest of those that bar as much; of the transcript_read records, the
+// newest; and every outnumbered record stays.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -728,6 +756,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	captures := make(map[string]bool)
 	newestCapture := -1
 	barring := make(map[transcriptInode]int)
+	newestRead := -1
 	for i, entry := range entries {
 		r := entry.record
 		switch {
@@ -740,6 +769,8 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if before, ok := barring[inode]; !ok || syncFailureOf(r).covers(syncFailureOf(entries[before].record)) {
 				barring[inode] = i
 			}
+		case r.Kind == JournalTranscriptRead:
+			newestRead = i
 		}
 	}
 	// awaiting is whether an unsettled handover that names the capture has no response of it kept
@@ -762,8 +793,12 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if !withdrawn[r.DispatchMessageID] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
-		case JournalWithdrawn, JournalReleased:
+		case JournalWithdrawn, JournalReleased, JournalOutnumbered:
 			kept = append(kept, entry)
+		case JournalTranscriptRead:
+			if i == newestRead {
+				kept = append(kept, entry)
+			}
 		case JournalSyncFailed:
 			if barring[transcriptInode{dev: r.Dev, ino: r.Ino}] == i {
 				kept = append(kept, entry)
@@ -892,17 +927,24 @@ func (j *Journal) write() {
 		for _, w := range rewrites {
 			w.done <- j.rewrite(w.holds)
 		}
-		if j.appended >= j.rewriteEvery && j.unconfirmed == nil {
-			j.readTranscript()
+		if j.appended >= j.rewriteEvery && j.unconfirmed == nil && j.readTranscript() {
 			_ = j.rewrite(j.holds)
 		}
 	}
 }
 
-func (j *Journal) readTranscript() {
+// readTranscript reads the transcript before a rewrite of the journal's own (JournalOptions.Read)
+// and appends the record of how far that read went (JournalOptions.Mark), and answers whether the
+// rewrite may go on.
+func (j *Journal) readTranscript() bool {
 	if j.read != nil {
 		j.read()
 	}
+	if j.mark == nil {
+		return true
+	}
+	read, rewrite := j.mark()
+	return rewrite && (read == nil || j.append([]JournalRecord{*read}) == nil)
 }
 
 func (j *Journal) commit(waits []*journalWait) {

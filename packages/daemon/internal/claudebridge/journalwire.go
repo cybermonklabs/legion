@@ -134,6 +134,9 @@ type transcriptRows struct {
 	// pinned counts, by UUID, the takes whose rows a rewrite must not settle yet (pin).
 	pinned  map[string]int
 	aliases map[string]string
+	// readFailed is whether the last of the journal's own reads failed, and marking whether the
+	// bridge's first read of the restored transcript has decided what waited for it (mark).
+	readFailed, marking bool
 	// dirs is what the fsyncs of each directory syncDirs fsynced covered. Only the goroutine that
 	// runs syncAll touches it, and one runs at a time (syncing).
 	dirs      map[transcriptInode]*dirSync
@@ -686,13 +689,52 @@ func (t *transcriptRows) read(cfg Config) {
 	from := maps.Clone(t.from)
 	t.mu.Unlock()
 	rows, ended, _, _, err := cfg.nativeWrites(from)
-	if err != nil {
-		return
-	}
 	t.mu.Lock()
-	t.from = ended
+	t.readFailed = err != nil
+	if err == nil {
+		t.from = ended
+	}
 	t.mu.Unlock()
-	t.found(rows.found)
+	if err == nil {
+		t.found(rows.found)
+	}
+}
+
+// mark answers whether a rewrite of the journal's own may go on after the last of the journal's
+// own reads (read), and the record of how far that read went to append first: the last row it read
+// in each transcript file. That is once the bridge's first read of the restored transcript has
+// decided what waited for it (markReads), where that read succeeded. Before that, a rewrite goes on
+// with no record only while the journal holds no handover, held line or take, the records that
+// name a row, and otherwise waits, dropping nothing: so no row past the newest mark loses the
+// record that names it, and no frame a bridge that kept no journal left is past a mark before the
+// first-start rule has decided what waited for that first read (JournalTranscriptRead).
+func (t *transcriptRows) mark() (*JournalRecord, bool) {
+	t.mu.Lock()
+	marking, failed, journal := t.marking, t.readFailed, t.journal
+	var rows []string
+	for _, f := range t.from {
+		if f.last != "" {
+			rows = append(rows, f.last)
+		}
+	}
+	t.mu.Unlock()
+	switch {
+	case !marking:
+		return nil, journal != nil && !slices.ContainsFunc(journal.Records(), func(r JournalRecord) bool {
+			return r.Kind == JournalHandover || r.Kind == JournalHeld || r.Kind == JournalTake
+		})
+	case failed:
+		return nil, false
+	}
+	slices.Sort(rows)
+	return &JournalRecord{Kind: JournalTranscriptRead, Rows: rows}, true
+}
+
+// markReads has each later rewrite of the journal's own record how far its read went first (mark).
+func (t *transcriptRows) markReads() {
+	t.mu.Lock()
+	t.marking = true
+	t.mu.Unlock()
 }
 
 // JournalPath is where this bridge's journal lies: claudelaunch.JournalPath under the Claude
@@ -742,7 +784,7 @@ func (b *bridge) openJournalNow(ctx context.Context) journalOpened {
 
 func (b *bridge) journalOptions(path string) JournalOptions {
 	cfg := b.cfg
-	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) },
+	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) }, Mark: b.rows.mark,
 		openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
 }
 

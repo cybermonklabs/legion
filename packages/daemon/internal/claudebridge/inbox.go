@@ -53,9 +53,9 @@ type InboxDelivery struct {
 	Content    string `json:"content"`
 	Message    string `json:"message,omitempty"` // Dispatch id of a person's message
 	// PublishedAt is the time of the envelope of a person's Send's frame, in RFC 3339 and floored
-	// to the second as a card's envelope writes it: the one start that finds no journal of the
-	// session matches the line to a restored row of its words by it, as it matches a card by its
-	// envelope's time (restoredLine).
+	// to the second as a card's envelope writes it: the first-start rule matches the line to a
+	// restored row of its words by it, as it matches a card by its envelope's time
+	// (restoredWords).
 	PublishedAt string `json:"published_at,omitempty"`
 	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
 	// delivery is more than its text: a person's own message and the pictures it embeds

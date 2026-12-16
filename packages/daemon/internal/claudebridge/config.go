@@ -131,19 +131,29 @@
 // is not written, its take is recorded as resting on that row, and it is answered as any take is:
 // ok:true, or for a person's Send marked take_receipts, ok:true once a sync of the transcript
 // covers the legacy UUID's row, until then code:"take_unrecorded" and a settled line of the exact
-// line once the sync covers it, and code:"transcript_unread" where no sync can cover it. At the one
-// start that finds no journal of the session, a card that nothing else links to a row is taken so
-// by a restored user row, or the queued_command attachment of an input that came mid-turn, whose
-// words are the card's message body as the line rule reads both (comparableLines in
-// packages/contracts: pictures' markdown out, each line trimmed, blank lines dropped), written no
-// earlier than 2 s before the card's envelope time, a row no journal record names, one row a card;
-// so is a person's Send's exact line that gives published_at, the RFC 3339 time of its frame's
-// envelope as the card writes it, by a row of the line's own words written no earlier than 2 s
-// before that time, one row a card or Send; a Send's line without published_at is never taken so.
+// line once the sync covers it, and code:"transcript_unread" where no sync can cover it. The
+// first-start rule takes a card that nothing else links to a row so by a restored user row, or the
+// queued_command attachment of an input that came mid-turn, whose words are the card's message
+// body as the line rule reads both (comparableLines in packages/contracts: pictures' markdown out,
+// each line trimmed, blank lines dropped), written no earlier than 2 s before the card's envelope
+// time, a row no journal record names; and so a person's Send's exact line that gives
+// published_at, the RFC 3339 time of its frame's envelope as the card writes it, by a row of the
+// line's own words written no earlier than 2 s before that time; a Send's line without
+// published_at is never taken so. Its rows are those no journal-keeping bridge read: past the
+// newest transcript_read record of the journal, which the bridge appends before each compaction
+// of its own once its first read of the transcript has decided what waited for it, and all of
+// them where the journal holds none, as after a bridge that kept no journal, a start refused
+// before Claude Code started, or a rollback to such a bridge and a roll forward. The cards and
+// Sends of one text that wait together for one decision are counted together, and one that comes
+// alone is counted alone, against the rows of that text no card or Send took yet: where they
+// outnumber those rows, none is taken, each gets ok:false and code:"transcript_unread" with a
+// reason that says which was written cannot be told, is never written, and no later card or Send
+// takes those rows; otherwise each takes the first of them in order. So a Send that finds the rows
+// of its words taken is refused so, never written, though an earlier take may rest on its own row.
 // Such a row of the same words that is not the Send, text typed into the pane from 2 s before the
 // message was published on among them, takes the card or line though the Send never ran. A later
-// line of a recorded take is answered from the
-// journal. Where a line of the legacy UUID was written to Claude Code in this bridge's life with no
+// line of a recorded take, or of a refused one, is answered from the journal. Where a line of the
+// legacy UUID was written to Claude Code in this bridge's life with no
 // row or echo of it recorded, or waits to be written, the exact line is not written and is
 // answered ok:false with code:"legacy_unknown" and the reason: which attempt was written is
 // unknown, and the answer proves no write. Otherwise the

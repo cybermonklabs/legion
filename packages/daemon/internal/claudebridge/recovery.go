@@ -116,9 +116,10 @@ func (b *bridge) stateOf(a JournalAttempt) *attemptState {
 }
 
 // indexJournal adds records, durable now, to what the bridge holds of each attempt, to the Sends
-// a stop withdrew (withdrawnSends), to the refused lines a relay's notice may name (refused), and
-// to the row ids of the bridge's own frames went to Claude Code under (relate). Of two stops'
-// intents for one attempt the first stands (holdIntents).
+// a stop withdrew (withdrawnSends), to the refused lines a relay's notice may name (refused), to
+// the row ids of the bridge's own frames went to Claude Code under (relate), and to the UUIDs the
+// first-start rule refused (outnumbered). Of two stops' intents for one attempt the first stands
+// (holdIntents).
 func (b *bridge) indexJournal(records []JournalRecord) {
 	for i := range records {
 		r := records[i]
@@ -148,6 +149,8 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).marked = true
 		case JournalUnsynced:
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).unsynced = true
+		case JournalOutnumbered:
+			b.keepOutnumbered(r.UUID, r.LegacyUUID, r.Reason)
 		case JournalOutput, JournalFailedWrite:
 			for _, a := range r.Handovers {
 				b.stateOf(a).output = true

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -869,7 +870,8 @@ func upgradeSend(t *testing.T, message, words string, issued time.Time) map[stri
 // before takes none, nor does a row a journal record names. Each row takes one Send: of two Sends
 // of the same words, only one of which Claude Code took, the first is taken and the second, which
 // finds the row taken, is refused transcript_unread and never written. A journal a start left that
-// never read the restored transcript leaves the rule on: the line is taken.
+// never read the restored transcript leaves the rule on: the line is taken. A row up to the
+// journal's newest transcript_read record, which a journal-keeping bridge read, takes none.
 func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRowOfItsWords(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 14, 27, 27, 816_000_000, time.UTC)
 	rowAt := time.Date(2026, 12, 15, 14, 27, 45, 661_000_000, time.UTC)
@@ -959,6 +961,12 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRow
 		taken(t, r, send)
 		r.quiet()
 		seenOnce(t, r)
+	})
+	t.Run("a row a journal-keeping bridge read", func(t *testing.T) {
+		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+		read := JournalRecord{Kind: JournalTranscriptRead, Rows: []string{minted}}
+		r := relaunchedRig(t, []JournalRecord{start, read}, row, nil)
+		handedOver(t, r, send)
 	})
 }
 
@@ -1144,5 +1152,55 @@ func TestTheFirstStartRuleAppliesAtARollForward(t *testing.T) {
 	r.quiet()
 	if recorded := r.recorded(); strings.Contains(recorded, words) {
 		t.Fatalf("Claude Code read S a second time:\n%s", recorded)
+	}
+}
+
+// A bridge whose first read of the restored transcript has decided what waited for it records how
+// far its journal's own read of the transcript went before each compaction of the journal's own
+// (JournalTranscriptRead), here after two appends, so that compaction drops no record of a row a
+// later start could take for a Send. The restart takes no row up to that record: a row of S's
+// words that the first bridge read is no longer the first-start rule's, and S's line is written
+// once. A restart that took the row would answer S taken though no Claude Code of a journal-keeping
+// bridge was handed it, while that bridge's own records of the row's line may be gone.
+func TestARowAJournalKeepingBridgeReadIsNoRowOfTheFirstStartRule(t *testing.T) {
+	issued := time.Date(2026, 12, 15, 19, 12, 30, 400_000_000, time.UTC)
+	const words = "Upgrade row case M, Send S: reply with URMS."
+	const minted = "f5c6d7e8-9fa0-4b1c-8d3e-4f5a6b7c8d95"
+	files := &journalFiles{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.rewriteEvery = files.open, 2
+		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"),
+			mintedRow(t, minted, "", issued.Add(time.Second), textBlock(words)))
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	another := upgradeSend(t, countX2Message, "say another Send ran", time.Time{})
+	inbox := r.dialInbox()
+	inbox.writeLine(another)
+	r.takenOnceSynced(inbox, countX2Message)
+	r.stepEnds()
+	r.quiet()
+	r.waitFor("a transcript_read record", func() bool {
+		return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
+			return record.Kind == JournalTranscriptRead && len(record.Rows) > 0
+		})
+	})
+	transcript, err := os.ReadFile(filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := r.restartedWith(func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), string(transcript))
+	})
+	send := upgradeSend(t, countX1Message, words, issued)
+	inbox = again.dialInbox()
+	inbox.writeLine(send)
+	again.takenOnceSynced(inbox, countX1Message)
+	if h := again.journalHolds(JournalHandover, send["uuid"].(string)); h == nil {
+		t.Fatalf("S was answered with no handover of it; the bridge logged:\n%s", again.log)
+	}
+	again.stepEnds()
+	again.quiet()
+	if n := again.writes(send["uuid"].(string)); n != 1 {
+		t.Fatalf("S was written %d times, want once:\n%s", n, again.recorded())
 	}
 }

@@ -240,14 +240,21 @@ type bridge struct {
 	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
 	// supersede such a line instead (nativeFamilies).
 	offered, claimed map[string]struct{}
-	// unjournaled is whether this start found no journal of the session, local or in its store:
-	// the bridge before it kept none, so no record links a row it wrote to the line it came from.
-	// restored is then the rows of the restored transcript, user rows and mid-turn attachments,
-	// that a card, or a person's Send that gives its message's time, may still be matched to by its
-	// message's words (restoredCard, restoredLine), which the first read that succeeds loads
-	// (restoredLoaded).
-	unjournaled, restoredLoaded bool
-	restored                    []restoredRow
+	// restored is the first-start rule's rows (takeByRestoredRow): the restored transcript's user
+	// rows and mid-turn attachments past the newest of the journal's transcript_read records, all of
+	// them where it holds none, that a card, or a person's Send that gives its message's time, may
+	// still be matched to by its message's words. The first read that succeeds while the journal
+	// is open loads them (restoredLoaded), at every start: a row no journal-keeping bridge read is
+	// one a bridge that kept no journal, a rollback's included, may have written, and no record
+	// links it to the line it came from. A start whose rows hold no such row has none, and the rule
+	// takes nothing. counting, while a read decides the queue, is each card and Send the rule
+	// counts that waits for that pass to end (decideRestored), and nil otherwise; outnumbered is
+	// the reason of each UUID the rule refused, a line's own or legacy UUID, from that refusal's
+	// record on and after a restart from the journal (indexJournal).
+	restoredLoaded bool
+	restored       []restoredRow
+	counting       []delivery
+	outnumbered    map[string]string
 	// takeRows is the row each take rests on where that row is not its attempt's own
 	// (JournalRecord.Row): a sync of that row answers the take's line, and sends its settled line
 	// (rowOf). The journal's take records give it after a restart (indexJournal).
@@ -544,9 +551,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// The capture records in the journal and Claude Code's environment names it, so the journal
 	// is opened, and the capture started, before Claude Code starts. What the open decides
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
-	absent := journalAbsent(cfg)
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
-	b.unjournaled = absent && opened.err == nil && len(opened.journal.Records()) == 0
 	defer func() {
 		if b.journal != nil {
 			_ = b.journal.Close()
