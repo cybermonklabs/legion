@@ -413,3 +413,46 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	})
 	reads([]RunningStep{x, y, z})
 }
+
+// An issue's running steps come in byte order of their task ids (pods.RunningColumn), the order
+// of the workflow core's copy, whose occupants of the running agents (the loader's
+// RunningAgents, from RunningSteps) are in strictly ascending task order by its compare on String
+// (INFRA-3570 S2, the copy's RunningSnapshot). Tasks ab and a-c both run their first step: a-c
+// comes first, as '-' is below 'b'; the database's own collation, en_US, sorts ab first, since it
+// reads past the hyphen.
+//
+// The fault it catches is a read in the database's collation (its control: RunningColumn ordered
+// by t.task alone, under which ab reads first).
+func TestTheRunningStepsComeInByteOrderOfTheirTasks(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		var tasks []PlanTask
+		var steps []PlanStep
+		for _, id := range []string{"ab", "a-c"} {
+			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".",
+				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+			steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer",
+				Type: "implementation", AgentKey: "k" + id, Agent: claim.Agent("k" + id)})
+		}
+		putPlan(t, tx, v, tasks, steps)
+		seedAt(t, tx, issue, phase.Implementing)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		read, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		running, err := records.RunningSteps(ctx, tx, *read, PhaseCopy{Phase: read.Phase, Hold: read.Hold})
+		must(t, err)
+		var order []string
+		for _, step := range running {
+			order = append(order, step.Task)
+		}
+		if want := []string{"a-c", "ab"}; !slices.Equal(order, want) {
+			t.Fatalf("the running steps of %s are of the tasks %v, want %v: byte order", issue.Key, order, want)
+		}
+	})
+}

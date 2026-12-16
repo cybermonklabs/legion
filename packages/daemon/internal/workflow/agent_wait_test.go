@@ -605,6 +605,53 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "p")
 }
 
+// A start held on the workflow core's wait for its agent is released only by the core's settle
+// (its agent_available, the start after the wait, StartWaitedStep), never by a hand-off of the
+// same step (INFRA-3570 S2; the copy's held start leaves agentWaiters only so): y waits for k on
+// the core's wait, opened while h's step held k (coreWait), and h's step leaves k with no fact of
+// the issue. A fact then hands the core y's start again. The core makes nothing of that hand-off,
+// since its wait of y stands, and logs so; the same fact's settle hands k to y, which starts once,
+// as the start after the wait.
+//
+// The fault it catches is a hand-off that starts a step the core holds on its wait (its control:
+// the core's awaitAgent without its rule that a valid held wait stands, under which the hand-off
+// owes y at once and no line says the core made nothing of it).
+func TestAHeldStartIsReleasedOnlyByTheCoresSettle(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, logged := waitEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "h", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"h", "y"}, state: record.TaskWaiting})
+	coreWait(t, pool, engine, root.Key, "y", stepPlace(1), claim.RoleImplementer)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(t.Context(), tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		row, _ := stored.TaskOf("h")
+		return record.NewStore().MoveTask(t.Context(), tx, row.ID, stepPlace(1), record.TaskDone)
+	})
+	logged.Reset()
+
+	onTask(t, pool, engine, root.Key, "y", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{}, taskPull{})
+	})
+
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitNone)
+	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleImplementer, "y"); len(starts) != 1 {
+		t.Fatalf("y's starts = %+v, want one", starts)
+	}
+	line := logged.String()
+	refused := strings.Index(line, `msg="`+handedStartRefusedLine+`"`)
+	freed := strings.Index(line, `msg="workflow: a freed agent starts the step that waited for it"`)
+	if refused < 0 || freed < refused || !strings.Contains(line[refused:], "task=y") || !strings.Contains(line[freed:], "task=y") {
+		t.Fatalf("the fact's log = %q, want the core to make nothing of y's hand-off and then the settle to start y as the start after its wait", line)
+	}
+}
+
 // moveBack is a move of task w, `implementer:k <second>`, back from its second step to its first,
 // on an issue standing at at: report is the phases row of the second step's role the move reads,
 // none where nil, and move makes the move on key.
