@@ -108,7 +108,7 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "r01-other", entries: regexp.MustCompile(`^r01-(delete|patch|put)-`), r4Groups: []string{"outputs", "client-target", "client-refusal-log"}},
 	{shard: "r02-head", entries: regexp.MustCompile(`^r02-head-`), r4Groups: []string{"architecture-title", "architecture-failure", "broadcast-title", "delivery-title", "roster", "ci-refusal"}},
 	{shard: "r02-get", entries: regexp.MustCompile(`^r02-get-`), families: []string{"reads", "client", "upload-clients", "reply-controls", "delivery-acceptance-controls", "own-session-subscriber-controls"}},
-	{shard: "r02-post", entries: regexp.MustCompile(`^r02-post-`)},
+	{shard: "r02-post", entries: regexp.MustCompile(`^r02-post-`), families: []string{"suggestion-sweep-hold"}},
 	{shard: "r02-put", entries: regexp.MustCompile(`^r02-put-`), r4Groups: []string{"copies", "last-error", "cause"}},
 	{shard: "r02-delete-patch", entries: regexp.MustCompile(`^r02-(delete|patch)-`)},
 	{shard: "r03-on", entries: regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`), families: []string{"mixed-build", "keyed", "keyed/legacy-refusal-replay", "legacy", "whole-set", "structured-member", "stored-identifier", "free-text", "logs"}},

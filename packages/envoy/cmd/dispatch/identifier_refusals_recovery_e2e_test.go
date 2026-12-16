@@ -4410,9 +4410,9 @@ const recoveryPruneInterval = time.Minute
 // the same at H:
 //   - the suggestion outcome sweep (startup_late_background.go:21, no lease) judges each event past
 //     its cursor and each suggestion not swept, once each is a minute old, in passes at least a
-//     minute apart (api/suggestion_outcomes.go:51, :245-278): every such row is owed, not only
-//     those a window's bound reaches (identifierSuggestionOwedAge), since the image's startup check
-//     refuses any change to suggestion_outcome_cursor or write_suggestions;
+//     minute apart (api/suggestion_outcomes.go:51, :245-278): every such row is owed, whatever its
+//     age, since the image's startup check refuses any change to suggestion_outcome_cursor or
+//     write_suggestions;
 //   - the edit notices sweep (startup_store_loops.go:194) sends each notice once its document has
 //     been quiet 30 s (docs/edit_notices.go:20, :142-157), appending an event;
 //   - the registry's prune (registry.go:83) deletes each row recoveryStartupPruneAge stale, with

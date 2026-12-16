@@ -129,10 +129,12 @@ type identifierR4Window struct {
 	readyReports int
 	appStarted   time.Time
 	// serving is the stack serving the window's database (identifierStackOfPool), nil where none
-	// serves it; readyAt, where the window drained the suggestion outcome sweep itself rather than
-	// opening inside another window, is when the last read of its drain began, from which its span
-	// counts against bound (identifierWindowSpan).
+	// serves it; hold is the hold of the suggestion outcome sweep the window took, nil where it
+	// opened inside another window's hold, and readyAt, where a serving stack readied the window
+	// rather than it opening inside another window, when it took the hold, from which its span
+	// counts beside bound (identifierWindowSpan).
 	serving *identifierRoleStack
+	hold    *identifierSweepHold
 	readyAt time.Time
 	bound   time.Duration
 }
@@ -145,12 +147,12 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 
 // beginR4WindowWithin opens a request's window, bounded at bound, on the database at pool just
 // before the request, after the case's own seeding, and once every worker that passes each event
-// in turn has passed every event committed before it (r4AwaitCursors). Where a stack serves the
-// database, the window opens as a probe's does (identifierWindowReadiness, settling with
-// r4AwaitDuePasses): the suggestion outcome sweep is drained until it owes the window nothing, the
-// window fails before its request where it still owes anything, and it fails at its end where it
-// lasted past bound; a window opened inside another window open on the database only settles,
-// under that window's drain and bound. Where the window reads a stack's fronts, its settle also
+// in turn has passed every event committed before it (r4AwaitCursors). The window takes the hold
+// of the suggestion outcome sweep on the database (identifierTakeSweepHold) and releases it right
+// after its closing snapshot (end); it fails before its request where no hold is taken. Where a
+// stack serves the database, the window opens as a probe's does (identifierWindowReadiness,
+// settling with r4AwaitDuePasses), and a window opened inside another window open on the database
+// only settles, under that window's hold. Where the window reads a stack's fronts, its settle also
 // waits, as the core's settle does, for a listener_ready report due within the window's bound plus
 // identifierReadyLeadMargin (identifierSettleReadyLead, r4AwaitListenerReady), none where the
 // window opens inside another, and the window then waits until no Dispatch process holds a broker
@@ -180,23 +182,31 @@ func beginR4WindowOnAPIHost(t *testing.T, pool *pgxpool.Pool, label string) *ide
 func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors bool, bound time.Duration) *identifierR4Window {
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool), serving: identifierStackOfPool(pool), bound: bound}
+	database := pool.Config().ConnString()
 	if s := w.serving; s != nil {
+		database = s.DatabaseURL
 		nested := s.windowOpenOnDatabase()
-		readiness := s.windowReadiness(t, bound, func(t *testing.T, label string) {
+		readiness := s.windowReadiness(t, func(t *testing.T, label string) {
 			r4AwaitDuePasses(t, s, label)
 			if w.stack != nil {
 				r4AwaitListenerReady(t, w.stack, label, identifierSettleReadyLead(nested, bound))
 			}
 		})
 		readiness.nested = nested
-		readyAt, err := readiness.ready(label)
+		hold, readyAt, err := readiness.ready(label)
 		if err != nil {
 			t.Fatalf("%s R4 window %s: %v", s.Role, label, err)
 		}
-		if !readiness.nested {
-			w.readyAt = readyAt
-			s.drainedWindows(label, readyAt, bound)
+		w.hold, w.readyAt = hold, readyAt
+	} else {
+		hold, err := identifierTakeSweepHold(t, database, label)
+		if err != nil {
+			t.Fatalf("R4 window %s: %v", label, err)
 		}
+		w.hold = hold
+	}
+	if err := identifierHeldWindowRefusal(label, identifierSweepHeld(database)); err != nil {
+		t.Fatalf("R4 window: %v", err)
 	}
 	if w.stack != nil {
 		if front := w.stack.Probes.BrokerFront; front != nil {
@@ -232,7 +242,7 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // of an artifact not deleted, and no statement on that table running, its hasSettlements check),
 // the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check) and
 // the check states settler settling each mark due (identifierCheckStatesOwedBusy, its
-// hasCheckStatesOwed check). The suggestion outcome sweep is drained apart (openR4Window). A pass
+// hasCheckStatesOwed check). The suggestion outcome sweep is held apart (openR4Window). A pass
 // that does not come within r4WindowSettleBound fails the case, named.
 func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 	t.Helper()
@@ -446,8 +456,8 @@ const r4WindowSettleBound = r4PreparedWait
 // has passed, so a stream of new rows each settled by its first reading cannot hold the window
 // open. Every row a window's comparison or single-build oracle (identifierOwnWriteProblems) reads
 // passes through here. Where the window reads a stack's fronts, the delta also carries what they
-// logged (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit). A window that
-// drained the sweep itself fails where its closing snapshot began past its bound (checkWindowSpan).
+// logged (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit). The window
+// releases the hold it took right after its closing snapshot, and logs its span (logWindowSpan).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
@@ -464,11 +474,12 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 		}
 		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
 		if len(waits) == 0 {
+			identifierReleaseSweepHold(t, w.hold)
 			database := w.pool.Config().ConnString()
 			processes := w.processLogs(t, after)
 			closed := time.Now()
 			if !w.readyAt.IsZero() {
-				w.serving.checkWindowSpan(t, identifierWindowSpan{label: w.label, span: after.At.Sub(w.readyAt), bound: w.bound})
+				w.serving.logWindowSpan(t, identifierWindowSpan{label: w.label, span: after.At.Sub(w.readyAt), bound: w.bound})
 			}
 			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), closed, w.caseTables)
 			_, launched := identifierWindowProcesses(processes, identifierTimeWindow{Start: w.before.At, End: closed})
