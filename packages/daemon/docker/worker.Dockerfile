@@ -1746,8 +1746,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # replacement. trixie's package is tmux 3.5a-3 (read 2026-11-18); the toolchain step prints its
 # version.
 # gcc and libc6-dev: the C compiler and the libc headers and startup files Go's cgo builds with. Go
-# refuses -race without cgo, so these are what lets a role run the race detector — the
-# `go test -race …` of CI's envoy-go-race lane — as `CGO_ENABLED=1 go test -race …`, with no CC or
+# refuses -race without cgo, so these are what lets a role run the race detector — what CI runs for
+# the Go test targets marked `race = "on"` — as `CGO_ENABLED=1 go test -race …`, with no CC or
 # linker override; gcc joins go in the toolchain row. libc6-dev is named rather than left to gcc
 # because it is only a Recommends of gcc-14, and Recommends stay out here as everywhere. cgo stays off
 # by default all the same (the final stage's `ENV CGO_ENABLED=0` and the toolchain stage's go.env line
