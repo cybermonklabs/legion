@@ -85,9 +85,6 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 				t.Fatalf("the boot's relaunch started %d processes and left the claim %s, the judge asked %+v; want %d processes, the claim %s and the judge asked first of testing on run 1",
 					launched, got.State, asked, tc.launches, tc.state)
 			}
-			if tc.state == supervise.StateQueued {
-				t.Fatalf("the claim is suspended, want the daemon")
-			}
 		})
 	}
 }

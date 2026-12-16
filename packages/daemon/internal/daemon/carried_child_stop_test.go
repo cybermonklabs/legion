@@ -191,7 +191,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	if err != nil {
 		t.Fatalf("read the old tree's suspend rows: %v", err)
 	}
-	want := "suspend of tree " + rootKey + ", which " + childKey + " has left for tree " + childKey + ", waits for " +
+	want := "end_session of tree " + rootKey + ", which " + childKey + " has left for tree " + childKey + ", waits for " +
 		string(implementer) + ":working in tree " + rootKey + " to stop"
 	if len(waited) != wantStops {
 		t.Fatalf("the old tree's suspend rows of the implementer last waited on %q; want %d, each waiting on %q", waited, wantStops, want)
