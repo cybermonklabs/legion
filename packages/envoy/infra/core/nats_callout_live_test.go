@@ -327,7 +327,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		// Every first connect of this rig goes through connectWhenUp, which retries; the second
 		// container's connects below follow the auth service's own, which does the same (serve).
 		conn := connectWhenUp(t, uri, rig.staticSeed)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		_, err = js.AddStream(&natsgo.StreamConfig{Name: exampleStream, Subjects: []string{"example.>"}})
 		require.NoError(t, err)
@@ -344,7 +344,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		conn, err = testnats.ConnectSeed(t, uri, rig.staticSeed)
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
-		js, err = conn.JetStream()
+		js, err = conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		info, err := js.StreamInfo(exampleStream)
 		require.NoError(t, err)
@@ -368,12 +368,12 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 			rig.requireRequests(t, before+1, "a client that is no static user is sent to the callout")
 			sub, err := client.SubscribeSync(deliverS1)
 			require.NoError(t, err)
-			require.NoError(t, client.Flush())
+			require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 
 			static, _ := connect(t, uri, rig.staticSeed)
 			require.NoError(t, static.Publish(deliverS1, []byte("for S1")))
-			require.NoError(t, static.Flush())
-			msg, err := sub.NextMsg(5 * time.Second)
+			require.NoError(t, static.FlushWithContext(testnats.Context(t)))
+			msg, err := sub.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "the token client shares the static users' account, so it receives their messages")
 			require.Equal(t, "for S1", string(msg.Data))
 
