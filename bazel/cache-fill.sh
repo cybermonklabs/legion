@@ -20,17 +20,24 @@
 #
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
-#       --config=ci --keep_going --nobuild //...` (every non-manual target, under the default
-#       configuration), then, on the platform ci.yaml's targets job runs on, `bazel mod graph
-#       --output=json`, the module graph that job's bazel-diff reads, whose module archives no
-#       --nobuild analysis fetches, then `--nobuild` over that platform's class population, which covers the
+#       --config=ci --keep_going --nobuild --build_tag_filters=-image-inputs //...` (every
+#       non-manual target but those tagged image-inputs, under the default configuration), then,
+#       on the platform ci.yaml's targets job runs on, `bazel mod graph --output=json`, the module
+#       graph that job's bazel-diff reads, whose module archives no --nobuild analysis fetches, then
+#       `--nobuild` over that platform's class population, which covers the
 #       manual targets the legs run. The population is `tests(//...)` except the tests tagged
 #       ci-inner (a wrapper's inner test, which only its wrapper runs), cut by the class tags to
 #       the classes whose test job runs on that platform: test-arm64 runs the arm64 class (no
 #       `x86_64` or `browser` tag), test-x86_64 the x86_64 class (`x86_64` and not `browser`), and
 #       test-browser the browser class (`browser`), each on its job's runner. A platform whose jobs
-#       include no test job gets the //... analysis alone. No build action is executed. Any
-#       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
+#       include no test job gets the //... analysis alone. No build action is executed. Each
+#       analysis leaves out the targets tagged image-inputs (bazel/oci/defs.bzl): their context
+#       repositories, gigabytes of the worker image's downloads, reach the image leg through the
+#       remote cache's downloader, never through this entry, which every job restores
+#       (.github/ci-notes/ci-caches.md#the-remote-downloader). After the analyses,
+#       bazel/image-contexts-unfetched.sh reads this run's output base and fails the fill when it
+#       holds a context repository. Any failure exits 1, so the workflow saves nothing and keeps
+#       main's last good entry. Then keeps
 #       only repository cache entries read or written by this run (newer than the moment this verb
 #       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
 #       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
@@ -138,11 +145,13 @@ case "${1:-}" in
     mapfile -t classes < <(sed '/^$/d' <<< "$found")
     failed=0
     # fetch_batch <name> <bazel build argument...>: one --nobuild analysis, counted when it fails.
+    # It leaves out the targets tagged image-inputs, whose context repositories this entry never
+    # holds (the header says why).
     fetch_batch() {
       local name=$1
       shift
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*"
-      if ! "$bazel" build --config=ci --keep_going --nobuild "$@"; then
+      if ! "$bazel" build --config=ci --keep_going --nobuild --build_tag_filters=-image-inputs "$@"; then
         echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed"
         failed=1
       fi
@@ -189,6 +198,12 @@ case "${1:-}" in
         echo "::error::cache-fill: repository ($os/$arch): $name: bazel query $expression failed"
         failed=1
       fi
+    fi
+    # The analyses fetched no context repository of the worker image: a target that reaches one
+    # and lacks the image-inputs tag would put gigabytes into the entry every job restores.
+    if ! BAZEL=$bazel bazel/image-contexts-unfetched.sh; then
+      echo "::error::cache-fill: repository ($os/$arch): bazel/image-contexts-unfetched.sh failed (above), so this fill saves nothing"
+      failed=1
     fi
     if [ "$failed" != 0 ]; then
       exit 1

@@ -64,7 +64,8 @@ func inheritedListener(fd int) (net.Listener, error) {
 // Target is the bucket its endpoint, bucket and region name: aws, the S3 bucket of baseEnv; r2, the
 // R2 bucket of r2Env; empty, any other. Credentials is the credential its environment holds:
 // session, the AWS session of baseEnv; key, the R2 key of r2Env with no session token; empty, any
-// other. SecretInArguments is whether a credential of either is on its command line.
+// other. SecretInArguments is whether a credential of either is on its command line. AssetAPI is
+// whether its command line turns on the Remote Asset API, which Bazel's remote downloader calls.
 type observed struct {
 	Prefix            string `json:"prefix"`
 	Target            string `json:"target"`
@@ -75,6 +76,7 @@ type observed struct {
 	Uploaders         string `json:"uploaders"`
 	ACDepsCheck       bool   `json:"ac_deps_check"`
 	StorageMode       string `json:"storage_mode"`
+	AssetAPI          bool   `json:"asset_api"`
 }
 
 // The R2 settings r2Env gives: the endpoint holds the account id, so it and the bucket are private.
@@ -134,6 +136,7 @@ func helper(mode string) error {
 	}
 	_, plain := a["--s3.disable_ssl"]
 	_, noDepsCheck := a["--disable_grpc_ac_deps_check"]
+	_, assetAPI := a["--experimental_remote_asset_api"]
 	seen := observed{
 		Prefix:            strings.Trim(a["--s3.prefix"], "/"),
 		Target:            target(a),
@@ -144,6 +147,7 @@ func helper(mode string) error {
 		Uploaders:         a["--num_uploaders"],
 		ACDepsCheck:       !noDepsCheck,
 		StorageMode:       a["--storage_mode"],
+		AssetAPI:          assetAPI,
 	}
 	if err := os.MkdirAll(a["--dir"], 0o700); err != nil {
 		return err
@@ -510,7 +514,7 @@ func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 			if err := json.Unmarshal([]byte(record), &got); err != nil {
 				t.Fatalf("the cache's start was not observed: %v", err)
 			}
-			want := observed{Prefix: c.prefix, Target: "aws", HTTPS: true, Credentials: "session", Uploaders: "16", ACDepsCheck: true, StorageMode: "uncompressed"}
+			want := observed{Prefix: c.prefix, Target: "aws", HTTPS: true, Credentials: "session", Uploaders: "16", ACDepsCheck: true, StorageMode: "uncompressed", AssetAPI: true}
 			if c.backend == "r2" {
 				want.Target, want.Credentials, want.StorageMode = "r2", "key", "zstd"
 			}
@@ -543,7 +547,9 @@ func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 				}
 			}
 			// Bazel's defaults stay: top-level downloads, and 5 retries of a command that lost an input.
-			for _, option := range []string{"--remote_upload_local_results=false", "--remote_download_outputs", "--experimental_remote_cache_eviction_retries"} {
+			// No remote downloader: only the image leg names one, in its own runtime.bazelrc
+			// (.github/scripts/ci-leg.sh prepare), so every other job keeps fetching as before.
+			for _, option := range []string{"--remote_upload_local_results=false", "--remote_download_outputs", "--experimental_remote_cache_eviction_retries", "experimental_remote_downloader"} {
 				if strings.Contains(rc, option) {
 					t.Errorf("~/.bazelrc sets %s:\n%s", option, rc)
 				}

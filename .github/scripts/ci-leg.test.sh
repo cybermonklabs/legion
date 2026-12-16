@@ -61,7 +61,13 @@
 #     in the frozen runtime.bazelrc; leg/image-inputs and leg/oci-archive-tests from the part's
 #     tags; for a part that holds an oci-archive test, the ordinary run's execution log and the
 #     evidence step's oci-archives.txt and disk.txt, an UNKNOWN reading of which warns and fails
-#     nothing; and the usage errors.
+#     nothing; for a part that holds an image-inputs test, the contexts JSON built, and on the
+#     group route the remote downloader file with ~/.bazelrc's last remote cache, written only
+#     after an upstream fetch, into an empty repository cache, of each context whose lock the
+#     change edits, of every one with the no-base fact or a change to bazel/oci/*.bzl; on the full
+#     route the upstream fetch of every one and no downloader; a failed fetch, a git error, no
+#     remote cache, a context with no lock and a JSON with no context refused by name; a part with
+#     no image-inputs test fetching nothing; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
@@ -145,6 +151,13 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #   build //tools/bazelci/cmd/runtime-inputs, info execution_root and cquery --output=files of
 #         it   name $work/execroot's stand-in runtime-inputs program (below), which the browser
 #         service step runs itself;
+#   build //packages/daemon:worker_image_contexts_json and cquery --output=files of it
+#         put $STUB_CONTEXTS_JSON, where set, at the output path in $work/execroot, and name it;
+#   fetch --force --repository_cache=DIR --repo=@<repo>...
+#         logs a `fetch-state` line, the count of entries DIR holds and whether
+#         runtime.bazelrc.d/remote-downloader.bazelrc exists, at the call; then, where
+#         $STUB_FETCH_EXIT is set, prints Bazel's checksum line and exits with it;
+#   mod show_repo @<repo>...   prints $STUB_SHOW_REPO, the repositories as Bazel prints them;
 #   run //bazel/tools:publish_bun_checkout   prints that it published;
 #   run //tools/bazelci/cmd/bazel-cache -- verdict ... BEP
 #         runs $STUB_READER where the harness has the real reader, else prints
@@ -176,11 +189,37 @@ case "$command" in
       echo "stand-in bazel: the build of ${!#} failed" >&2
       exit 1
     fi
+    if [ "${!#}" = //packages/daemon:worker_image_contexts_json ]; then
+      json=$STUB_EXECROOT/bazel-out/bin/packages/daemon/worker_image_contexts.json
+      rm -f "$json"
+      if [ -n "${STUB_CONTEXTS_JSON:-}" ]; then
+        mkdir -p "${json%/*}"
+        cp "$STUB_CONTEXTS_JSON" "$json"
+      fi
+      exit 0
+    fi
     mkdir -p "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries"
     for name in natsd fixturebuckets listener; do
       printf '#!/bin/sh\n' > "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
       chmod +x "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
     done
+    ;;
+  fetch)
+    cache=
+    for argument in "$@"; do
+      case "$argument" in --repository_cache=*) cache=${argument#*=} ;; esac
+    done
+    printf 'fetch-state cache-entries=%s downloader=%s\n' \
+      "$(find "$cache" -mindepth 1 2> /dev/null | wc -l | tr -d ' ')" \
+      "$([ -e "$RUNNER_TEMP/runtime.bazelrc.d/remote-downloader.bazelrc" ] && echo yes || echo no)" >> "$STUB_LOG"
+    if [ -n "${STUB_FETCH_EXIT:-}" ]; then
+      echo "ERROR: Error downloading [https://example.invalid/a-2.tar] to a-2.tar: Checksum was 1111 but wanted 2222" >&2
+      exit "$STUB_FETCH_EXIT"
+    fi
+    ;;
+  mod)
+    [ "$1" = show_repo ] || { echo "stand-in bazel: no answer for mod $1" >&2; exit 2; }
+    cat "$STUB_SHOW_REPO"
     ;;
   info)
     case "${!#}" in
@@ -190,8 +229,11 @@ case "$command" in
     esac
     ;;
   cquery)
-    [ "${!#}" = //tools/bazelci/cmd/runtime-inputs ] || exit 2
-    echo bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs
+    case "${!#}" in
+      //tools/bazelci/cmd/runtime-inputs) echo bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs ;;
+      //packages/daemon:worker_image_contexts_json) echo bazel-out/bin/packages/daemon/worker_image_contexts.json ;;
+      *) exit 2 ;;
+    esac
     ;;
   test)
     bep= log=
@@ -339,8 +381,10 @@ esac
 STUB
 # The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh asks
 # on a pull_request or schedule event (a shallow checkout, its fetch, which exits
-# $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT), ci-leg.sh's update-ref, and
-# prepare's fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
+# $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT), ci-leg.sh's update-ref,
+# prepare's fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too, and the image leg's
+# `diff --quiet <base> HEAD -- <pathspec>`: exit 128 where the pathspec is $STUB_GIT_DIFF_ERROR,
+# 1 where a path of $STUB_GIT_CHANGED (one a line) matches it as a git pathspec does, else 0.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -350,6 +394,14 @@ case "$*" in
   "fetch "*) exit "${STUB_GIT_FETCH_EXIT:-0}" ;;
   "rev-parse HEAD^1") echo "$STUB_FIRST_PARENT" ;;
   "update-ref refs/remotes/origin/main "*) ;;
+  "diff --quiet "*)
+    spec=${!#}
+    [ "$spec" != "${STUB_GIT_DIFF_ERROR:-}" ] || exit 128
+    while IFS= read -r changed; do
+      # shellcheck disable=SC2053 # the pathspec is a pattern, as git reads it
+      if [ -n "$changed" ] && [[ $changed == $spec ]]; then exit 1; fi
+    done <<<"${STUB_GIT_CHANGED:-}"
+    ;;
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
@@ -385,11 +437,13 @@ new_case() {
     STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON \
-    STUB_ORDINARY_LOG STUB_SPAWNS
+    STUB_ORDINARY_LOG STUB_SPAWNS STUB_CONTEXTS_JSON STUB_SHOW_REPO STUB_FETCH_EXIT STUB_GIT_CHANGED \
+    STUB_GIT_DIFF_ERROR
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
   actions=true
+  leg_home=$HOME
 }
 
 # select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
@@ -417,7 +471,7 @@ leg() {
   status=0
   out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
-    GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
+    GITHUB_ACTIONS="$actions" HOME="$leg_home" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
@@ -1443,11 +1497,52 @@ check "writes no stamp option" "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.b
 # reads no history, so a part that holds it fetches none.
 worker_image=//packages/daemon:worker_image
 modes_test=//bazel/oci:context_modes_test
+# The worker image's context repositories in a leg whose part holds an image-inputs test
+# (.github/ci-notes/ci-caches.md#the-remote-downloader).
+base_ref=ghcr.io/cybermonklabs/legion/ci@sha256:$(printf 'a%.0s' {1..64})
+lock_a=packages/daemon/docker/pins/fetch-a.lock
+lock_b=packages/daemon/docker/pins/fetch-b.lock
+downloader_lines="test:ci --experimental_remote_downloader=grpc://127.0.0.1:9092
+test:ci --experimental_remote_downloader_propagate_credentials=true"
+# fetches: the stand-in's fetch calls, one a line.
+fetches() { grep '^fetch ' <<<"$calls" || true; }
+downloader_file() { test -e "$temp/runtime.bazelrc.d/remote-downloader.bazelrc" && echo yes || echo no; }
+# context_stubs: what an image-inputs part's prepare reads: a stand-in ~/.bazelrc as setup-bazel
+# writes it, whose last remote cache is grpc://127.0.0.1:9092; the stand-in JSON of one base and
+# two contexts; and show_repo's answer for the two, as Bazel 8.9.0 prints it (a main-repository
+# label as "//<package>:<name>").
+context_stubs() {
+  leg_home=$temp/home
+  mkdir -p "$leg_home"
+  printf '%s\n' "common --repository_cache=/tmp/legion-bazel/repository-cache" "common --remote_cache=grpc://127.0.0.1:9091" \
+    "common --remote_upload_local_results=true" "common --remote_cache=grpc://127.0.0.1:9092" > "$leg_home/.bazelrc"
+  jq -n --arg base "$base_ref" \
+    '{bases: {($base): "@worker_base_a//:context"}, contexts: {"fetch-a": "@worker_fetch_a//:context", "fetch-b": "@worker_fetch_b//:context"}}' \
+    > "$temp/contexts.json"
+  local repo
+  for repo in a b; do
+    printf '## @worker_fetch_%s:\n# <builtin>\ndockerfile_fetch(\n  name = "+_repo_rules7+worker_fetch_%s",\n  _original_name = "worker_fetch_%s",\n  lock = "//packages/daemon:docker/pins/fetch-%s.lock",\n)\n# Rule +_repo_rules7+worker_fetch_%s instantiated at (most recent call last):\n#   <builtin> in <toplevel>\n\n' \
+      "$repo" "$repo" "$repo" "$repo" "$repo"
+  done > "$temp/show-repo.txt"
+  export STUB_CONTEXTS_JSON=$temp/contexts.json STUB_SHOW_REPO=$temp/show-repo.txt
+}
+# image_leg <route>: test-x86_64 leg 4 on the route, its part the worker image's test, tagged
+# image-inputs, with context_stubs.
+image_leg() {
+  select_leg test-x86_64 4 "[\"$worker_image\"]" '[]' '.legs["test-x86_64"]["4"].bun_checkout = true'
+  route_to "$1"
+  export STUB_INHERITS="$inherits_all
+image-inputs $worker_image
+oci-archive $worker_image"
+  context_stubs
+}
+
 new_case "a part that holds the worker image's test fetches no history"
 select_leg test-x86_64 4 "[\"//:pass_test\", \"$worker_image\"]" '[]' '.legs["test-x86_64"]["4"].bun_checkout = true'
 export STUB_INHERITS="$inherits_all
 image-inputs $worker_image
 oci-archive $worker_image"
+context_stubs
 leg prepare test-x86_64 4
 check "exits 0" "$(is "$status" 0)"
 check "records no git fetch" "$(is "$(count "$git_calls" "fetch ")" 0)"
@@ -1462,6 +1557,7 @@ export STUB_INHERITS="$inherits_all
 image-inputs $worker_image
 oci-archive $worker_image
 oci-archive $modes_test"
+context_stubs
 leg prepare test-x86_64 4
 check "exits 0" "$(is "$status" 0)"
 check "asks Bazel for the part's image-inputs tests" \
@@ -1514,6 +1610,136 @@ check "warns that it cannot say whether the archive was served" \
 leg verdict test-x86_64 4
 check "the verdict exits 0" "$(is "$status" 0)"
 check "the verdict passes the part's tests" "$(contains "$out" "PASS, every label of its part PASS and complete")"
+
+new_case "an image-inputs leg on the group route whose change edits no context lock writes the remote downloader and fetches nothing from upstream"
+image_leg group
+leg prepare test-x86_64 4
+check "exits 0" "$(is "$status" 0)"
+check "builds the contexts JSON" "$(has "$calls" "build --config=ci //packages/daemon:worker_image_contexts_json")"
+check "reads every context repository's lock with one show_repo" "$(is "$(grep '^mod ' <<<"$calls")" "mod show_repo @worker_fetch_a @worker_fetch_b")"
+check "compares bazel/oci's .bzl files and each lock with the change base" \
+  "$(is "$(grep '^diff ' <<<"$git_calls")" "diff --quiet $base_sha HEAD -- bazel/oci/*.bzl
+diff --quiet $base_sha HEAD -- $lock_a
+diff --quiet $base_sha HEAD -- $lock_b")"
+check "records no fetch" "$(is "$(fetches)" "")"
+check "the downloader file holds exactly the two lines, with ~/.bazelrc's last remote cache" \
+  "$(is "$(cat "$temp/runtime.bazelrc.d/remote-downloader.bazelrc")" "$downloader_lines")"
+leg service test-x86_64 4
+check "the service step exits 0" "$(is "$status" 0)"
+check "the frozen runtime.bazelrc holds both lines" \
+  "$(is "$(grep -c -x -F -e "test:ci --experimental_remote_downloader=grpc://127.0.0.1:9092" -e "test:ci --experimental_remote_downloader_propagate_credentials=true" "$temp/runtime.bazelrc")" 2)"
+
+new_case "a group-route image leg whose change edits one context's lock fetches that repository alone from upstream, before it writes the downloader"
+image_leg group
+export STUB_GIT_CHANGED=$lock_a
+leg prepare test-x86_64 4
+check "exits 0" "$(is "$status" 0)"
+check "fetches @worker_fetch_a alone, with --force, into a repository cache of its own" \
+  "$(is "$(fetches | sed "s#--repository_cache=$temp/upstream-repository-cache\.[^ ]*#--repository_cache=DIR#")" "fetch --force --repository_cache=DIR --repo=@worker_fetch_a")"
+check "fetches no @worker_fetch_b" "$(is "$(count "$calls" "--repo=@worker_fetch_b")" 0)"
+check "the repository cache held no entry, and the downloader file did not exist yet, at the fetch" \
+  "$(is "$(grep '^fetch-state ' <<<"$calls")" "fetch-state cache-entries=0 downloader=no")"
+check "names the repository and its lock" "$(has "$out" "  @worker_fetch_a $lock_a")"
+check "says it fetched one repository from upstream, for the lock" \
+  "$(contains "$out" "fetched 1 context repositories from their upstream URLs into an empty repository cache, with no remote downloader (the context locks this change edits: $lock_a)")"
+check "then writes the downloader file" "$(is "$(cat "$temp/runtime.bazelrc.d/remote-downloader.bazelrc")" "$downloader_lines")"
+
+new_case "the hand-edited lock case run through this branch fails"
+image_leg group
+export STUB_GIT_CHANGED=$lock_a STUB_FETCH_EXIT=1
+leg prepare test-x86_64 4
+check "exits 1" "$(is "$status" 1)"
+check "shows Bazel's checksum line" "$(contains "$err" "Checksum was 1111 but wanted 2222")"
+check "names the repository and its lock" \
+  "$(contains "$err" "the upstream fetch of the context locks this change edits: $lock_a failed: @worker_fetch_a; a context's URL no longer serves the bytes its lock names")"
+check "writes no downloader file" "$(is "$(downloader_file)" no)"
+
+new_case "with the no-base fact, every context repository is fetched from upstream"
+image_leg group
+actions=false
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+leg prepare test-x86_64 4
+check "exits 0" "$(is "$status" 0)"
+check "fetches every base and context repository at once" \
+  "$(is "$(fetches | sed "s#--repository_cache=$temp/upstream-repository-cache\.[^ ]*#--repository_cache=DIR#")" "fetch --force --repository_cache=DIR --repo=@worker_base_a --repo=@worker_fetch_a --repo=@worker_fetch_b")"
+check "compares nothing and reads no lock" "$(is "$(grep -c '^diff ' <<<"$git_calls" || true) $(count "$calls" "show_repo")" "0 0")"
+check "before the downloader file exists" "$(is "$(grep '^fetch-state ' <<<"$calls")" "fetch-state cache-entries=0 downloader=no")"
+check "then writes it" "$(is "$(downloader_file)" yes)"
+
+new_case "a change to bazel/oci/inputs.bzl fetches every context and base repository from upstream, though no lock changed"
+image_leg group
+export STUB_GIT_CHANGED=bazel/oci/inputs.bzl
+leg prepare test-x86_64 4
+check "exits 0" "$(is "$status" 0)"
+check "fetches every label of the JSON's bases and contexts, in one fetch" \
+  "$(is "$(fetches | sed "s#--repository_cache=$temp/upstream-repository-cache\.[^ ]*#--repository_cache=DIR#")" "fetch --force --repository_cache=DIR --repo=@worker_base_a --repo=@worker_fetch_a --repo=@worker_fetch_b")"
+check "before the downloader file exists" "$(is "$(grep '^fetch-state ' <<<"$calls")" "fetch-state cache-entries=0 downloader=no")"
+check "reads no lock: the rules' change takes every repository" "$(is "$(count "$calls" "show_repo")" 0)"
+check "says why" "$(contains "$out" "every context and base repository is fetched from upstream, for the repository rules this change edits: bazel/oci/\*.bzl")"
+check "then writes the downloader file" "$(is "$(downloader_file)" yes)"
+
+new_case "a git error is no skip"
+image_leg group
+export STUB_GIT_DIFF_ERROR=$lock_b
+leg prepare test-x86_64 4
+check "exits 1" "$(is "$status" 1)"
+check "names the path and the exit" "$(contains "$err" "git diff of $lock_b against LEGION_BASE_SHA exited 128")"
+check "records no fetch" "$(is "$(fetches)" "")"
+check "writes no downloader file" "$(is "$(downloader_file)" no)"
+
+new_case "a full-route image leg fetches every context from upstream into an empty repository cache and writes no downloader"
+image_leg full
+jq -n '{bases: {"ref-a": "@worker_a//:context"}, contexts: {"b": "@worker_b//:context"}}' > "$temp/contexts.json"
+leg prepare test-x86_64 4
+check "exits 0" "$(is "$status" 0)"
+check "fetches both labels' repositories, with --force, into a repository cache of its own" \
+  "$(is "$(fetches | sed "s#--repository_cache=$temp/upstream-repository-cache\.[^ ]*#--repository_cache=DIR#")" "fetch --force --repository_cache=DIR --repo=@worker_a --repo=@worker_b")"
+check "the repository cache held no entry at the fetch" "$(is "$(grep '^fetch-state ' <<<"$calls")" "fetch-state cache-entries=0 downloader=no")"
+check "compares no lock" "$(is "$(grep -c '^diff ' <<<"$git_calls" || true) $(count "$calls" "show_repo")" "0 0")"
+check "writes no downloader file" "$(is "$(downloader_file)" no)"
+check "says the full route writes none" "$(contains "$out" "the full route writes no remote downloader")"
+
+new_case "a failed upstream fetch fails the leg, naming it"
+image_leg full
+export STUB_FETCH_EXIT=1
+leg prepare test-x86_64 4
+check "exits 1" "$(is "$status" 1)"
+check "names the fetch and its repositories" \
+  "$(contains "$err" "the upstream fetch of the full route failed: @worker_base_a @worker_fetch_a @worker_fetch_b")"
+
+new_case "an image-inputs leg with no remote cache in ~/.bazelrc fails by name"
+image_leg group
+printf '%s\n' "common --repository_cache=/tmp/legion-bazel/repository-cache" > "$leg_home/.bazelrc"
+leg prepare test-x86_64 4
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "the image leg reads its contexts through the remote cache's downloader, and ~/.bazelrc names no remote cache")"
+check "writes no downloader file" "$(is "$(downloader_file)" no)"
+
+new_case "an image-inputs leg whose show_repo names no lock for a context fails by name"
+image_leg group
+sed -i '/fetch-b.lock/d' "$temp/show-repo.txt"
+leg prepare test-x86_64 4
+check "exits 1" "$(is "$status" 1)"
+check "names the repository" "$(contains "$err" "bazel mod show_repo names no lock of the main repository for @worker_fetch_b")"
+check "writes no downloader file" "$(is "$(downloader_file)" no)"
+
+new_case "an image-inputs leg whose contexts JSON names no context fails by name"
+image_leg group
+jq -n '{bases: {}, contexts: {}}' > "$temp/contexts.json"
+leg prepare test-x86_64 4
+check "exits 1" "$(is "$status" 1)"
+check "names the JSON" "$(contains "$err" "with at least one context, so this image leg cannot say which context repositories it reads")"
+check "records no fetch and writes no downloader file" "$(is "$(fetches)$(downloader_file)" no)"
+
+new_case "a leg with no image-inputs test writes no downloader and fetches nothing"
+select_leg test-x86_64 4 '["//:pass_test"]' '[]' '.legs["test-x86_64"]["4"].bun_checkout = true'
+route_to group
+export STUB_INHERITS=$inherits_all STUB_CONTEXTS_JSON=$temp/contexts.json
+leg prepare test-x86_64 4
+check "exits 0" "$(is "$status" 0)"
+check "builds no contexts JSON, reads no lock and fetches nothing" \
+  "$(is "$(count "$calls" "worker_image_contexts_json") $(count "$calls" "show_repo") $(fetches)" "0 0 ")"
+check "writes no downloader file" "$(is "$(downloader_file)" no)"
 
 new_case "prepare needs no host PostgreSQL client for api_group2_test"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

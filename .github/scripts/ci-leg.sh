@@ -113,6 +113,20 @@
 #             leg/image-inputs and leg/oci-archive-tests, the part's tests tagged image-inputs
 #             (they read the worker image's context repositories) and oci-archive (they build an
 #             OCI archive), one label a line, each from a bazel query of the part's tags;
+#             where leg/image-inputs names a test, the context repositories' source
+#             (.github/ci-notes/ci-caches.md#the-remote-downloader): it builds
+#             //packages/daemon:worker_image_contexts_json, the labels of the image's bases and
+#             contexts; on the full route it fetches every one of them from its upstream URLs
+#             (`bazel fetch --force` into an empty repository cache) and writes no downloader; on
+#             every other route it fetches the same way each context repository whose lock file
+#             (its rule's lock attribute, read with `bazel mod show_repo`) differs between
+#             LEGION_BASE_SHA and HEAD, or every context and base repository with the no-base fact
+#             or when the change edits a .bzl file under bazel/oci/, and only then writes
+#             runtime.bazelrc.d/remote-downloader.bazelrc, two lines, `test:ci
+#             --experimental_remote_downloader=<the last common --remote_cache= of ~/.bazelrc>` and
+#             `test:ci --experimental_remote_downloader_propagate_credentials=true`, which the
+#             service step adds to runtime.bazelrc. A failed fetch, a git diff that exits neither 0
+#             nor 1, and a ~/.bazelrc with no remote cache each fail the leg by name;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
 #             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
@@ -494,15 +508,178 @@ cmd_prepare() {
   fi
   mkdir -p "$legdir"
   # The part's tests that read the worker image's context repositories, and those that build an
-  # OCI archive (bazel/oci/defs.bzl tags both): the ordinary run writes its execution log for the
-  # second, which the evidence step reads.
+  # OCI archive (bazel/oci/defs.bzl tags both): the first decide where the leg's context bytes
+  # come from (image_contexts), and the ordinary run writes its execution log for the second,
+  # which the evidence step reads.
   query_part "the part's tests tagged image-inputs" "attr(tags, \"\\bimage-inputs\\b\", $(part_set))" > "$legdir/image-inputs"
   query_part "the part's tests tagged oci-archive" "attr(tags, \"\\boci-archive\\b\", $(part_set))" > "$legdir/oci-archive-tests"
+  if [ -s "$legdir/image-inputs" ]; then
+    image_contexts
+  fi
   # The part's Go tests, whose executed results the evidence step converts to test2json events.
   go_tests > "$legdir/go-tests"
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
+}
+
+# image_contexts: where the context repositories of the worker image come from in a leg whose
+# part holds an image-inputs test (the header's prepare). On the full route, every one from its
+# upstream URLs, and no remote downloader; on every other route, from upstream each one whose
+# repository rule may name other bytes than the cache holds under its sha256 (changed_lock_repos),
+# then every blob through the remote cache's downloader.
+# why: .github/ci-notes/ci-caches.md#the-remote-downloader
+image_contexts() {
+  local json route
+  json=$(contexts_json)
+  route=$(field route)
+  if [ "$route" = full ]; then
+    context_repos "$json" bases contexts
+    upstream_contexts "the full route" "${named_repos[@]}"
+    echo "ci-leg: $job leg $leg: the full route writes no remote downloader: the ordinary run reads the repositories it fetched from upstream"
+    return 0
+  fi
+  changed_lock_repos "$json"
+  if [ "${#changed_repos[@]}" -gt 0 ]; then
+    upstream_contexts "$changed_reason" "${changed_repos[@]}"
+  fi
+  remote_downloader
+}
+
+# contexts_json: builds //packages/daemon:worker_image_contexts_json, the worker image's two
+# tables, {"bases": {<FROM reference>: <label>}, "contexts": {<name>: <label>}}, and prints its
+# path, read as ci-leg.sh reads a built tool's (browser_identities). A failed build, or a JSON of
+# another shape, fails the leg by name.
+contexts_json() {
+  local target=//packages/daemon:worker_image_contexts_json root files
+  bazel build --config=ci "$target" >&2 ||
+    fail "building $target failed, so this image leg cannot say which context repositories it reads"
+  root=$(bazel info --config=ci execution_root) || fail "reading the execution root for $target failed"
+  files=$(bazel cquery --config=ci --output=files "$target") || fail "reading the output of $target failed"
+  jq -e '(.bases | type) == "object" and (.contexts | type) == "object" and (.contexts | length) > 0' "$root/$files" > /dev/null 2>&1 ||
+    fail "$target wrote $root/$files, which is not {\"bases\": {...}, \"contexts\": {...}} with at least one context, so this image leg cannot say which context repositories it reads"
+  printf '%s\n' "$root/$files"
+}
+
+# context_repos <json> <table>...: sets named_repos to the repository (@<name>) of each label of
+# the tables, in the JSON's order; a label of another shape fails the leg by name. It sets an
+# array, not printed lines, so that its failure fails the leg rather than a subshell.
+context_repos() {
+  local json=$1 table label labels
+  shift
+  named_repos=()
+  for table in "$@"; do
+    labels=$(jq -r --arg table "$table" '.[$table][]' "$json") || fail "reading the $table of $json failed"
+    while IFS= read -r label; do
+      [ -n "$label" ] || continue
+      [[ $label =~ ^(@[A-Za-z0-9_.+~-]+)//[^[:space:]]*$ ]] ||
+        fail "$json: the $table label \"$label\" names no external repository (@<name>//...)"
+      named_repos+=("${BASH_REMATCH[1]}")
+    done <<<"$labels"
+  done
+}
+
+# changed_lock_repos <json>: sets changed_repos to the context repositories this leg fetches from
+# upstream before it writes the downloader, and changed_reason to why, and prints each with its
+# reason. The downloader serves a blob by its sha256 alone, so it cannot see a lock row whose URL
+# moved while its sha256 stayed: each context repository whose lock attribute (read with one
+# `bazel mod show_repo`, which fetches nothing) names a file `git diff --quiet "$LEGION_BASE_SHA"
+# HEAD --` reports changed (exit 1; 0 is unchanged, and any other exit fails the leg, never a
+# skip). Every context and base repository with the no-base fact, which has no base to compare
+# with, and when the change edits a .bzl file under bazel/oci/ (inputs.bzl and what it may load:
+# a change to the rules' URL logic can change every URL while every lock stays the same).
+changed_lock_repos() {
+  local json=$1 status
+  changed_repos=()
+  changed_reason=
+  if [ -z "${LEGION_BASE_SHA:-}" ]; then
+    context_repos "$json" bases contexts
+    changed_repos=("${named_repos[@]}")
+    changed_reason="the no-base fact (CI_COMPARISON_KIND=none), which compares no lock"
+  else
+    status=0
+    git diff --quiet "$LEGION_BASE_SHA" HEAD -- 'bazel/oci/*.bzl' || status=$?
+    case "$status" in
+      0) ;;
+      1)
+        context_repos "$json" bases contexts
+        changed_repos=("${named_repos[@]}")
+        changed_reason="the repository rules this change edits: bazel/oci/*.bzl"
+        ;;
+      *) fail "git diff of bazel/oci/*.bzl against LEGION_BASE_SHA exited $status" ;;
+    esac
+  fi
+  if [ "${#changed_repos[@]}" -gt 0 ]; then
+    echo "ci-leg: $job leg $leg: every context and base repository is fetched from upstream, for $changed_reason:"
+    printf '  %s\n' "${changed_repos[@]}"
+    return 0
+  fi
+  local repos=() shown repo lock path paths=()
+  context_repos "$json" contexts
+  repos=("${named_repos[@]}")
+  shown=$(bazel mod show_repo "${repos[@]}") || fail "bazel mod show_repo of the context repositories failed, so this image leg cannot read their locks"
+  echo "ci-leg: $job leg $leg: the context repositories whose lock this change edits (git diff against LEGION_BASE_SHA $LEGION_BASE_SHA):"
+  for repo in "${repos[@]}"; do
+    # Bazel prints a section `## <repo>:` for each repository, and a label attribute of the main
+    # repository as "//<package>:<name>" (or "@@//...").
+    lock=$(awk -v header="## $repo:" '
+      /^## / { in_repo = ($0 == header) }
+      in_repo && /^  lock = "/ { sub(/^  lock = "/, ""); sub(/",?$/, ""); print }
+    ' <<<"$shown")
+    [[ $lock =~ ^(@@?)?//([^:]*):([^[:space:]]+)$ ]] ||
+      fail "bazel mod show_repo names no lock of the main repository for $repo (\"$lock\"), so this image leg cannot say whether its lock changed"
+    path=${BASH_REMATCH[2]:+${BASH_REMATCH[2]}/}${BASH_REMATCH[3]}
+    status=0
+    git diff --quiet "$LEGION_BASE_SHA" HEAD -- "$path" || status=$?
+    case "$status" in
+      0) ;;
+      1)
+        changed_repos+=("$repo")
+        paths+=("$path")
+        echo "  $repo $path"
+        ;;
+      *) fail "git diff of $path against LEGION_BASE_SHA exited $status" ;;
+    esac
+  done
+  if [ "${#changed_repos[@]}" -eq 0 ]; then
+    echo "  none: no lock of the ${#repos[@]} context repositories changed"
+  else
+    changed_reason="the context locks this change edits: $(printf '%s\n' "${paths[@]}" | sort -u | paste -sd ' ' -)"
+  fi
+}
+
+# upstream_contexts <reason> <repo>...: fetches the repositories from their upstream URLs into an
+# empty repository cache, with no remote downloader (prepare writes it after this), so each blob
+# comes from the URLs its rule names and is held to its sha256 there. A failure fails the leg.
+upstream_contexts() {
+  local reason=$1 cache repo args=()
+  shift
+  cache=$(mktemp -d "$RUNNER_TEMP/upstream-repository-cache.XXXX")
+  for repo in "$@"; do
+    args+=("--repo=$repo")
+  done
+  bazel fetch --force --repository_cache="$cache" "${args[@]}" ||
+    fail "the upstream fetch of $reason failed: $*; a context's URL no longer serves the bytes its lock names (Bazel's error above)"
+  echo "ci-leg: $job leg $leg: fetched $# context repositories from their upstream URLs into an empty repository cache, with no remote downloader ($reason)"
+}
+
+# remote_downloader: writes runtime.bazelrc.d/remote-downloader.bazelrc, which the service step
+# adds to the frozen runtime.bazelrc, so the leg's test runs fetch each context blob through the
+# job's remote cache, which serves it by its sha256 from the bucket or fetches it from the URLs
+# itself: the cache is the last `common --remote_cache=` of ~/.bazelrc (setup-bazel's
+# remote-cache.sh start). Bazel forwards the credentials a rule gives a download (ghcr.io's token
+# for a base image's blob) only with propagate_credentials. There is no local fallback: a blob the
+# cache cannot serve fails the leg, naming it.
+remote_downloader() {
+  local cache=
+  if [ -f "$HOME/.bazelrc" ]; then
+    cache=$(sed -n 's/^common --remote_cache=//p' "$HOME/.bazelrc" | tail -n 1)
+  fi
+  [ -n "$cache" ] || fail "the image leg reads its contexts through the remote cache's downloader, and ~/.bazelrc names no remote cache"
+  mkdir -p "$rc_lines"
+  printf '%s\n' "test:ci --experimental_remote_downloader=$cache" \
+    "test:ci --experimental_remote_downloader_propagate_credentials=true" > "$rc_lines/remote-downloader.bazelrc"
+  echo "ci-leg: $job leg $leg: the leg's test runs fetch each context blob through the remote cache's downloader, $cache ($rc_lines/remote-downloader.bazelrc)"
 }
 
 # holds <label>: true when the part holds the label.
