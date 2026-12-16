@@ -191,15 +191,15 @@ export type BlockContentRule = "paragraph+" | "block+" | "paragraph+ bullet_list
  * to MINUTES_ATTRIBUTE_MAX (@legion/contracts' dispatch-api-limits.ts), refuses the `m` form, as
  * any unit, and writes the plain integer. Where the build reads the attribute but does not create
  * it yet, as it reads a plan task's `size` before the block schema version that creates it, an API
- * or markdown write sets and changes a value as the version-16 build that stored the `m` form does:
- * it takes whole hours, whole minutes or both (45m, 2h, 1h30m) or the plain count (90), any whole
- * count, and the server writes each value as its count followed by one `m`, the form that build
- * reads. The document's room takes a browser's Yjs update unchecked, so a page of an earlier build
- * may set or change a value too, and the server stores each as its count followed by one `m`. A
- * stored document may hold the `m` form. JSON and Yjs store the number, and each API read of a
- * block's attributes gives it as a JSON number. An `issue` attribute names exactly one issue as
- * canonical `dispatch://<KEY>`, without a path, pin, query or fragment. It may name another issue;
- * writing it creates no execution assignment.
+ * or markdown write sets and changes a value in the grammar of the version-16 build that stored the
+ * `m` form, whole hours, whole minutes or both (45m, 2h, 1h30m), and as the plain count (90), which
+ * that build refuses, any whole count, and the server writes each value as its count followed by
+ * one `m`, the form that build reads. The document's room takes a browser's Yjs update unchecked,
+ * so a page of an earlier build may set or change a value too, and the server stores each as its
+ * count followed by one `m`. A stored document may hold the `m` form. JSON and Yjs store the
+ * number, and each API read of a block's attributes gives it as a JSON number. An `issue` attribute
+ * names exactly one issue as canonical `dispatch://<KEY>`, without a path, pin, query or fragment.
+ * It may name another issue; writing it creates no execution assignment.
  */
 export type BlockAttributeKind =
   | "string"

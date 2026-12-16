@@ -5,9 +5,10 @@
 // 19, the plan document writes it as a base-10 integer (size="90"), and each API read of a typed
 // block's attributes gives it as a JSON number. Until 19, a size that a version-16 build of the
 // release before stored as its total minutes followed by one `m` (size="90m") reads as that count,
-// a write keeps it in that form, and no write sets or changes a size, but for a browser's Yjs
-// update, which the room takes unchecked and the settlement writes in that form. Legion takes a
-// later version of a plan that changes only a running task's size without restarting that task.
+// and a write sets, changes and keeps a size in that build's grammar (45m, 2h, 1h30m) and as the
+// plain count (90), which that build refuses, writing each back in that form, as the settlement
+// writes a browser's Yjs update, which the room takes unchecked. Legion takes a later version of a
+// plan that changes only a running task's size without restarting that task.
 // scripts/e2e/plan-task-size.sh builds this driver with `-tags e2e` and owns the nats-server it
 // runs against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
 //

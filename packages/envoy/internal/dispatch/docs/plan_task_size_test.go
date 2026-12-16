@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -363,7 +364,7 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 		seed        func(*testing.T, *Service, string)
 		quote, with string
 		staged      bool
-		// says is what the refusal says, or "" when the accept is taken; blocks are then the
+		// says is the whole refusal, or "" when the accept is taken; blocks are then the
 		// types of the document's top-level blocks after it, and sizes the count each task holds,
 		// "" for none. A count is compared as its digits: a value the accept wrote reaches the
 		// room through its Yjs encoding, which narrows a float64 that fits to a float32.
@@ -376,7 +377,7 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 		{name: "a rewrite giving the first of two copies the other's size", seed: copiedTask, quote: "First task.", with: rewrite,
 			blocks: copiedBlocks, sizes: []string{"45", "45"}},
 		{name: "a rewrite spelling a size in days", seed: copiedTask, quote: "First task.", with: unspelled,
-			says: `attribute "size" must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)`},
+			says: `markdown is not a Proof document: outside Proof schema: typed block "plan_task" attribute "size": attribute "size" must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)`},
 		{name: "a heading splitting a task with no size", seed: splitTask(nil), quote: "Beta.", with: split,
 			blocks: splitBlocks, sizes: []string{"", ""}},
 		{name: "a heading splitting a sized task where the build creates size", seed: splitTask(float64(90)), quote: "Beta.", with: split, staged: true,
@@ -398,8 +399,8 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 			err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{Kind: "user", ID: "alice"})
 			after := liveTree(t, service, artifactID)
 			if test.says != "" {
-				if err == nil || !strings.Contains(err.Error(), test.says) {
-					t.Errorf("the accept = %v, want the refusal saying %q", err, test.says)
+				if !errors.Is(err, ErrInvalidMarkdown) || err.Error() != test.says {
+					t.Errorf("the accept = %v, want the refusal of its markdown %q", err, test.says)
 				}
 				if !after.Equal(before) {
 					t.Error("the refused accept changed the document")
