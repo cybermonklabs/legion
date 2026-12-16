@@ -191,7 +191,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
-		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
+		comparedIn("internal/daemon/daemon_reconciliation.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
 		// A launch installs the current pair for a registered claim on another plugin, and for the
 		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),

@@ -2295,9 +2295,9 @@ sleep() { open_gate; command sleep 0.05; }`;
 
   // Catches: a bubblewrap started with the tmux server's environment. Its process 1 in the agent's
   // PID namespace keeps that environment, which the agent reads at /proc/1/environ: the batch's
-  // askgate case, the variable naming the label's texts and the operator's own variables.
+  // spec source, the variable naming the label's texts and the operator's own variables.
   test("bubblewrap starts with an empty environment", () => {
-    const { code, read } = launchRun("", { SKILL_SCENARIOS_ASKGATE_CASE: "nochange-block" });
+    const { code, read } = launchRun("", { SKILL_SCENARIOS_SOURCE: "acme-7" });
     expect({ code, bwrapEnvironment: read("bwrap-env") }).toEqual({
       code: 0,
       bwrapEnvironment: "",

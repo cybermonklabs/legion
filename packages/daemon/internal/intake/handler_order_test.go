@@ -28,8 +28,8 @@ const orderProject = "LEGION"
 
 // A person adding or removing a blocked_by link changes nothing else about the issue: Dispatch
 // makes one issue.updated carrying the same status the issue already had, and the engine returns
-// on exactly that (engine.go:185-187, "the engine reacts only to a newer status"). So the engine
-// cannot be what records what an issue waits on, and the mirror must run ahead of it.
+// on exactly that. So the engine cannot be what records what an issue waits on, and the mirror
+// must run ahead of it.
 //
 // This asserts both halves by behaviour. The mirror handler ahead of the engine writes the link
 // the edit carries; a probe standing where admission stands, last in the chain, reads the

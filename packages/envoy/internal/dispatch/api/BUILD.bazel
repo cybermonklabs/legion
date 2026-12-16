@@ -87,6 +87,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
@@ -367,6 +368,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
@@ -733,9 +735,8 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The tables the Bun tests of //packages/envoy-client read by relative path (the decision-block
-# inserts askgate-new-asks.test.ts reads, and the status-change answers
-# dispatch-status-rule.test.ts reads).
+# The tables the Bun tests of //packages/envoy-client read by relative path (the text refusals
+# dispatch-cli.test.ts reads, and the status-change answers dispatch-status-rule.test.ts reads).
 # keep
 filegroup(
     name = "reads_envoy_client",
