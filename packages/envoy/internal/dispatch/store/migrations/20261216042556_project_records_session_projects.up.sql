@@ -49,7 +49,7 @@
 -- rollback alone, and the triggers go on placing that release's records.
 create function place_session_project(session_id text, project_key text) returns void language plpgsql as $$
 begin
-  if session_id is null or btrim(session_id) = '' or project_key is null or project_key = '' then
+  if session_id is null or session_id !~ '\S' or project_key is null or project_key = '' then
     return;
   end if;
   insert into public.session_projects (session_id, project_key)
