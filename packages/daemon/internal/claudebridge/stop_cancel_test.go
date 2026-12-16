@@ -1183,9 +1183,10 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 }
 
 // A stop that comes while its step's frame is being recorded withdraws that frame, which is never
-// written to Claude Code (stopRecording). An agent's message there is answered not taken, so its
-// sender offers it again, and the stop is answered stopped, naming no Send: the rule that leaves a
-// frame undecided holds only a frame the bridge wrote, which Claude Code may still take.
+// written to Claude Code (stopRecording). An agent's message there is answered not taken once the
+// decision that Claude Code never took it is durable, behind the handover record, so its sender
+// offers it again, and the stop is answered stopped, naming no Send: the rule that leaves a frame
+// undecided holds only a frame the bridge wrote, which Claude Code may still take.
 func TestAStopWhileAnAgentsFrameIsRecordedAnswersThatFrameNotTaken(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -1200,6 +1201,8 @@ func TestAStopWhileAnAgentsFrameIsRecordedAnswersThatFrameNotTaken(t *testing.T)
 	turn := w.turnState("watch", true)
 	stop := r.requestStop("stop", turn)
 	r.logged("stop stop withdraws Envoy delivery a, whose handover record the journal has not made durable")
+	handover.free()
+	freeHeldSyncs(files)
 	if err := a.conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -1211,8 +1214,6 @@ func TestAStopWhileAnAgentsFrameIsRecordedAnswersThatFrameNotTaken(t *testing.T)
 	if got.ID != "a" || got.OK || got.Error != errNotTaken.Error() {
 		t.Fatalf("the agent's line was answered %+v, want not taken", got)
 	}
-	handover.free()
-	freeHeldSyncs(files)
 	stop.stopAnswer("stop", "stopped")
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(agentUUID) > 0 }) {
 		t.Fatalf("Claude Code read the agent's message, whose stop came while its handover was recorded, %d times", r.writes(agentUUID))
@@ -1220,12 +1221,13 @@ func TestAStopWhileAnAgentsFrameIsRecordedAnswersThatFrameNotTaken(t *testing.T)
 }
 
 // An agent's message a stop withdrew while its handover was recorded is answered not taken, though
-// its handover record becomes durable all the same: the frame never reached Claude Code. After a
-// crash its sender offers it again, and the next bridge hands it over once. Where a later turn of
-// the killed bridge reached the model, a restart that judges the handover as one Claude Code may
-// have taken finds that turn's response after it and leaves it undecided, so the offer is held
-// undecided and the message never reaches the session. Where no later turn reached the model, the
-// restart hands the frame over itself, and the offer joins that hand-over.
+// its handover record becomes durable all the same: the frame never reached Claude Code, and the
+// answer follows the durable decision that says so. After a crash its sender offers it again, and
+// the next bridge hands it over once. Where a later turn of the killed bridge reached the model, a
+// restart that judges the handover as one Claude Code may have taken finds that turn's response
+// after it and leaves it undecided, so the offer is held undecided and the message never reaches
+// the session. Where no later turn reached the model, such a restart hands the frame over itself,
+// and the offer joins that hand-over.
 func TestARestartHandsOverOnceAnAgentsFrameAStopAnsweredNotTaken(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1248,11 +1250,11 @@ func TestARestartHandsOverOnceAnAgentsFrameAStopAnsweredNotTaken(t *testing.T) {
 			handover := heldSyncWithin(t, r, files, JournalHandover, agentUUID)
 			stop := r.requestStop("stop", w.turnState("watch", true))
 			r.logged("stop stop withdraws Envoy delivery a, whose handover record the journal has not made durable")
+			handover.free()
+			freeHeldSyncs(files)
 			if got, ok := a.answerWithin(10 * time.Second); !ok || got.ID != "a" || got.OK || got.Error != errNotTaken.Error() {
 				t.Fatalf("the agent's line was answered %+v (answered %t), want not taken; the bridge logged:\n%s", got, ok, r.log)
 			}
-			handover.free()
-			freeHeldSyncs(files)
 			stop.stopAnswer("stop", "stopped")
 			within(t, r, "the agent's handover record durable", func() bool { return r.journalHolds(JournalHandover, agentUUID) != nil })
 			if later {
@@ -1279,6 +1281,39 @@ func TestARestartHandsOverOnceAnAgentsFrameAStopAnsweredNotTaken(t *testing.T) {
 				t.Fatalf("after the restart Claude Code read the agent's message %d times, want once; the bridge logged:\n%s", again.writes(agentUUID), again.log)
 			}
 		})
+	}
+}
+
+// An agent's message a stop withdrew while its handover was recorded is answered not taken only
+// once the decision that Claude Code never took it is durable. Killed before that, the bridge has
+// answered nothing, and the restart, finding no decision, judges the handover as it judges any an
+// earlier bridge left undecided: with no later turn having reached the model, it hands the frame
+// over itself, once. A bridge that answers first leaves a sender that offers the frame again while
+// the restart may leave it undecided, and then nothing ever writes it.
+func TestAnAgentsFrameIsAnsweredNotTakenOnlyOnceItsDecisionIsDurable(t *testing.T) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	holding(files, false)
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.journalFile = files.open }, "-p", "--session-id", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	w := r.idleWatch()
+	holding(files, true)
+	a := r.dialInbox()
+	a.writeLine(InboxDelivery{ID: "a", UUID: agentUUID, Content: "say an agent's message", TakeReceipts: true})
+	handover := heldSyncWithin(t, r, files, JournalHandover, agentUUID)
+	r.requestStop("stop", w.turnState("watch", true))
+	r.logged("stop stop withdraws Envoy delivery a, whose handover record the journal has not made durable")
+	handover.free()
+	decision := heldSyncWithin(t, r, files, JournalDecided, agentUUID)
+	if got, ok := a.answerWithin(300 * time.Millisecond); ok {
+		t.Fatalf("the agent's line was answered %+v before its not-taken decision was durable", got)
+	}
+	again := r.crashed(files, nil, nil, decision)
+	within(t, again, "the restart to hand the agent's frame over once more", func() bool {
+		return strings.Contains(again.log.String(), "the restart hands attempt "+agentUUID+" over once more")
+	})
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return again.writes(agentUUID) > 1 }) || again.writes(agentUUID) != 1 {
+		t.Fatalf("after the restart Claude Code read the agent's message %d times, want once; the bridge logged:\n%s", again.writes(agentUUID), again.log)
 	}
 }
 
