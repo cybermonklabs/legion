@@ -708,7 +708,8 @@ jobs:
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
-  # release-comparison population and the six Playwright consumers that run on the host. Its
+  # release-comparison population and the eight Dispatch Playwright targets that run on the host
+  # (tagged leg-prepare:dispatch-host). Its
   # matrix is the legs targets says the selection needs (at most 15, at least one). Where the
   # selection holds a test that reads the listener image, its last leg, the image leg, holds every
   # such test and builds that image for them in its prepare step, so no other leg, nor any job,
@@ -850,12 +851,6 @@ jobs:
       - name: Generate en_US.UTF-8 where the runner lacks it
         if: steps.restores.outputs.empty != 'true'
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
-      # The launcher's TestPGDisk tests run a host PostgreSQL 18 with pgvector and pg_textsearch.
-      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
-      - name: Install PostgreSQL 18, pgvector and pg_textsearch
-        if: steps.restores.outputs.empty != 'true'
-        timeout-minutes: 5
-        run: bash .github/scripts/install-host-postgresql.sh
       # The image builds' builder: the docker-container driver on the pinned BuildKit, with no
       # GitHub provenance staged into a predicate.
       - if: steps.restores.outputs.empty != 'true'
