@@ -3,7 +3,6 @@ package routes
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -208,9 +207,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		if revoked := rig.cookieRequest(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.ID, nil); revoked.Code >= http.StatusMultipleChoices {
 			t.Fatalf("revoke the bearer: %d %s", revoked.Code, revoked.Body.String())
 		}
-		fake.Set(next)
-		testwait.Receive(t, "the document socket to close at the heartbeat after its bearer was revoked", peer.Ended)
-		testwait.Receive(t, "the live socket to close at the heartbeat after its bearer was revoked", live.ended)
+		closeByTheNextHeartbeat(t, fake, next, peer.Ended, live.ended)
 		if !gws.IsCloseError(live.err, gws.ClosePolicyViolation) {
 			t.Fatalf("the live socket of a revoked bearer ended with %v, want 1008", live.err)
 		}
@@ -266,10 +263,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			if narrowed := rig.cookieRequest(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID, map[string]any{"scopes": narrowing.scopes}); narrowed.Code != http.StatusOK {
 				t.Fatalf("narrow the token to %v: %d %s", narrowing.scopes, narrowed.Code, narrowed.Body.String())
 			}
-			// The fake stands at next and moves no further, so no heartbeat after next runs: the
-			// socket closes at the heartbeat at next, or at the one already under way, or never.
-			fake.Set(next)
-			testwait.Receive(t, fmt.Sprintf("the document socket of a token narrowed from person approve to %v to close at the next heartbeat", narrowing.scopes), peer.Ended)
+			closeByTheNextHeartbeat(t, fake, next, peer.Ended)
 		})
 	}
 
@@ -731,4 +725,45 @@ func armedAt(armed []time.Time, at time.Time) int {
 		}
 	}
 	return count
+}
+
+// closeByTheNextHeartbeat moves the server's clock to next, the heartbeat armed when the row changed
+// the token, then to the heartbeat after it once each socket still open has armed that one, and
+// fails the test unless every socket closes before any arms the heartbeat after those. The server
+// arms a socket's next heartbeat as it takes one, takes it only once the check before it has
+// returned, and stops a closed socket's heartbeat, so that last heartbeat armed means a check at
+// next found the token still admitting its socket. A socket that stays open fails the row within
+// those heartbeats of the row's own clock, rather than at the test binary's deadline.
+func closeByTheNextHeartbeat(t *testing.T, fake *clocktest.Fake, next time.Time, ended ...<-chan struct{}) {
+	t.Helper()
+	open := func() int {
+		count := 0
+		for _, socket := range ended {
+			select {
+			case <-socket:
+			default:
+				count++
+			}
+		}
+		return count
+	}
+	fake.Set(next)
+	after := next.Add(agentBearerHeartbeat)
+	testwait.Until(t, "each open socket to arm its heartbeat at "+after.Format(time.RFC3339Nano)+" or close (the deadlines armed)", func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		still := open()
+		return armed, still == 0 || armedAt(armed, after) >= still
+	})
+	if open() == 0 {
+		return
+	}
+	fake.Set(after)
+	last := after.Add(agentBearerHeartbeat)
+	armed := testwait.Until(t, "every socket to close, or a socket to arm its heartbeat at "+last.Format(time.RFC3339Nano)+" (the deadlines armed)", func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		return armed, armedAt(armed, last) > 0 || open() == 0
+	})
+	if armedAt(armed, last) > 0 {
+		t.Fatalf("%d of %d sockets stayed open through the heartbeat after the token changed (deadlines armed: %v), want each closed at the first heartbeat after it", open(), len(ended), armed)
+	}
 }
