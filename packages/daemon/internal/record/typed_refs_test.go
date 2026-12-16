@@ -262,11 +262,9 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		seedPlan(t, tx, version, tasks, steps)
 		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
 		must(t, err)
-		branch, err := records.AssignTaskBranch(ctx, tx, a)
-		must(t, err)
 		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
 		must(t, err)
-		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: branch,
+		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: tasks[0].Branch,
 			HeadSHA: "head", State: record.PullRequestOpen, MergeState: record.MergeStateClean, Failing: []string{}}
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		noRuns := func() {

@@ -43,6 +43,8 @@ var (
 	start               = record.StartRunAt
 	runTask             = record.RunTask
 	end                 = record.EndOpenRun
+	storedReaderRun     = record.StoredReaderRun
+	phaseRowsStoreOf    = record.PhaseRowsStoreOf
 	keyedPullRequest    = record.KeyedPullRequest
 	renameFixture       = record.RenameFixture
 	stepRoleSQL         = record.StepRoleSQL
@@ -72,6 +74,8 @@ const (
 	planStepOne  = record.PlanStepOne
 	unrecorded   = record.Unrecorded
 )
+
+type phaseRowsStore = record.PhaseRowsStore
 
 // seedAt writes issue standing at at in tx, through the record's own store (record.NewStore), by
 // recordtest.SeedAt, the one rule a test follows to seed an issue at a phase, and answers the issue
