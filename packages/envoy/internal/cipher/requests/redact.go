@@ -58,9 +58,10 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 // redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
 // place a value of values occurs, overlapping ones included; every credential redact.Credentials
 // finds; and, in an argument that record.ReachesTheCut, an end that is the start of a value or of
-// a token shape (redact.CredentialAtEnd), which is what a cut leaves of a secret it ran through.
-// It marks every such byte before it writes anything, so two secrets that overlap are one run with
-// no tail of either left over, and a marker the replacement writes is never matched again.
+// a credential of a known shape (redact.CredentialAtEnd), which is what a cut leaves of a secret it
+// ran through. It marks every such byte before it writes anything, so two secrets that overlap are
+// one run with no tail of either left over, and a marker the replacement writes is never matched
+// again.
 func redactArgument(arg string, values []string) string {
 	var covered []bool
 	mark := func(from, to int) {

@@ -302,7 +302,7 @@ fi
 if $replay; then
   # replay-get refuses a manifest that names no issue only after setup and start have built and
   # started the stack.
-  replay_issue "${manifest:-$here/replay-2026-10-26.json}" >/dev/null
+  replay_issue "${manifest:-$here/replay-2026-10-26.json}"
 fi
 [ -z "$gomaxprocs" ] || export LOADTEST_GOMAXPROCS=$gomaxprocs
 check_cpu_pinning

@@ -151,14 +151,16 @@ stop() {
   stop_one bazel-remote 5
 }
 
-# print_log <log>: bazel-remote's log, after a start that failed once bazel-remote ran, so its own
-# lines say why. It holds no credential: bazel-remote 2.6.4 reads the key from its environment, and
-# neither its log lines nor its help text, which shows each flag's default, print a value read
-# from there.
-print_log() {
-  [ -s "$1" ] || return 0
-  echo "setup-bazel: bazel-remote's log:" >&2
-  cat "$1" >&2
+# fail_with_log <log> <message>: fail, after bazel-remote's log, for a start that failed once
+# bazel-remote ran, so its own lines say why. The log holds no credential: bazel-remote 2.6.4 reads
+# the key from its environment, and neither its log lines nor its help text, which shows each
+# flag's default, print a value read from there.
+fail_with_log() {
+  if [ -s "$1" ]; then
+    echo "setup-bazel: bazel-remote's log:" >&2
+    cat "$1" >&2
+  fi
+  fail "$2"
 }
 
 start() {
@@ -213,18 +215,15 @@ start() {
       --s3.bucket="$bucket" --s3.endpoint="$endpoint" --s3.prefix="$prefix" \
       </dev/null >"$log" 2>&1 &
   pid=$!
-  remember bazel-remote "$pid" || { print_log "$log"; fail "bazel-remote exited before startup"; }
+  remember bazel-remote "$pid" || fail_with_log "$log" "bazel-remote exited before startup"
   deadline=$((SECONDS + BAZEL_REMOTE_WAIT_SECONDS))
   until answers "$grpc"; do
     if ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid" || status=$?
-      print_log "$log"
-      fail "bazel-remote exited with status $status before its gRPC port answered"
+      fail_with_log "$log" "bazel-remote exited with status $status before its gRPC port answered"
     fi
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      print_log "$log"
-      fail "bazel-remote's gRPC port did not answer within $BAZEL_REMOTE_WAIT_SECONDS s"
-    fi
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail_with_log "$log" "bazel-remote's gRPC port did not answer within $BAZEL_REMOTE_WAIT_SECONDS s"
     sleep 0.2
   done
   # Read and write: Bazel uploads the result and outputs of each action it runs here

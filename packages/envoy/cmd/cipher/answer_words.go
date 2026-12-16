@@ -35,12 +35,11 @@ func reportPending(stderr io.Writer, base cipheraddr.Address, shownID string, ap
 // sentences and the page is the suffix that switch appends: a broker from before that page carries
 // none, the suffix is empty, and the same sentence names the approver alone, with no page - the
 // request waits on the same person, who opens the broker themselves. The broker names an approver
-// for every pending request; one from
-// before it did names none, and the sentence says so rather than guessing. The page and the
-// approver are the broker's, so each prints as the broker's address base lets its answer print
-// (cipheraddr.Address.Words): on one line beside a clean address, Go-quoted where a control
-// character in it would start a line of its own, and not at all beside one that carries a
-// credential.
+// for every pending request; one from before it did names none, and the sentence says so rather
+// than guessing. The page and the approver are the broker's, so each prints as the broker's address
+// base lets its answer print (cipheraddr.Address.Words): on one line beside a clean address,
+// Go-quoted where a control character in it would start a line of its own, and not at all beside
+// one that carries a credential.
 //
 // A request the model judge holds (judging, the answer's judge_deciding) carries no page: its
 // keys are ones the judge decides, so the sentence says the judge is deciding it and that nobody

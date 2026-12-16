@@ -22,13 +22,13 @@
 #                                      0600 file, whose `cat` is the private_key_command the
 #                                      block below carries. The input has no default and no
 #                                      fallback: the script refuses to start without it. What
-#                                      that command prints enters no variable,
-#                                      no argv, no note and no message here: it passes from its
-#                                      stdout to the run's own key file. The input itself may
-#                                      hold a key even so — a one-line `printf` of a PEM is a
-#                                      command, and runs — so it is in app_key_unsets, and no
-#                                      process a proof starts with that list (the listener,
-#                                      Dispatch, the daemon, the bridge) inherits it.
+#                                      that command prints enters no variable, no argv, no note
+#                                      and no message here: it passes from its stdout to the
+#                                      run's own key file. The input itself may hold a key even
+#                                      so — a one-line `printf` of a PEM is a command, and runs —
+#                                      so it is in app_key_unsets, and no process a proof starts
+#                                      with that list (the listener, Dispatch, the daemon, the
+#                                      bridge) inherits it.
 # LEGION_E2E_REVIEW_APP_SECRET is retired, and a run that still exports it is refused when the
 # review role is read: that App's tokens no longer come from the broker.
 # write_github_apps writes the `github_apps` block of legion.yaml from them, one credential field
@@ -199,8 +199,8 @@ require_app_inputs() {
     printf -v "${role}_app_id" %s "$id"
     if [ "$role" = review ]; then
       # The review App's credential is its key, which the operator's command prints: a required
-      # input with no default. Only the command's text
-      # passes through this shell, and a refusal prints neither it nor the retired variable.
+      # input with no default. Only the command's text passes through this shell, and a refusal
+      # prints neither it nor the retired variable.
       [ -z "${LEGION_E2E_REVIEW_APP_SECRET+set}" ] ||
         fail "LEGION_E2E_REVIEW_APP_SECRET is retired: the review App's credential is its key, not a secrets broker release. Unset it and set LEGION_E2E_REVIEW_APP_KEY_COMMAND to a command that prints the App's PEM private key; neither value is printed"
       key_command=${LEGION_E2E_REVIEW_APP_KEY_COMMAND-}
