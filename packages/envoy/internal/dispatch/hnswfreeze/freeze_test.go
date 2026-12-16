@@ -352,17 +352,13 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 	var output logtest.Buffer
 	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
 	w.Pass(ctx)
-	done := map[string]bool{}
+	outcomes := map[string]string{}
 	var inventory []string
 	for line := range strings.Lines(output.String()) {
 		switch msg, _ := horizontest.Field(line, "msg"); msg {
 		case "dispatch: HNSW freeze":
 			table, _ := horizontest.Field(line, "table")
-			outcome, _ := horizontest.Field(line, "outcome")
-			if outcome != "done" {
-				t.Fatalf("the run for %s did not complete:\n%s", table, output.String())
-			}
-			done[table] = true
+			outcomes[table], _ = horizontest.Field(line, "outcome")
 		case "dispatch: HNSW freeze inventory":
 			raw, _ := horizontest.Field(line, "tables")
 			var listed []struct {
@@ -376,14 +372,21 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 			}
 		}
 	}
+	// The exclusion first: a pass that reads an excluded relation also fails its run, and that
+	// failure must not hide which relation it read.
 	for _, excluded := range []string{"public.freeze_parted", temp} {
-		if done[excluded] || slices.Contains(inventory, excluded) {
+		if _, ran := outcomes[excluded]; ran || slices.Contains(inventory, excluded) {
 			t.Fatalf("the pass read %s, which it cannot freeze; inventory %v:\n%s", excluded, inventory, output.String())
 		}
 	}
 	for _, heap := range []string{"public.freeze_parted_a", "public.freeze_parted_b", "public.freeze_view"} {
-		if !done[heap] || !slices.Contains(inventory, heap) {
+		if outcomes[heap] != "done" || !slices.Contains(inventory, heap) {
 			t.Fatalf("the pass did not freeze and inventory %s; inventory %v:\n%s", heap, inventory, output.String())
+		}
+	}
+	for table, outcome := range outcomes {
+		if outcome != "done" {
+			t.Fatalf("the run for %s did not complete:\n%s", table, output.String())
 		}
 	}
 }

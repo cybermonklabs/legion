@@ -21,8 +21,9 @@ import (
 )
 
 // Process is one actual envoy-dispatch. Stop waits for its exit; Logs is safe during writes.
-// HNSWAtStart is every heap with an HNSW index, read just before the harness started the process:
-// heaps can only join that population while it runs, so its first pass read at least these.
+// HNSWAtStart is every heap the freeze reads (hnswfreeze.Population), read just before the harness
+// started the process: heaps can only join that population while it runs, so its first pass read
+// at least these.
 type Process struct {
 	Logs        func() string
 	Stop        func() error
@@ -366,7 +367,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		// threshold, so no later pass vacuums it before the database is aged again. A build that
 		// keeps its first inventory vacuums it again at its next pass, a second after the first,
 		// often before the process is listening. Wait for that pass to end, then count the runs, so
-		// such a build is refused on rediscovery whatever the boot's timing, and the catalog read
+		// such a build is refused on stale_inventory whatever the boot's timing, and the catalog read
 		// below never meets its second VACUUM.
 		if err = h.wait(ctx, "a second hnsw-freeze pass", func() (bool, error) {
 			passes := 0
@@ -380,7 +381,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 			return err
 		}
 		if runs := lines(p.Logs(), runMessage, "freeze_proof.first"); len(runs) != 1 {
-			return failed("rediscovery", "%d runs for freeze_proof.first before the database aged again: a later pass vacuumed it from an earlier inventory; logs: %s", len(runs), p.Logs())
+			return failed("stale_inventory", "%d runs for freeze_proof.first before the database aged again: a later pass vacuumed it from an earlier inventory; logs: %s", len(runs), p.Logs())
 		}
 	}
 	for _, name := range []string{"freeze_proof.first", "freeze_proof.second"} {

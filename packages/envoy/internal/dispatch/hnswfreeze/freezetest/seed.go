@@ -236,11 +236,12 @@ func unchanged(before, after []heapSize) bool {
 	return true
 }
 
-// HoldOrdinaryAutovacuum turns ordinary autovacuum off on every heap with an HNSW index, so none
-// moves a control's relfrozenxid; no wraparound vacuum is forced in the seeded measurement and no
-// instance setting changes. The seed's driver calls it on the migrated database before seeding,
-// and Seed again before its first size read, since a server builds the meaning-vector graph of a
-// partition the seed created and that heap joins the population only then. It returns the heaps.
+// HoldOrdinaryAutovacuum turns ordinary autovacuum off on every heap the freeze reads
+// (hnswfreeze.Population), so none moves a control's relfrozenxid; no wraparound vacuum is forced
+// in the seeded measurement and no instance setting changes. The seed's driver calls it on the
+// migrated database before seeding, and Seed again before its first size read, since a server
+// builds the meaning-vector graph of a partition the seed created and that heap joins the
+// population only then. It returns the heaps.
 func HoldOrdinaryAutovacuum(ctx context.Context, db *store.Store) ([]string, error) {
 	heaps, err := (Harness{DB: db}).hnswHeaps(ctx)
 	if err != nil {

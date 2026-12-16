@@ -1,6 +1,6 @@
 # hnsw-freeze-scenarios.sh
 
-This is `cf-scenarios`: seven cases against real `envoy-dispatch` processes and six wrong builds that must fail their assigned behavioral checks.
+This is `cf-scenarios`: seven cases against real `envoy-dispatch` processes and seven wrong builds that must fail their assigned behavioral checks.
 Run it only in a builds Job, never in an issue pod.
 
 ```bash
@@ -35,7 +35,7 @@ The cases check:
 
 - b: a heap created after the first completed pass is discovered by a later pass.
   Before that heap is created, the case waits for the second pass to end and requires exactly one run for the first heap: each pass rereads the catalog, where that heap is now far below the threshold.
-  A build that reuses its first inventory vacuums it again at its next pass, so it is refused on `rediscovery` however fast the process boots.
+  A build that reuses its first inventory, ages included, vacuums it again at its next pass, so it is refused on `stale_inventory` however fast the process boots; a build that rereads only the ages of the heaps it first found passes that check and is refused on `rediscovery`.
 
 - c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker exits without an autovacuum completion and the freeze completes.
 
@@ -55,8 +55,8 @@ The native package legs skip all seven tests.
 This placement keeps other package binaries sharing the service from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
 Case f remains in the regular `dispatch_test` target.
 
-The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their six server binaries.
-A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `frozen_to_cutoff`, `lock_timeout`, `rediscovery`, `threshold` or `cutoff`.
+The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their seven server binaries.
+A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `frozen_to_cutoff`, `lock_timeout`, `stale_inventory`, `rediscovery`, `threshold` or `cutoff`.
 Case e must also reject the deliberately wrong expectation that the frozen xid reaches a transaction ID that committed after the old snapshot was taken and before the pass.
 A run without the snapshot's hold would reach it, so the comparison can fail.
 Its JSON records the measured comparison as `relfrozenxid_reaches_aged_xid`, beside that transaction ID as `aged_xid`, and the wrapper requires the comparison to be `false`.

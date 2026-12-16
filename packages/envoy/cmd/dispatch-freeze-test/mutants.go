@@ -14,7 +14,7 @@ type mutantIdentity struct {
 	Overlay      string `json:"overlay"`
 }
 
-// writeMutants writes the six specified wrong builds outside the checkout. Every source
+// writeMutants writes the seven specified wrong builds outside the checkout. Every source
 // substitution is checked before the first mutant directory is created, and an existing
 // per-mutant directory is refused rather than overwritten.
 func writeMutants(root, output string) error {
@@ -45,7 +45,7 @@ func writeMutants(root, output string) error {
 	}
 
 	type wrongBuild struct{ name, source string }
-	mutants := make([]wrongBuild, 0, 6)
+	mutants := make([]wrongBuild, 0, 7)
 	for _, change := range []struct{ name, old, new string }{
 		{"index-cleanup-on", "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)", "VACUUM (FREEZE, INDEX_CLEANUP ON, VERBOSE)"},
 		{"no-freeze", "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)", "VACUUM (INDEX_CLEANUP OFF, VERBOSE)"},
@@ -64,6 +64,11 @@ func writeMutants(root, output string) error {
 		return fmt.Errorf("cached-catalog: %w", err)
 	}
 	mutants = append(mutants, wrongBuild{"cached-catalog", cached})
+	known, err := knownTablesOnlyMutant(original)
+	if err != nil {
+		return fmt.Errorf("known-tables-only: %w", err)
+	}
+	mutants = append(mutants, wrongBuild{"known-tables-only", known})
 
 	identities := make(map[string]mutantIdentity, len(mutants))
 	for _, mutant := range mutants {
@@ -99,8 +104,32 @@ func replaceMutantOnce(text, old, replacement string) (string, error) {
 }
 
 // cachedCatalogMutant keeps the original query, scan and error handling together inside the
-// first-read branch. Later passes reuse that first inventory, so they miss a newly created heap.
+// first-read branch. Later passes reuse that first inventory, ages included, so they vacuum a heap
+// the first read found past the threshold again and miss a newly created heap.
 func cachedCatalogMutant(original string) (string, error) {
+	return firstReadMutant(original, "")
+}
+
+// knownTablesOnlyMutant reads the catalog once, as cachedCatalogMutant does, but each later pass
+// reads the current age of each heap that first read found. It never vacuums a heap that has been
+// frozen meanwhile, so only a heap created after the first pass tells it from the head.
+func knownTablesOnlyMutant(original string) (string, error) {
+	return firstReadMutant(original, "\t} else {\n"+
+		"\t\trefreshed := make([]table, 0, len(tables))\n"+
+		"\t\tfor _, t := range tables {\n"+
+		"\t\t\tif err := conn.QueryRow(ctx, `select pg_catalog.age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&t.Age); err != nil {\n"+
+		"\t\t\t\tw.log().Error(\"dispatch: HNSW freeze pass\", \"error\", err)\n"+
+		"\t\t\t\treturn\n"+
+		"\t\t\t}\n"+
+		"\t\t\trefreshed = append(refreshed, t)\n"+
+		"\t\t}\n"+
+		"\t\ttables = refreshed\n")
+}
+
+// firstReadMutant moves the original catalog query, scan and error handling into a branch that
+// runs at the first pass alone and keeps its tables on the worker; later, inserted before the
+// branch closes, runs at each later pass with those tables in tables.
+func firstReadMutant(original, later string) (string, error) {
 	fields := regexp.MustCompile(`(?m)^\tinventoried[ \t]+bool$`).FindAllStringIndex(original, -1)
 	if len(fields) != 1 {
 		return "", fmt.Errorf("worker inventory field changed")
@@ -125,5 +154,5 @@ func cachedCatalogMutant(original string) (string, error) {
 		return "", err
 	}
 	return first + "\ttables := w.cachedTables\n\tif tables == nil {\n" +
-		beginning + body + "\tw.cachedTables = tables\n\t}\n" + end + last, nil
+		beginning + body + "\tw.cachedTables = tables\n" + later + "\t}\n" + end + last, nil
 }

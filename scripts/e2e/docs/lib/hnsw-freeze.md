@@ -15,7 +15,7 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
-Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the six wrong server binaries.
+Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the seven wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.
 The head stamp is the recorded `git rev-parse HEAD` value, shared by the exact same warm, high-control and low binary.
@@ -129,7 +129,7 @@ An unfinished stage's begin line and latest labelled records identify where exec
 
 ## Wrong-build overlays
 
-The proof command's `mutants` mode writes six explicit wrong versions of `hnswfreeze/freeze.go` and their Go overlay maps.
+The proof command's `mutants` mode writes seven explicit wrong versions of `hnswfreeze/freeze.go` and their Go overlay maps.
 It requires only `--root` and `--output`: it needs no database, `DATABASE_URL` or `--binary`.
 
 ```bash
@@ -149,7 +149,9 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
 
-- `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory; case b must reject it on `rediscovery`, either for a second run of the first heap from the stale inventory or for the missing newly created heap.
+- `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory, ages included; case b must reject it on `stale_inventory`, a second run of the first heap before the database is aged again.
+
+- `known-tables-only` reads the catalog once in the same way, then reads only the current ages of the heaps that first read found; it never vacuums a heap frozen meanwhile, so case b must reject it on `rediscovery`, the missing run for the heap created after the first pass.
 
 - `server-limit` removes the 50000000 margin from the production threshold expression; case a must reject the absence of an owed vacuum.
 
