@@ -91,6 +91,73 @@ func edgeRunEnvelope(path, action string, attempt int) map[string]string {
 	return map[string]string{"kind": "workflow", "action": action, "repo": "acme/widgets", "path": path, "run_id": "78", "run_attempt": fmt.Sprint(attempt)}
 }
 
+// TestAListingSpanningARerunRecordsNoDeployFromThePreviousAttemptsJob: run 78 is stored running at
+// attempt 2, and its `completed` delivery is read while GitHub re-runs it between the pages of the
+// jobs listing: page 1 holds attempt 1's production job, which succeeded, and page 2 an attempt 2
+// job. The read stays owed, since the listing names another attempt than the run. No deploy of run
+// 78 may come from it: the only production job the listing showed is attempt 1's, and GitHub
+// reports attempt 2 failed.
+// Negative control: a jobs write that stores attempt 1's production job beside the run's attempt
+// 2, read by a deploy query that does not compare the two, records a deploy of attempt 2.
+func TestAListingSpanningARerunRecordsNoDeployFromThePreviousAttemptsJob(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const started, finished = "2024-01-01T07:00:00Z", "2024-01-01T08:00:00Z"
+	var completed atomic.Bool
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/runs/78", func(w http.ResponseWriter, _ *http.Request) {
+		answer := map[string]any{
+			"id": 78, "run_attempt": 2, "head_sha": fmt.Sprintf("%040x", 78), "status": "in_progress", "conclusion": nil,
+			"html_url": "https://github.com/acme/widgets/actions/runs/78", "head_branch": "main", "event": "push",
+			"created_at": started, "run_started_at": started, "updated_at": finished,
+			"head_commit": map[string]any{"id": fmt.Sprintf("%040x", 78), "message": "chore: a commit", "timestamp": started},
+		}
+		if completed.Load() {
+			answer["status"], answer["conclusion"] = "completed", "failure"
+		}
+		mustEncode(t, w, answer)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/78/jobs", func(w http.ResponseWriter, r *http.Request) {
+		job := func(name string, attempt int) map[string]any {
+			return map[string]any{"name": name, "status": "completed", "conclusion": "success", "run_attempt": attempt,
+				"started_at": started, "completed_at": finished}
+		}
+		jobs := []any{}
+		switch r.URL.Query().Get("page") {
+		case "", "1":
+			jobs = append(jobs, job("widgets-release / widgets-release", 1))
+		case "2":
+			jobs = append(jobs, job("build", 2))
+		}
+		mustEncode(t, w, map[string]any{"total_count": 2, "jobs": jobs})
+	})
+	answerGitHub(t, fake, nil)
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	base := pathBaseForTest(settings.DeployWorkflowPath)
+
+	publishDelivery(t, natsClient, contracts.GithubWorkflowSubject("acme", "widgets", base, "in_progress"), "delivery-running",
+		edgeRunEnvelope(settings.DeployWorkflowPath, "in_progress", 2))
+	awaitAcknowledged(t, natsClient)
+	completed.Store(true)
+	publishDelivery(t, natsClient, contracts.GithubWorkflowSubject("acme", "widgets", base, "completed"), "delivery-completed",
+		edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 2))
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, edgeOwedCompleted+` and run_attempt = 2`); got != 1 {
+		t.Fatalf("control: the listing spanning the re-run left %d owed completions of attempt 2, want 1", got)
+	}
+
+	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, ctx, pool, `select count(*) from deploys where run_id = 78`); got != 0 {
+		t.Errorf("%d deploys of run 78 recorded from a listing whose only production job is attempt 1's, while GitHub reports attempt 2 failed; want none", got)
+	}
+}
+
 const (
 	edgeOwedRuns      = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'run' and number = 78`
 	edgeOwedCompleted = edgeOwedRuns + ` and completed`
