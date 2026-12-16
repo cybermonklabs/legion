@@ -74,7 +74,7 @@ theorem refutes : ¬ RerunRule neverResets := by
   intro h
   have hc := (h failing 0 0 default "" false default default (by decide) (by decide) (by decide) (by decide)
     (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
-    (by decide) (by decide)).2.1 (by decide)
+    (by decide) (by decide) (by decide) (by decide)).2.1 (by decide)
   exact absurd hc (by decide)
 
 /-- info: 'Workflow.Faults.RerunNeverResets.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

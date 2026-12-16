@@ -96,7 +96,7 @@ theorem refutes : ¬ RerunRule wrongWords := by
   intro h
   obtain ⟨m, hm, -, -, -, -, -, -, hfn, -⟩ := (h failing 0 0 default "" false default default (by decide)
     (by decide) (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide)) (by decide) (by decide)).2.2.2
+    (fun h => absurd h (by decide)) (by decide) (by decide) (by decide) (by decide)).2.2.2.2.2
   have hm' : m = (wrongWords failing 0 0 default "" false default default).effects := by rw [hm]; rfl
   rw [hm'] at hfn
   exact absurd hfn (by decide)
