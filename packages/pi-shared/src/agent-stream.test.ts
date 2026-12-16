@@ -54,6 +54,19 @@ function harness(startAt = 1_000) {
   };
 }
 
+/** A publisher reading a journal, as Oh My Pi's does, which keeps every frame it publishes. */
+function journalHarness() {
+  const published: LiveFrame[] = [];
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: (_subject, payload) => {
+      published.push(JSON.parse(payload) as LiveFrame);
+    },
+  });
+  return { published, publisher };
+}
+
 /** Live frames as a replay serves them: only a live send carries `publishedAt`. */
 function unstamped(frames: readonly LiveFrame[]): LiveFrame[] {
   return frames.map((frame) => {
@@ -123,11 +136,9 @@ describe("AgentStreamPublisher", () => {
     advance(AGENT_STREAM_LIMITS.snapshotIntervalMs);
     publisher.record(SUBJECT, assistant(50, [{ text: "Hello", type: "text" }]), true);
     publisher.record(SUBJECT, assistant(50, [{ text: "Hello there", type: "text" }]), false);
-    expect(published.map((frame) => frame.kind === "message" && frame.message.order)).toEqual([
-      SEQ_START + 1,
-      SEQ_START + 2,
-      SEQ_START + 1,
-      SEQ_START + 1,
+    // The event recorded after the reply in the reply's millisecond stands a millisecond after it.
+    expect(published.map((frame) => frame.kind === "message" && frame.message.at)).toEqual([
+      50, 51, 50, 50,
     ]);
     expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(
       unstamped([published[3], published[1]])
@@ -159,8 +170,8 @@ describe("AgentStreamPublisher", () => {
   });
 
   for (const earlier of [40, 50]) {
-    test(`the journal corrects a settled snapshot at ${earlier} written after a row at 50`, () => {
-      const { published, publisher } = harness();
+    test(`the journal moves a settled snapshot at ${earlier} written after a row at 50 to a millisecond after that row`, () => {
+      const { published, publisher } = journalHarness();
       publisher.noteViewer();
       const reply = assistant(earlier, [{ text: "The settled reply.", type: "text" }]);
       const event = {
@@ -179,10 +190,7 @@ describe("AgentStreamPublisher", () => {
         "The settled reply.",
       ]);
       const corrected = published[2];
-      expect(corrected?.kind === "message" && corrected.message.at).toBe(earlier);
-      expect(corrected?.kind === "message" && corrected.message.sortAt).toBe(
-        earlier === 50 ? undefined : 50
-      );
+      expect(corrected?.kind === "message" && corrected.message.at).toBe(51);
       expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(
         unstamped([published[1], corrected])
       );
@@ -380,12 +388,25 @@ describe("AgentStreamPublisher", () => {
     expect(times.at(-1)).toBe(60);
   });
 
-  test("a message the host did not stamp carries no identity and is dropped", () => {
+  test("a message the host did not stamp stands a millisecond after the row before it", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    expect(publisher.record(SUBJECT, { content: "hi", role: "user" }, false)).toBe(false);
+    // The first row of a conversation has no row before it.
+    expect(publisher.record(SUBJECT, { content: "hi", role: "user" }, false)).toBe(true);
+    publisher.record(SUBJECT, assistant(50, [{ text: "A reply.", type: "text" }]), false);
+    expect(publisher.record(SUBJECT, { content: "and then", role: "user" }, false)).toBe(true);
     expect(publisher.record(SUBJECT, "not a message", false)).toBe(false);
-    expect(published).toEqual([]);
+    const placed = (frames: readonly LiveFrame[]) =>
+      frames.flatMap((frame) =>
+        frame.kind === "message" ? [[frame.message.id, frame.message.at]] : []
+      );
+    const expected = [
+      ["u0", 0],
+      ["a50", 50],
+      ["u51", 51],
+    ];
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
   });
 
   // The composer offers what the last commands frame lists: it must reach a viewer who opens the
@@ -1688,7 +1709,6 @@ describe("an Envoy card the session displays", () => {
     expect(frame?.kind === "message" && frame.message).toEqual({
       at: 20,
       id: "c20:card-1",
-      order: SEQ_START + 1,
       parts: [{ text: `Envoy message from envoy:\n\n${BRIEF}`, type: "text" }],
       role: "user",
       streaming: false,
@@ -2114,10 +2134,7 @@ describe("a session this process takes up with turns already in its transcript",
     const after = resumed.publisher.replay("s1").frames;
 
     // Each process numbers frames independently. The order within a replay is the same.
-    const withoutSequence = ({ seq: _seq, ...frame }: AgentStreamFrame) =>
-      frame.kind === "message"
-        ? { ...frame, message: { ...frame.message, order: undefined } }
-        : frame;
+    const withoutSequence = ({ seq: _seq, ...frame }: AgentStreamFrame) => frame;
     expect(after.map(withoutSequence)).toEqual(before.map(withoutSequence));
     expect(dispatchIds(after)[0]).toBe("m-1");
   });
@@ -2404,7 +2421,6 @@ test("journal event positions and displayed times survive an earlier history pag
   );
   expect(shown.map(({ id }) => id)).toEqual(messages.map(({ id }) => `e:${id}`));
   expect(shown.map(({ at }) => at)).toEqual(messages.map((_message, index) => 100 + index));
-  expect(shown.every((message) => (message.sortAt ?? message.at) === 100)).toBe(true);
   expect(earlier?.earlier).toBeUndefined();
   expect(
     earlier?.frames.every(
@@ -2415,7 +2431,7 @@ test("journal event positions and displayed times survive an earlier history pag
   ).toBe(true);
 });
 
-test("a full journal walk after compaction restores sort time without changing display time", () => {
+test("a full journal walk after compaction places a row cut off from the rows before it after them", () => {
   const before = { role: "event", id: "before-cut", origin: "Oh My Pi", timestamp: 100 };
   const after = { role: "event", id: "after-cut", origin: "Oh My Pi", timestamp: 50 };
   const publisher = new AgentStreamPublisher({
@@ -2428,28 +2444,95 @@ test("a full journal walk after compaction restores sort time without changing d
   publisher.noteViewer();
   const frame = publisher.replay("s1").frames[0];
   expect(frame?.kind === "message" && frame.message.at).toBe(101);
-  expect(frame?.kind === "message" && frame.message.sortAt).toBe(100);
 });
 
 describe("a row's place in the conversation", () => {
-  /** Each message frame's id and `at`, in the order the frames came. */
+  /** Each message and tool result frame's id and `at`, in the order the frames came. */
   const placed = (frames: readonly LiveFrame[]) =>
-    frames.flatMap((frame) =>
-      frame.kind === "message" ? [[frame.message.id, frame.message.at] as const] : []
-    );
-
-  /** A publisher reading a journal, as Oh My Pi's does, which keeps every frame it publishes. */
-  function journalHarness() {
-    const published: LiveFrame[] = [];
-    const publisher = new AgentStreamPublisher({
-      journalOrder: true,
-      now: () => 1_000,
-      publish: (_subject, payload) => {
-        published.push(JSON.parse(payload) as LiveFrame);
-      },
+    frames.flatMap((frame) => {
+      if (frame.kind === "message") return [[frame.message.id, frame.message.at] as const];
+      if (frame.kind === "tool-result") {
+        return [[`t:${frame.result.toolCallId}`, frame.result.at] as const];
+      }
+      return [];
     });
-    return { published, publisher };
-  }
+
+  /** A request, a reply that calls a tool, the tool's result and an event, all stamped in one
+   *  millisecond, and where the conversation order stands each. */
+  const sameMillisecond = () => ({
+    rows: [
+      user(100, "A request."),
+      assistant(100, [
+        { arguments: { command: "ls" }, id: "call-1", name: "bash", type: "toolCall" },
+      ]),
+      {
+        content: [{ text: "a.ts", type: "text" }],
+        isError: false,
+        role: "toolResult",
+        timestamp: 100,
+        toolCallId: "call-1",
+        toolName: "bash",
+      },
+      { id: "done", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+    ],
+    expected: [
+      ["u100", 100],
+      ["a100", 101],
+      ["t:call-1", 102],
+      ["e:done", 103],
+    ] as [string, number][],
+  });
+
+  test("rows a host without a journal hands over in one millisecond each stand a millisecond after the row before, live, in a replay and after a restart", () => {
+    const { rows, expected } = sameMillisecond();
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    for (const row of rows) publisher.record(SUBJECT, row, false);
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restarted = harness().publisher;
+    restarted.restore(rows);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a tool result the journal holds carries the place the conversation order gives it, not its stamp, live, in a replay and after a restart", () => {
+    const { rows, expected } = sameMillisecond();
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    for (const row of rows) publisher.record(SUBJECT, row, false, undefined, "journal");
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restarted = journalHarness().publisher;
+    restarted.restore(rows);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a row the journal holds with no time stands a millisecond after the row before it, live, in a replay and after a restart", () => {
+    const journal = [
+      user(100, "A request."),
+      { id: "unstamped", origin: "Oh My Pi background result", role: "event" },
+      { content: [{ text: "A follow-up.", type: "text" }], role: "user" },
+    ];
+    const expected: [string, number][] = [
+      ["u100", 100],
+      ["e:unstamped", 101],
+      ["u102", 102],
+    ];
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    for (const message of journal) publisher.record(SUBJECT, message, false, undefined, "journal");
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restarted = journalHarness().publisher;
+    restarted.restore(journal);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
 
   test("rows a journal holds in one millisecond each stand a millisecond after the row before, live, in a replay and after a restart", () => {
     const journal = [
@@ -2468,7 +2551,10 @@ describe("a row's place in the conversation", () => {
     publisher.noteViewer();
     for (const message of journal) publisher.record(SUBJECT, message, false, undefined, "journal");
     expect(placed(published)).toEqual(expected);
-    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+    const replayed = publisher.replay("s1").frames;
+    expect(placed(replayed)).toEqual(expected);
+    // `at` is the one position a frame carries.
+    expect(JSON.stringify([...published, ...replayed])).not.toMatch(/"sortAt"|"order"/);
 
     const restarted = journalHarness().publisher;
     restarted.restore(journal);
@@ -2535,33 +2621,41 @@ describe("a row's place in the conversation", () => {
     expect(placed(publisher.replay("s1").frames)).toEqual(expected);
   });
 
-  test("a row its host placed itself carries that place as `at`, and a correction moves that place and its journal position alone", () => {
+  test("a row its host placed itself carries that place as `at`, a row it has not placed yet stands after it, and a correction moves that place", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
     const context = { origin: "Claude Code date context", role: "event", timestamp: 50 };
     const first = { ...context, id: "first" };
     const second = { ...context, id: "second" };
-    publisher.record(SUBJECT, first, false, undefined, { at: 50, order: 1, sortAt: 50 });
-    publisher.record(SUBJECT, second, false, undefined, { at: 51, order: 2, sortAt: 50 });
-    // Drawn before the host has placed it, and placed once the host reads its row.
+    publisher.record(SUBJECT, first, false, undefined, { at: 50 });
+    publisher.record(SUBJECT, second, false, undefined, { at: 51 });
+    // Drawn before the host has placed it, a millisecond after the rows the host placed.
     const prompt = { content: "A prompt.", role: "user", streamId: "u:prompt", timestamp: 50 };
     publisher.record(SUBJECT, prompt, false);
-    publisher.reposition(SUBJECT, "m:u:prompt", { at: 52, order: 3, sortAt: 50 });
+    // Placed once the host reads its row, after a row of the host's that the stream does not draw.
+    publisher.reposition(SUBJECT, "m:u:prompt", { at: 53 });
+    publisher.reposition(SUBJECT, "m:u:prompt", { at: 53 });
+    // A row the host has not placed yet stands after the corrected place.
+    const reply = {
+      content: [{ text: "A reply.", type: "text" }],
+      role: "assistant",
+      streamId: "a:reply",
+      timestamp: 50,
+    };
+    publisher.record(SUBJECT, reply, false);
 
     expect(placed(published)).toEqual([
       ["e:first", 50],
       ["e:second", 51],
-      ["u:prompt", 50],
       ["u:prompt", 52],
+      ["u:prompt", 53],
+      ["a:reply", 54],
     ]);
-    const replayed = publisher
-      .replay("s1")
-      .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
-    // The journal's sort time and order stay the host's, which a current viewer sorts by.
-    expect(replayed.map(({ at, id, order, sortAt }) => [id, at, sortAt, order])).toEqual([
-      ["e:first", 50, undefined, 1],
-      ["e:second", 51, 50, 2],
-      ["u:prompt", 52, 50, 3],
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["e:first", 50],
+      ["e:second", 51],
+      ["u:prompt", 53],
+      ["a:reply", 54],
     ]);
   });
 });

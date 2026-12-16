@@ -1,8 +1,8 @@
 kind: Added
 body: |-
-    Version 1 agent stream messages can include `sortAt`, a journal's sort time where it differs
-    from the conversation position `at`, and `order` to break ties at the same sort time. The
-    frame sequence still identifies the newest update to each message. The new
+    A version 1 agent stream message's `at` is its place in the session's conversation: it rises
+    in the order the session's transcript holds the messages, so a viewer sorts messages by `at`
+    alone. The frame sequence still identifies the newest update to each message. The new
     `conversation-cleared` frame replaces the conversation
     without changing the session. Message and tool-result frames can include `conversationSeq` so
     a viewer can apply the replacement before it receives the clear frame. Older viewers ignore

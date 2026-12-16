@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { transcriptMessage } from "./transcript-messages";
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import { nativeUserTurn, transcriptMessage, transcriptMessages } from "./transcript-messages";
 
 type Projected = { readonly origin?: unknown; readonly content?: unknown } | undefined;
 
@@ -81,3 +82,41 @@ for (const [customType, origin] of [
     );
   });
 }
+
+// Oh My Pi stamps each message it writes. A user turn a transcript holds without a time is still
+// part of the conversation: the live view stands it a millisecond after the row before it, under
+// its Legion sender when it has one.
+test("a user turn the transcript holds with no time reaches the live view a millisecond after the row before it", () => {
+  const daemonTurn = { content: "Go on.", role: "user" };
+  const branch = [
+    {
+      id: "e1",
+      message: { content: "A request.", role: "user", timestamp: 100 },
+      parentId: null,
+      type: "message",
+    },
+    { id: "e2", message: daemonTurn, parentId: "e1", type: "message" },
+    { id: "e3", message: { content: "And then.", role: "user" }, parentId: "e2", type: "message" },
+  ];
+  expect(nativeUserTurn(daemonTurn)).toBe(true);
+  const { messages } = transcriptMessages(branch, branch, (entry) =>
+    entry === branch[1] ? "legion-daemon" : undefined
+  );
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+  });
+  publisher.restore(messages);
+  publisher.noteViewer();
+
+  const shown = publisher
+    .replay("s1")
+    .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+  expect(shown.map(({ at, id }) => [id, at])).toEqual([
+    ["u100", 100],
+    ["e:omp:e2", 101],
+    ["u102", 102],
+  ]);
+  expect(JSON.stringify(shown[1]?.parts)).toContain("Legion daemon");
+});

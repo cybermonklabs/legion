@@ -174,16 +174,12 @@ export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
   /**
-   * The conversation position, in epoch milliseconds. A queued user message or card can stand
-   * after newer turns rather than at its host timestamp. Viewers draw this time and sort by
-   * `sortAt ?? at`.
+   * The message's place in the conversation, in epoch milliseconds. A publisher makes it rise in
+   * its transcript's order: a row stands at its own time or a millisecond after the row before it,
+   * whichever is later, so a queued user message or card written after newer turns stands after
+   * them. Viewers draw this time and sort by it alone.
    */
   readonly at: number;
-  /** A journal's sort time, present only when it differs from the conversation position `at`. */
-  readonly sortAt?: number;
-  /** The publisher's position for equal sort times. Older version-1 publishers omit it.
-   *  Unlike `seq`, this is not a freshness counter. */
-  readonly order?: number;
   /** Optional history tie-breaker in `AGENT_STREAM_HISTORY_TIE_PATTERN` format, compared bytewise
    *  at the same position. Readers ignore absent or unrecognized ties, not the enclosing frame.
    *  The tie does not change the message's identity. */

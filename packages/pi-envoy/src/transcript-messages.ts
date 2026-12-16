@@ -268,7 +268,8 @@ export function ordinaryStreamMessage(raw: unknown): boolean {
 
 export interface NativeUserTurn {
   readonly role: "user" | "custom";
-  readonly timestamp: number;
+  /** The host's stamp; a turn with none stands a millisecond after the row before it. */
+  readonly timestamp?: unknown;
   readonly content: unknown;
   readonly tag?: string;
 }
@@ -280,10 +281,9 @@ function isTypedSkill(message: Record<string, unknown>): boolean {
 /** An actual user message, not the host's synthetic or agent-attributed context. */
 export function nativeUserTurn(message: unknown): message is NativeUserTurn {
   const value = fields(message);
-  if (typeof value?.timestamp !== "number" || !Number.isFinite(value.timestamp)) return false;
   return (
-    (value.role === "user" && ordinaryStreamMessage(value)) ||
-    (value.role === "custom" && isTypedSkill(value))
+    (value?.role === "user" && ordinaryStreamMessage(value)) ||
+    (value?.role === "custom" && isTypedSkill(value))
   );
 }
 
@@ -307,7 +307,7 @@ export function journalUserTurn(raw: unknown): NativeUserTurn | undefined {
 
 function userTurnKey(message: NativeUserTurn): string {
   const tag = typeof message.tag === "string" ? message.tag : "";
-  return `${message.role}:${message.timestamp}:${tag}`;
+  return `${message.role}:${String(message.timestamp)}:${tag}`;
 }
 
 /** Join notifications to committed records by the host's message timestamp and optional tag.
@@ -414,7 +414,7 @@ function legionTurn(
     id: `omp:${id}`,
     origin: origin === "legion-controller" ? "Legion controller" : "Legion daemon",
     role: "event",
-    timestamp: message.timestamp,
+    timestamp: typeof message.timestamp === "number" ? message.timestamp : Number.NaN,
     get content(): ConversationContent {
       return conversationContent(message.content);
     },

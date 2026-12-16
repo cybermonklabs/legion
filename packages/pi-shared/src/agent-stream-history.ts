@@ -67,44 +67,23 @@ export function compareHistory(
 }
 
 /**
- * What a record is to the conversation order (`ConversationOrder`): `user`, a user message or an
- * Envoy card, which the order can move and which counts as a turn; `turn`, an assistant message,
- * which counts as a turn and keeps its stamp; `none`, a tool result or a record the host never
- * writes, which keeps its stamp and does not count.
- */
-export type OrderRole = "user" | "turn" | "none";
-
-/**
- * The host's conversation order: one rule, read over records in the order the session wrote them,
- * which the live ring and every transcript read apply alike, so live frames, replays, pages and a
- * restore give one order.
+ * The host's conversation order: one rule, read over rows in the order the session's transcript
+ * holds them, which the live ring and every transcript read apply alike, so live frames, replays,
+ * pages and a restore give each row one position.
  *
- * A position is (at, tie), as `compareHistory` compares them. The order keeps the newest position
- * of a turn it has counted. A user message stamped no later than that turn's millisecond takes the
- * position just after it: that turn's `at` plus one millisecond, with the message's own tie. Oh My
- * Pi stamps a follow-up when it is queued and writes it only when the run would end, after turns
- * stamped later, and a reader that has already shown those turns side by side never looks between
- * them. A message stamped in that turn's own millisecond moves too, whatever the two ties are: a
- * reader that sorts by `at` alone and breaks an equal `at` by the tie, as a viewer older than
- * `sortAt` and `order` does, would otherwise draw the two in digest order. One millisecond more
- * than the newest turn's `at` keeps the millisecond scale every other position has, and sorts
- * before any turn stamped after that millisecond. The tie is a digest of the message's key, and
- * neither the key nor the frame's id changes, so only the message's place does. A moved message
- * counts as a turn, so two late follow-ups keep the order the session wrote them in, each a
- * millisecond after the one before. A record the order already holds as its newest keeps the place
- * it was counted at rather than moving past itself.
+ * A row stands at its own time or a millisecond after the newest row the order counted, whichever
+ * is later, and that is its `at`. Oh My Pi stamps a follow-up when it is queued and writes it only
+ * when the run would end, after rows stamped later, so the follow-up stands after them. Two rows
+ * written in one millisecond stand a millisecond apart, so a reader that sorts by `at` alone draws
+ * them in the order the session wrote them and has no tie to break by digest. A row's key, and so
+ * its frame's id and tie, never changes; only its place does. A row the order already holds as its
+ * newest keeps the place it was counted at rather than moving past itself.
  *
- * An assistant message is never moved: the host hands it over when it starts and writes it when it
- * ends, and another record can be written between the two, so its place in the session's order is
- * not one place. A tool result neither moves nor counts, so a message steered in during a tool
- * batch, stamped after every turn already published and before some of the batch's results, keeps
- * its own stamp.
- *
- * `first` is the first turn the order counted. claude-envoy records live messages before its
+ * `first` is the first row the order counted. claude-envoy records live messages before its
  * restore has walked the transcript, so until then the live order rests on those messages alone,
- * and a page that reads the transcript starts its own order again at that turn (the publisher's
+ * and a page that reads the transcript starts its own order again at that row (the publisher's
  * `restartAt`). Once a walk from the transcript's first message has been taken up (`adopt`),
- * `first` is the transcript's first turn, and starting again there changes nothing.
+ * `first` is the transcript's first row, and starting again there changes nothing.
  */
 export class ConversationOrder {
   #newest: OrderedHistoryEntry | undefined;
@@ -114,34 +93,35 @@ export class ConversationOrder {
     return this.#first;
   }
 
-  /** Where a record no copy has placed yet stands, which it counts at. */
-  place<T extends OrderedHistoryEntry>(entry: T, role: OrderRole): T {
-    const placed = this.peek(entry, role);
-    this.count(placed, role);
+  /** The time of a row its host gave none, which `place` stands a millisecond after the newest
+   *  row; 0 before the order counted any. */
+  get untimed(): number {
+    return this.#newest === undefined ? 0 : this.#newest.at + 1;
+  }
+
+  /** Where a row stands now. It counts there unless it is not `counted`: a row the transcript does
+   *  not hold yet, or never will, which no later row stands after. */
+  place<T extends OrderedHistoryEntry>(entry: T, counted = true): T {
+    const newest = this.#newest;
+    let at = entry.at;
+    if (newest?.key === entry.key) at = newest.at;
+    else if (newest !== undefined) at = Math.max(at, newest.at + 1);
+    const placed = at === entry.at ? entry : { ...entry, at };
+    if (counted) this.count(placed);
     return placed;
   }
 
-  /** Where a record would stand if it were placed now, without counting it: the place of a record
-   *  whose final place a later read decides (a journal's commit), held until then. */
-  peek<T extends OrderedHistoryEntry>(entry: T, role: OrderRole): T {
-    const newest = this.#newest;
-    if (role !== "user" || newest === undefined) return entry;
-    if (newest.key === entry.key) return { ...entry, at: newest.at };
-    return entry.at <= newest.at ? { ...entry, at: newest.at + 1 } : entry;
-  }
-
-  /** Count a record whose position a copy already holds, such as the ring's. */
-  count(entry: OrderedHistoryEntry, role: OrderRole): void {
-    if (role === "none") return;
+  /** Count a row whose position a copy already holds, such as the ring's. */
+  count(entry: OrderedHistoryEntry): void {
     this.#first ??= entry.key;
     if (this.#newest === undefined || compareHistory(entry, this.#newest) > 0) this.#newest = entry;
   }
 
-  /** Take up where a restore's walk of the transcript ended: its first turn, if it counted one,
+  /** Take up where a restore's walk of the transcript ended: its first row, if it counted one,
    *  and its newest, if that is newer. */
   adopt(walk: ConversationOrder): void {
     if (walk.#first !== undefined) this.#first = walk.#first;
-    if (walk.#newest !== undefined) this.count(walk.#newest, "turn");
+    if (walk.#newest !== undefined) this.count(walk.#newest);
   }
 
   /** Start again with nothing counted. */

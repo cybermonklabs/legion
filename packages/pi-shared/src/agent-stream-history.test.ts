@@ -195,10 +195,10 @@ test("frame arrays accept exactly the byte cap, including brackets and any repla
   }
 });
 
-test("equal timestamps cross the ring and page count cuts without missing or repeating an identity", async () => {
-  // Assistant messages with a host's own ids, which the conversation order never moves, so each
-  // keeps the shared stamp whatever order the ring records them in. Each id starts with its role,
-  // as Oh My Pi's (`u:omp:`) and Claude Code's (`u:`, `a:`, `a:native:`) do; Codex's name none.
+test("rows stamped in one millisecond cross the ring and page count cuts without missing or repeating an identity", async () => {
+  // Assistant messages with a host's own ids, all stamped in one millisecond: each stands a
+  // millisecond after the one before, live and read from the transcript. Each id starts with its
+  // role, as Oh My Pi's (`u:omp:`) and Claude Code's (`u:`, `a:`, `a:native:`) do; Codex's name none.
   const transcript = Array.from({ length: historyMessages * 2 + 9 }, (_, index) => ({
     content: [{ text: `output ${index}`, type: "text" }],
     role: "assistant",
@@ -211,26 +211,23 @@ test("equal timestamps cross the ring and page count cuts without missing or rep
   initial.noteViewer();
   const live = publisher();
   live.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
-  for (const message of [...transcript].reverse()) live.record(SUBJECT, message, false);
+  for (const message of transcript) live.record(SUBJECT, message, false);
   live.noteViewer();
 
   const replay = live.replay(SESSION);
   expect(replay.frames).toHaveLength(historyMessages);
-  expect(ids(replay.frames)).toEqual(ids(initial.replay(SESSION).frames));
+  expect(messagesOf(replay.frames)).toEqual(messagesOf(initial.replay(SESSION).frames));
   const page = await older(live, replay.earlier);
   expect(page.frames).toHaveLength(historyMessages);
   const first = await older(live, page.earlier);
   expect(first.frames).toHaveLength(9);
   expect(first.earlier).toBeUndefined();
-  const all = [...ids(first.frames), ...ids(page.frames), ...ids(replay.frames)];
-  expect(all.toSorted()).toEqual(transcript.map(({ streamId }) => streamId).toSorted());
-  expect(all).not.toEqual(all.toSorted((left, right) => left.localeCompare(right)));
-  const ties = [...first.frames, ...page.frames, ...replay.frames].flatMap((frame) =>
-    frame.kind === "message" ? [frame.message.historyTie] : []
-  );
-  expect(ties).toEqual(all.map((id) => createHash("sha256").update(`m:${id}`).digest("base64url")));
+  const all = messagesOf([...first.frames, ...page.frames, ...replay.frames]);
+  expect(all.map(({ id }) => id)).toEqual(transcript.map(({ streamId }) => streamId));
+  expect(all.map(({ at }) => at)).toEqual(transcript.map((_message, index) => 10 + index));
+  const ties = all.map(({ historyTie }) => historyTie);
+  expect(ties).toEqual(all.map(({ id }) => tieOf(`m:${id}`)));
   expect(ties.every(isAgentStreamHistoryTie)).toBe(true);
-  expect(ties).toEqual(ties.toSorted());
 });
 
 test("native stream IDs use a host's identity instead of its live or transcript clock", () => {
@@ -599,9 +596,10 @@ test.each([
   }
 );
 
-test("a tool result behind the cut that sorts after the turn a restore moved stays readable", async () => {
+test("a tool result behind the cut stays readable, where the transcript wrote it before the turn a restore moved", async () => {
   const { cut, transcript } = compacted();
-  // A tool result written before the cut, stamped after the place the follow-up after it takes.
+  // A tool result written before the cut, stamped after the follow-up after it: the follow-up
+  // stands a millisecond after it.
   transcript.splice(cut, 0, {
     content: [{ text: "output", type: "text" }],
     role: "toolResult",
@@ -619,8 +617,8 @@ test("a tool result behind the cut that sorts after the turn a restore moved sta
     { at: 60, id: "u60" },
     { at: 100, id: "a100" },
     { at: 150, id: "a150" },
-    { at: 151, id: "u120" },
     { at: 170, id: "t:call-1" },
+    { at: 171, id: "u120" },
     { at: 200, id: "a200" },
   ]);
 });
@@ -658,8 +656,8 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   const followUp = user(65, "a second follow-up queued during the run");
   transcript.push(followUp);
   stream.record(SUBJECT, followUp, false);
-  // The report of a person's `!command`, which the host never writes, keeps its own stamp and is
-  // no turn a later message is placed after.
+  // The report of a person's `!command`, which the host never writes, stands at its own stamp and
+  // is no row a later message is placed after.
   stream.record(
     SUBJECT,
     { content: "ls\n\nThe command printed nothing.", role: "user", tag: "send", timestamp: 300 },
@@ -754,8 +752,6 @@ test.each(["restored from the journal", "committed live"])(
     const ids = run.map(({ id }) => `e:${id}`);
     expect(shown.map(({ id }) => id)).toEqual(ids);
     expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
-    // The journal's sort time is still the run's millisecond, which a current viewer sorts by.
-    expect(shown.every(({ at, sortAt }) => (sortAt ?? at) === 50)).toBe(true);
     // A viewer that sorts by `at` and the tie alone draws the run in the order the journal holds.
     expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
   }
@@ -763,17 +759,12 @@ test.each(["restored from the journal", "committed live"])(
 
 test("a page edge inside a run of rows its host placed itself brings each row once, at the place the host gave it", async () => {
   const run = sameMillisecondRun();
-  let order = 0;
-  const stream = new AgentStreamPublisher({
-    nextOrder: () => ++order,
-    now: () => 1_000,
-    publish: () => undefined,
-  });
-  // The host's transcript reader gives each row the place the host gave it live.
-  const transcript = run.map((row, index) => ({ ...row, streamAt: 50 + index }));
+  const stream = publisher();
+  // The host's transcript reader stamps each row with the place the host gave it live.
+  const transcript = run.map((row, index) => ({ ...row, timestamp: 50 + index }));
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
   for (const [index, row] of run.entries()) {
-    stream.record(SUBJECT, row, false, undefined, { at: 50 + index, order: index + 1, sortAt: 50 });
+    stream.record(SUBJECT, row, false, undefined, { at: 50 + index });
   }
   stream.noteViewer();
 
@@ -781,6 +772,5 @@ test("a page edge inside a run of rows its host placed itself brings each row on
   const ids = run.map(({ id }) => `e:${id}`);
   expect(shown.map(({ id }) => id)).toEqual(ids);
   expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
-  expect(shown.every(({ at, sortAt }) => (sortAt ?? at) === 50)).toBe(true);
   expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
 });
