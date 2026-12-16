@@ -22,9 +22,8 @@ import (
 // read from a status listener registered before it, and before the client has a replacement. Each
 // row logs the time from the event for diagnosis alone.
 //
-// At the base, Rooms.Request's wait has no exit at a replacement or a close: each row's request
-// waits out its deadline, the shared wait's (testwait.Context), and the row fails at the shared
-// give-up.
+// A Rooms.Request whose wait had no exit at a replacement or a close would wait out its deadline,
+// the shared wait's (testwait.Context), and the row fails at the shared give-up.
 func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T) {
 	// Not parallel: each row bounds the bus's answer to 100 ms after an event's report.
 	for _, row := range []string{"replaced", "closed"} {

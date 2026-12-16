@@ -114,11 +114,11 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 // its filters are corrected to the call's own before Ensure returns. One with a setting the
 // family's create never gives and no update changes (an ack policy of all, a push deliver subject,
 // another replay policy, memory storage, another max waiting) is refused as ErrUnexpectedConsumer
-// naming it and that setting, as the server names it, left as it was made and never published: an
-// earlier adoption published the push one, whose every pull the server answered 409. One that
-// filters on another session's subject filters on this session's alone once adopted. The control
-// for the filter row is the candidate as it was made, filtering on the other session. A setting an
-// update changes is corrected instead, and a pause is refused too
+// naming it and that setting, as the server names it, left as it was made and never published: the
+// server answers every pull of a published push candidate 409. One that filters on another
+// session's subject filters on this session's alone once adopted. The control for the filter row
+// is the candidate as it was made, filtering on the other session. A setting an update changes is
+// corrected instead, and a pause is refused too
 // (TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused). Ensure is made under the
 // shared wait's context (testwait.Context), and made again once the connection is back where it
 // sent nothing (madeAgainOnceBack).

@@ -860,7 +860,8 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 }
 
 // streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet,
-// whose requests wait to the end of a wait on the server's own fact (testnats.MaxWait).
+// whose every request waits the span testnats.MaxWait reads once, as the context is made, from the
+// time left to the end of a wait on the server's own fact, not nats.go's five seconds.
 func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
