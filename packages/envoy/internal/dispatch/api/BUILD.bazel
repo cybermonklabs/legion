@@ -1254,6 +1254,7 @@ go_test(
         "interaction_credential_test.go",
         "interaction_write_transaction_test.go",
         "interactions_test.go",
+        "issue_ancestor_stopped_test.go",
         "issue_as_of_candidates_test.go",
         "issue_as_of_route_test.go",
         "issue_as_of_test.go",
