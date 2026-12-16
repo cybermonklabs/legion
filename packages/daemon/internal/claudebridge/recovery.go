@@ -44,7 +44,10 @@ import (
 // (withdrawStopped), only where its absence proves what it proves for C1: the journal holds the
 // capture's witness that its turn reached no model (absenceUnproved). Any other is undecided.
 // Every other frame of the stop's turn, an agent's message among them, is never withdrawn and is
-// decided by its own evidence.
+// decided by its own evidence, but one the journal holds a take of is never handed over again
+// either. Where a crash lost the rows of such a taken frame of either kind before its turn reached
+// a model, the start wrote its stopped turn into the transcript before Claude Code started
+// (repair.go), and the restart takes the frame on that row.
 //
 // Nothing is decided while the Claude Code process a handover names (its pid and start identity)
 // still lives: a second Claude Code on the same session would be a second actor.
@@ -61,7 +64,8 @@ import (
 // stopped (intentWaits). unsynced is whether its take is recorded unsynced, or that record is
 // queued (recordUnsynced). owedMark is whether an owed record marks it, and refusedUnread whether a
 // refused record of it follows one: the refused line of a Send answered transcript_unread
-// (decideLate), whose client takes it as final (recoverAttempt).
+// (decideLate), whose client takes it as final (recoverAttempt). repaired is whether a start wrote
+// its stopped turn into the transcript (JournalRecoveryRepaired).
 type attemptState struct {
 	handover      *JournalRecord
 	held          *JournalRecord
@@ -79,6 +83,7 @@ type attemptState struct {
 	outcome       string
 	decided       bool
 	unsynced      bool
+	repaired      bool
 }
 
 // stopIntent is whether a stop targeted the attempt's Send meaning to withdraw it: its
@@ -174,6 +179,8 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			if _, kept := b.refused[r.ID]; !kept {
 				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.DispatchMessageID}, false)
 			}
+		case JournalRecoveryRepaired:
+			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).repaired = true
 		case JournalReleased:
 			// A stop that did not take gave the line back (giveBack): the withdrawal and the intent
 			// it recorded no longer stand. Its id names it, so another stop's stand. One that names
@@ -754,25 +761,35 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 }
 
 // recoverTake decides attempt s, d's, whose take the journal holds, on read, a read that
-// succeeded: handed over once more where C1 holds (replayBar), and taken otherwise, its turn
-// incomplete unless the restored transcript holds it or a turn it began and no stop meant to
-// withdraw it. The log says why it is not handed over again.
+// succeeded: handed over once more where C1 holds (replayBar) and no stop targeted it, and taken
+// otherwise, its turn incomplete unless the restored transcript holds it or a turn it began and no
+// stop meant to withdraw it, or holds the stopped turn a start wrote of it (repair.go). The log
+// says why it is not handed over again.
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	why := b.replayBar(s, read)
+	if why == "" && s.stopTarget != nil {
+		// Claude Code took the frame and a stop targeted it, so a replay would run again what the
+		// person stopped, an agent's message as much as a Send.
+		why = "a stop targeted it, and no instruction a stop interrupted runs twice"
+	}
+	row := handoverRow(s.handover)
 	whole := false
 	switch {
 	case why == "":
 		b.log.Printf("the restart hands attempt %s over once more, though the journal holds a take of it: its context is lost whole, and no model response reached Claude Code after its handover", d.uuid)
 		b.replay(s, d)
 		return
-	case read.descends(handoverRow(s.handover)) && !s.stopIntent():
+	case s.repaired && read.holds(row):
+		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds the stopped turn the start wrote of it", d.uuid)
+		whole = true
+	case read.descends(row) && !s.stopIntent():
 		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds it or a turn it began", d.uuid)
 		whole = true
 	default:
 		b.log.Printf("the restart takes attempt %s, with its turn incomplete: the journal holds a take of it, and the frame is not handed over again: %s", d.uuid, why)
 	}
 	s.outcome = recoveredTaken
-	b.recordDecided(s, d, whole && read.holds(handoverRow(s.handover)))
+	b.recordDecided(s, d, whole && read.holds(row))
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant
