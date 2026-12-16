@@ -820,7 +820,7 @@ status, and the hold is the architect's to retry or escalate as any held phase i
 record carries that failure under the cause word `provider_error`, with the same sentence as its
 `detail`.
 
-**OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
+**OpenAI's refusal coded `cyber_policy` clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
 and a request Oh My Pi held after such a refusal carries none). Oh My Pi's router serves the
 session's next run on the next model of its `retry.fallbackChains` that is not cooling, in the same
@@ -869,11 +869,12 @@ so the roll-forward runs the migration again and takes the key off, and clears `
 message, a background job's result — has no prompt result, so the daemon judges it from the
 plugin's turn-outcome report, which carries the HTTP status the provider answered, the code
 `cyber_policy` where Oh My Pi's own classifier marks the refusal as one, and marks the turn
-`unprompted`. The same rule holds: a status that cannot clear fails the claim at once, with `why`
-reading `a provider error that cannot clear ended a turn this claim's agent ran with no prompt of
-the daemon's: <cause>`, holds the issue under the cause word `provider_error`, and so ends the
-plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
-among them, and one whose report carries no status and no code, and logs `supervise: a turn that
+`unprompted`. The same rule holds: a status that cannot clear, on a report with no code
+`cyber_policy`, fails the claim at once, with `why` reading `a provider error that cannot clear
+ended a turn this claim's agent ran with no prompt of the daemon's: <cause>`, under the cause word
+`provider_error`, and so ends the plugin's reminders; the workflow decides what that failure holds.
+Any other refusal fails nothing, a report with the code `cyber_policy` whatever its status among
+them, and one whose report carries no status and no code, and logs `supervise: a turn that
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
 every 5 minutes, and the turn counts in the claim's run of provider-error turns below, unless its
 report reaches the daemon after the report of a later turn that ended with no provider error: the

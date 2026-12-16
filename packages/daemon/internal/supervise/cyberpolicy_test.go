@@ -21,45 +21,6 @@ import (
 // A claim a daemon before this one failed for such a refusal, and held, is retried as any claim
 // failed for a provider error that cannot clear, resuming its recorded session.
 
-// cyberPluginTurn is a turn that ran no prompt of the daemon's — a phase reminder, an Envoy
-// message, a background job's result — that OpenAI refused for cyber policy, as pi-legion
-// reports it: unprompted, with the class the host gave the refusal and whatever status a
-// gateway relayed it under.
-func (h *harness) cyberPluginTurn(sequence uint64, status int) {
-	h.t.Helper()
-	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: sequence, Refused: true,
-		Message: "cyber_policy: synthetic refusal text", HTTPStatus: status, Unprompted: true, Code: codeCyberPolicy})
-}
-
-// A turn that ran no prompt of the daemon's and that OpenAI refused for cyber policy fails
-// nothing, whatever status the report carries, a 400 among them: the plugin has moved the session
-// to the next model of its chain. The report counts in the claim's run of provider-error turns,
-// and the task the daemon queued while that turn ran goes to the same session at the turn's end
-// (turnEnded, sendPending). A daemon before this one failed the claim here and sent nothing again.
-func TestAPluginTurnRefusedForCyberPolicyFailsNothingAndTheQueuedTaskGoes(t *testing.T) {
-	for _, status := range []int{0, 400, 503} {
-		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
-			h := idleClaim(t)
-			sent := len(h.prompts())
-			// The plugin's own turn starts (a phase reminder), and the daemon queues a task while it
-			// runs.
-			h.must(StreamTurnStart{Claim: h.token})
-			h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
-
-			h.cyberPluginTurn(1, status)
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
-
-			h.wantNoFailure()
-			if c := h.claim(); c.Session != session || c.ProviderErrorRun != 1 {
-				t.Errorf("the claim records session %q and a run of %d provider-error turns, want %q and 1", c.Session, c.ProviderErrorRun, session)
-			}
-			if prompts := h.wantPrompts(sent + 1); !strings.HasSuffix(prompts[sent].Message, providerErrorTaskText) {
-				t.Errorf("the turn's end sent %q, want the queued task", prompts[sent].Message)
-			}
-		})
-	}
-}
-
 // The plugin's report and the worker stream's turn end come from one agent_end on two channels,
 // in no fixed order. Where the turn's end reaches the daemon first and a task waits, that task is
 // sent before the report arrives. OpenAI refuses it for cyber policy too: the prompt's own result
@@ -93,44 +54,54 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 }
 
 // OpenAI's cyber_policy refusal ends only the operation that got it: the claim is not failed and
-// its session goes on, on each of the two paths the daemon judges a refused turn by. On the
-// provider-error path, a prompt's result (providerErrored), the refused turn ends and its task is
-// taken back, and that task goes to the same session again at the ladder's first step. On the
+// its session goes on, on each of the two paths the daemon judges a refused turn by, whatever
+// status the refusal came with (a gateway relays it as a 503 or a 400, and a host can record
+// none). On the provider-error path, a prompt's result (providerErrored), the refused turn ends,
+// its task is taken back, and that task goes to the same session again at the ladder's first
+// step, behind a sentence that names the refusal and none of the provider's words. On the
 // turn-outcome path, the report of a turn that ran no prompt of the daemon's (unprompted,
-// unpromptedTurnEnded), the refused turn ends with no task of its own, and the task the daemon
-// queued while it ran goes to the same session at its end; the route that takes that report keeps
-// its class (api's TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus). Each
-// refusal comes with a 400, the status that fails the claim on either path when the refusal has
-// no class, and that same 400 with no class is the control: it fails the claim on each path, so
-// the reads below can see a failed claim.
+// unpromptedTurnEnded), the refused turn ends with no task of its own and counts in the claim's
+// run of provider-error turns, and the task the daemon queued while it ran goes to the same
+// session at its end; the route that takes that report keeps its class (api's
+// TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus). The same refusal with a 400
+// and no class is the control: it fails the claim on each path, so the reads below can see a
+// failed claim.
 func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
-	for _, refusal := range []struct {
-		name string
-		code string
+	type refusal struct {
+		status int
+		code   string
 		// live is whether the claim outlives the refusal.
 		live bool
-	}{
-		{"OpenAI's cyber_policy refusal", codeCyberPolicy, true},
-		{"a 400 with no class, the control", "", false},
-	} {
-		t.Run("a prompt's result/"+refusal.name, func(t *testing.T) {
+	}
+	refusals := []refusal{{0, codeCyberPolicy, true}, {400, codeCyberPolicy, true}, {503, codeCyberPolicy, true}, {400, "", false}}
+	name := func(r refusal) string {
+		if r.code == "" {
+			return fmt.Sprintf("HTTP %d with no class, the control", r.status)
+		}
+		return fmt.Sprintf("cyber_policy with HTTP %d", r.status)
+	}
+	for _, r := range refusals {
+		t.Run("a prompt's result/"+name(r), func(t *testing.T) {
 			h := workingClaim(t)
 			before := h.claim()
 
-			h.errorTurn(StreamPromptResult{Error: "400 synthetic refusal text", HTTPStatus: 400,
-				Provider: "openai", Model: "gpt-5.5", Code: refusal.code})
+			h.errorTurn(StreamPromptResult{Error: "cyber_policy: synthetic refusal text", HTTPStatus: r.status,
+				Provider: "openai", Model: "gpt-5.5", Code: r.code})
 
-			if !h.outlivesTheRefusal(before, refusal.live) {
+			if !h.outlivesTheRefusal(before, r.live) {
 				return
 			}
 			if p := h.pending(); !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 {
 				t.Fatalf("the refused turn's task is %+v, want it taken back unconfirmed and counted 1 send", p)
 			}
-			if message := h.climbs(1, promptRetryFirst); !strings.HasSuffix(message, providerErrorTaskText) {
-				t.Fatalf("the ladder's first step sent %q, want the refused turn's task again", message)
+			message := h.climbs(1, promptRetryFirst)
+			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
+				strings.Contains(message, "synthetic refusal text") {
+				t.Fatalf("the ladder's first step sent %q, want the refused turn's task behind a sentence naming cyber_policy and none of the provider's own words", message)
 			}
+			h.outlivesTheRefusal(before, true)
 		})
-		t.Run("an unprompted turn's report/"+refusal.name, func(t *testing.T) {
+		t.Run("an unprompted turn's report/"+name(r), func(t *testing.T) {
 			h := idleClaim(t)
 			before := h.claim()
 			sent := len(h.prompts())
@@ -138,12 +109,15 @@ func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
 			h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
 
 			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
-				Message: "400 synthetic refusal text", HTTPStatus: 400, Unprompted: true, Code: refusal.code})
+				Message: "cyber_policy: synthetic refusal text", HTTPStatus: r.status, Unprompted: true, Code: r.code})
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
-			if !h.outlivesTheRefusal(before, refusal.live) {
+			if !h.outlivesTheRefusal(before, r.live) {
 				h.wantPrompts(sent)
 				return
+			}
+			if c := h.claim(); c.ProviderErrorRun != 1 {
+				t.Errorf("the claim's run of provider-error turns is %d, want 1", c.ProviderErrorRun)
 			}
 			if prompts := h.wantPrompts(sent + 1); !strings.HasSuffix(prompts[sent].Message, providerErrorTaskText) {
 				t.Fatalf("the refused turn's end sent %q, want the task queued while it ran", prompts[sent].Message)
