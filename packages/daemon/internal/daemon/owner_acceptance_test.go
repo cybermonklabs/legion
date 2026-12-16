@@ -657,6 +657,11 @@ const generationBoundsMigration = 20261215102522
 // before holds none of it either.
 const signOffTimeMigration = 20261215135105
 
+// noRoundCountMigration drops the round counts of phases and plan_tasks
+// (20261216115619_no_round_count), columns the step runs copy, so it applies only after the step
+// runs; the release before writes those columns.
+const noRoundCountMigration = 20261216115619
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -682,7 +687,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration
+			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
