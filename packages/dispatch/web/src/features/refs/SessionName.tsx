@@ -12,17 +12,25 @@ import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
   liveDotBg,
   offlineDotBorder,
-  pageInkText,
   pageSegmentDoneBg,
   stalledDotBorder,
   unknownDotBorder,
 } from "../../theme/shell-classes";
 import { type AgentRegistry, type AgentState, useRegistrySettled } from "./agent-registry";
+import {
+  AGENT_SPAN_CLASS,
+  BYLINE_LINK_GROUP,
+  BYLINE_TAIL_ATTRIBUTE,
+  INLINE_LINK_CLASS,
+  LINK_CLASS,
+  LINK_WORDS_CLASS,
+  MARK_CLASS,
+  NAME_BOX_CLASS,
+  PAGE_LINK_CLASS,
+  PAGE_LINK_WORDS_CLASS,
+} from "./byline-classes";
 import { buildAgentLivePath } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
@@ -136,27 +144,6 @@ export type AgentVariant =
       onNavigate?: never;
       replace?: never;
     };
-
-const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
-
-/** `LINK_CLASS` inside `NoTooltips`: the new issue page's link, in the ink with its underline,
- *  since ink beside ink says link by the underline alone; the focus ring stays `main`'s, the
- *  application's one focus indicator. */
-const PAGE_LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${pageInkText} underline`;
-
-const MARK_CLASS = "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle";
-
-export const AGENT_SPAN_CLASS = "min-w-0 [overflow-wrap:anywhere]";
-
-/** Inside an Inbox result a session's name is a box of its own, an inline-block, whose words a
- *  host's ellipsis cannot cut: the host would hide the whole box. So a host that cuts its one line
- *  around such a name lays that line out as a row instead: its own words before the name keep
- *  their width, trailing space included (`CUT_LINE_WORDS`), and so does the state mark, while the
- *  name's root and its link shrink, and the box, as wide as the link at most, draws the ellipsis
- *  itself where the host's line ended. */
-export const CUT_LINE_HOST =
-  "flex items-center [&>[data-agent-name]]:flex [&>[data-agent-name]]:items-center [&>[data-agent-name]>a]:min-w-0";
-export const CUT_LINE_WORDS = "shrink-0 whitespace-pre";
 
 /** Filled, amber-ringed, hollow and dashed: the states read apart without colour. */
 const STATE_MARK_CLASS: Record<AgentState, string> = {
@@ -279,23 +266,30 @@ export function SessionAgentName({
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const words = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
-  const underlined =
-    variant.kind !== "static" && variant.kind !== "control" && (inline === true || !tooltips);
+  const linked = variant.kind !== "static" && variant.kind !== "control";
   // Inside an Inbox result the name is a box of its own, built again for each name and state it
-  // shows, so Chromium times the paint of what it shows now. An inline-block takes neither the
-  // link's underline nor its host's ellipsis: the box cuts its own words, and lines up on the
-  // text's top as the words did, and the underline is the words' own, so the box's ellipsis is
-  // drawn plain, as a host's is.
+  // shows, so Chromium times the paint of what it shows now. An inline-block takes neither its
+  // link's colour and underline nor its host's ellipsis: the box cuts its own words in the ink of
+  // the host that cuts the line (`NAME_BOX_CLASS`), while the words carry the link's colour, its
+  // hover and its underline, as the link's own words do.
   const shownName =
     identifier === undefined ? (
       words
     ) : (
       <span
-        className="inline-block max-w-full overflow-hidden text-ellipsis align-top"
+        className={NAME_BOX_CLASS}
         key={`${identifier}\0${state}\0${name}`}
         {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
       >
-        {underlined ? <span className="underline">{words}</span> : words}
+        {linked ? (
+          <span
+            className={`${tooltips ? LINK_WORDS_CLASS : PAGE_LINK_WORDS_CLASS}${inline === true || !tooltips ? " underline" : ""}`}
+          >
+            {words}
+          </span>
+        ) : (
+          words
+        )}
       </span>
     );
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
@@ -323,9 +317,12 @@ export function SessionAgentName({
     // read once, as text. Inside a sentence it is underlined, as every other inline link of the
     // app is: the link blue alone does not reach 3:1 against the text around it in dark, so
     // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
+    const sentenceClass = inline ? `${linkClass} ${INLINE_LINK_CLASS}` : linkClass;
     named = (
       <WorkspaceLink
-        className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
+        className={
+          identifier === undefined ? sentenceClass : `${sentenceClass} ${BYLINE_LINK_GROUP}`
+        }
         onClick={variant.onNavigate}
         replace={variant.replace === true}
         to={to}
@@ -360,7 +357,18 @@ export function SessionAgentName({
         >
           {attribution}
         </span>
-      ) : fallbackMark === undefined || attribution === "" ? (
+      ) : attribution === "" ? (
+        attribution
+      ) : identifier !== undefined ? (
+        // Inside an Inbox result the attribution is a part of its own, which a host that cuts
+        // its line gives up before the name (`CUT_LINE_HOST`).
+        <span
+          {...{ [BYLINE_TAIL_ATTRIBUTE]: "" }}
+          {...(fallbackMark === undefined ? undefined : page?.authorText)}
+        >
+          {attribution}
+        </span>
+      ) : fallbackMark === undefined ? (
         attribution
       ) : (
         <span {...page?.authorText}>{attribution}</span>

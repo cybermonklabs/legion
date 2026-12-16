@@ -7,8 +7,8 @@ import { type PageWords, usePageWords, useTooltips } from "../../components/tool
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
 import { type AgentState, useAgentTitles, useRegistryTitles } from "./agent-registry";
+import { AGENT_SPAN_CLASS } from "./byline-classes";
 import {
-  AGENT_SPAN_CLASS,
   type AgentRef,
   type AgentStateWords,
   type AgentVariant,

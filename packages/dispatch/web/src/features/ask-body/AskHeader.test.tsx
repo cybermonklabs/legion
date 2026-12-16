@@ -5,16 +5,18 @@ import { act, render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { expectCutByline } from "../../__tests__/cut-byline";
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
+import { CUT_LINE_INK_MUTED_STRONG } from "../refs/byline-classes";
 import { relativeTimeLabel } from "../refs/relative-time";
-import { CUT_LINE_HOST, CUT_LINE_WORDS } from "../refs/SessionName";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
+import { ASK_LINE_WORDS } from "./ask-body-words";
 
 /** Every header here names a session, which reads the registry; no test turns on a live one. */
 const listAgents = spyOn(api, "listAgents");
@@ -326,15 +328,14 @@ function blockHeader(
 }
 
 // "Asked by" cuts its one line. Inside an Inbox result the name is a box of its own, which the
-// line's ellipsis would hide whole, so the line is a row: its words keep their width and trailing
-// space, and the box cuts the name itself, underlined as the link is. A column's own width picks
-// the block's layout by container queries, which happy-dom does not apply, so each width reads
-// the classes that carry them.
+// line's ellipsis would hide whole, so the line is a row that draws as `main` draws the line
+// (`expectCutByline`). A column's own width picks the block's layout by container queries, which
+// happy-dom does not apply, so each width reads the classes that carry them.
 test.each([
   ["narrow", "20rem"],
   ["wide", "60rem"],
 ])(
-  'inside an Inbox result a block\'s long "Asked by" name in a %s column is cut in a box of its own, underlined as its link, from the same first letters, and the link keeps its element and focus through a reselection',
+  "inside an Inbox result a block's long \"Asked by\" name in a %s column is cut in a box of its own, in the header's ink, its words in the link's colour and underline, from the same first letters, and the link keeps its element and focus through a reselection",
   (_name, width) => {
     listAgents.mockResolvedValue([]);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -343,28 +344,15 @@ test.each([
     try {
       const named = (root: HTMLElement) =>
         within(header(root)).getByRole("link", { name: longAsker.origin.session_title });
-      const baseLink = named(base.container);
       const link = named(view.container);
-      const baseHost = baseLink.closest<HTMLElement>("[title]");
-      const host = link.closest<HTMLElement>("[title]");
-      // The host keeps its tooltip and its cut, and lays its line out as a row.
-      expect(host?.title).toBe(baseHost?.title ?? "");
-      expect(host?.className).toBe(`truncate min-w-0 ${CUT_LINE_HOST}`);
-      expect(baseHost?.className).toBe("truncate min-w-0");
-      const words = host?.firstElementChild;
-      expect(words?.className).toBe(CUT_LINE_WORDS);
-      expect(words?.textContent).toBe(baseHost?.firstChild?.textContent ?? "");
-      // The box holds the whole name, so it is cut from the same first letters as the base.
-      const box = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
-      expect(box?.parentElement).toBe(link);
-      expect(box?.className).toBe(
-        "inline-block max-w-full overflow-hidden text-ellipsis align-top"
-      );
-      expect(box?.textContent).toBe(baseLink.textContent);
-      // The underline is the words' own, as the base link's is its own.
-      expect(baseLink.classList.contains("underline")).toBe(true);
-      expect(box?.firstElementChild?.className).toBe("underline");
-      expect(box?.firstElementChild?.textContent).toBe(baseLink.textContent);
+      const box = expectCutByline({
+        baseLink: named(base.container),
+        ink: CUT_LINE_INK_MUTED_STRONG,
+        link,
+        words: `${ASK_LINE_WORDS.asked_by} `,
+      });
+      // The header's words are drawn in the ink the row hands the box's ellipsis.
+      expect(header(view.container).className).toContain("text-ink-muted-strong");
 
       act(() => link.focus());
       view.rerender(blockHeader(queryClient, "2", width));

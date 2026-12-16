@@ -28,9 +28,9 @@ import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
+import { CUT_LINE_HOST, CUT_LINE_INK_MUTED_STRONG, CUT_LINE_WORDS } from "../refs/byline-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { CUT_LINE_HOST, CUT_LINE_WORDS } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
@@ -449,7 +449,9 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
               ) : (
                 <>
                   <TruncatedText
-                    className={cutsName ? `min-w-0 ${CUT_LINE_HOST}` : "min-w-0"}
+                    className={
+                      cutsName ? `min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}` : "min-w-0"
+                    }
                     title={asker.title}
                   >
                     {cutsName ? (

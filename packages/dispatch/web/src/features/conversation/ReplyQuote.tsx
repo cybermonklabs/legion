@@ -1,9 +1,17 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, secondaryButtonBorder } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
+import {
+  BYLINE_TAIL_ATTRIBUTE,
+  CUT_LINE_HOST,
+  CUT_LINE_INK_MUTED,
+  CUT_LINE_INK_PAGE_MUTED,
+  CUT_LINE_WORDS,
+} from "../refs/byline-classes";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
@@ -23,8 +31,9 @@ const quoteClasses = `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-
  *  `quoteClasses` and `linkHoverText`, as on every surface of today's pages, and the new issue
  *  page's are its own (`PAGE_QUOTE`) on the quote's frame. */
 const TONES = {
-  main: { link: linkHoverText, quote: quoteClasses },
+  main: { cutInk: CUT_LINE_INK_MUTED, link: linkHoverText, quote: quoteClasses },
   page: {
+    cutInk: CUT_LINE_INK_PAGE_MUTED,
     link: PAGE_QUOTE.link,
     quote: `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${PAGE_QUOTE.rule}`,
   },
@@ -134,13 +143,31 @@ export function ReplyQuote({
         wholeText={!passage}
       />
     ) : null;
+  // Inside an Inbox result a session's name is a box the line's ellipsis cannot cut, so the line
+  // is a row whose name cuts itself (`CUT_LINE_HOST`), its ellipsis in the quote's own ink.
+  const scoped = useInboxOpenElementTiming() !== undefined;
+  const cutLine = (ink: string): ReactNode =>
+    author === undefined ? null : (
+      <span className={`min-w-0 truncate ${CUT_LINE_HOST} ${ink}`}>
+        <span className={CUT_LINE_WORDS}>{"Replying to "}</span>
+        <AgentName actor={author} inline />
+        <span {...{ [BYLINE_TAIL_ATTRIBUTE]: "" }}>
+          {passage ? "'s passage" : ""}
+          <EditedMark at={edited} deleted={deleted} />
+        </span>
+        {quoted === null ? "" : " "}
+      </span>
+    );
+  const cutsName = scoped && author?.kind === "session" && agentNames === "live";
   // A quote that names its author from the cache, or draws in the new page's palette, is drawn
   // here, so the return below stays `main`'s, which every surface of today's pages draws.
   if (agentNames === "cache" || palette === "page") {
     const tones = TONES[palette];
     return (
       <span className={`${tones.quote} gap-1 ${className}`}>
-        {author === undefined ? null : (
+        {cutsName ? (
+          cutLine(tones.cutInk)
+        ) : author === undefined ? null : (
           <span className="min-w-0 truncate">
             Replying to{" "}
             {agentNames === "cache" ? (
@@ -167,7 +194,9 @@ export function ReplyQuote({
   }
   return (
     <span className={`${quoteClasses} gap-1 ${className}`}>
-      {author === undefined ? null : (
+      {cutsName ? (
+        cutLine(TONES.main.cutInk)
+      ) : author === undefined ? null : (
         <span className="min-w-0 truncate">
           Replying to <AgentName actor={author} inline />
           {passage ? "'s passage" : ""}
