@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -305,8 +304,14 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 // a document edit takes, and a differing stored document vector, which the same transaction writes
 // over the one the trigger made (textversionstest.WriteDifferingSpecVector).
 //
-// It first waits until the spec owes no settlement (awaitR3SpecSettled), since the row it writes
-// is no write of the document's own.
+// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
+// spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
+// after this function's first row would read that row as the latest version, at
+// doc_update_version 0, below every update the create stored, render the document as the create
+// left it and insert that as the next version, the number this function writes next, whose insert
+// then fails on artifact_versions_artifact_id_number_key. Run first, the settlement finds the
+// create's version current and writes no version; its transaction deletes the spec's
+// doc_settlements_pending row. No other write of the fixture marks a spec owed.
 func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	t.Helper()
 	issue := r3Issues[n]
@@ -314,7 +319,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
-	w.awaitR3SpecSettled(t, n)
+	awaitDocumentSettled(t, w.database, w.specs[n])
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
@@ -322,27 +327,6 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 			textversionstest.WriteDifferingSpecVector(t, tx, textversionstest.SpecVersion{Issue: w.keys[n], Artifact: w.specs[n], Number: version})
 		}
 		textversionstest.AppendEvents(t, tx, w.deps.Events, event)
-	})
-}
-
-// awaitR3SpecSettled waits until issue n's spec owes no settlement: until doc_settlements_pending
-// holds no row of it, which the settlement deletes in the transaction that commits its version.
-// The create marks its spec owed, and the document service settles it on a timer of its own
-// (Deps.Settle), so under load that settlement can run after writeSpecVersion's first row. It
-// would then read as the latest version a row its stored updates never wrote (doc_update_version
-// 0, below every update the create stored), render the document as the create left it, and write
-// that as the next version, the number writeSpecVersion writes next, whose insert then fails on
-// artifact_versions_artifact_id_number_key. No other write of the fixture marks a spec owed.
-func (w *r3World) awaitR3SpecSettled(t *testing.T, n int) {
-	t.Helper()
-	testwait.Until(t, w.keys[n]+"'s spec to owe no settlement (whether doc_settlements_pending holds its row)", func() (bool, bool) {
-		var owed bool
-		if err := w.database.Pool.QueryRow(t.Context(), `
-			select exists (select 1 from doc_settlements_pending where artifact_id = $1)
-		`, w.specs[n]).Scan(&owed); err != nil {
-			t.Fatalf("read whether %s's spec owes a settlement: %v", w.keys[n], err)
-		}
-		return owed, !owed
 	})
 }
 
