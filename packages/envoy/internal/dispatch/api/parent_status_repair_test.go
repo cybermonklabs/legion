@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -154,14 +153,14 @@ func newRepairRig(t *testing.T) repairRig {
 // repairAtBoot runs the start-up repair for projects, the projects
 // DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, as a process's start does: it makes the rule from
 // them (NewParentStatusRule), which refuses a project no row has, and runs the repair with deps
-// holding it and the lease pool leases. It answers the first error.
-func repairAtBoot(ctx context.Context, deps Deps, leases duty.Leases, projects []string) error {
+// holding it. It answers the first error.
+func repairAtBoot(ctx context.Context, deps Deps, projects []string) error {
 	rule, err := NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
 		return err
 	}
 	deps.ParentStatusRule = rule
-	return RunParentStatusRepairAtBoot(ctx, deps, leases)
+	return RunParentStatusRepairAtBoot(ctx, deps)
 }
 
 // repair runs the start-up repair for projects with a logger of its own, fails t on its error, and
@@ -171,7 +170,7 @@ func (rig repairRig) repair(t *testing.T, projects ...string) []slog.Record {
 	records := &logtest.Recorder{}
 	deps := rig.deps
 	deps.Logger = slog.New(records)
-	if err := repairAtBoot(t.Context(), deps, storetest.Leases(t, rig.database.Pool), projects); err != nil {
+	if err := repairAtBoot(t.Context(), deps, projects); err != nil {
 		t.Fatalf("the repair of %v at a start: %v", projects, err)
 	}
 	return records.Records()
@@ -388,8 +387,10 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 }
 
 // TestTwoStartsTogetherRepairEachIssueOnce: two processes start together, each with a store pool
-// and a lease pool of its own on the one database. Each start answers no error, and each issue the
-// repair moves gets one issue.updated to in_progress, not one from each process.
+// of its own on the one database, and both run the repair, which takes no lease. Each start answers
+// no error, and each issue the repair moves gets one issue.updated to in_progress, not one from
+// each process: the reopen's owner locks on the issues above put the two passes' reopens of one
+// chain one after the other, and the second finds the issue open and writes nothing.
 func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -400,10 +401,9 @@ func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 	begin := make(chan struct{})
 	var started sync.WaitGroup
 	for index, deps := range starts {
-		leases := storetest.Leases(t, deps.Store.Pool)
 		started.Go(func() {
 			<-begin
-			failed[index] = repairAtBoot(t.Context(), deps, leases, []string{"ACME", "ZETA"})
+			failed[index] = repairAtBoot(t.Context(), deps, []string{"ACME", "ZETA"})
 		})
 	}
 	close(begin)
@@ -431,8 +431,8 @@ func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 }
 
 // TestTheRepairWaitsForItsSetting: a start whose DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no
-// project sends no statement through the store or its lease pool, so it reads nothing and writes
-// no row, event or comment.
+// project sends no statement through the store, so it reads nothing and writes no row, event or
+// comment.
 func TestTheRepairWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -440,9 +440,8 @@ func TestTheRepairWaitsForItsSetting(t *testing.T) {
 	counter := &storetest.StatementCounter{}
 	deps := rig.deps
 	deps.Store = storetest.TracedStore(t, rig.database, counter)
-	leases := storetest.Leases(t, deps.Store.Pool)
 	sent := counter.Count()
-	if err := repairAtBoot(t.Context(), deps, leases, nil); err != nil {
+	if err := repairAtBoot(t.Context(), deps, nil); err != nil {
 		t.Fatalf("the repair with no project listed: %v", err)
 	}
 	if made := counter.Count() - sent; made != 0 {
@@ -459,10 +458,95 @@ func TestAStartRefusesAProjectNoneHas(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
 	before := databaseFingerprint(t, rig.database)
-	err := repairAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), []string{"ACME", "NOPE"})
+	err := repairAtBoot(t.Context(), rig.deps, []string{"ACME", "NOPE"})
 	if err == nil || !strings.Contains(err.Error(), "DISPATCH_PARENT_STATUS_RULE_PROJECTS") || !strings.Contains(err.Error(), "NOPE") ||
 		strings.Contains(err.Error(), "ACME") {
 		t.Errorf("a start listing ACME and the missing NOPE answered %v, want an error that names the setting and NOPE alone", err)
 	}
 	assertUnchanged(t, "a start refused for a missing project", before, databaseFingerprint(t, rig.database))
+}
+
+// TestARepairSkipsAReopenThatFails: a reopen of the repair that fails is logged with its issue and
+// skipped, and the pass goes on. A trigger of the test refuses the update of ACME-921's row. The
+// reopen of ACME-922, the candidate nearest the open ACME-923, walks up to ACME-921 and so fails
+// with it, and ACME-921's own reopen fails too: both stay closed and each is logged as a failed
+// reopen. Every other issue of the fixture is repaired, the start answers no error, and the pass's
+// count line says two reopens failed.
+func TestARepairSkipsAReopenThatFails(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		create function refuse_acme_921() returns trigger language plpgsql as $$
+		begin
+			if new.key = 'ACME-921' then raise exception 'the test refuses the update of ACME-921'; end if;
+			return new;
+		end $$;
+		create trigger refuse_acme_921 before update on issues for each row execute function refuse_acme_921();
+	`); err != nil {
+		t.Fatalf("refuse the update of ACME-921: %v", err)
+	}
+	records := rig.repair(t, "ACME", "ZETA")
+	want := rig.repaired("ACME", "ZETA")
+	for _, key := range []string{"ACME-921", "ACME-922"} {
+		want[key] = rig.loaded[key]
+	}
+	rig.requireIssues(t, want)
+	var failed, reopened []string
+	for _, record := range records {
+		record.Attrs(func(attribute slog.Attr) bool {
+			switch attribute.Key {
+			case "issue":
+				if record.Level == slog.LevelError {
+					failed = append(failed, attribute.Value.String())
+				}
+			case "failed":
+				reopened = append(reopened, "failed="+attribute.Value.String())
+			}
+			return true
+		})
+	}
+	if !slices.Equal(failed, []string{"ACME-922", "ACME-921"}) {
+		t.Errorf("the repair logged failed reopens of %q, want ACME-922 and then ACME-921, nearest the open ACME-923 first", failed)
+	}
+	if !slices.Equal(reopened, []string{"failed=2"}) {
+		t.Errorf("the repair's count line holds %q, want failed=2", reopened)
+	}
+}
+
+// TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead: the pass reads its candidates once,
+// and another process serves meanwhile, so the last open issue below a candidate can close between
+// that read and the reopen. The reopen reads again under the candidate's owner lock and leaves it
+// closed, writing nothing: no reopen, no event and no comment.
+func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	rule, err := NewParentStatusRule(t.Context(), rig.database.Pool, []string{"ACME", "ZETA"})
+	if err != nil {
+		t.Fatalf("make the rule: %v", err)
+	}
+	repairs, err := readParentStatusRepairs(t.Context(), rig.database.Pool, rule)
+	if err != nil {
+		t.Fatalf("read the repair's candidates: %v", err)
+	}
+	index := slices.IndexFunc(repairs, func(repair parentStatusRepair) bool { return repair.key == "ACME-901" })
+	if index < 0 {
+		t.Fatalf("the repair's candidates %+v hold no ACME-901", repairs)
+	}
+	// ACME-903, the one open issue below ACME-901, closes after the read, as a write of another
+	// process would close it.
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set status = 'done', closed_at = now() where key = 'ACME-903'`); err != nil {
+		t.Fatalf("close ACME-903: %v", err)
+	}
+	before := databaseFingerprint(t, rig.database)
+	deps := rig.deps
+	deps.ParentStatusRule = rule
+	s := &server{deps: deps}
+	written, err := s.writeIssue(t.Context(), repairs[index].call(t.Context()))
+	if err != nil {
+		t.Fatalf("the reopen of ACME-901: %v", err)
+	}
+	if written.wrote {
+		t.Errorf("the reopen of ACME-901 wrote, with no open issue below it any more")
+	}
+	assertUnchanged(t, "the reopen of an issue with nothing open below it", before, databaseFingerprint(t, rig.database))
 }

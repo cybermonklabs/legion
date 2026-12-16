@@ -950,11 +950,12 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 
 // TestIncludeParentIsRefusedAsRemoved: include_parent, which moved each issue above the named one
 // into work, is removed: the state machine gives the status of a closed ancestor to rule 1's
-// reopen alone. A status change that still sends it true, on POST
-// /api/v1/issues/{key}/status-change (its dry run too) and on PATCH /api/v2/issues/{key}, is
-// refused 400 STATUS_CHANGE_INPUT with an error that names include_parent as removed, so a client
-// of an earlier release gets a clear answer, and writes nothing. One sent false asks for nothing
-// and is taken as absent (TestAV2StatusOptionSentFalseAsksForNothing).
+// reopen alone. A status change that still sends it with any value but false or null - true, a
+// string, a number, an object - on POST /api/v1/issues/{key}/status-change (its dry run too) and
+// on PATCH /api/v2/issues/{key}, under its own name or in another letter case, is refused 400
+// STATUS_CHANGE_INPUT with an error that names include_parent as removed, so a client of an
+// earlier release gets a clear answer, and writes nothing. One sent false asks for nothing and is
+// taken as absent (TestAV2StatusOptionSentFalseAsksForNothing).
 func TestIncludeParentIsRefusedAsRemoved(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -965,6 +966,11 @@ func TestIncludeParentIsRefusedAsRemoved(t *testing.T) {
 		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true}),
 		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true, "dry_run": true}),
 		{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{"status": "todo", "include_parent": true}},
+		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": "yes"}),
+		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": 1}),
+		statusChangeOf(named, map[string]any{"status": "todo", "include_parent": map[string]any{}}),
+		statusChangeOf(named, map[string]any{"status": "todo", "Include_Parent": true}),
+		{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{"status": "todo", "INCLUDE_PARENT": "true"}},
 	} {
 		response := rig.send(t, write)
 		var refusal struct{ Code, Error string }

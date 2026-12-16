@@ -20,7 +20,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // treeRow is an issue of the model's states as the cases load it: its key, status and parent.
@@ -152,7 +151,7 @@ func TestTheTreeModelsRepairCases(t *testing.T) {
 // its error.
 func requireRepairAtBoot(t *testing.T, rig ruleRig, projects ...string) {
 	t.Helper()
-	if err := repairAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), projects); err != nil {
+	if err := repairAtBoot(t.Context(), rig.deps, projects); err != nil {
 		t.Fatalf("the repair of %v at a start: %v", projects, err)
 	}
 }

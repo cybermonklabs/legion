@@ -4457,15 +4457,12 @@ const (
 // settlement-resumption's period is SettlementResumeInterval (1 min) and each pass is over in
 // milliseconds, so this window holds several of its periods, each served once;
 // server-processes' prune is one delete on server_processes, the table every process's heartbeat
-// writes every five seconds, so a lock that held the prune would hold the registry itself;
+// writes every five seconds, so a lock that held the prune would hold the registry itself; and
 // text-tree-fill's first pass is at each process's start: it counts the source kinds that hold
 // stored texts, walks each by keyset over its primary key, storing the tree of each row written
 // before the pass began with a rest after each batch, and records its version done,
 // which a later pass reads, running only a retention that finds nothing, so on this row's few
-// stored texts the passes take milliseconds and whether two of them meet is luck; and
-// parent-status-repair is taken only at a boot whose DISPATCH_PARENT_STATUS_RULE_PROJECTS names a
-// project, which this row does not set
-// (api.TestTwoStartsTogetherRepairEachIssueOnce holds what its lease is for).
+// stored texts the passes take milliseconds and whether two of them meet is luck.
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -4573,7 +4570,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
-		{"parent-status-repair", "it is taken only at a boot whose DISPATCH_PARENT_STATUS_RULE_PROJECTS names a project, which this row does not set; api.TestTwoStartsTogetherRepairEachIssueOnce holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
 			t.Logf("%s ran %d times in the window, which this row does not hold to a count: %s",

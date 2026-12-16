@@ -217,10 +217,6 @@ func (startup *startupState) reserveLeases() {
 	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
-	// The parent-status rule's repair at each start (api.RunParentStatusRepairAtBoot, in
-	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE_PROJECTS naming a
-	// project, and is reserved here so that this process's count is the same with it empty.
-	leases.parentStatusRepair = reserve("parent status repair")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")

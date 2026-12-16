@@ -475,25 +475,34 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 
 	// A write that asks for the open-child check of an acceptance is a dependency write too: the
 	// check and the status it guards run under the deployment dependency lock that every create
-	// with a parent and every reparent takes, so no child is filed between the two. So is a write
-	// of the issue's own priority, a clear included: the priority an issue resolves to is read from
-	// the priorities and the parents above it (refs.IssuePriorityTerms), so the p0 check of a move
-	// or a clear below, and what each issue under the written one resolves to after the write, hold
-	// only while no other write of a priority or a parent runs beside this one. Every such write
-	// takes this one lock first, before any owner lock, so two of them run one after the other: a
-	// create under a parent (createIssue), and each step of a status change or of R25's fix that
-	// unlinks a child, which comes through here with a parent of null. So is a write of needs_add
-	// or needs_remove: it reads the links it merges into under these locks, which every write of
-	// an issue's links takes, so two such writes of one issue merge one after the other and each
-	// keeps the change of the other.
+	// with a parent and every reparent takes, so no child is filed between the two. So is the close
+	// of an issue of a project the parent-status rule holds in, for the same reason: the rule's
+	// check of the issues below it (parentStatusConflictOf) and the close run under that lock, and
+	// the writes that can put an open issue below it - a create with a parent and a move - take it
+	// first too, so one of them runs after the other and reads what it committed. The issue's
+	// project decides it, read before the lock as the rank's is: no route moves an issue between
+	// projects. So is a write of the issue's own priority, a clear included: the priority an issue
+	// resolves to is read from the priorities and the parents above it (refs.IssuePriorityTerms),
+	// so the p0 check of a move or a clear below, and what each issue under the written one
+	// resolves to after the write, hold only while no other write of a priority or a parent runs
+	// beside this one. Every such write takes this one lock first, before any owner lock, so two of
+	// them run one after the other: a create under a parent (createIssue), and each step of a
+	// status change that unlinks a child, which comes through here with a parent of null. So is a
+	// write of needs_add or needs_remove: it reads the links it merges into under these locks,
+	// which every write of an issue's links takes, so two such writes of one issue merge one after
+	// the other and each keeps the change of the other.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	ruleClose := closes && s.deps.ParentStatusRule.On()
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
-	if dependencyWrite || input.Rank != nil {
+	if dependencyWrite || ruleClose || input.Rank != nil {
 		var project string
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
+		}
+		if ruleClose && s.deps.ParentStatusRule.holds(project) {
+			dependencyWrite = true
 		}
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
@@ -538,9 +547,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// proposed parent, the rank neighbours and the issues under it that take their priority from
 	// it (lockPatchOwners, lockPatchOwnersAndParent), and, for a reopen while R24 holds in some
 	// project, every issue above it (lockPatchOwnersAndChain), whose closed ones of such a project
-	// the reopen moves (reopenAbove). It never holds one of those locks while waiting for another
-	// that a second write holds. Validation, the dependency walk and the rank reads below are plain
-	// reads of issues whose locks it holds.
+	// the reopen moves (reopenAbove) and appends an event on. It never holds one of those locks
+	// while waiting for another that a second write holds. Validation, the dependency walk and the
+	// rank reads below are plain reads of issues whose locks it holds, and a move's check of the
+	// issues above its new parent is a plain read under the dependency lock taken above.
 	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil {
 		named = append(named, *parent)
@@ -566,20 +576,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// While R24 holds in some project, two writes need the owner lock of issues above the ones
-	// this PATCH names (lockPatchOwnersAndChains): a status write other than a close, whose
-	// reopen moves the closed issues above the issue, and a move, which the rule judges against
-	// the issues above the new parent. chain is the first write's issues, parent first, and is
+	// While R24 holds in some project, a status write other than a close needs the owner lock of
+	// every issue above the issue (lockPatchOwnersAndChain): when it reopens the issue, it moves
+	// the closed issues of such a project above it. chain is those issues, parent first, and is
 	// nil for every other write.
 	var chain []string
-	ruleWrite := s.deps.ParentStatusRule.On() && (input.Status != nil && !closes || parentProvided && parent != nil)
 	switch {
-	case ruleWrite:
-		var newParent *string
-		if parentProvided {
-			newParent = parent
-		}
-		chain, err = lockPatchOwnersAndChains(ctx, tx, key, newParent, named...)
+	case s.deps.ParentStatusRule.On() && input.Status != nil && !closes:
+		chain, err = lockPatchOwnersAndChain(ctx, tx, key, named...)
 	case input.Status != nil || parentProvided:
 		err = lockPatchOwnersAndParent(ctx, tx, key, named...)
 	default:
@@ -1259,8 +1263,18 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 				answered := after
 				answered.LastSeq = appendedIssueLastSeq(key, appended)
-				return queueStatusChangeStep(b, step, answeredStatusChangeEntry(answered, before.LastSeq), moved,
-					namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+				// The step's entry, and then an entry for each closed issue its reopen moved that
+				// the caller may see (seenAnswered), as the run's answer lists them, so a repeat
+				// under the request key answers what the first answer did.
+				entries := []statusChangeEntry{answeredStatusChangeEntry(answered, before.LastSeq)}
+				for _, reopened := range seenAnswered(call.writer.callerProject, movedAbove, func(moved reopenedIssue) (string, bool) {
+					return moved.project, moved.private
+				}) {
+					issue := reopened.issue
+					issue.LastSeq = appendedIssueLastSeq(issue.Key, appended)
+					entries = append(entries, answeredStatusChangeEntry(issue, reopened.previousLastSeq))
+				}
+				return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
 			}); err != nil {
 				return issueWriteResult{}, err
 			}

@@ -396,15 +396,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	// R24 while it holds in some project: a new issue is in triage and so open, which a closed
 	// parent refuses when it, or an issue above it, is a closed issue of such a project
-	// (createParentConflict). A create holds no owner lock of its parent or of the issues above
-	// it, and takes no row lock of them, so it takes their owner locks in shared mode
-	// (lockRuleChainShared), which every writer of one of them takes in exclusive mode: a close
-	// of one of them runs before this create or after it, never beside it, and the one that runs
-	// second reads what the first left. The locks hold until this transaction commits, and the
-	// chain is read again under them. With the rule off the create takes nothing and reads
-	// nothing here.
+	// (createParentConflict). The create reads the parent's chain plainly here, under the
+	// deployment dependency lock it took above, which the close of an issue of such a project
+	// takes first too (writeIssue's dependency write): a close of one of them commits before this
+	// read, and this read sees it done, or waits for this create to commit, and its own check then
+	// sees the new issue. A move into the chain takes that lock as well, so the chain stands until
+	// this create commits. With the rule off the create reads nothing here.
 	if parentKey != "" && s.deps.ParentStatusRule.On() {
-		chain, err := lockRuleChainShared(r.Context(), tx, parentKey)
+		chain, err := readRuleChain(r.Context(), tx, parentKey)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

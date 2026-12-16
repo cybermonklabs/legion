@@ -2,9 +2,8 @@ package main
 
 // parent_status_repair_boot_test.go boots the real binary with DISPATCH_PARENT_STATUS_RULE_PROJECTS
 // and holds the parent-status rule's repair at the start (api.RunParentStatusRepairAtBoot) where
-// the test can see it: the process answers no request until the repair's reopen is stored, a
-// process that finds the repair's lease held leaves the repair to its holder, and a project that no
-// row has refuses the boot.
+// the test can see it: the process answers no request until the repair's reopen is stored, and a
+// project that no row has refuses the boot.
 
 import (
 	"cmp"
@@ -22,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,11 +54,10 @@ const (
 // each on a fresh database whose issues hold a closed issue over an open one (repairBootIssues).
 // With DISPATCH_PARENT_STATUS_RULE_PROJECTS naming ACME, main runs the repair before the process
 // serves, so no request is answered until its reopen of ACME-1 is stored: the first boot holds the
-// repair on the row of ACME-1, which it writes. The second finds the repair's lease held, as
-// another process that runs the repair holds it, and serves with the issues as it found them. With
-// no project named, the process answers and changes nothing, and a project that no row has refuses
-// the boot. Each boot that serves then shows that the rule reached the server: a close of ACME-3
-// over ACME-4 in work is refused in a listed project and taken otherwise.
+// repair on the row of ACME-1, which it writes. With no project named, the process answers and
+// changes nothing, and a project that no row has refuses the boot. Each boot that serves then
+// shows that the rule reached the server: a close of ACME-3 over ACME-4 in work is refused in a
+// listed project and taken otherwise.
 func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	t.Parallel()
 	t.Run("listed, with the row that the repair writes locked", func(t *testing.T) {
@@ -94,24 +91,6 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 			t.Errorf("the boot logged no count of one reopened issue:\n%s", process.Output.String())
 		}
 		requireTheRule(t, process, true)
-		stopRepairBoot(t, process)
-	})
-
-	t.Run("listed, with the lease of the repair held", func(t *testing.T) {
-		database := closeOverAnOpenIssue(t)
-		before := repairBootIssueRecord(t, database)
-		endPass := holdRepairLease(t, database)
-		process := startRepairBoot(t, database, repairBootListed)
-		process.waitHealthy(t)
-		// The boot also writes its dashboard assets, its registry row and its loops' duty_passes
-		// rows, so the record compares the issues alone.
-		if after := repairBootIssueRecord(t, database); after != before {
-			t.Errorf("the boot changed the issues, their comments or their events while another process held the lease of the repair:\nbefore %s\nafter  %s", before, after)
-		}
-		requireTheRule(t, process, true)
-		if !endPass() {
-			t.Error("the test's pass under the lease of the repair did not run")
-		}
 		stopRepairBoot(t, process)
 	})
 
@@ -273,39 +252,6 @@ func waitForLockWaiter(t *testing.T, process *dispatchProcess, holder pgx.Tx, wh
 		}
 		return waiting
 	})
-}
-
-// holdRepairLease takes the lease parent-status-repair (api's parentStatusRepairLease) in a pass
-// of the test's own, as a process that runs the repair holds it. The pass holds it until the
-// returned end runs, or the test ends, and end answers whether the pass ran. A try of the lease
-// that ends before its pass runs fails the test; entry waits through testwait's shared bound.
-func holdRepairLease(t *testing.T, database *store.Store) (end func() bool) {
-	t.Helper()
-	leases := storetest.Leases(t, database.Pool)
-	entered, done, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var passed bool
-	go func() {
-		defer close(finished)
-		passed = duty.Exclusive(context.Background(), nil, leases, "parent-status-repair", time.Time{}, 0, func(context.Context) {
-			close(entered)
-			<-done
-		})
-	}()
-	var once sync.Once
-	end = func() bool {
-		once.Do(func() { close(done) })
-		<-finished
-		return passed
-	}
-	t.Cleanup(func() { end() })
-	select {
-	case <-entered:
-	case <-finished:
-		t.Fatalf("the lease parent-status-repair answered %t before the test's pass under it ran", passed)
-	case <-testwait.Context(t).Done():
-		t.Fatal("the test's pass under the lease parent-status-repair did not start before the test binary's deadline")
-	}
-	return end
 }
 
 // startRepairBoot starts Dispatch on database with env added to its environment, and logs its

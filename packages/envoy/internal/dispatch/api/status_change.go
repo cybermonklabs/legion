@@ -170,20 +170,27 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 // asked for, 400 STATUS_CHANGE_INPUT saying what to send instead. One sent false asks for
 // nothing, as any option sent false does, and is taken as absent, and so is one sent null; a
 // value that is no boolean is refused as the option itself is, since a body that names it means
-// to use it. A body that is no JSON object is left to the decoder that reads it.
+// to use it. The member is matched without regard to case, as encoding/json matches the body's
+// other members to their fields. A body that is no JSON object is left to the decoder that reads it.
 func refuseRemovedStatusChangeOptions(body []byte) error {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(body, &members) != nil {
 		return nil
 	}
-	switch value := strings.TrimSpace(string(members["include_parent"])); value {
-	case "", "false", "null":
-		return nil
+	for name, raw := range members {
+		if !strings.EqualFold(name, "include_parent") {
+			continue
+		}
+		switch strings.TrimSpace(string(raw)) {
+		case "false", "null":
+			continue
+		}
+		return errorf(apicode.StatusChangeInput,
+			"include_parent was removed: Dispatch no longer moves the issues above an issue. Send the status change without it, "+
+				"and write the status of an issue above with a write of its own. A reopen of an issue moves each closed issue "+
+				"above it to in_progress by itself in the projects where Dispatch keeps the parent-status rule.")
 	}
-	return errorf(apicode.StatusChangeInput,
-		"include_parent was removed: Dispatch no longer moves the issues above an issue. Send the status change without it, "+
-			"and write the status of an issue above with a write of its own. A reopen of an issue moves each closed issue "+
-			"above it to in_progress by itself in the projects where Dispatch keeps the parent-status rule.")
+	return nil
 }
 
 // changeIssueStatus answers POST /api/v1/issues/{key}/status-change: the call changeIssueStatusFrom
@@ -576,9 +583,9 @@ func (s *server) planStatusChangeUnderLocks(
 			if !read || row.status != "done" || !s.deps.ParentStatusRule.holds(row.project) {
 				continue
 			}
-			if len(seenBy(writer.callerProject, []issueWriteRow{row}, func(row issueWriteRow) (string, bool) {
+			if len(seenAnswered(writer.callerProject, []issueWriteRow{row}, func(row issueWriteRow) (string, bool) {
 				return row.project, row.private
-			})) == 0 && writer.callerProject != "" {
+			})) == 0 {
 				// A closed issue of a private project that the credential does not name: the
 				// write moves it, and neither the dry run nor the answer names it.
 				continue
@@ -653,9 +660,10 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 		// The closed issues that this step's reopen moved, as the write left them: the call
 		// changed them, so its answer names them beside the steps' own issues. One of a private
 		// project that the request's credential does not name is left out, as every other issue
-		// of such a project is (seenBy): the write moved it, since the rule judges every issue,
-		// and the answer does not name it.
-		for _, moved := range seenBy(run.writer.callerProject, written.reopenedAbove, func(moved reopenedIssue) (string, bool) {
+		// of such a project is (seenAnswered): the write moved it, since the rule judges every
+		// issue, and the answer does not name it. A caller whose credential names no project sees
+		// each of them, as the dry run lists them.
+		for _, moved := range seenAnswered(run.writer.callerProject, written.reopenedAbove, func(moved reopenedIssue) (string, bool) {
 			return moved.project, moved.private
 		}) {
 			ran = append(ran, answeredStatusChangeEntry(moved.issue, moved.previousLastSeq))

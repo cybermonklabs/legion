@@ -1,10 +1,12 @@
-// Command dispatch-readme-guard refuses an edit to the Dispatch server README that documents a
-// setting, a route or a mounted path the tree adds. Each of those is documented in one generated
-// place - a setting's row in cmd/dispatch/settings_<feature>.go, which `envoy-dispatch settings`
-// prints and the configuration reference is generated from, and a route in the OpenAPI document -
-// so a README sentence about a new one is a second copy that drifts. An edit that names none of
-// the added identities passes: text about an identity the tree REMOVES has no generated place
-// left to live in, and leaving it in the README would document a thing that is gone.
+// Command dispatch-readme-guard refuses an edit to the Dispatch server README whose added lines
+// hold the literal name of a setting, the path of a route or the pattern of a mounted path that
+// the tree adds. Each of those is documented in one generated place - a setting's row in
+// cmd/dispatch/settings_<feature>.go, which `envoy-dispatch settings` prints and the configuration
+// reference is generated from, and a route in the OpenAPI document - so a README sentence about a
+// new one is a second copy that drifts. It reads names, not meaning: a sentence that speaks of an
+// added identity without its name passes, and keeping the README to the generated places is left
+// to its review. An edit whose added lines hold none of those names passes, a deletion of text
+// about an identity the tree removes among them.
 package main
 
 import (

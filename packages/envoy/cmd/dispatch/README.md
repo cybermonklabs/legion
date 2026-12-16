@@ -2243,7 +2243,6 @@ the migrations the Database migrations section below marks as deployed with no s
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
 and the release that moves live updates to `/ws/live` and adds keyed writes (INFRA-258, immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named where it belongs too: an upgrade of ygo that changes its update encoding (Two builds at once, Stored documents, below), which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
-Listing a project in the parent-status rule's setting (the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)) is a crossing of its own, which a setting makes rather than a release (below).
 
 **A build keeps the earlier build's requests answerable while both serve** (Two builds at once, below, states this surface by surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that Two builds at once, Request bodies, names.
@@ -2269,16 +2268,6 @@ Once `0141_drop_broadcast_idempotency_keys` has applied, a rollback past this re
 the earlier build's broadcast send reads and writes the table `0141` drops, so every broadcast send fails while the rest of that build keeps working.
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
-
-**Listing a project in the parent-status rule's setting deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
-In a listed project, a process keeps the parent-status rule: a closed issue has no open issue below it (`409 PARENT_STATUS_CONFLICT`, see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), a reopen moves the closed issues above it to `in_progress`, and each start repairs the closed issues with an open issue below them (below).
-A process whose list lacks the project still takes a write that leaves a closed issue of it over an open one, and only the next start repairs it.
-So no process of the earlier setting may serve once a process of the new one does, whether the deploy changes the setting or first brings an image that reads it.
-List a project only once each Legion daemon that writes to it runs the engine that reads the rule.
-Stop every process of the earlier setting, or scale it to zero, before a process of the new one serves.
-At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernetes Deployment's `strategy: Recreate`, which stops the old pod before the new one starts (its input `parentStatusRuleProjects`, `packages/envoy/infra/README.md`).
-A deployment that runs more than one replica rolls, so scale it to zero first, as for INFRA-258 above.
-Removing a project from the list needs no such care: the rule then holds in fewer projects, which no process refuses.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
@@ -2420,17 +2409,18 @@ What the two processes share, and what each keeps to itself:
   The search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below).
   The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
-- The parent status repair runs at each start, before the server listens.
-  With a project listed in the parent-status rule's setting, the boot first refuses a key that no project has, naming it (`api.NewParentStatusRule`), and then, after it builds the app context and before it starts the events outbox, any background loop or the HTTP listener, runs the repair (`api.RunParentStatusRepairAtBoot`, `cmd/dispatch/startup_application.go`).
+- The parent status repair runs at each start, before the server listens, while the rule holds in some project.
+  The boot first refuses a project key the rule names that no project has, naming it (`api.NewParentStatusRule`), and then, after it builds the app context and before it starts the events outbox, any background loop or the HTTP listener, runs the repair (`api.RunParentStatusRepairAtBoot`, `cmd/dispatch/startup_application.go`).
   So the process takes no write, and no loop writes, until the repair ends.
-  One process takes the lease `parent-status-repair` and runs it: it reopens to `in_progress` each closed issue of a listed project that has an open issue below it, at any depth and in any project, the one nearest an open issue first.
-  Each reopen is one write through the `PATCH`'s write core, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue that names the open issue below it, and it moves each closed issue of a listed project above it in the same transaction, as a person's reopen does (`reopenAbove`, `api/parent_status_rule.go`).
+  Every process that starts runs it, with no lease: it reopens to `in_progress` each closed issue of a project the rule holds in that has an open issue below it, at any depth and in any project, the one nearest an open issue first.
+  Each reopen is one write through the `PATCH`'s write core, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue that names the open issue below it, and it moves each closed issue of such a project above it in the same transaction, as a person's reopen does (`reopenAbove`, `api/parent_status_rule.go`).
+  Under the issue's owner lock each reopen reads again that the issue is closed with an open issue below it, and leaves it as it stands otherwise, so two processes that start together write each reopen once: the reopen's owner locks on the issues above put their two reopens of one chain one after the other, and the second finds the issue open.
   It changes no link and moves no issue that is open, so a held issue stays held.
-  The process logs `msg="dispatch: the parent status repair reopened each closed issue above an open one"` at INFO with `reopened`, the count.
-  A process that finds the lease held leaves the repair to the process that holds it and serves.
+  The process logs `msg="dispatch: the parent status repair reopened each closed issue above an open one"` at INFO with `reopened` and `failed`, the counts.
   A SIGTERM or Ctrl-C during the repair is a clean stop: the process logs `msg="dispatch: stopped during the parent status repair"` at INFO and exits 0.
-  A reopen that fails ends the boot with exit 1, and the next start finds what is left: each reopen and its comment commit together, so no issue is reopened or commented twice, and a start after a repair that finished finds nothing.
-  With no project named, the boot reads and writes nothing for the repair, and the repair's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
+  A reopen that fails is logged at ERROR with its issue and skipped, and the process serves: each reopen and its comment commit together, so no issue is reopened or commented twice, and the next start finds what is left.
+  Only a failure to read the issues to repair ends the boot with exit 1.
+  With the rule in no project, the boot reads and writes nothing for the repair, and the repair takes no connection of the lease pool.
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.

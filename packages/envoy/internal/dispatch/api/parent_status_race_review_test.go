@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // raceIterations is how many fresh trees each case races its two writes over.
@@ -177,13 +175,14 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 	}
 
 	// The start-up repair racing a live write. The breach it repairs is put in straight with SQL,
-	// as the state before a project is listed. Rule 1 must hold after both.
-	for _, write := range []string{"close X", "move X out"} {
+	// as the state before a project is listed. Rule 1 must hold after both, and the repair must
+	// answer no error. The close and the move of X take the breach away whatever the repair does;
+	// the status write of X keeps it open, so only the repair can mend the breach there, and a
+	// repair that skipped P leaves rule 1 broken.
+	for _, write := range []string{"close X", "move X out", "move X to in_progress"} {
 		t.Run("c1 the repair against "+write, func(t *testing.T) {
 			t.Parallel()
 			rig := newListedRuleRig(t)
-			leases := storetest.Leases(t, rig.database.Pool)
-			repairErrors := 0
 			for i := range raceIterations {
 				p := rig.fileIn(t, ruleProject, fmt.Sprintf("P %d", i), "in_progress", "")
 				x := rig.fileIn(t, ruleProject, fmt.Sprintf("X %d", i), "todo", p)
@@ -192,26 +191,27 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 					t.Fatalf("close %s straight in the database: %v", p, err)
 				}
 				var w ruleWrite
-				if write == "close X" {
+				switch write {
+				case "close X":
 					w = patchOf(x, map[string]any{"status": "done"})
-				} else {
+				case "move X out":
 					w = patchOf(x, map[string]any{"parent": nil})
+				default:
+					w = patchOf(x, map[string]any{"status": "in_progress"})
 				}
 				var repairErr error
 				codes := &raceCodes{}
 				raceWrites(
-					func() { repairErr = repairAtBoot(context.Background(), rig.deps, leases, []string{ruleProject}) },
+					func() { repairErr = repairAtBoot(context.Background(), rig.deps, []string{ruleProject}) },
 					func() { raceSend(t, rig, w, codes) },
 				)
 				if repairErr != nil {
-					repairErrors++
-					t.Logf("iteration %d: the repair answered %v", i, repairErr)
+					t.Errorf("iteration %d: the repair answered %v, want no error", i, repairErr)
 				}
 				if breaches := ruleOneBreaches(t, rig); len(breaches) > 0 {
 					t.Errorf("iteration %d: rule 1 broken after the race: %v", i, breaches)
 				}
 			}
-			t.Logf("%s: %d repair errors in %d iterations", write, repairErrors, raceIterations)
 		})
 	}
 }

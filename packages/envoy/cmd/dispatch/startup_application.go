@@ -84,15 +84,17 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: build app context", "error", err)
 		os.Exit(1)
 	}
-	// The parent-status rule's repair at each start (api.RunParentStatusRepairAtBoot): one process,
-	// under the lease parent-status-repair, reopens each closed issue of a listed project with an
-	// open issue below it, through the PATCH's write core as a reopen of a person's is, so it runs
-	// on the API's own dependencies (appCtx.APIDeps), which restore the asks a reopen restores. A
-	// reopen's restoration takes the copy lock, so the repair runs before the owner grants below,
-	// which append events, and before the outbox, every loop and the listen. With no project listed
-	// it reads and writes nothing. A stop during it is a clean stop; a reopen that fails ends the
-	// boot, and the next start finds what is left.
-	if err := api.RunParentStatusRepairAtBoot(store.WithTransactionTracking(ctx), appCtx.APIDeps(), startup.leases.parentStatusRepair); err != nil {
+	// The parent-status rule's repair at each start (api.RunParentStatusRepairAtBoot): every process
+	// that starts reopens each closed issue of a listed project with an open issue below it,
+	// through the PATCH's write core as a reopen of a person's is, so it runs on the API's own
+	// dependencies (appCtx.APIDeps), which restore the asks a reopen restores. It takes no lease:
+	// two processes that start together put each reopen one after the other on the issue's owner
+	// locks, and the second finds the issue open and writes nothing. A reopen's restoration takes
+	// the copy lock, so the repair runs before the owner grants below, which append events, and
+	// before the outbox, every loop and the listen. With no project listed it reads and writes
+	// nothing. A stop during it is a clean stop. A reopen that fails is logged and skipped, and the
+	// process serves; only a failure to read the issues to repair ends the boot.
+	if err := api.RunParentStatusRepairAtBoot(store.WithTransactionTracking(ctx), appCtx.APIDeps()); err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped during the parent status repair")
 			return nil, false

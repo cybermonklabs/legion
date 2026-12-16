@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"time"
 )
 
 // TestEveryStatusFallsInOneGroup: each status of model.IssueStatuses has its group in the table
@@ -509,32 +509,51 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 }
 
 // TestACreateRacingItsParentsCloseIsRefusedEitherWay: a create under a parent and the close of
-// that parent end the same way in either order, with the rule on. Neither holds a row lock: the
-// create takes the owner lock of its parent and of each issue above it in shared mode
-// (lockRuleChainShared) and the close takes the parent's in exclusive mode, so one waits for the
-// other and the second reads what the first committed. Each order is made by a transaction of
-// the test's own that holds the owner lock the first of the two writes takes. Each wait is on
-// the backend of the write under test (oneConnectionHandler), which pg_locks shows queued behind
-// the test's transaction.
+// that parent end the same way in either order, with the rule on. Neither holds a row lock or an
+// owner lock of the other's issues: both take the deployment dependency lock first
+// (lockIssueDependencyWrite), the create because it names a parent and the close because its
+// project is one the rule holds in, so one waits for the other and the second reads what the
+// first committed. Each order is made by a transaction of the test's own that holds that lock and
+// does the first write's work. Each wait is on the backend of the write under test
+// (oneConnectionHandler), which pg_locks shows queued behind the test's transaction
+// (storetest.QueuedBehind): the dependency lock is a blocking advisory lock, so its waiter queues.
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// race starts write through a handler of one connection of its own while hold is open, gives
-	// it a moment to reach the lock hold owns and to answer if it does not wait there, commits
-	// hold and answers what the write answered. The wait is a bound rather than a read of
-	// pg_locks, because the owner lock tries its advisory lock and sleeps between tries
-	// (store's ownerLockTry) rather than queueing in pg_locks, so a waiter leaves no ungranted
-	// lock row. A write that answers inside the bound ends the test: it did not wait.
+	// hold begins a transaction of the test's own that holds the deployment dependency lock, as
+	// the first of the two writes does.
+	hold := func(t *testing.T, rig ruleRig) pgx.Tx {
+		t.Helper()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the first write: %v", err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`); err != nil {
+			t.Fatalf("take the deployment dependency lock: %v", err)
+		}
+		return tx
+	}
+	// race starts write through a handler of one connection of its own while hold is open, waits
+	// until that connection's backend is queued behind hold, commits hold and answers what the
+	// write answered.
 	race := func(t *testing.T, rig ruleRig, hold pgx.Tx, write ruleWrite) *httptest.ResponseRecorder {
 		t.Helper()
-		handler, _ := oneConnectionHandler(t, rig.deps)
+		handler, pid := oneConnectionHandler(t, rig.deps)
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-		select {
-		case response := <-answered:
-			t.Fatalf("%s answered %d while the test's transaction held its lock: %s", write, response.Code, response.Body.String())
-		case <-time.After(2 * time.Second):
-		}
+		testwait.Eventually(t, write.String()+" to queue behind the test's transaction", func() bool {
+			select {
+			case response := <-answered:
+				t.Fatalf("%s answered %d while the test's transaction held the dependency lock: %s", write, response.Code, response.Body.String())
+			default:
+			}
+			queued, err := storetest.QueuedBehind(ctx, hold, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return queued
+		})
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
@@ -545,19 +564,12 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed before the create", "in_progress", "")
-		hold, err := rig.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the close: %v", err)
-		}
-		defer hold.Rollback(ctx)
-		if err := store.LockOwners(ctx, hold, store.IssueOwner(parent)); err != nil {
-			t.Fatalf("take the close's owner lock of %s: %v", parent, err)
-		}
-		if _, err := hold.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
+		first := hold(t, rig)
+		if _, err := first.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
 			t.Fatalf("run the close's update: %v", err)
 		}
 		create := createUnder(parent, "Child filed during the close")
-		requireRuleRefusal(t, create.String(), race(t, rig, hold, create), []ruleHolder{
+		requireRuleRefusal(t, create.String(), race(t, rig, first, create), []ruleHolder{
 			{parent, "Parent closed before the create", "done", "parent", parent + " (done) is the parent of the new issue and is done"},
 		})
 		var children int
@@ -566,7 +578,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		}
 	})
 
-	t.Run("the create's shared owner lock first", func(t *testing.T) {
+	t.Run("the create's insert first", func(t *testing.T) {
 		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed after the create", "in_progress", "")
@@ -577,22 +589,15 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("take the child's number: %v", err)
 		}
 		child := fmt.Sprintf("%s-%d", ruleProject, number)
-		hold, err := rig.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the create: %v", err)
-		}
-		defer hold.Rollback(ctx)
-		if err := store.LockOwnersShared(ctx, hold, store.IssueOwner(parent)); err != nil {
-			t.Fatalf("take the create's shared owner lock of %s: %v", parent, err)
-		}
-		if _, err := hold.Exec(ctx, `
+		first := hold(t, rig)
+		if _, err := first.Exec(ctx, `
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 			values ($1, $2, $3, 'Child filed before the close', $4, '{"kind":"user","id":"alice"}', 'zz')
 		`, child, ruleProject, number, parent); err != nil {
 			t.Fatalf("insert the create's child: %v", err)
 		}
 		closeParent := patchOf(parent, map[string]any{"status": "done"})
-		requireRuleRefusal(t, closeParent.String(), race(t, rig, hold, closeParent), []ruleHolder{
+		requireRuleRefusal(t, closeParent.String(), race(t, rig, first, closeParent), []ruleHolder{
 			{child, "Child filed before the close", "triage", "child", child + " (triage) is a child of " + parent + " and is not done"},
 		})
 		if status, _ := rig.issue(t, parent); status != "in_progress" {
@@ -1142,5 +1147,54 @@ func TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWou
 	var children int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where parent_key = $1`, parent).Scan(&children); err != nil || children != 0 {
 		t.Errorf("the refused writes left %d issues under %s (%v), want none", children, parent, err)
+	}
+}
+
+// TestAStatusChangeThatReopensNamesTheClosedIssuesItMoves: a status change that reopens an issue
+// under closed issues of a listed project answers each issue it changed, the closed ones its
+// reopen moved to in_progress among them, nearest first after the named issue's own entry: a
+// person, whose credential names no project, is told of every one. Its dry run lists the same
+// keys and statuses before anything is written, and a repeat under the same request key answers
+// the same entries as the first answer, read back from the call's recovery point.
+func TestAStatusChangeThatReopensNamesTheClosedIssuesItMoves(t *testing.T) {
+	t.Parallel()
+	rig := newRuleRig(t, true)
+	top := rig.file(t, "Closed top", "in_progress", "")
+	upper := rig.file(t, "Closed upper issue", "in_progress", top)
+	leaf := rig.file(t, "Closed leaf", "done", upper)
+	setIssueStatus(t, rig.handler, upper, "done")
+	setIssueStatus(t, rig.handler, top, "done")
+	want := []string{leaf + " todo", upper + " in_progress", top + " in_progress"}
+	changed := func(t *testing.T, label string, response *httptest.ResponseRecorder) []string {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%.400s, want 200", label, response.Code, response.Body.String())
+		}
+		var answer struct {
+			Changed []struct{ Key, Status string } `json:"changed"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("%s: decode %s: %v", label, response.Body.String(), err)
+		}
+		got := make([]string, 0, len(answer.Changed))
+		for _, entry := range answer.Changed {
+			got = append(got, entry.Key+" "+entry.Status)
+		}
+		return got
+	}
+	path := "/api/v1/issues/" + leaf + "/status-change"
+	if got := changed(t, "the dry run", dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"status": "todo", "dry_run": true}, "alice")); !slices.Equal(got, want) {
+		t.Errorf("the dry run lists %q, want %q", got, want)
+	}
+	rig.requireIssue(t, top, "done", "")
+	const key = "reopen-under-closed-issues"
+	first := changed(t, "the call", keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"status": "todo"}, "alice", key))
+	if !slices.Equal(first, want) {
+		t.Errorf("the call's answer lists %q, want %q", first, want)
+	}
+	rig.requireIssue(t, upper, "in_progress", top)
+	rig.requireIssue(t, top, "in_progress", "")
+	if again := changed(t, "the repeat", keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"status": "todo"}, "alice", key)); !slices.Equal(again, first) {
+		t.Errorf("the repeat under the same key lists %q, want the first answer's %q", again, first)
 	}
 }
