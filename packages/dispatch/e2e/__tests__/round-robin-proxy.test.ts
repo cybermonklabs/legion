@@ -787,20 +787,20 @@ describe("the RUM fixture's receiver", () => {
     return response.json();
   };
 
-  test("keeps only actions of each batch it accepts, their contexts included, in order", async () => {
-    // Views still determine the status, but neither views, resources nor long tasks are retained.
+  test("keeps every event of each batch it accepts, their contexts included, in order", async () => {
+    const resource = { type: "resource", resource: { url: "/asset.js" } };
+    const longTask = { type: "long_task", long_task: { duration: 100_000_000 } };
     expect(
-      (
-        await beacon([
-          inboxView,
-          { type: "resource", resource: { url: "/asset.js" } },
-          deleteAction("fresh-character"),
-          { type: "long_task", long_task: { duration: 100_000_000 } },
-        ])
-      ).status
+      (await beacon([inboxView, resource, deleteAction("fresh-character"), longTask])).status
     ).toBe(202);
     expect((await beacon([deleteAction("paste")])).status).toBe(204);
-    expect(await kept()).toEqual([deleteAction("fresh-character"), deleteAction("paste")]);
+    expect(await kept()).toEqual([
+      inboxView,
+      resource,
+      deleteAction("fresh-character"),
+      longTask,
+      deleteAction("paste"),
+    ]);
     // The receiver answers each beacon itself and forwards none.
     expect(await proxyRequests()).toEqual([]);
     expect([...a.seen, ...b.seen]).toEqual([]);
@@ -833,7 +833,7 @@ describe("the RUM fixture's receiver", () => {
     expect((await Bun.fetch(`${origin}/_proxy/reset`, { method: "POST" })).status).toBe(204);
     expect(await kept()).toEqual([]);
     expect((await beacon([inboxView])).status).toBe(202);
-    expect(await kept()).toEqual([]);
+    expect(await kept()).toEqual([inboxView]);
   });
 });
 

@@ -3,11 +3,16 @@ import { Y } from "@legion/proof-editor/sync-wire";
 
 import { ISSUE_PATH } from "../../web/src/app-route-paths";
 import { DELIBERATE_DELETE_MARK } from "../../web/src/lib/timing-contract";
+import { type ReportRun, reportRuns } from "../witness/cases";
 import {
   type ActionsWanted,
   actionFailures,
+  caseText,
+  clientsOf,
   covers,
   deletesItem,
+  type FlushRead,
+  flushFailures,
   insertedElements,
   insertedTexts,
   type RumRead,
@@ -16,8 +21,10 @@ import {
 
 const build = "/assets/index-tested.js";
 const wanted: ActionsWanted = {
-  context: { case: "fresh-character", web_build: build },
+  build,
+  clients: [],
   count: 1,
+  fields: { case: "fresh-character" },
   forbidden: ["azb", "deleted-block-id"],
   login: "bob",
 };
@@ -31,15 +38,84 @@ const action: RumRead = {
 };
 const contextOnly = [expect.stringContaining("holds the context")];
 
-test("report evidence compares the whole context independently of field order, including the page build", () => {
+function runNamed(name: string): ReportRun {
+  const run = reportRuns.find((each) => each.name === name);
+  if (run === undefined) throw new Error(`no report run ${name}`);
+  return run;
+}
+
+/** The deliberate-delete action the receiver kept in the azb row of a witness Job, whole. */
+const capturedAzb = {
+  _dd: {
+    configuration: {
+      profiling_sample_rate: 0,
+      session_replay_sample_rate: 0,
+      session_sample_rate: 100,
+      trace_sample_rate: 100,
+    },
+    drift: 0,
+    format_version: 2,
+    sdk_name: "rum-slim",
+  },
+  action: {
+    frustration: { type: [] },
+    id: "bfa5a8b4-6951-44d3-9abe-749e02eb85e2",
+    target: { name: "dispatch.editor.deliberate-delete" },
+    type: "custom",
+  },
+  application: { id: "458ef182-6a35-4f73-92e9-253364bb4793" },
+  connectivity: { effective_type: "4g", status: "connected" },
+  context: { case: "fresh-character", web_build: "/assets/index-CHwX9Ava.js" },
+  date: 1797383903437,
+  ddtags:
+    "sdk_version:7.19.0,env:rolling-release-e2e,service:458ef182-6a35-4f73-92e9-253364bb4793,version:/assets/index-chwx9ava.js",
+  display: { viewport: { height: 720, width: 1280 } },
+  service: "458ef182-6a35-4f73-92e9-253364bb4793",
+  session: { id: "36d70e12-69c7-409e-9cfa-d92175a649c6", type: "user" },
+  source: "browser",
+  tab: { id: "3f1cc5eb-7346-4696-8984-586900d82d85" },
+  type: "action",
+  usr: { id: "bob" },
+  version: "/assets/index-chwx9ava.js",
+  view: {
+    id: "d6a628da-327a-4f2f-921f-fe04c22cb46e",
+    in_foreground: true,
+    name: "/issues/:key/*",
+    referrer: "",
+    url: "http://127.0.0.1:21375/issues/WIT-1/spec",
+  },
+};
+/** What that row read of its run: the azb item's block id and the Yjs clients its frames named. */
+const azbBlockId = "03ef4007-0801-4588-ad3f-e39264869961";
+const azbClients = [2163414404, 4179307389];
+/** What the row wants of `capturedAzb`, with `fields` and the case of `run` in place of its own. */
+function capturedWanted(run: ReportRun, fields: ActionsWanted["fields"]): ActionsWanted {
+  const tree = { attrs: { blockId: azbBlockId }, type: "list_item" };
+  return {
+    build: capturedAzb.context.web_build,
+    clients: azbClients,
+    count: 1,
+    fields,
+    forbidden: caseText(run.case, [tree]),
+    login: "bob",
+  };
+}
+
+test("report evidence holds the context beside web_build to exactly the named fields, in any order, and web_build to the page's build", () => {
   expect(actionFailures([action], wanted)).toEqual([]);
-  const extra = { ...action, context: { ...wanted.context, extra: "azb" } };
-  expect(actionFailures([extra], wanted)).toEqual([
-    expect.stringContaining("holds the context"),
-    expect.stringContaining("holds the document's azb"),
+  const extra = { ...action, context: { web_build: build, case: "fresh-character", extra: "x" } };
+  expect(actionFailures([extra], wanted)).toEqual(contextOnly);
+  const otherBuild = { ...action, context: { case: "fresh-character", web_build: "wrong" } };
+  expect(actionFailures([otherBuild], wanted)).toEqual([
+    expect.stringContaining("names the build wrong"),
   ]);
-  const otherBuild = { ...action, context: { ...wanted.context, web_build: "wrong" } };
-  expect(actionFailures([otherBuild], wanted)).toEqual(contextOnly);
+  const noBuild = { ...action, context: { case: "fresh-character" } };
+  expect(actionFailures([noBuild], wanted)).toEqual([
+    expect.stringContaining("names the build undefined"),
+  ]);
+  expect(actionFailures([{ ...action, context: undefined }], wanted)).toEqual([
+    expect.stringContaining("holds no context"),
+  ]);
   const leakedUser = { ...action, usr: { id: "deleted-block-id" } };
   expect(actionFailures([leakedUser], wanted)).toEqual([
     expect.stringContaining("names the user"),
@@ -63,18 +139,144 @@ test("report evidence counts only deliberate-delete actions, and rejects missing
   expect(actionFailures([click], wanted)).toEqual([expect.stringContaining("not a custom one")]);
 });
 
-test("fallback evidence requires the whole element and target lengths, not a delete context or an extra field", () => {
-  const context = {
-    case: "alignment-fallback",
-    element_length: 1_000,
-    target_length: 2_001,
-    web_build: build,
-  };
-  const fallback = { ...wanted, context };
+test("fallback evidence requires the case and the whole element and target lengths beside web_build, not a delete's fields or an extra field", () => {
+  const fields = { case: "alignment-fallback", element_length: 1_000, target_length: 2_001 };
+  const fallback = { ...wanted, fields };
+  const context = { ...fields, web_build: build };
   expect(actionFailures([{ ...action, context }], fallback)).toEqual([]);
   expect(actionFailures([action], fallback)).toEqual(contextOnly);
   const shorter = { ...action, context: { ...context, target_length: 1_000 } };
   expect(actionFailures([shorter], fallback)).toEqual(contextOnly);
+  const extra = { ...action, context: { ...context, item: "one" } };
+  expect(actionFailures([extra], fallback)).toEqual(contextOnly);
+});
+
+test("the case text no event may hold is every word, deleted character and typed text of the case, and its block ids, whatever their length", () => {
+  const tree = { attrs: { blockId: "item-id" }, content: [{ type: "paragraph" }], type: "doc" };
+  expect(caseText(runNamed("fresh-character").case, [tree, null])).toEqual(
+    expect.arrayContaining(["item-id", "Intro", "RFIRST", "azb", "ab", "z"])
+  );
+  expect(caseText(runNamed("paste-row").case, [])).toEqual(
+    expect.arrayContaining(["H1", "H2", "A1", "A2", "B1", "B2"])
+  );
+  expect(caseText(runNamed("alignment-fallback").case, [])).toEqual(
+    expect.arrayContaining(["K", "a".repeat(999), "q".repeat(1_002)])
+  );
+  expect(caseText(runNamed("paste-list-item").case, [])).not.toContain("");
+});
+
+test("the no-content check passes on the azb row's captured action and fails on a context holding the deleted z, or another short word of the case", () => {
+  const azb = capturedWanted(runNamed("fresh-character"), { case: "fresh-character" });
+  expect(actionFailures([capturedAzb], azb)).toEqual([]);
+  for (const word of ["z", "ab", "azb"]) {
+    const leaked = { ...capturedAzb, context: { ...capturedAzb.context, text: word } };
+    expect(actionFailures([leaked], azb)).toEqual([
+      ...contextOnly,
+      `the action of 1797383903437 holds the document's ${word}`,
+    ]);
+  }
+  const sentence = { ...capturedAzb, context: { ...capturedAzb.context, text: "deleted z" } };
+  expect(actionFailures([sentence], azb)).toContain(
+    "the action of 1797383903437 holds the document's z"
+  );
+});
+
+test("the no-content check holds the table's two-character words and the fallback's typed K, and finds none inside the event's own ids and names", () => {
+  const table = capturedWanted(runNamed("paste-row"), { case: "paste" });
+  const paste = { ...capturedAzb, context: { case: "paste", web_build: table.build } };
+  expect(actionFailures([paste], table)).toEqual([]);
+  const cell = { ...paste, context: { ...paste.context, cell: "B1" } };
+  expect(actionFailures([cell], table)).toContain(
+    "the action of 1797383903437 holds the document's B1"
+  );
+  const glued = { ...paste, context: { ...paste.context, id: "xB1y" } };
+  expect(actionFailures([glued], table)).toEqual(contextOnly);
+
+  const fields = { case: "alignment-fallback", element_length: 1_000, target_length: 2_001 };
+  const fallback = capturedWanted(runNamed("alignment-fallback"), fields);
+  const reported = { ...capturedAzb, context: { ...fields, web_build: fallback.build } };
+  expect(actionFailures([reported], fallback)).toEqual([]);
+  const typed = { ...reported, context: { ...reported.context, text: "K" } };
+  expect(actionFailures([typed], fallback)).toContain(
+    "the action of 1797383903437 holds the document's K"
+  );
+  const element = { ...reported, context: { ...reported.context, text: `K${"a".repeat(999)}` } };
+  expect(actionFailures([element], fallback)).toContain(
+    `the action of 1797383903437 holds the document's ${"a".repeat(999)}`
+  );
+});
+
+test("the item-id check fails on an event holding a room client as client:clock, as {client, clock} or alone, and not on a number that only holds its digits", () => {
+  const azb = capturedWanted(runNamed("fresh-character"), { case: "fresh-character" });
+  const [client] = azbClients;
+  for (const item of [`${client}:13`, { client, clock: 13 }, client]) {
+    const leaked = { ...capturedAzb, context: { ...capturedAzb.context, item } };
+    expect(actionFailures([leaked], azb)).toEqual([
+      ...contextOnly,
+      `the action of 1797383903437 holds the Yjs client ${client} of the room's items`,
+    ]);
+  }
+  const digits = {
+    ...capturedAzb,
+    context: { ...capturedAzb.context, count: Number(`1${client}`) },
+  };
+  expect(actionFailures([digits], azb)).toEqual(contextOnly);
+});
+
+test("the room's clients are the client of every struct and every delete of the frames' updates", () => {
+  const typist = new Y.Doc({ gc: false });
+  const deleter = new Y.Doc({ gc: false });
+  try {
+    typist.getText("t").insert(0, "azb");
+    const insert = Y.encodeStateAsUpdate(typist);
+    Y.applyUpdate(deleter, insert);
+    const before = Y.encodeStateVector(deleter);
+    deleter.getText("t").delete(1, 1);
+    const deletion = Y.encodeStateAsUpdate(deleter, before);
+    expect(clientsOf([deletion])).toEqual([typist.clientID]);
+    deleter.getText("t").insert(0, "K");
+    const written = Y.encodeStateAsUpdate(deleter, before);
+    expect(clientsOf([insert, written])).toEqual(
+      [typist.clientID, deleter.clientID].sort((a, b) => a - b)
+    );
+    expect(clientsOf([])).toEqual([]);
+  } finally {
+    typist.destroy();
+    deleter.destroy();
+  }
+});
+
+test("a page flushed once the run reloaded it after the other writer's step, its tracked SDK posted a batch before that reload, and its reloaded SDK one Dispatch forwarded", () => {
+  const flushed: FlushRead = {
+    batches: [{ answer: 204, at: 5 }, { at: 19 }, { answer: 204, at: 21 }],
+    delivered: 10,
+    reloads: [1, 20],
+    tracked: true,
+    writer: "A",
+  };
+  expect(flushFailures(flushed)).toEqual([]);
+  expect(flushFailures({ ...flushed, reloads: [1] })).toEqual([
+    "the run did not reload page A after it took the other writer's step",
+  ]);
+  expect(flushFailures({ ...flushed, delivered: undefined })).toEqual([
+    "page A never took the other writer's step",
+  ]);
+  const unsent = {
+    ...flushed,
+    batches: [
+      { answer: 204, at: 5 },
+      { answer: 204, at: 21 },
+    ],
+  };
+  expect(flushFailures(unsent)).toEqual([
+    "page A's SDK posted no batch from the other writer's step to the page's reload",
+  ]);
+  expect(flushFailures({ ...unsent, tracked: false })).toEqual([]);
+  for (const after of [{ at: 21 }, { answer: 500, at: 21 }, { answer: 204, at: 15 }]) {
+    expect(flushFailures({ ...flushed, batches: [{ at: 19 }, after] })).toEqual([
+      "page A's SDK posted no batch Dispatch forwarded after its reload",
+    ]);
+  }
 });
 
 test("wire evidence reads a pasted element's fresh Yjs identity, kept logical id and later deletion", () => {

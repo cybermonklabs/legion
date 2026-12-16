@@ -25,7 +25,7 @@
  *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
- *    `GET /_proxy/rum-events` every RUM action the receiver below kept, in the order it received
+ *    `GET /_proxy/rum-events` every RUM event the receiver below kept, in the order it received
  *    them, `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
  *    serving again (while a process is stopped, every pinned or unpinned request and websocket
  *    upgrade that would go to it goes to the other, and logs name the process that answered),
@@ -46,7 +46,7 @@
  *    upstream has ended it, so an event stream does not stream, and an answer whose body broke
  *    off is answered 502. A websocket upgrade is not captured.
  *  - In the local RUM fixture, `POST /api/v2/rum` receives batches from Dispatch itself and keeps
- *    each parsed event of type `action`, with its context, for `GET /_proxy/rum-events`.
+ *    each parsed event, with its context, for `GET /_proxy/rum-events`.
  *  The relay is e2e/http-relay.ts, which e2e/plain-http-proxy.ts shares. A spec reads the lists'
  *  rows as `ProxiedRequest`, `ProxiedSocket`, `CapturedAnswers` and the RUM SDK's `RumEvent`,
  *  imported as types only: importing this file's values starts the listener. */
@@ -423,8 +423,8 @@ async function receiveRum(request: Request): Promise<Response> {
   } catch {
     return new Response(null, { status: 400 });
   }
-  // Parse the whole batch before keeping any action; a malformed line refuses the whole batch.
-  for (const event of events) if (event?.type === "action") rumEvents.push(event);
+  // Parse the whole batch before keeping any event; a malformed line refuses the whole batch.
+  rumEvents.push(...events);
   const hasInboxView = events.some((event) => {
     const view = event?.type === "view" ? event.view : undefined;
     return view?.name === "/" && typeof view.id === "string";

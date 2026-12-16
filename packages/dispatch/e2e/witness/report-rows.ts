@@ -1,40 +1,41 @@
 /** The deliberate-delete report check: the rows `witness c-report:<name>` of
  *  `e2e/concurrent-witness.multiprocess.e2e.ts`, one for each run of `reportRuns` (`cases.ts`),
- *  and one more with tracking off for each run that reports. Each runs its case through
- *  `runWitness` on two processes of this tree's build, whose web app sends its real RUM SDK's
- *  batches through Dispatch's forward (`/api/v2/rum/forward`) to the round-robin proxy's receiver
- *  (`e2e/round-robin-proxy.ts`), which keeps every action it receives (`GET /_proxy/rum-events`).
+ *  and for each run that reports two more with tracking off (`trackingTitles`). Each runs its case
+ *  through `runWitness` on two processes of this tree's build, whose web app sends its real RUM
+ *  SDK's batches through Dispatch's forward (`/api/v2/rum/forward`) to the round-robin proxy's
+ *  receiver (`e2e/round-robin-proxy.ts`), which keeps every event it receives
+ *  (`GET /_proxy/rum-events`); a row reads the deliberate-delete actions among them.
  *
  *  A row reaches the run's own writer pages through their prepared steps (`watchSteps`). Before a
  *  page's first step it requires the page's SDK to track the issue page's view for the writer's
  *  login, and from then on it logs every batch the SDK posts to the forward, with Dispatch's
- *  answer, and every line the page's structural carry warns. With tracking off it then takes the
- *  SDK's consent away (`setTrackingConsent("not-granted")`) and requires the SDK to track no
- *  session. That is the SDK's consent alone: the page's own tracking (`rumTracking`,
- *  `web/src/lib/rum.ts`) still holds, so the reporter builds its action and the SDK drops it; the
- *  reporter's own off path is `web/src/lib/deliberate-delete-report.test.ts`'s. The run's own
- *  reload of each writer page is the flush boundary: the SDK sends what it holds as the page
- *  exits, and its 30-second batch timer sends it sooner while the page is open. The row reads the
- *  receiver only once the run has closed every page and the proxy has forwarded no batch, and the
- *  receiver kept no action, for `RECEIVER_QUIET_MS`.
+ *  answer, and every line the page's structural carry warns. Tracking off is one of two states.
+ *  With no consent (`@tracking-off`) the row takes the SDK's consent away
+ *  (`setTrackingConsent("not-granted")`) and requires the SDK to track no session: the page's own
+ *  tracking (`rumTracking`, `web/src/lib/rum.ts`) still holds, so the reporter builds its action
+ *  and the SDK drops it. With no signed-in user (`@no-user`) the row has the app clear its RUM user
+ *  and requires the SDK to track no session and no user: the page's own tracking is off, so the
+ *  carry asks the reporter and builds nothing. The run's own reload of each writer page is the
+ *  flush boundary: the SDK sends what it holds as the page exits, and its 30-second batch timer
+ *  sends it sooner while the page is open. Each row requires every watched page to have flushed
+ *  (`flushFailures`), and reads the receiver only once the run has closed every page and the proxy
+ *  has forwarded no batch, and the receiver kept no event, for `RECEIVER_QUIET_MS`.
  *
  *  A row that reports requires exactly one deliberate-delete action, sent by the reporting page's
- *  SDK for the writer's login and the issue page's view, whose context is the case and, for a
- *  fallback, the two lengths, with the page's build and nothing else, and which holds no block id
- *  and no word of the document anywhere; with tracking off, no such action at all. Both hold the
- *  same document on every surface the record keeps (`misplacedOn`), and the frames that make the
- *  case (`caseEvidence`): the other writer's held step inserting one element with the deleted or
- *  replaced element's block id; for the fresh character and the fallback, the first frame the
- *  reporting page took of that step holding all of it, the one catch-up the carry needs; for the
- *  fresh character, the page's delete of the other writer's fresh character, within 60 s of its
- *  own deliberate delete; for a paste, the page's delete of the paste, within those 60 s, and no
- *  element left with that block id; for the fallback, one warning of the page naming the two
- *  lengths. A row of a carry that deletes nothing, and of a page's own delete, runs with
- *  `witnessRow`'s own assertions and requires no deliberate-delete action of pages whose SDKs
- *  tracked their view and posted a batch Dispatch forwarded. Every row attaches what it saw
+ *  SDK for the writer's login and the issue page's view, whose context beside the page's build is
+ *  the case and, for a fallback, the two lengths, and nothing else, and which holds no block id, no
+ *  word or character of the case and no Yjs client of the room anywhere; with tracking off, no such
+ *  action at all. Both hold the same document on every surface the record keeps (`misplacedOn`),
+ *  and the frames that make the case (`caseEvidence`): the other writer's held step inserting one
+ *  element with the deleted or replaced element's block id; for the fresh character and the
+ *  fallback, the first frame the reporting page took of that step holding all of it, the one
+ *  catch-up the carry needs; for the fresh character, the page's delete of the other writer's fresh
+ *  character, within 60 s of its own deliberate delete; for a paste, the page's delete of the
+ *  paste, within those 60 s, and no element left with that block id; for the fallback, one warning
+ *  of the page naming the two lengths. A row of a carry that deletes nothing, and of a page's own
+ *  delete, runs with `witnessRow`'s own assertions and requires no deliberate-delete action of
+ *  pages whose SDKs tracked their view. Every row attaches what it saw
  *  (`deliberate-delete-report.json`) beside the witness record. */
-
-import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { ISSUE_PATH } from "../../web/src/app-route-paths";
 import { baseUrl } from "../api";
@@ -56,11 +57,15 @@ import type { WitnessRecord } from "./record";
 import {
   type ActionsWanted,
   actionFailures,
+  caseText,
+  clientsOf,
   covers,
   deletesItem,
   deliberateDeletes,
+  flushFailures,
   insertedElements,
   insertedTexts,
+  nodesOf,
   type RumRead,
   structRanges,
 } from "./report-evidence";
@@ -79,7 +84,7 @@ import { itemOrRowReading, textOf } from "./step-edits";
 /** Where the page's SDK posts its batches (`proxy`, `web/src/lib/rum.ts`). */
 const RUM_FORWARD_PATH = "/api/v2/rum/forward";
 
-/** How long the proxy must forward no batch, and the receiver keep no new action, before a row
+/** How long the proxy must forward no batch, and the receiver keep no new event, before a row
  *  reads the receiver: longer than the 5 s Dispatch's forward gives the intake (`rumClient`,
  *  `packages/envoy/internal/dispatch/routes/rum.go`). */
 const RECEIVER_QUIET_MS = 6_000;
@@ -92,6 +97,10 @@ const DELETION_WINDOW_MS = 60_000;
  *  element takes the fallback (`structural-carry-plugin.ts`). */
 const CARRY_WARNING = "structural carry:";
 const FALLBACK_WARNING = "structural carry: matched no character of an element of ";
+
+/** The tab a `@no-user` row speaks for on the app's sign-in channel (`SignInChannel`,
+ *  `web/src/features/shell/sign-in-channel.ts`): no tab the page knows of. */
+const SIGNED_OUT_TAB = "c-report-other-tab";
 
 /** Why this run cannot hold the report check, or undefined where it can. The harness serves the
  *  RUM fixture only to two processes of this tree's server under dev sign-in
@@ -134,15 +143,27 @@ interface PageWatch {
   readonly login: string;
   /** The process the page's assets come from, whose build the page's events name. */
   readonly process: DispatchProcess;
-  /** The SDK's consent as the row left it before the page's first step. */
-  readonly consent: "granted" | "not-granted";
+  /** The tracking the row left the page's RUM in before the page's first step. */
+  readonly tracking: Tracking;
   readonly batches: PostedBatch[];
   readonly warnings: { readonly at: number; readonly text: string }[];
   /** When each of the page's steps began. */
   readonly steps: { readonly at: number; readonly step: WitnessStep }[];
 }
 
-type Tracking = "on" | "off";
+/** The RUM tracking of a row's pages: on; off with the SDK's consent taken away (`off`); or off
+ *  with no signed-in user for the app's RUM (`no-user`). */
+export type Tracking = "on" | "off" | "no-user";
+
+/** Every tracking a run that reports runs in, in witness mode. */
+export const reportTrackings: readonly Tracking[] = ["on", "off", "no-user"];
+
+/** What each tracking adds to a row's title after `witness c-report:<name>`. */
+export const trackingTitles: Readonly<Record<Tracking, string>> = {
+  "no-user": " @no-user",
+  off: " @tracking-off",
+  on: "",
+};
 
 /** The events of a batch's body, one JSON event a line, as the receiver parses it. */
 function batchEvents(body: string | null): RumRead[] {
@@ -170,30 +191,20 @@ function updatesOf(frames: readonly WireFrame[], page: "A" | "B", direction: "in
     });
 }
 
-/** `tree` and every node under it, in document order. */
-function nodesOf(tree: DocumentJSON): DocumentJSON[] {
-  return [tree, ...(tree.content ?? []).flatMap(nodesOf)];
-}
-
-/** Every block id the record's trees hold, and every word of four characters or more of the case:
- *  text no RUM event of the row may hold. */
-function documentText(witnessCase: WitnessCase, record: WitnessRecord): string[] {
+/** What no RUM event of the row may hold of `record`'s run of `witnessCase`: the case's text with
+ *  every block id the record's trees hold (`caseText`), and the Yjs client of every item a frame
+ *  of the run named (`clientsOf`). */
+function forbiddenOf(witnessCase: WitnessCase, record: WitnessRecord) {
   const trees = [
     ...Object.values(record.admitted).flatMap((admitted) => [admitted?.opened, admitted?.held]),
     record.stored.seed?.tree,
     record.stored.final?.tree,
   ];
-  const ids = trees.flatMap((tree) =>
-    tree === null || tree === undefined
-      ? []
-      : nodesOf(tree).flatMap((node) => {
-          const id = node.attrs?.blockId;
-          return typeof id === "string" ? [id] : [];
-        })
-  );
-  const steps = [...(witnessCase.before ?? []), ...witnessCase.steps, ...(witnessCase.after ?? [])];
-  const words = [...witnessCase.fixture.words, ...steps.flatMap(({ adds }) => adds)];
-  return [...new Set([...ids, ...words.filter((word) => word.length >= 4)])];
+  const updates = [...record.held, ...record.logs.frames].flatMap(({ frame }) => {
+    const update = updateOf(frame);
+    return update === undefined ? [] : [update];
+  });
+  return { clients: clientsOf(updates), forbidden: caseText(witnessCase, trees) };
 }
 
 /** When `writer`'s page took its held incoming frames: the last release of them the run noted. */
@@ -381,8 +392,8 @@ function sdkOf(page: Page) {
 
 /** Starts watching `writer`'s page before its first step: requires its SDK to track the issue
  *  page's view for the writer's login, logs each batch its context posts to the forward and each
- *  line its structural carry warns, and with tracking off takes the SDK's consent away and
- *  requires it to track no session. */
+ *  line its structural carry warns, and with tracking off takes the SDK's consent away, or has the
+ *  app clear its RUM user, and requires the SDK to track no session, and in the second no user. */
 async function watchPage(
   page: Page,
   writer: "A" | "B",
@@ -449,15 +460,33 @@ async function watchPage(
       })
       .toBeNull();
   }
-  return {
-    batches,
-    consent: tracking === "off" ? "not-granted" : "granted",
-    login,
-    process,
-    steps: [],
-    warnings,
-    writer,
-  };
+  if (tracking === "no-user") {
+    // The app clears its RUM user, and its own tracking with it (`setRumUser(undefined)`), when
+    // another tab of the browser says the person signed out (`signedOut` in `app.tsx`). The
+    // session cookie stays, so the page keeps editing, as a page does from that word until its
+    // own sign-in check answers; nothing tells the app's RUM the user again before a reload.
+    await page.evaluate(
+      ({ signedOut, tab }) => {
+        const channel = new BroadcastChannel("dispatch-sign-in");
+        channel.postMessage({ signedOut, tab });
+        channel.close();
+      },
+      { signedOut: login, tab: SIGNED_OUT_TAB }
+    );
+    await expect
+      .poll(
+        async () => {
+          const sdk = await sdkOf(page);
+          return sdk === null ? null : { session: sdk.session, user: sdk.user };
+        },
+        {
+          message: `page ${writer}'s SDK tracks no session and no user once the app has no signed-in user for its RUM`,
+          timeout: 15_000,
+        }
+      )
+      .toEqual({ session: null, user: null });
+  }
+  return { batches, login, process, steps: [], tracking, warnings, writer };
 }
 
 /** `prepared` with each page step watched: before a page's first step, `watchPage` starts on the
@@ -488,19 +517,23 @@ function watchSteps(
   };
 }
 
-/** What the receiver holds once the proxy has forwarded no batch, and the receiver kept no action,
- *  for `RECEIVER_QUIET_MS`, with how many batches the proxy forwarded in the row. */
-async function receivedOnceQuiet(): Promise<{
+/** What the receiver held when a row read it, and how many batches the proxy forwarded in the
+ *  row. */
+interface Received {
   readonly at: number;
   readonly events: readonly RumRead[];
   readonly forwarded: number;
-}> {
+}
+
+/** What the receiver holds once the proxy has forwarded no batch, and the receiver kept no event,
+ *  for `RECEIVER_QUIET_MS`. */
+async function receivedOnceQuiet(): Promise<Received> {
   const list = async <T>(path: string): Promise<T[]> => {
     const answer = await fetch(new URL(path, baseUrl));
     if (answer.status !== 200) throw new Error(`${path} answered ${answer.status}`);
     return (await answer.json()) as T[];
   };
-  let read = { at: Date.now(), events: [] as readonly RumRead[], forwarded: 0 };
+  let read: Received = { at: Date.now(), events: [], forwarded: 0 };
   let last = "";
   let changedAt = Date.now();
   await expect
@@ -523,7 +556,7 @@ async function receivedOnceQuiet(): Promise<{
       },
       {
         intervals: [500, 1_000],
-        message: `the proxy forwarded no RUM batch and the receiver kept no action for ${RECEIVER_QUIET_MS} ms`,
+        message: `the proxy forwarded no RUM batch and the receiver kept no event for ${RECEIVER_QUIET_MS} ms`,
         timeout: 60_000,
       }
     )
@@ -531,9 +564,39 @@ async function receivedOnceQuiet(): Promise<{
   return read;
 }
 
-/** What a row attaches of a watched page: each step's start, the SDK's consent, each batch with
- *  each deliberate-delete action whole and every other event by its type and date, and each
- *  warning. */
+/** What a row attaches of what the receiver kept: each action whole, and how many events of each
+ *  type it kept. */
+function receivedEvidence(received: Received) {
+  const eventsByType: Record<string, number> = {};
+  for (const { type } of received.events) {
+    eventsByType[String(type)] = (eventsByType[String(type)] ?? 0) + 1;
+  }
+  return {
+    actions: received.events.filter(({ type }) => type === "action"),
+    at: received.at,
+    eventsByType,
+    forwarded: received.forwarded,
+  };
+}
+
+/** Why the watched pages of `record`'s run did not each flush its RUM batch (`flushFailures`). */
+function unflushed(pages: ReadonlyMap<"A" | "B", PageWatch>, record: WitnessRecord): string[] {
+  return [...pages.values()].flatMap((watch) =>
+    flushFailures({
+      batches: watch.batches,
+      delivered: deliveredAt(record, watch.writer),
+      reloads: record.logs.navigations
+        .filter(({ by, page }) => page === watch.writer && by === "harness")
+        .map(({ at }) => at),
+      tracked: watch.tracking === "on",
+      writer: watch.writer,
+    })
+  );
+}
+
+/** What a row attaches of a watched page: each step's start, the tracking the row left its RUM
+ *  in, each batch with each deliberate-delete action whole and every other event by its type and
+ *  date, and each warning. */
 function pageEvidence(watch: PageWatch) {
   return {
     batches: watch.batches.map(({ answer, at, events, failure }) => ({
@@ -548,10 +611,10 @@ function pageEvidence(watch: PageWatch) {
       })),
       failure: failure ?? null,
     })),
-    consent: watch.consent,
     login: watch.login,
     process: watch.process,
     steps: watch.steps.map(({ at, step }) => ({ at, does: step.does, edit: step.edit })),
+    tracking: watch.tracking,
     warnings: watch.warnings,
     writer: watch.writer,
   };
@@ -564,8 +627,9 @@ async function attachEvidence(testInfo: TestInfo, evidence: unknown): Promise<vo
   });
 }
 
-/** Runs `run`, which reports, with the SDK's consent kept (`on`) or taken away (`off`), and holds
- *  it to the document, the frames of its case and the actions the receiver kept. */
+/** Runs `run`, which reports, with the pages' RUM tracking as `tracking` says, and holds it to the
+ *  document, the frames of its case, each watched page's flush and the actions the receiver
+ *  kept. */
 export async function reportRow(
   fixtures: { readonly browser: Browser; readonly testInfo: TestInfo },
   run: ReportRun,
@@ -589,11 +653,7 @@ export async function reportRow(
       }
     );
     const received = await receivedOnceQuiet();
-    evidence.received = {
-      actions: received.events.filter(({ type }) => type === "action"),
-      at: received.at,
-      forwarded: received.forwarded,
-    };
+    evidence.received = receivedEvidence(received);
     const watch = pages.get(report.writer);
     if (watch === undefined) throw new Error(`the row watched no step of page ${report.writer}`);
 
@@ -620,22 +680,23 @@ export async function reportRow(
     const made = caseEvidence(run.case, report, record, watch);
     evidence.made = made.facts;
     expect(made.failures, `the frames, store and page of ${run.name}`).toEqual([]);
+    expect([...pages.keys()].sort(), "the writer pages the row watched").toEqual(["A", "B"]);
+    expect(unflushed(pages, record), "each watched page's flush").toEqual([]);
 
-    const web_build = entryChunkOf(webDistOf(watch.process));
-    const context: ActionsWanted["context"] =
+    const fields: ActionsWanted["fields"] =
       report.lengths === undefined
-        ? { case: report.case, web_build }
+        ? { case: report.case }
         : {
             case: report.case,
             element_length: report.lengths[0],
             target_length: report.lengths[1],
-            web_build,
           };
     const wanted: ActionsWanted = {
-      context,
+      build: entryChunkOf(webDistOf(watch.process)),
       count: tracking === "on" ? 1 : 0,
-      forbidden: documentText(run.case, record),
+      fields,
       login: watch.login,
+      ...forbiddenOf(run.case, record),
     };
     evidence.wanted = { ...wanted, forbidden: wanted.forbidden.length };
     expect(actionFailures(received.events, wanted), "the actions the receiver kept").toEqual([]);
@@ -665,8 +726,8 @@ export async function reportRow(
 }
 
 /** Runs `run`, which reports nothing, with `witnessRow`'s own assertions and the SDK's consent
- *  kept, and requires no deliberate-delete action of pages whose SDKs tracked their view and posted
- *  a batch Dispatch forwarded, read after the run reloaded every writer page. */
+ *  kept, and requires each watched page's flush and no deliberate-delete action of either page,
+ *  read after the run reloaded every writer page. */
 export async function quietRow(
   fixtures: { readonly browser: Browser; readonly testInfo: TestInfo },
   run: ReportRun
@@ -679,32 +740,17 @@ export async function quietRow(
       watchSteps(prepared, topology, "on", pages)
     );
     const received = await receivedOnceQuiet();
-    evidence.received = {
-      actions: received.events.filter(({ type }) => type === "action"),
-      at: received.at,
-      forwarded: received.forwarded,
-    };
-    const nobody = { context: {}, count: 0, forbidden: [], login: "" };
+    evidence.received = receivedEvidence(received);
+    const nobody = { build: "", clients: [], count: 0, fields: {}, forbidden: [], login: "" };
     expect(actionFailures(received.events, nobody), "the actions the receiver kept").toEqual([]);
     expect([...pages.keys()].sort(), "the writer pages the row watched").toEqual(["A", "B"]);
-    for (const watch of pages.values()) {
-      const delivered = deliveredAt(record, watch.writer);
-      const reloaded = record.logs.navigations.some(
-        ({ at, by, page }) =>
-          page === watch.writer && by === "harness" && at > (delivered ?? Infinity)
-      );
-      const forwarded = watch.batches.filter(
-        ({ answer }) => answer !== undefined && answer >= 200 && answer < 300
-      );
-      expect(
-        {
-          forwarded: forwarded.length > 0,
-          posted: watch.batches.flatMap(({ events }) => deliberateDeletes(events)),
-          reloaded,
-        },
-        `page ${watch.writer}'s SDK posted a batch Dispatch forwarded and no action, and the run reloaded the page after it took the other writer's step`
-      ).toEqual({ forwarded: true, posted: [], reloaded: true });
-    }
+    expect(unflushed(pages, record), "each watched page's flush").toEqual([]);
+    expect(
+      [...pages.values()].flatMap(({ batches }) =>
+        batches.flatMap(({ events }) => deliberateDeletes(events))
+      ),
+      "the deliberate-delete actions the pages' SDKs posted"
+    ).toEqual([]);
   } finally {
     await attachEvidence(fixtures.testInfo, {
       ...evidence,
