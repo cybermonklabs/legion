@@ -2085,6 +2085,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/countedtest",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

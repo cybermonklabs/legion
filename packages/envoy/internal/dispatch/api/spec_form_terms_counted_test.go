@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/countedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,9 +72,8 @@ var countedWalkBuild struct {
 // countedWalkBinary is the path of this process's counted test binary: this package's test binary
 // with coverage counters in countedWalkPackages, as `go test -c` builds it with -covermode=atomic.
 //
-// Under Bazel it is the binary the target declares (countedWalkBinaryEnv), which a build action
-// made (bazel/go/cover_test_binary.bzl), and the test builds none: a target that names none, or
-// whose data lacks it, fails.
+// Under Bazel it is the binary the target declares (countedWalkBinaryEnv, countedtest.Declared),
+// which a build action made (bazel/go/cover_test_binary.bzl), and the test builds none.
 //
 // Under go test it is built here, with -covermode=atomic, the one mode a GOFLAGS of -race, which
 // reaches this build, allows. The build reads the environment and none of the flags this build was
@@ -83,17 +83,9 @@ var countedWalkBuild struct {
 // in), so a planted walk is made in the tree. Vet is off: the build is for its binary alone.
 func countedWalkBinary(t *testing.T) string {
 	t.Helper()
-	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
-		path := os.Getenv(countedWalkBinaryEnv)
-		if path == "" {
-			t.Fatalf("under Bazel this test runs the counted test binary its target declares, and %s names none: "+
-				"put :api_counted_test_binary in the target's data and its $(rlocationpath) in %s",
-				countedWalkBinaryEnv, countedWalkBinaryEnv)
-		}
-		binary := filepath.Join(srcdir, filepath.FromSlash(path))
-		if _, err := os.Stat(binary); err != nil {
-			t.Fatalf("the counted test binary %s names is not in this target's runfiles, so its data does not hold it: %v",
-				countedWalkBinaryEnv, err)
+	if binary, declared, err := countedtest.Declared(countedWalkBinaryEnv); declared {
+		if err != nil {
+			t.Fatal(err)
 		}
 		return binary
 	}
