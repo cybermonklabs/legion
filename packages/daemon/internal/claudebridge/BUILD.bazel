@@ -58,6 +58,7 @@ go_test(
         "claudeout_test.go",
         "clockwaits_test.go",
         "coverage_test.go",
+        "duplicate_window_test.go",
         "evidence_test.go",
         "guestpowerloss_test.go",
         "heldreport_test.go",
@@ -83,7 +84,9 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/contracts:generated.go",  # keep
+    ],
     deadline = 900,  # keep
     embed = [":claudebridge"],
     env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
