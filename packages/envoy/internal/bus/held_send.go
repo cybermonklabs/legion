@@ -211,7 +211,7 @@ func (c *Client) heldSendEnded(ctx context.Context, subject string, unsent bool)
 		}
 		return err
 	}
-	return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, unsent))
+	return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 }
 
 // sendConfirmedOn is the send of a confirmed request of msg on the connection watch follows: the
