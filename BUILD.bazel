@@ -1126,6 +1126,8 @@ filegroup(
         "//packages/envoy/internal/procgroup:all_files",
         "//packages/envoy/internal/ratelimit:all_files",
         "//packages/envoy/internal/redact:all_files",
+        "//packages/envoy/internal/redact/credentials:all_files",
+        "//packages/envoy/internal/redact/credentials/credentialstest:all_files",
         "//packages/envoy/internal/redirects:all_files",
         "//packages/envoy/internal/roles:all_files",
         "//packages/envoy/internal/routing:all_files",
