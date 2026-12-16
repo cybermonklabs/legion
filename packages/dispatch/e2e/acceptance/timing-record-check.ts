@@ -1,29 +1,37 @@
 /**
- * The run terms' check of the timing Jobs' records (inbox-open-press.md, "The timing launch
- * path"). Each record is a file that holds the Job's `placement` as `timing-placement.sh` writes
- * it: `run.json` of a c-open Job, `builds.json` of a two-build Job, `placement.json` of any Job.
- * A record passes when its placement names the issue's timing label, a CPU request of 6 CPU
- * (6000m), a node that no other timing Job of the issue held in an overlapping window, an ended
- * run, and the commit its side builds: the posted head or a posted control on the candidate side,
- * the frozen base on the base side. Two records of one run must hold one placement.
+ * The run terms' check of the records of the issue's Jobs (inbox-open-press.md, "The timing
+ * launch path"). Each record is a file that holds the Job's `placement` as `timing-placement.sh`
+ * writes it: `run.json` of a c-open Job, `builds.json` of a two-build Job, `placement.json` of any
+ * Job, the one a partial launch keeps with no end among them.
+ * A timed record passes when its placement names the issue's timing label, a CPU request of 6 CPU
+ * (6000m), a start after the posted moment, an ended run, the commit its side builds (the posted
+ * head or a posted control on the candidate side, the frozen base on the base side) and a node that
+ * no other Job of the record set held in an overlapping window. Every pair of records with a node
+ * and a start is compared, whatever label each carries, and a run with no end holds its node from
+ * its start on. An untimed record is never of record: it is held to the label and the commit, and
+ * shares no node with a timed one, but takes no CPU or start rule. Two records of one run must hold
+ * one placement.
  *
  *   bun e2e/acceptance/timing-record-check.ts --label <value> --head <40-hex> [--base <40-hex>] \
  *     [--control <40-hex>]... [--after <RFC 3339>] <record.json>...
  *
- * `--after` names the moment before which no timing Job may start. It prints `pass <file>` or
- * `fail <file>: <reasons>` for each record, and exits 0 when every record passes, 1 when one
- * fails and 2 when it cannot read its arguments or a file.
+ * `--after` names the moment after which a timed Job must start, `TIMED_RUNS_AFTER` or later. It
+ * prints `pass <file>`, `untimed <file>: never of record` or `fail <file>: <reasons>` for each
+ * record, and exits 0 when no record fails, 1 when one fails and 2 when it cannot read its
+ * arguments or a file.
  */
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-/** The key of the one label every timing Job of the issue carries (`timing-job-launch.sh`). */
+/** The key of the one label every Job of the issue carries (`timing-job-launch.sh`). */
 export const TIMING_LABEL_KEY = "theorem.dev/timing-set";
-/** The CPU request, in thousandths of a CPU, that a timing Job's record must show. */
+/** The CPU request, in thousandths of a CPU, that a timed Job's record must show. */
 export const TIMING_CPU_REQUEST_MILLIS = 6000;
+/** No timed run that started before the build cluster kept held requests counts. */
+export const TIMED_RUNS_AFTER = "2026-12-16T04:14:04Z";
 
-/** Where and with what one timing Job ran, as `timing-placement.sh` writes it. */
+/** Where and with what one Job ran, as `timing-placement.sh` writes it. */
 export interface Placement {
   readonly job: string;
   readonly runId: string;
@@ -32,12 +40,13 @@ export interface Placement {
   readonly cpuRequestMillis: number | null;
   readonly builtCommit: string;
   readonly side: string;
+  readonly timed: boolean;
   readonly startedAt: string;
   readonly endedAt: string | null;
   readonly pressure: unknown;
 }
 
-/** The posted terms a record is held to. */
+/** The posted terms a record is held to; `after` is `TIMED_RUNS_AFTER` where unset. */
 export interface RunTerms {
   readonly label: string;
   readonly head: string;
@@ -52,8 +61,10 @@ export interface StoredRecord {
   readonly record: unknown;
 }
 
+/** A record's problems, and whether its Job was timed: an untimed record never counts. */
 export interface RecordVerdict {
   readonly name: string;
+  readonly timed: boolean;
   readonly problems: readonly string[];
 }
 
@@ -77,23 +88,22 @@ function placementOf(record: unknown): Placement | undefined {
 
 /** The problems of each record's placement, alone and against every other record's. */
 export function checkRecords(records: readonly StoredRecord[], terms: RunTerms): RecordVerdict[] {
+  const after = terms.after ?? TIMED_RUNS_AFTER;
   const placements = records.map(({ record }) => placementOf(record));
+  // A run that never ended holds its node from its start on.
   const windows = placements.map((placement) => {
     const start = moment(placement?.startedAt);
-    const end = moment(placement?.endedAt);
-    return start !== undefined && end !== undefined && end >= start ? { start, end } : undefined;
+    return start === undefined
+      ? undefined
+      : { start, end: moment(placement?.endedAt) ?? Number.POSITIVE_INFINITY };
   });
-  const labelled = placements.map(
-    (placement) =>
-      placement?.label?.key === TIMING_LABEL_KEY &&
-      placement.label.value === terms.label &&
-      text(placement.node)
-  );
+  const timed = placements.map((placement) => placement?.timed !== false);
   return records.map(({ name }, index) => {
     const placement = placements[index];
     if (placement === undefined)
       return {
         name,
+        timed: true,
         problems: [
           "it holds no placement, so its Job was not launched through timing-job-launch.sh",
         ],
@@ -107,7 +117,9 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
     else if (label.value !== terms.label)
       problems.push(`its pod carried ${TIMING_LABEL_KEY}=${label.value}, not ${terms.label}`);
     if (!text(placement.node)) problems.push("it names no node");
-    if (placement.cpuRequestMillis !== TIMING_CPU_REQUEST_MILLIS)
+    if (typeof placement.timed !== "boolean")
+      problems.push("it does not say whether its Job was timed");
+    if (timed[index] && placement.cpuRequestMillis !== TIMING_CPU_REQUEST_MILLIS)
       problems.push(
         typeof placement.cpuRequestMillis === "number"
           ? `its CPU request was ${placement.cpuRequestMillis}m (${placement.cpuRequestMillis / 1000} CPU), not ${TIMING_CPU_REQUEST_MILLIS}m`
@@ -126,16 +138,17 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
       else if (commit !== terms.base)
         problems.push(`a base Job built ${commit}, not the frozen base ${terms.base}`);
     } else problems.push(`its side is ${JSON.stringify(placement.side)}, not candidate or base`);
-    const started = moment(placement.startedAt);
-    if (started === undefined) problems.push("it names no RFC 3339 start");
-    else if (terms.after !== undefined && started <= Date.parse(terms.after))
-      problems.push(`it started at ${placement.startedAt}, not after ${terms.after}`);
+    const window = windows[index];
+    if (window === undefined) problems.push("it names no RFC 3339 start");
+    else if (timed[index] && window.start <= Date.parse(after))
+      problems.push(`it started at ${placement.startedAt}, not after ${after}`);
     if (placement.endedAt === null || placement.endedAt === undefined)
       problems.push("its run never ended");
-    else if (windows[index] === undefined)
-      problems.push("it names no RFC 3339 end after its start");
-
-    const window = windows[index];
+    else {
+      const ended = moment(placement.endedAt);
+      if (ended === undefined || (window !== undefined && ended < window.start))
+        problems.push("it names no RFC 3339 end after its start");
+    }
     records.forEach((other, at) => {
       const theirs = placements[at];
       if (at === index || theirs === undefined) return;
@@ -146,8 +159,8 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
       }
       const overlap = windows[at];
       if (
-        labelled[index] &&
-        labelled[at] &&
+        (timed[index] || timed[at]) &&
+        text(placement.node) &&
         theirs.node === placement.node &&
         window !== undefined &&
         overlap !== undefined &&
@@ -158,7 +171,7 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
           `node ${placement.node} also ran ${other.name} (Job ${theirs.job}) in an overlapping window`
         );
     });
-    return { name, problems };
+    return { name, timed: timed[index] ?? true, problems };
   });
 }
 
@@ -177,20 +190,22 @@ function terms(args: string[]): { terms: RunTerms; files: string[] } {
   const commits = [values.head, values.base, ...(values.control ?? [])].filter(
     (commit) => commit !== undefined
   );
+  const after = values.after ?? TIMED_RUNS_AFTER;
   if (
     !text(values.label) ||
     values.head === undefined ||
     commits.some((commit) => !COMMIT.test(commit)) ||
-    (values.after !== undefined && !RFC3339.test(values.after)) ||
+    !RFC3339.test(after) ||
+    Date.parse(after) < Date.parse(TIMED_RUNS_AFTER) ||
     positionals.length === 0
   )
     throw new Error(
-      "usage: bun e2e/acceptance/timing-record-check.ts --label <value> --head <40-hex> [--base <40-hex>] [--control <40-hex>]... [--after <RFC 3339>] <record.json>..."
+      `usage: bun e2e/acceptance/timing-record-check.ts --label <value> --head <40-hex> [--base <40-hex>] [--control <40-hex>]... [--after <RFC 3339, ${TIMED_RUNS_AFTER} or later>] <record.json>...`
     );
   return {
     files: positionals,
     terms: {
-      after: values.after,
+      after,
       base: values.base,
       controls: values.control ?? [],
       head: values.head,
@@ -215,7 +230,13 @@ if (import.meta.main) {
     process.exit(2);
   }
   const verdicts = checkRecords(read.records, read.terms);
-  for (const { name, problems } of verdicts)
-    console.log(problems.length === 0 ? `pass ${name}` : `fail ${name}: ${problems.join("; ")}`);
+  for (const { name, timed, problems } of verdicts)
+    console.log(
+      problems.length > 0
+        ? `fail ${name}: ${problems.join("; ")}`
+        : timed
+          ? `pass ${name}`
+          : `untimed ${name}: never of record`
+    );
   process.exitCode = verdicts.every(({ problems }) => problems.length === 0) ? 0 : 1;
 }

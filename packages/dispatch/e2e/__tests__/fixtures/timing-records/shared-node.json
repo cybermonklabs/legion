@@ -16,6 +16,7 @@
     "cpuRequestMillis": 6000,
     "builtCommit": "0123456789abcdef0123456789abcdef01234567",
     "side": "candidate",
+    "timed": true,
     "startedAt": "2026-12-16T06:00:05Z",
     "endedAt": "2026-12-16T06:40:00Z",
     "pressure": {

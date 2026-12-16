@@ -162,7 +162,7 @@ dirs=()
 for ((j = 1; j <= jobs; j++)); do
   dirs+=("$out/job-$j")
   bash "$here/timing-job-launch.sh" launch --ref "$ref" --side candidate --label "$label" \
-    --held "$held" --out "$out/job-$j" -- --namespace "$namespace" --browser \
+    --held "$held" --record builds.json --out "$out/job-$j" -- --namespace "$namespace" --browser \
     --class build-nosandbox-spot --cpus 6 --mem 12Gi "${sizes[@]}" --deadline "$deadline" \
     --store-key "$id" --artifacts /work/out --title "thread parity $id job $j of $jobs" \
     --sh "packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}" ||

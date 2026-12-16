@@ -1,18 +1,21 @@
-/** What `e2e/acceptance/timing-job-launch.sh`, the one launch path of every timing Job, renders and
- *  decides, with no cluster. Each row runs the script from a repository of its own that commits it
- *  and `timing-placement.sh`, so `--ref` names a commit that holds the wrapper the pod runs.
- *  Stand-ins stand first on PATH: `legion-remote-test` (its `--dry-run`, which writes the stored
- *  Job of `fixtures/timing-job-launch/dry-run.job.json` with the run's command, ref and artifacts
- *  directory, as the runner writes them), `kubectl` (the manager, which answers for each Job the
- *  file the row put in its state) and `gcloud` (the store, a directory the row fills).
+/** What `e2e/acceptance/timing-job-launch.sh`, the one launch path of every Job of the issue,
+ *  renders and decides, with no cluster. Each row runs the script from a repository of its own
+ *  that commits it and `timing-placement.sh`, so `--ref` names a commit that holds the wrapper the
+ *  pod runs. Stand-ins stand first on PATH: `legion-remote-test` (its `--dry-run`, which writes the
+ *  stored Job of `fixtures/timing-job-launch/dry-run.job.json` with the run's command, ref and
+ *  artifacts directory, as the runner writes them), `kubectl` (the manager, which answers for each
+ *  Job the file the row put in its state, and each create as the row scripts it) and `gcloud` (the
+ *  store, a directory the row fills, its artifacts an archive of `out/` as the runner packs it).
  *
  *  The render rows check each rendered Job with jq: the timing label on the pod, the required pod
- *  anti-affinity against it, `size.theorem.dev/held` and the two downward-API values; then they
- *  run the Job's command as its pod would, after Kubernetes's `$(NAME)` expansion and in an
- *  environment of its own, and hold the placement it writes to the record checker. The lifecycle
- *  rows decide a stored launch from stored manager and store answers, and launch one to show that
- *  its follower is a durable runner and that a later step starts only once the store and the
- *  manager show the run collected, whatever became of the follower. */
+ *  anti-affinity against it and `size.theorem.dev/held` (neither on an --untimed Job), and the two
+ *  downward-API values; then they run the Job's command as its pod would, after Kubernetes's
+ *  `$(NAME)` expansion and in an environment of its own, and hold the placement it writes, before
+ *  the command and after it, to the record checker. The lifecycle rows decide a stored launch from
+ *  stored manager and store answers, a run whose command ended before its record among them,
+ *  retry a create as the manager answers it, and launch one to show that its follower is a durable
+ *  runner and that a later step starts only once the store and the manager show the run collected,
+ *  whatever became of the follower. */
 
 import { expect, test } from "bun:test";
 import {
@@ -74,19 +77,39 @@ jq --arg ref "$ref" --arg sh "$sh" --arg artifacts "$artifacts" --arg run "$run"
   "$STUB_FIXTURES/dry-run.job.json" >"\${out%.log}.job.json"
 `,
   kubectl: `#!/usr/bin/env bash
-# The manager: a Job's answer is $STUB_STATE/manager/<name>.json, and no file is NotFound.
+# The manager: a Job's answer is $STUB_STATE/manager/<name>.json, and no file is NotFound. The n-th
+# create answers line n of $STUB_STATE/create-answers: ok (the default), conflict or forbidden
+# (refused, nothing made), or cut (the Job made, the answer lost to the network).
 printf 'KUBECONFIG=%s %s\\n' "\${KUBECONFIG:-}" "$*" >>"$STUB_STATE/kubectl-calls"
 [[ $1 == -n ]] && shift 2
 case $1 in
   create)
+    try=$(($(cat "$STUB_STATE/creates" 2>/dev/null || echo 0) + 1))
+    echo "$try" >"$STUB_STATE/creates"
+    answer=$(sed -n "\${try}p" "$STUB_STATE/create-answers" 2>/dev/null)
+    case \${answer:-ok} in
+      conflict) echo 'Error from server (Conflict): Operation cannot be fulfilled on resourcequotas "builds": the object has been modified; please apply your changes to the latest version and try again' >&2; exit 1 ;;
+      forbidden) echo 'Error from server (Forbidden): jobs.batch is forbidden: User cannot create resource "jobs"' >&2; exit 1 ;;
+    esac
     n=$(($(cat "$STUB_STATE/jobs" 2>/dev/null || echo 0) + 1))
     echo "$n" >"$STUB_STATE/jobs"
     cp "$3" "$STUB_STATE/created-legion-rt-$n.json"
     [[ ! -f $STUB_STATE/on-create.json ]] || cp "$STUB_STATE/on-create.json" "$STUB_STATE/manager/legion-rt-$n.json"
+    [[ $answer != cut ]] || { echo 'Unable to connect to the server: EOF' >&2; exit 1; }
     printf 'legion-rt-%s' "$n"
     ;;
   get)
     [[ ! -f $STUB_STATE/manager-error ]] || { cat "$STUB_STATE/manager-error" >&2; exit 1; }
+    if [[ $2 == jobs ]]; then
+      for made in "$STUB_STATE"/created-*.json; do
+        [[ -f $made ]] || continue
+        [[ $(jq -r '.metadata.labels["legion-remote-test/run"]' "$made") == "\${4#legion-remote-test/run=}" ]] || continue
+        made=\${made##*/created-}
+        printf '%s' "\${made%.json}"
+        break
+      done
+      exit 0
+    fi
     [[ -f $STUB_STATE/manager/$3.json ]] || { echo "Error from server (NotFound): jobs.batch \\"$3\\" not found" >&2; exit 1; }
     cat "$STUB_STATE/manager/$3.json"
     ;;
@@ -167,15 +190,22 @@ function rig(): Rig {
 }
 
 /** The arguments of render and launch: the launch's terms, then the runner's arguments. */
-const launchArgs = (out: string, side: string, ref: string, runner: readonly string[]) => [
+const launchArgs = (
+  out: string,
+  side: string,
+  ref: string,
+  runner: readonly string[],
+  { record = "placement.json", untimed = false } = {}
+) => [
   "--ref",
   ref,
   "--side",
   side,
   "--label",
   label,
-  "--held",
-  held,
+  ...(untimed ? ["--untimed"] : ["--held", held]),
+  "--record",
+  record,
   "--out",
   out,
   "--",
@@ -359,13 +389,19 @@ test(
     const press = join(work, "candidate/press");
     const candidate = await run(r, [
       "render",
-      ...launchArgs(join(r.dir, "candidate"), "candidate", r.head, [
-        ...runner,
-        "--artifacts",
-        join(work, "candidate"),
-        "--sh",
-        `out=${quoted(press)}; mkdir -p "$out" && cp ${quoted(join(fixtures, "run.json"))} "$out/run.json" && bash packages/dispatch/e2e/acceptance/timing-placement.sh end "$out/run.json"`,
-      ]),
+      ...launchArgs(
+        join(r.dir, "candidate"),
+        "candidate",
+        r.head,
+        [
+          ...runner,
+          "--artifacts",
+          join(work, "candidate"),
+          "--sh",
+          `out=${quoted(press)}; mkdir -p "$out" && cp ${quoted(join(fixtures, "run.json"))} "$out/run.json" && bash packages/dispatch/e2e/acceptance/timing-placement.sh end "$out/run.json"`,
+        ],
+        { record: "press/run.json" }
+      ),
     ]);
     const base = await run(r, [
       "render",
@@ -434,7 +470,7 @@ test(
     );
     expect(ranCandidate.code, said(ranCandidate)).toBe(0);
     expect(ranBase.code, said(ranBase)).toBe(0);
-    expect(ranBase.lines[0]).toBe("the base recording");
+    expect(ranBase.lines[1]).toBe("the base recording");
 
     const records = [
       { name: "candidate run.json", record: json(join(press, "run.json")) },
@@ -449,6 +485,12 @@ test(
       `placement: ${JSON.stringify(runRecord)}`,
       `placement: ${JSON.stringify(runRecord)}`,
     ]);
+    const started = JSON.parse(ranCandidate.lines[0]?.replace(/^placement-start: /, "") ?? "");
+    expect({ ...started, pressure: started.pressure.end }).toEqual({
+      ...runRecord,
+      endedAt: null,
+      pressure: null,
+    });
     expect({ ...runRecord, startedAt: "", endedAt: "" }).toEqual({
       job: "legion-rt-candidate",
       runId: json(join(r.dir, "candidate/launch.json")).run,
@@ -457,6 +499,7 @@ test(
       cpuRequestMillis: 6000,
       builtCommit: r.head,
       side: "candidate",
+      timed: true,
       startedAt: "",
       endedAt: "",
       pressure: json(join(fixtures, "run.json")).pressure,
@@ -492,6 +535,97 @@ test(
 );
 
 test(
+  "an --untimed Job carries the label with no anti-affinity and no held annotation, and records timed false",
+  async () => {
+    const r = rig();
+    const work = join(r.dir, "work");
+    const untimed = await run(r, [
+      "render",
+      ...launchArgs(
+        join(r.dir, "untimed"),
+        "candidate",
+        r.head,
+        ["--browser", "--artifacts", join(work, "untimed"), "--sh", "echo a functional run"],
+        { untimed: true }
+      ),
+    ]);
+    expect(untimed.code, said(untimed)).toBe(0);
+    expect(checked(join(r.dir, "untimed/launched.json"))).toEqual({
+      label: true,
+      antiAffinity: false,
+      held: false,
+      nodeName: true,
+      cpuRequest: true,
+      command: true,
+    });
+    const ranUntimed = await asThePod(
+      r,
+      expandedCommand(join(r.dir, "untimed/launched.json"), {
+        NODE_NAME: "node-c",
+        TIMING_CPU_REQUEST_MILLIS: "2000",
+      }),
+      "legion-rt-untimed",
+      join(r.dir, "pressure")
+    );
+    expect(ranUntimed.code, said(ranUntimed)).toBe(0);
+    const untimedRecord = json(join(work, "untimed/placement.json"));
+    expect(
+      checkRecords([{ name: "untimed placement.json", record: untimedRecord }], {
+        label,
+        head: r.head,
+        controls: [],
+      })
+    ).toEqual([{ name: "untimed placement.json", timed: false, problems: [] }]);
+    expect([untimedRecord.placement.timed, untimedRecord.placement.cpuRequestMillis]).toEqual([
+      false,
+      2000,
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "a Job killed before its command ends keeps the start of its placement, printed and written before the command",
+  async () => {
+    const r = rig();
+    const work = join(r.dir, "work");
+    const killed = await run(r, [
+      "render",
+      ...launchArgs(join(r.dir, "killed"), "candidate", r.head, [
+        "--browser",
+        "--artifacts",
+        join(work, "killed"),
+        "--sh",
+        "kill -KILL $PPID",
+      ]),
+    ]);
+    expect(killed.code, said(killed)).toBe(0);
+    const ranKilled = await asThePod(
+      r,
+      expandedCommand(join(r.dir, "killed/launched.json"), {
+        NODE_NAME: "node-d",
+        TIMING_CPU_REQUEST_MILLIS: "6000",
+      }),
+      "legion-rt-killed",
+      join(r.dir, "pressure")
+    );
+    const file = join(work, "killed/placement.json");
+    const kept = existsSync(file) ? json(file).placement : null;
+    expect(
+      {
+        code: ranKilled.code,
+        starts: ranKilled.lines.filter((line) => line.startsWith("placement-start: ")).length,
+        ends: ranKilled.lines.filter((line) => line.startsWith("placement: ")).length,
+        node: kept?.node,
+        endedAt: kept?.endedAt,
+      },
+      said(ranKilled)
+    ).toEqual({ code: 137, starts: 1, ends: 0, node: "node-d", endedAt: null });
+  },
+  rowLimit("short", "short")
+);
+
+test(
   "render refuses a short ref, a ref without the placement wrapper and runner arguments the launch path owns, before any dry run",
   async () => {
     const r = rig();
@@ -523,6 +657,32 @@ test(
         "--sh <command>",
       ],
       ["another side", launchArgs(join(r.dir, "f"), "control", r.head, sh), "candidate or base"],
+      [
+        "a record outside the artifacts",
+        launchArgs(join(r.dir, "h"), "candidate", r.head, sh, { record: "../run.json" }),
+        "--record names",
+      ],
+      [
+        "an untimed Job with a held reason",
+        [
+          "--ref",
+          r.head,
+          "--side",
+          "candidate",
+          "--label",
+          label,
+          "--untimed",
+          "--held",
+          held,
+          "--record",
+          "placement.json",
+          "--out",
+          join(r.dir, "i"),
+          "--",
+          ...sh,
+        ],
+        "takes no --held",
+      ],
     ];
     for (const [name, args, reason] of cases) {
       const refused = await run(r, ["render", ...args]);
@@ -547,14 +707,36 @@ test(
       reason: true,
     });
   },
-  rowLimit("short", "short", "short", "short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short")
 );
+
+/** What the store holds of a run: a file's text, or for artifacts.tar.gz the files of the
+ *  --artifacts directory /work/out, which the runner stores as an archive of `out/`. */
+type Stored = Record<string, string | Record<string, string>>;
+
+function storeRun(r: Rig, run: string, stored: Stored): void {
+  const store = join(r.state, "store/out/legion", run);
+  mkdirSync(store, { recursive: true });
+  for (const [name, content] of Object.entries(stored)) {
+    if (typeof content === "string") {
+      writeFileSync(join(store, name), content);
+      continue;
+    }
+    const root = directories();
+    for (const [path, text] of Object.entries(content)) {
+      mkdirSync(join(root, "out", path, ".."), { recursive: true });
+      writeFileSync(join(root, "out", path), text);
+    }
+    const packed = Bun.spawnSync(["tar", "-czf", join(store, name), "-C", root, "out"]);
+    if (!packed.success) throw new Error(`tar: ${packed.stderr.toString()}`);
+  }
+}
 
 /** A launch directory from the stored launch, with the manager answering `manager` (or nothing,
  *  a Job gone) and having last seen `seen`, and the store holding `stored`. */
 function storedLaunch(
   r: Rig,
-  { manager, seen, stored }: { manager?: string; seen?: string; stored: Record<string, string> }
+  { manager, seen, stored }: { manager?: string; seen?: string; stored: Stored }
 ): string {
   const dir = join(r.dir, "launch");
   mkdirSync(dir);
@@ -562,21 +744,37 @@ function storedLaunch(
   if (manager !== undefined)
     copyFileSync(join(fixtures, manager), join(r.state, "manager/legion-rt-fixture.json"));
   if (seen !== undefined) copyFileSync(join(fixtures, seen), join(dir, "manager.json"));
-  const store = join(r.state, "store/out/legion", json(join(dir, "launch.json")).run);
-  mkdirSync(store, { recursive: true });
-  for (const [name, text] of Object.entries(stored)) writeFileSync(join(store, name), text);
+  storeRun(r, json(join(dir, "launch.json")).run, stored);
   return dir;
 }
 
-const collectedStore = {
+/** The placement a pod log fixture printed last on a line that starts `prefix`. */
+function printedPlacement(log: string, prefix: string): string {
+  const line = fixture(log)
+    .split("\n")
+    .findLast((entry) => entry.startsWith(prefix));
+  return line?.slice(prefix.length) ?? "";
+}
+const endedPlacement = printedPlacement("pod-collected.pod-log.txt", "placement: ");
+const startedPlacement = printedPlacement("pod-cut.pod-log.txt", "placement-start: ");
+const recorded = {
+  "press/run.json": `{"mode":"gate","seed":"small","placement":${endedPlacement}}\n`,
+  "placement.json": `{"placement":${endedPlacement}}\n`,
+};
+const collectedStore: Stored = {
   "pod.log": fixture("pod-collected.pod-log.txt"),
-  "artifacts.tar.gz": "artifacts\n",
+  "artifacts.tar.gz": recorded,
 };
 const run1 = "job=legion-rt-fixture run=20261216T050000Z-0123456789ab-0001";
+const exited = (code: number) =>
+  fixture("pod-collected.pod-log.txt").replace(
+    "LEGION_REMOTE_TEST_EXIT=0",
+    `LEGION_REMOTE_TEST_EXIT=${code}`
+  );
 
 for (const [name, given, code, line] of [
   [
-    "a Job that completed and stored its log, with the exit and placement lines, and its artifacts is collected",
+    "a Job that completed with its exit line and its record holding an ended placement is collected",
     { manager: "manager-complete.json", stored: collectedStore },
     0,
     `collected ${run1} manager=Complete exit=0`,
@@ -588,13 +786,46 @@ for (const [name, given, code, line] of [
     `collected ${run1} manager=gone, last seen Complete exit=0`,
   ],
   [
+    "a gate whose build failed stored a log, an exit and a placement, and no run.json: it is partial",
+    {
+      manager: "manager-failed.json",
+      stored: {
+        "pod.log": exited(2),
+        "artifacts.tar.gz": {
+          "placement.json": `{"placement":${endedPlacement}}\n`,
+          "press/build.log": "error: the web app did not build\n",
+        },
+      },
+    },
+    1,
+    `partial ${run1} manager=Failed exit=2 lacks=the placement in press/run.json`,
+  ],
+  [
+    "a gate whose spec wrote no run.json is partial",
+    {
+      manager: "manager-failed.json",
+      stored: {
+        "pod.log": exited(1),
+        "artifacts.tar.gz": {
+          "placement.json": `{"placement":${endedPlacement}}\n`,
+          "press/head.json": '{"commit":"0123456789abcdef0123456789abcdef01234567"}\n',
+        },
+      },
+    },
+    1,
+    `partial ${run1} manager=Failed exit=1 lacks=the placement in press/run.json`,
+  ],
+  [
     "a Job that failed with its log cut before the exit is partial",
     {
       manager: "manager-failed.json",
-      stored: { "pod.log": fixture("pod-cut.pod-log.txt"), "artifacts.tar.gz": "artifacts\n" },
+      stored: {
+        "pod.log": fixture("pod-cut.pod-log.txt"),
+        "artifacts.tar.gz": { "placement.json": `{"placement":${startedPlacement}}\n` },
+      },
     },
     1,
-    `partial ${run1} manager=Failed lacks=the exit line, the placement line`,
+    `partial ${run1} manager=Failed lacks=the exit line, the placement in press/run.json`,
   ],
   [
     "a Job that completed and stored no artifacts is partial",
@@ -665,12 +896,15 @@ test(
 );
 
 test(
-  "a later step after wait does not start on a partial run",
+  "a later step after wait does not start on a partial run, and the run's started placement is kept",
   async () => {
     const r = rig();
     const dir = storedLaunch(r, {
       manager: "manager-failed.json",
-      stored: { "pod.log": fixture("pod-cut.pod-log.txt"), "artifacts.tar.gz": "artifacts\n" },
+      stored: {
+        "pod.log": fixture("pod-cut.pod-log.txt"),
+        "artifacts.tar.gz": { "placement.json": `{"placement":${startedPlacement}}\n` },
+      },
     });
     const waited = await runBounded({
       argv: ["bash", "-c", 'bash "$0" wait "$1" && touch "$1/later"', r.script, dir],
@@ -685,6 +919,7 @@ test(
         later: existsSync(join(dir, "later")),
         outcome: readFileSync(join(dir, "outcome"), "utf8").split(" ")[0],
         log: readFileSync(join(dir, "pod.log"), "utf8"),
+        kept: existsSync(join(dir, "placement.json")) ? json(join(dir, "placement.json")) : null,
         deleted: !existsSync(join(r.state, "manager/legion-rt-fixture.json")),
       },
       said(waited)
@@ -693,11 +928,59 @@ test(
       later: false,
       outcome: "partial",
       log: fixture("pod-cut.pod-log.txt"),
+      kept: { placement: JSON.parse(startedPlacement) },
       deleted: true,
     });
   },
   rowLimit("short")
 );
+
+for (const [name, answers, code, creates, opening] of [
+  [
+    "a create cut off after the manager made the Job finds that Job by its run label and makes no second",
+    "cut\n",
+    0,
+    1,
+    "timing-job-launch: Job builds-linux/legion-rt-1, run ",
+  ],
+  [
+    "a create the quota refused with a Conflict is tried again",
+    "conflict\nok\n",
+    0,
+    2,
+    "timing-job-launch: Job builds-linux/legion-rt-1, run ",
+  ],
+  ["a create the manager forbids is not tried again", "forbidden\n", 70, 1, ""],
+] as const) {
+  test(
+    name,
+    async () => {
+      const r = rig();
+      writeFileSync(join(r.state, "create-answers"), answers);
+      const launch = await run(r, [
+        "launch",
+        ...launchArgs(join(r.dir, "launch"), "candidate", r.head, [
+          "--browser",
+          "--artifacts",
+          "/work/out",
+          "--sh",
+          "true",
+        ]),
+      ]);
+      const calls = readFileSync(join(r.state, "kubectl-calls"), "utf8").split("\n");
+      expect(
+        {
+          code: launch.code,
+          creates: calls.filter((call) => call.includes(" create -f ")).length,
+          first: (launch.lines[0] ?? "").slice(0, opening.length),
+          job: code === 0 ? json(join(r.dir, "launch/launch.json")).job : undefined,
+        },
+        `${launch.stdout}\n${launch.stderr}`
+      ).toEqual({ code, creates, first: opening, job: code === 0 ? "legion-rt-1" : undefined });
+    },
+    rowLimit("short")
+  );
+}
 
 /** The process group and session of `pid`, and whether it is alive, from `/proc/<pid>/stat`. */
 function stat(pid: number): { alive: boolean; group: number; session: number } {
@@ -745,12 +1028,13 @@ async function launched(r: Rig): Promise<{ dir: string; pid: number }> {
   return { dir, pid: Number(readFileSync(join(dir, "follower.pid"), "utf8").trim()) };
 }
 
-/** Makes the manager and the store show the launched run collected. */
-function collect(r: Rig, dir: string): void {
+/** Makes the manager and the store show the launched run collected, and answers the stored
+ *  archive. */
+function collect(r: Rig, dir: string): string {
   copyFileSync(join(fixtures, "manager-complete.json"), join(r.state, "manager/legion-rt-1.json"));
-  const store = join(r.state, "store/out/legion", json(join(dir, "launch.json")).run);
-  mkdirSync(store, { recursive: true });
-  for (const [name, text] of Object.entries(collectedStore)) writeFileSync(join(store, name), text);
+  const runId = json(join(dir, "launch.json")).run;
+  storeRun(r, runId, collectedStore);
+  return join(r.state, "store/out/legion", runId, "artifacts.tar.gz");
 }
 
 test(
@@ -779,17 +1063,19 @@ test(
         `KUBECONFIG=${r.env.TIMING_KUBECONFIG} -n builds-linux create -f ${join(dir, "launched.json")}`
       );
       process.kill(-pid, "SIGHUP");
-      collect(r, dir);
+      const archive = collect(r, dir);
       await eventually("the follower's outcome", () => existsSync(join(dir, "outcome")));
       expect(readFileSync(join(dir, "outcome"), "utf8")).toStartWith("collected job=legion-rt-1 ");
       await eventually("the follower's end", () => !stat(pid).alive);
       expect({
         log: readFileSync(join(dir, "pod.log"), "utf8"),
-        artifacts: readFileSync(join(dir, "artifacts.tar.gz"), "utf8"),
+        artifacts: readFileSync(join(dir, "artifacts.tar.gz")).equals(readFileSync(archive)),
+        kept: json(join(dir, "placement.json")),
         deleted: !existsSync(join(r.state, "manager/legion-rt-1.json")),
       }).toEqual({
         log: fixture("pod-collected.pod-log.txt"),
-        artifacts: "artifacts\n",
+        artifacts: true,
+        kept: { placement: JSON.parse(endedPlacement) },
         deleted: true,
       });
     } finally {

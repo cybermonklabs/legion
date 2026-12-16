@@ -17,10 +17,11 @@
 # build. Before each block it stores the block's started.json, and after it the block's
 # pairs.json, both under job-<j>/<block>/. After the last block, in a Job that
 # timing-job-launch.sh launched, it writes the Job's placement (timing-placement.sh) into
-# builds.json and stores builds.json again.
+# builds.json, stores builds.json again and copies it to <dir>/builds.json, the record that the
+# launch names (--record builds.json).
 # It exits 3 when a build, its record or a block's started.json fails, at once, so the blocks it
 # did not start are the judge's to name; and 1, after every block, when a block's rows or its
-# pairs.json store failed or the placement was not written and stored.
+# pairs.json store failed or the placement was not written, stored and copied.
 set -uo pipefail
 
 job="" jobs="" rounds="" pairs="" out=/work/out
@@ -164,7 +165,8 @@ while read -r arm pairing first round runs rows offset; do
   ((status == 0)) || rc=1
 done <<<"$plan"
 if [[ -n ${TIMING_PLACEMENT_STATE:-} ]]; then
-  bash e2e/acceptance/timing-placement.sh end /work/builds.json || rc=1
+  bash e2e/acceptance/timing-placement.sh end /work/builds.json && cp /work/builds.json "$out/builds.json" ||
+    rc=1
   if [[ -n ${RT_STORE:-} ]]; then
     "$RT_STORE" put /work/builds.json "job-$job/builds.json" || rc=1
   fi

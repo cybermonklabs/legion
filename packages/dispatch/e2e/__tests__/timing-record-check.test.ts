@@ -1,9 +1,11 @@
-/** What `e2e/acceptance/timing-record-check.ts`, the run terms' check of the timing Jobs' records,
- *  passes. The stored records of `fixtures/timing-records` are a good record, one whose pod's CPU
- *  request was 2.75 CPU (2750m), two whose Jobs held one node in overlapping windows, and one whose
- *  pod carried no timing label: only the good one passes. The rows beside them hold the commit
- *  each side builds, a node a Job used again after the other Job ended, two records of one run,
- *  and a run that never ended or started too early. */
+/** What `e2e/acceptance/timing-record-check.ts`, the run terms' check of the records of the
+ *  issue's Jobs, passes. The stored records of `fixtures/timing-records` are a good record, one
+ *  whose pod's CPU request was 2.75 CPU (2750m), two whose Jobs held one node in overlapping
+ *  windows, one whose pod carried no timing label, one whose pod carried another issue's, and an
+ *  untimed record: only the good one passes, and the untimed one is never of record. The rows
+ *  beside them hold the commit each side builds, the node of a neighbour that carried no label or
+ *  never ended, a node a Job used again after the other Job ended, two records of one run, the
+ *  posted start, and untimed records beside timed ones. */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -29,6 +31,8 @@ const storedNames = [
   "shared-node.json",
   "shared-node-other.json",
   "no-label.json",
+  "other-label.json",
+  "untimed.json",
 ];
 
 const stored = (name: string): StoredRecord => ({
@@ -47,8 +51,9 @@ function variant(name: string, change: Partial<Placement>): StoredRecord {
 const problemsOf = (records: readonly StoredRecord[], held: RunTerms = terms) =>
   Object.fromEntries(checkRecords(records, held).map(({ name, problems }) => [name, problems]));
 
-test("of the stored records only the good one passes, and each other names its fault", () => {
-  expect(problemsOf(storedNames.map(stored))).toEqual({
+test("of the stored records only the good one passes, each other names its fault, and the untimed one is never of record", () => {
+  const verdicts = checkRecords(storedNames.map(stored), terms);
+  expect(Object.fromEntries(verdicts.map(({ name, problems }) => [name, problems]))).toEqual({
     "good.json": [],
     "cpu-2750.json": ["its CPU request was 2750m (2.75 CPU), not 6000m"],
     "shared-node.json": [
@@ -58,7 +63,14 @@ test("of the stored records only the good one passes, and each other names its f
       "node node-c also ran shared-node.json (Job legion-rt-shared) in an overlapping window",
     ],
     "no-label.json": ["its pod carried no theorem.dev/timing-set label"],
+    "other-label.json": [
+      "its pod carried theorem.dev/timing-set=linux-9999-other, not linux-3826-onepass",
+    ],
+    "untimed.json": [],
   });
+  expect(verdicts.filter(({ timed }) => timed === false).map(({ name }) => name)).toEqual([
+    "untimed.json",
+  ]);
 });
 
 test(
@@ -85,12 +97,15 @@ test(
         `fail ${files[2]}`,
         `fail ${files[3]}`,
         `fail ${files[4]}`,
+        `fail ${files[5]}`,
+        `untimed ${files[6]}`,
       ],
     });
     for (const args of [
       ["--head", head, files[0] ?? ""],
       ["--label", terms.label, "--head", head.slice(0, 12), files[0] ?? ""],
       ["--label", terms.label, "--head", head],
+      ["--label", terms.label, "--head", head, "--after", "2026-12-15T19:42:41Z", files[0] ?? ""],
     ]) {
       const refused = await check(args);
       expect(
@@ -99,7 +114,7 @@ test(
       ).toEqual({ code: 2, usage: true });
     }
   },
-  rowLimit("short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short")
 );
 
 test("a node that one timing Job used after another Job had left it is not shared", () => {
@@ -151,5 +166,78 @@ test("a run that never ended, or that started before the posted moment, fails", 
   });
   expect(problemsOf([stored("good.json")], { ...terms, after: "2026-12-16T05:10:00Z" })).toEqual({
     "good.json": ["it started at 2026-12-16T05:02:31Z, not after 2026-12-16T05:10:00Z"],
+  });
+});
+
+test("a record that started before 2026-12-16T04:14:04Z fails without a posted moment", () => {
+  const early = variant("early.json", {
+    startedAt: "2026-12-15T19:42:41Z",
+    endedAt: "2026-12-15T20:21:00Z",
+  });
+  expect(problemsOf([early], { ...terms, after: undefined })).toEqual({
+    "early.json": ["it started at 2026-12-15T19:42:41Z, not after 2026-12-16T04:14:04Z"],
+  });
+});
+
+test("a neighbour whose pod carried no label shares the good record's node, and both fail", () => {
+  const unlabelled = variant("unlabelled.json", {
+    job: "legion-rt-unlabelled",
+    runId: "r-unlabelled",
+    label: { key: "theorem.dev/timing-set", value: "" },
+    startedAt: "2026-12-16T05:20:00Z",
+    endedAt: "2026-12-16T05:50:00Z",
+  });
+  expect(problemsOf([stored("good.json"), unlabelled])).toEqual({
+    "good.json": [
+      "node node-a also ran unlabelled.json (Job legion-rt-unlabelled) in an overlapping window",
+    ],
+    "unlabelled.json": [
+      "its pod carried no theorem.dev/timing-set label",
+      "node node-a also ran good.json (Job legion-rt-good) in an overlapping window",
+    ],
+  });
+});
+
+test("a neighbour that never ended holds its node from its start on, and both fail", () => {
+  const unended = variant("unended.json", {
+    job: "legion-rt-unended",
+    runId: "r-unended",
+    startedAt: "2026-12-16T05:10:00Z",
+    endedAt: null,
+  });
+  expect(problemsOf([stored("good.json"), unended])).toEqual({
+    "good.json": [
+      "node node-a also ran unended.json (Job legion-rt-unended) in an overlapping window",
+    ],
+    "unended.json": [
+      "its run never ended",
+      "node node-a also ran good.json (Job legion-rt-good) in an overlapping window",
+    ],
+  });
+});
+
+test("an untimed Job takes no CPU rule, may share a node with another untimed Job, and none with a timed one", () => {
+  const untimed = (name: string, change: Partial<Placement> = {}) =>
+    variant(name, {
+      job: `legion-rt-${name}`,
+      runId: `r-${name}`,
+      cpuRequestMillis: 2000,
+      timed: false,
+      ...change,
+    });
+  expect(problemsOf([untimed("go-test"), untimed("functional")])).toEqual({
+    "go-test": [],
+    functional: [],
+  });
+  expect(problemsOf([stored("good.json"), untimed("smoke")])).toEqual({
+    "good.json": ["node node-a also ran smoke (Job legion-rt-smoke) in an overlapping window"],
+    smoke: ["node node-a also ran good.json (Job legion-rt-good) in an overlapping window"],
+  });
+  const unsaid: { placement: Record<string, unknown> } = JSON.parse(
+    readFileSync(join(fixtures, "good.json"), "utf8")
+  );
+  delete unsaid.placement.timed;
+  expect(problemsOf([{ name: "unsaid.json", record: unsaid }])).toEqual({
+    "unsaid.json": ["it does not say whether its Job was timed"],
   });
 });

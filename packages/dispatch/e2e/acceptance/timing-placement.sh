@@ -11,17 +11,21 @@
 #    "label": {"key": <the timing label's key>, "value": <the pod's value of it>},
 #    "node": <spec.nodeName>, "cpuRequestMillis": <requests.cpu in 1m, a number>,
 #    "builtCommit": <the checkout's HEAD>, "side": "candidate" | "base",
-#    "startedAt": <RFC 3339>, "endedAt": <RFC 3339>,
+#    "timed": <whether the Job was launched timed>,
+#    "startedAt": <RFC 3339>, "endedAt": <RFC 3339, or null until the command ends>,
 #    "pressure": {"start": <reading>, "end": <reading>}}
 # A reading is run.json's (e2e/inbox-open-press-record.ts, PressureReading): the node's and the
 # container's processor and disk stall files at one moment.
 #
-# timing-job-launch.sh makes every timing Job run its command through `run`, with the values the
-# downward API and the launch give the pod exported (NODE_NAME, TIMING_CPU_REQUEST_MILLIS,
-# TIMING_LABEL_KEY, TIMING_LABEL_VALUE, TIMING_SIDE, TIMING_RUN_ID, TIMING_PLACEMENT_FILE) beside
-# the runner's PROOF_JOB_NAME and RT_ROOT. `run` starts the placement, runs the command with bash,
-# ends the placement unless the command ended it, writes {"placement": <object>} to
-# TIMING_PLACEMENT_FILE, prints `placement: <object>` and exits with the command's code.
+# timing-job-launch.sh makes every Job of the issue run its command through `run`, with the values
+# the downward API and the launch give the pod exported (NODE_NAME, TIMING_CPU_REQUEST_MILLIS,
+# TIMING_LABEL_KEY, TIMING_LABEL_VALUE, TIMING_SIDE, TIMING_TIMED, TIMING_RUN_ID,
+# TIMING_PLACEMENT_FILE) beside the runner's PROOF_JOB_NAME and RT_ROOT. `run` starts the
+# placement, writes {"placement": <the started object>} to TIMING_PLACEMENT_FILE and prints
+# `placement-start: <object>` before the command, so a Job killed before its end still records its
+# node and its start. It then runs the command with bash, ends the placement unless the command
+# ended it, writes the ended object to TIMING_PLACEMENT_FILE, prints `placement: <object>` and
+# exits with the command's code.
 # `end`, which a Job script with a record of its own runs once that record is written, ends the
 # placement, writes it into <record.json> as its "placement", prints the line and leaves the ended
 # object for `run`, so every file of one Job holds one object; the placement's pressure is the
@@ -77,19 +81,23 @@ case ${1:-} in
     jq -cn --arg job "${PROOF_JOB_NAME:-}" --arg run "${TIMING_RUN_ID:-}" \
       --arg key "${TIMING_LABEL_KEY:-}" --arg value "${TIMING_LABEL_VALUE:-}" \
       --arg node "${NODE_NAME:-}" --arg cpu "${TIMING_CPU_REQUEST_MILLIS:-}" \
-      --arg commit "$commit" --arg side "${TIMING_SIDE:-}" --arg at "$(now)" \
-      --argjson start "$(reading)" '
+      --arg commit "$commit" --arg side "${TIMING_SIDE:-}" --arg timed "${TIMING_TIMED:-}" \
+      --arg at "$(now)" --argjson start "$(reading)" '
       {job: $job, runId: $run, label: {key: $key, value: $value}, node: $node,
         cpuRequestMillis: ($cpu | tonumber? // null), builtCommit: $commit, side: $side,
-        startedAt: $at, endedAt: null, pressure: {start: $start, end: null}}' \
+        timed: ({"1": true, "0": false}[$timed]), startedAt: $at, endedAt: null,
+        pressure: {start: $start, end: null}}' \
       >"$TIMING_PLACEMENT_STATE" || exit 3
-    bash -c "$2"
-    status=$?
     file=${TIMING_PLACEMENT_FILE:-}
     if [[ -z $file ]]; then
       echo "timing-placement: TIMING_PLACEMENT_FILE is unset, so the Job's placement is written nowhere" >&2
-    elif ! { mkdir -p "$(dirname "$file")" && { [[ -s $file ]] || echo '{}' >"$file"; } &&
-      end_placement "$file"; }; then
+    elif ! { mkdir -p "$(dirname "$file")" && jq -c '{placement: .}' "$TIMING_PLACEMENT_STATE" >"$file"; }; then
+      echo "timing-placement: the start of the Job's placement was not written to $file" >&2
+    fi
+    printf 'placement-start: %s\n' "$(cat "$TIMING_PLACEMENT_STATE")"
+    bash -c "$2"
+    status=$?
+    if [[ -n $file ]] && ! end_placement "$file"; then
       echo "timing-placement: the Job's placement was not written to $file" >&2
     fi
     rm -f "$TIMING_PLACEMENT_STATE"
