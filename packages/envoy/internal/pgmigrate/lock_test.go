@@ -2050,33 +2050,43 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // EXCLUSIVE on table a, and its second waits on table b, which another session holds in ACCESS
 // SHARE, idle in transaction. The attempt takes a session-level advisory lock around
 // pgx.BeginFunc and releases it before returning, as Dispatch's inMigrationLockTx does. The runner
-// applies it through RetryLockTimeouts under a 200 ms lock_timeout and a one-attempt RetryBudget,
-// with a signIn hook that sleeps 1 s before the diagnosis's dial (after the lock watch's own first
-// dial). Once the migration holds a and is queued on b, a reader reads a, another session waits
-// for the session advisory lock, and during the diagnosis's 1 s sleep the test reads the runner's
-// pg_stat_activity.state:
+// applies it through RetryLockTimeouts under a 1 s lock_timeout and a one-attempt RetryBudget.
+// The watch of the migration's statements has no connection when its first reading comes, so it
+// must sign in, connect and read the wait on b inside that bound, which a loaded runner needs a
+// second for. Its signIn hook gives the connections the lock watches and the diagnosis dial a
+// tracer that holds the diagnosis as it begins its read-only transaction, for 2 s and until the
+// test has read the runner's pg_stat_activity.state. No watch begins a transaction,
+// so the hold falls on the diagnosis alone, however many times the watches signed in before it: a
+// watch signs in at its first reading, so the first lock's watch does too whenever the first lock
+// outlasts one watch interval (40 ms here), and a hold on a watch's sign-in would keep that watch
+// from reading the wait. Once the migration holds a and is queued on b, a reader reads a and
+// another session waits for the session advisory lock:
 //
-//   - the runner's state during the diagnosis's dial is idle, not idle in transaction (aborted),
+//   - the runner's state during the diagnosis is idle, not idle in transaction (aborted),
 //     because BeginFunc rolled back before DiagnoseLockTimeout ran;
-//   - the session advisory lock waiter gets the lock within 200 ms plus an allowance of 300 ms,
-//     well under the 1 s sleep, because the attempt released it before returning;
-//   - the reader of a also answers within 200 ms plus 300 ms (this check passes without the
+//   - the session advisory lock waiter gets the lock within 1 s plus an allowance of 300 ms,
+//     well under the 2 s hold, because the attempt released it before returning;
+//   - the reader of a also answers within 1 s plus 300 ms (this check passes without the
 //     deferral too: when statement 2 fails with 55P03, Postgres's AbortTransaction releases the
 //     top-level transaction's relation locks before ROLLBACK);
 //   - the returned error still carries the holder's diagnosis.
 //
-// Control: run diagnoseHolders inside watchExec before Exec returns, and both the state check
-// (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 1 s sleep)
-// fail, while the reader of a still answers inside 500 ms.
+// Controls: run diagnoseHolders inside watchExec before Exec returns, and both the state check
+// (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 2 s hold)
+// fail, while the reader of a still answers inside 1.3 s. Hold signIn from its second call on,
+// as a count of sign-ins would, with a session holding SHARE UPDATE EXCLUSIVE on a until the
+// first call, so that the first lock's watch signs in first: the hold falls on the watch of the
+// migration's statements, which never reads the wait on b, and the error names no lock and
+// carries no diagnosis.
 //
-// Not parallel: the 500 ms bounds are read on the wall clock, and the package's parallel tests
+// Not parallel: the 1.3 s bounds are read on the wall clock, and the package's parallel tests
 // would load Postgres and this process beside it.
 func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	const (
-		lockWait          = 200 * time.Millisecond
-		allowance         = 300 * time.Millisecond
-		signInSleep       = 1 * time.Second
-		advisoryKey int64 = 9055001
+		lockWait            = 1 * time.Second
+		allowance           = 300 * time.Millisecond
+		diagnosisHold       = 2 * time.Second
+		advisoryKey   int64 = 9055001
 	)
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
@@ -2101,19 +2111,25 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		Name:    "0001_a_then_b.up.sql",
 		SQL:     "alter table a add column c int; alter table b add column c int",
 	}
-	var dials atomic.Int32
-	diagDialing := make(chan struct{}, 1)
-	signIn := func(ctx context.Context, _ *pgx.ConnConfig) error {
-		if n := dials.Add(1); n >= 2 {
-			if n == 2 {
-				diagDialing <- struct{}{}
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(signInSleep):
-			}
+	var signIns atomic.Int32
+	diagnosisBegan := make(chan struct{}, 1)
+	stateRead := make(chan struct{})
+	markStateRead := sync.OnceFunc(func() { close(stateRead) })
+	t.Cleanup(markStateRead)
+	tracer := &watchQueryTracer{onStart: func(sql string) {
+		if !strings.HasPrefix(sql, "begin") {
+			return
 		}
+		select {
+		case diagnosisBegan <- struct{}{}:
+		default:
+		}
+		time.Sleep(diagnosisHold)
+		<-stateRead
+	}}
+	signIn := func(_ context.Context, cfg *pgx.ConnConfig) error {
+		signIns.Add(1)
+		cfg.Tracer = tracer
 		return nil
 	}
 	// A RetryBudget shorter than the 2 s first pause makes one attempt.
@@ -2171,11 +2187,26 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		}
 		advisoryDone <- waitResult{waited, err}
 	}()
-	testwait.Receive(t, "the diagnosis's signIn hook to start its sleep", diagDialing)
+	// A watch that never read the wait leaves no diagnosis to begin, and the attempt returns.
+	testwait.Until(t, "the diagnosis to begin its read-only transaction", func() (bool, bool) {
+		select {
+		case <-diagnosisBegan:
+			return true, true
+		case err := <-done:
+			// The reader and the waiter answer once the attempt has returned; take their answers
+			// before the failure's cleanup closes the connections they are still using.
+			testwait.Receive(t, "reader of a to answer", readDone)
+			testwait.Receive(t, "advisory lock waiter to answer", advisoryDone)
+			t.Fatalf("RetryLockTimeouts returned before any diagnosis began: %v", err)
+		default:
+		}
+		return false, false
+	})
 	var diagState string
 	if err := observer.QueryRow(ctx, "select state from pg_stat_activity where pid = $1", runnerPID).Scan(&diagState); err != nil {
 		t.Fatalf("read runner state during diagnosis: %v", err)
 	}
+	markStateRead()
 	readRes := testwait.Receive(t, "reader of a to answer", readDone)
 	if readRes.err != nil {
 		t.Fatalf("read a while the attempt timed out: %v", readRes.err)
@@ -2186,15 +2217,15 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	}
 	runErr := testwait.Receive(t, "RetryLockTimeouts to return after the diagnosis", done)
 	runElapsed := time.Since(runBegan)
-	t.Logf("reader of a waited %s; advisory waiter waited %s; runner state during diagnosis = %q; RetryLockTimeouts returned after %s (%d dials): %v",
-		readRes.waited.Round(time.Millisecond), advRes.waited.Round(time.Millisecond), diagState, runElapsed.Round(time.Millisecond), dials.Load(), runErr)
+	t.Logf("reader of a waited %s; advisory waiter waited %s; runner state during diagnosis = %q; RetryLockTimeouts returned after %s (%d sign-ins): %v",
+		readRes.waited.Round(time.Millisecond), advRes.waited.Round(time.Millisecond), diagState, runElapsed.Round(time.Millisecond), signIns.Load(), runErr)
 	bound := lockWait + allowance
 	if diagState != "idle" {
-		t.Errorf("runner state during diagnosis dial = %q, want %q: the attempt's transaction stayed open while the diagnosis ran", diagState, "idle")
+		t.Errorf("runner state during the diagnosis = %q, want %q: the attempt's transaction stayed open while the diagnosis ran", diagState, "idle")
 	}
 	if advRes.waited > bound {
-		t.Errorf("advisory lock waiter waited %s, longer than %s (%s lock_timeout + %s allowance): the diagnosis held the session lock during its %s sleep",
-			advRes.waited.Round(time.Millisecond), bound, lockWait, allowance, signInSleep)
+		t.Errorf("advisory lock waiter waited %s, longer than %s (%s lock_timeout + %s allowance): the diagnosis held the session lock during its %s hold",
+			advRes.waited.Round(time.Millisecond), bound, lockWait, allowance, diagnosisHold)
 	}
 	// This check passes without the deferral too because Postgres's AbortTransaction releases a
 	// failed top-level transaction's relation locks before ROLLBACK.
@@ -2202,11 +2233,8 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		t.Errorf("reader of a waited %s, longer than %s (%s lock_timeout + %s allowance)",
 			readRes.waited.Round(time.Millisecond), bound, lockWait, allowance)
 	}
-	if got := dials.Load(); got < 2 {
-		t.Errorf("signIn ran %d times, want at least 2 (the lock watch's dial and the diagnosis's)", got)
-	}
-	if runElapsed < signInSleep {
-		t.Errorf("RetryLockTimeouts returned after %s, before the diagnosis's %s signIn sleep", runElapsed.Round(time.Millisecond), signInSleep)
+	if runElapsed < diagnosisHold {
+		t.Errorf("RetryLockTimeouts returned after %s, before the diagnosis's %s hold", runElapsed.Round(time.Millisecond), diagnosisHold)
 	}
 	var timedOut *LockTimeoutError
 	if !errors.As(runErr, &timedOut) {
@@ -2220,12 +2248,12 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		t.Errorf("error %q lacks %q", runErr, wantDiag)
 	}
 	// DiagnoseLockTimeout runs the pending diagnosis once and does nothing for any other error.
-	before := dials.Load()
+	before := signIns.Load()
 	DiagnoseLockTimeout(ctx, runErr)
 	DiagnoseLockTimeout(ctx, errors.New("not a lock timeout"))
 	DiagnoseLockTimeout(ctx, nil)
-	if after := dials.Load(); after != before {
-		t.Errorf("a second DiagnoseLockTimeout dialed again (%d -> %d)", before, after)
+	if after := signIns.Load(); after != before {
+		t.Errorf("a second DiagnoseLockTimeout signed in again (%d -> %d)", before, after)
 	}
 }
 
@@ -3038,6 +3066,54 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
 		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the cutting reading read", wait)
 	}
+}
+
+// A watch takes no reading once it is stopped, so it never dials, nor signs in through the
+// caller's signIn, after the statement it watched has returned. A reading that outlasts the watch
+// interval leaves the next tick due at once (clock.Ticker's Next), and select chooses at random
+// between that tick and the stop. Here each watch's first dial lasts until the stop, and the fake
+// clock passes the next tick while it does, so that tick is due as the stop comes.
+//
+// Control: take the tick without reading the watch's context, and about half of these watches
+// dial a second time, after their stop.
+func TestAWatchDialsNothingOnceStopped(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const (
+			interval = 8 * time.Millisecond
+			watches  = 64
+		)
+		redialedAfterStop := func() bool {
+			start := time.Unix(0, 0).UTC()
+			fake := clocktest.New(start)
+			var dials atomic.Int32
+			dialing := make(chan struct{}, 1)
+			dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+				if dials.Add(1) == 1 {
+					dialing <- struct{}{}
+				}
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			}
+			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false)
+			defer w.stop()
+			fake.AwaitArmedAt(t, "the watch's first tick", start.Add(interval))
+			fake.Advance(interval)
+			testwait.Receive(t, "the watch's first dial", dialing)
+			fake.Advance(2 * interval)
+			w.stop()
+			return dials.Load() > 1
+		}
+		redialed := 0
+		for range watches {
+			if redialedAfterStop() {
+				redialed++
+			}
+		}
+		if redialed > 0 {
+			t.Errorf("%d of %d watches dialed again after they were stopped, want none", redialed, watches)
+		}
+	})
 }
 
 // stringConstants appends to found every string constant of a parse tree: the sval of each String

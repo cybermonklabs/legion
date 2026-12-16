@@ -84,7 +84,7 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 - go-daemon: ci.yaml's test legs, for targets that run host Go, and release.yaml's `legion_build`.
 - go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs.
 - go-envoy-test: ci.yaml's test legs, for targets that run host Go, and the browser multiprocess
-  job, which builds the Dispatch server with cgo enabled.
+  job, which builds the previous release's Dispatch server with cgo enabled.
 - go-envoy-race: the retained race/docs lane and ci.yaml's arm64 test legs, for host-Go race builds.
 - go-envoy-infra: the release-envoy-infra build and ci.yaml's test legs that need the infra module's
   host-Go vets or provider build.
@@ -776,8 +776,7 @@ Runtime inputs come from the declared producers, not a hash of the caller workfl
 host formatter, Git helpers/templates, GCC support files, the files python3 loads for PyYAML and
 libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
 The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the
-running job services and the `pg-stat-statements` container on every nonempty arm64 leg, so a test
-moving between those legs keeps the same service set.
+running job services.
 It records pinned and actual platform-image digests, effective command/environment/resource
 settings and supplied manual-service extras as `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
 Postgres read-back remains a separate check of the requested settings.
@@ -825,11 +824,10 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   The programs are the names in `tools/bazelci/runtimeinputs/runner_tools.txt`, which `runner.go` embeds as `runnerTools`: the host programs that a census of the call sites found a test whose result may be reused running, where no declared tool supplies them, and every program a PATH-shim observation of every cacheable test (runs 49518198959, 49518205898 and 49518213053) saw run, whether or not it could tie the call to a test, since a test that starts a program with an environment of its own hides its name from the observation; from those of the shared wrappers (`bazel/go/wrapper.sh` runs `tee`, `bazel/sh/harness.sh` runs `cp` and `date`, and Bazel's own `test-setup.sh` runs `whoami` and `file` in every test) to those of one check (`database-skips.sh` runs `comm` and `paste`), and the `ldd` the runner code itself runs.
   A program that is not on the runner is null, so a runner without it and one with it have different keys: a test that skips where the program is missing (`workspace_test` without `codegraph`) is not served on a runner that has it.
   A copy first on `PATH` with the same bytes gives the same key, so a rerun reuses its results; one changed byte gives another key.
-  A build the key reads must not record its build directory: `install-host-postgresql.sh` builds `pg_textsearch.so` with `-ffile-prefix-map`, or its random directory would give every x86_64 leg a key no other run has.
   A test that starts to run another host program adds it to that list or declares it as a tool (`bazel/tools/defs.bzl`): the key holds no program the list does not name.
   `host_postgresql` holds what Debian's and Ubuntu's `postgresql-<major>` packages put off `PATH`, for each major: the programs of `/usr/lib/postgresql/<major>/bin` with their libraries, and the files of `/usr/lib/postgresql/<major>/lib` and `/usr/share/postgresql/<major>/extension`.
-  `dev_postgres_test` runs `initdb`, `pg_ctl`, the server and `psql` from the newest major's `bin`, and `/usr/bin/psql` is postgresql-common's `pg_wrapper`, which runs the newest major's `psql`, so the name `psql` alone keys only the wrapper.
-  `host_locales` holds the files of `/usr/lib/locale`, glibc's `locale-archive` and each locale's own directory: what `locale -a` lists, which a host `initdb` (`dev_postgres_test`, `legion-testpg`, the Dispatch e2e shards) turns into one collation for each locale, so which collations a test's database has, and how it sorts with them, is in the key.
+  `/usr/bin/psql` is postgresql-common's `pg_wrapper`, which runs the newest major's `psql`, so the name `psql` alone keys only the wrapper.
+  `host_locales` holds the files of `/usr/lib/locale`, glibc's `locale-archive` and each locale's own directory: what `locale -a` lists, which an `initdb` on the runner (`dev_postgres_test`'s and `legion-testpg`'s, both of the pinned PostgreSQL 18 of `//bazel/postgres`, and the Dispatch e2e shards') turns into one collation for each locale, so which collations a test's database has, and how it sorts with them, is in the key.
   The magic database that `file` reads is not keyed: Bazel's `test-setup.sh` runs `file` only for the MIME column of a test's undeclared-outputs manifest, which decides no result.
   It does not scan every system library, walk GCC's entire directory or read python3's standard library, which ships in one package version with the python3 binary whose bytes it holds; Git's hard-linked helper aliases share one content read.
   A program that is a script holds only the script's own bytes: `npm` is a 54-byte entry point into npm's tree, which the runner images install with the `node` whose bytes the key holds, and `shasum` is a perl script whose `Digest::SHA` moves with the hashed `perl` the same way.
@@ -843,7 +841,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over `toJSON(job.services)`, the `pg-stat-statements` container on every nonempty arm64 leg, and the supplied manual-service extras.
+  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over `toJSON(job.services)` and the supplied manual-service extras.
   Its ordinary and daily test commands read the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
   Browser shard jobs build the program in their own step and call `browser <lane>` to record
