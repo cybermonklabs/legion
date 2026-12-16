@@ -274,23 +274,29 @@ func (b *bridge) asLines(rows map[string]struct{}) {
 // answerUnechoed answers the deliveries in unechoed that the read just ended covers, those that
 // were there when it started and each redelivery that joined one of them: as taken where the
 // loaded snapshot records its UUID, since Claude Code wrote it, once its take record is durable
-// (answerTaken). Where this read succeeded without its row, a delivery Claude Code dropped for good
-// (gone), a hook's removal of it among those signs, is errNotTaken, which has Envoy deliver it
-// again once; any other is undecided (undecide): a read that finds no row may have passed a write
-// still to come, and absence decides an undecided frame only in a restart's recovery. A read that
-// failed, or one an error cut short (failed), proves nothing by itself and adds nothing to the
-// snapshot, but the snapshot still holds what the reads before it and the echoes proved, so a
-// delivery it records is taken whatever this read found; every other delivery it covers keeps its
-// place and waits for a read that succeeds, no longer than its bound (delivery.readBound,
-// expireUnechoed). A delivery kept past its bound to be written (delivery.rewrite) is owed no
-// answer: where its row is there, Claude Code took it and it is never written again, and where this
-// read succeeded without it, the bridge writes it, once, behind the queued deliveries. A delivery
-// kept past its bound while waiting for the first snapshot (expireQueue) is covered by the read
-// under way too: this bridge never wrote it, so that read cannot have passed a row this bridge
-// wrote later. Each delivery whose step ended once the read was under way waits for the next read.
+// (answerTaken). Where this read succeeded without its row, a delivery whose line a hook dropped
+// from Claude Code's queue for good, or a prompt_check result named (lastingDrop), is decided not
+// taken as the evidence rule decides one (decideNotTaken): the drop counts toward the give-up of a
+// Send of claude-envoy 7.3.0 or 9.0.x, whose line goes to Claude Code again where it goes again
+// (goesAgain). This is how a Claude Code that reports no lifecycle states shows a hook's drop. One
+// that left the queue for good at a stop's cancel alone, which follows a person's Stop and counts
+// toward no give-up, is errNotTaken, which has Envoy deliver it again once. Any other is undecided
+// (undecide): a read that finds no row may have passed a write still to come, and absence decides
+// an undecided frame only in a restart's recovery. A read that failed, or one an error cut short
+// (failed), proves nothing by itself and adds nothing to the snapshot, but the snapshot still holds
+// what the reads before it and the echoes proved, so a delivery it records is taken whatever this
+// read found; every other delivery it covers keeps its place and waits for a read that succeeds,
+// no longer than its bound (delivery.readBound, expireUnechoed). A delivery kept past its bound to
+// be written (delivery.rewrite) is owed no answer: where its row is there, Claude Code took it and
+// it is never written again, and where this read succeeded without it, the bridge writes it, once,
+// behind the queued deliveries. A delivery kept past its bound while waiting for the first snapshot
+// (expireQueue) is covered by the read under way too: this bridge never wrote it, so that read
+// cannot have passed a row this bridge wrote later. Each delivery whose step ended once the read
+// was under way waits for the next read.
 func (b *bridge) answerUnechoed(failed error) {
 	left := b.unechoed[:0]
 	var unfound []string
+	var dropped []delivery
 	for i, d := range b.unechoed {
 		_, written := b.native[d.uuid]
 		switch {
@@ -313,7 +319,7 @@ func (b *bridge) answerUnechoed(failed error) {
 			b.arrivals++
 			b.queue = append(b.queue, d)
 			continue
-		case b.gone(d):
+		case b.gone(d) && b.lastingDrop(d) == "":
 			b.log.Printf("Envoy delivery %s is not in the native transcript, and Claude Code dropped it unrun: %v", d.id, errNotTaken)
 			b.refusedLine(d, false)
 			d.respond(errNotTaken)
@@ -323,6 +329,10 @@ func (b *bridge) answerUnechoed(failed error) {
 			})
 			delete(b.handed, d.uuid)
 			continue
+		case b.gone(d):
+			if !slices.ContainsFunc(dropped, func(f delivery) bool { return f.uuid == d.uuid }) {
+				dropped = append(dropped, d)
+			}
 		case !slices.Contains(unfound, d.uuid):
 			unfound = append(unfound, d.uuid)
 		}
@@ -332,8 +342,12 @@ func (b *bridge) answerUnechoed(failed error) {
 	b.unechoed = left
 	b.covered = 0
 	b.oldestBoundKnown = false
-	// undecide takes each delivery of the frame out of unechoed, a redelivery the read did not
-	// cover among them, so it runs once the list is whole again.
+	// decideNotTaken and undecide take each delivery of the frame out of unechoed, a redelivery the
+	// read did not cover among them, so they run once the list is whole again; a frame's drop counts
+	// once, however many of its deliveries wait.
+	for _, d := range dropped {
+		b.decideNotTaken(d.uuid, b.lastingDrop(d), "the read of the native transcript after its step found no row of it, and Claude Code dropped it unrun")
+	}
 	for _, uuid := range unfound {
 		b.undecide(uuid, "the read of the native transcript after its step found no row of it, which decides nothing while Claude Code runs")
 	}
