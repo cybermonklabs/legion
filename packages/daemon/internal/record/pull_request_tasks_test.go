@@ -62,10 +62,10 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(planIssue, issue.Generation, "a"))
 		for _, task := range []string{"a", "b"} {
 			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
@@ -133,10 +133,10 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(planIssue, issue.Generation, "a"))
 		for _, task := range []string{"a", "b"} {
 			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
@@ -147,10 +147,10 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
 		putPlanThenMoveTasks(t, tx, PlanVersion{Issue: noMerge.Key, Generation: noMerge.Generation, Version: 1, ArtifactID: planAuthor,
 			Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskRunning},
+			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the gadget.",
 				Needs: []string{"a"}, Merges: true, State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(noMerge.Key, noMerge.Generation, "a"))
 		for _, task := range []string{"a", "b"} {
 			_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, noMerge.Key, noMerge.Generation, task).ID)
 			must(t, err)
@@ -416,11 +416,11 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a", "c"},
 				Merges: true, State: TaskWaiting},
 			{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Package the widget.", State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(planIssue, issue.Generation, "a"))
 		for _, task := range []string{"a", "b", "c"} {
 			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
@@ -505,10 +505,10 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(planIssue, issue.Generation, "a"))
 		for _, task := range []string{"a", "b"} {
 			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
@@ -579,10 +579,10 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(planIssue, issue.Generation, "a"))
 		for _, task := range []string{"a", "b"} {
 			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
@@ -687,11 +687,11 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 					if tc.planned {
 						putPlanThenMoveTasks(t, tx, PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 							Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-							{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+							{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep},
 							{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.", Needs: []string{"a", "c"},
 								Merges: true, State: TaskWaiting},
 							{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
-						}, nil)
+						}, implementerSteps(planIssue, issue.Generation, "a"))
 						for _, task := range []string{"a", "b", "c"} {
 							if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 								t.Fatalf("give task %s its branch: %v", task, err)

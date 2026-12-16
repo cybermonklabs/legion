@@ -1702,8 +1702,9 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // stopped task and names the place the task stands at, and the wait of the step it stood at
 // (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
 // wait (WaitedStart): the start that follows the move writes its own where its step waits. A place
-// no task can stand at, a step the task does not have, a task the plan does not hold and a task that
-// left the workflow, which nothing moves again, are refused.
+// no task can stand at, a running task at no act (a start moves a task to its first step), a step the
+// task does not have, a task the plan does not hold and a task that left the workflow, which nothing
+// moves again, are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
@@ -1720,6 +1721,9 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	if !place.valid() {
 		return fmt.Errorf("%s: no task stands at that place", describe)
+	}
+	if state == TaskRunning && place == (TaskPlace{}) {
+		return fmt.Errorf("%s: a running task runs at a place of its line, and a start moves it to its first step (Place)", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,

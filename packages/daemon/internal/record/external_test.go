@@ -42,6 +42,8 @@ var (
 	ownersPlan           = record.OwnersPlan
 	putPlan              = record.PutPlan
 	putPlanThenMoveTasks = record.PutPlanThenMoveTasks
+	implementerSteps     = record.ImplementerSteps
+	atFirstStep          = record.AtFirstStep
 	readPlan             = record.ReadPlan
 	chainIssue           = record.ChainIssue
 	recordOf             = record.RecordOf

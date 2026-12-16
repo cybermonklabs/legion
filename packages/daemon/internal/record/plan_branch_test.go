@@ -15,7 +15,7 @@ import (
 )
 
 // putTasks puts version of the plan of issue at generation, giving one waiting task of each id with
-// no step.
+// its implementer's step, where its start moves it (implementerSteps).
 func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version int, ids ...string) {
 	t.Helper()
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner,
@@ -24,7 +24,7 @@ func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 	for _, id := range ids {
 		tasks = append(tasks, PlanTask{Issue: issue, Generation: generation, Task: id, PlanVersion: version, BlockText: "Do " + id + ".", State: TaskWaiting})
 	}
-	putPlan(t, tx, v, tasks, nil)
+	putPlan(t, tx, v, tasks, implementerSteps(issue, generation, ids...))
 }
 
 // assign is the branch AssignTaskBranch gives task.
@@ -164,9 +164,9 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: TaskRunning},
+			{Issue: planIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: TaskRunning, Place: atFirstStep},
 			{Issue: planIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(planIssue, 1, "a"))
 		if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {
 			t.Fatalf("task b beside a task the release before started took %q, want legion/LEGION-208.b", b)
 		}
@@ -280,7 +280,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
-		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, atFirstStep, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
 		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
 		assign(t, tx, planIssue, 1, "b")
@@ -366,7 +366,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a")
-		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, atFirstStep, TaskRunning))
 		if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208" {
 			t.Fatalf("task a, the one task of the plan, took %q, want the issue's branch", a)
 		}

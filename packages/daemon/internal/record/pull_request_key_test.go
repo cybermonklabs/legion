@@ -65,7 +65,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
-			BlockText: "Build the widget.", State: TaskRunning}}, nil)
+			BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep}}, implementerSteps(planIssue, issue.Generation, "a"))
 		given, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID)
 		must(t, err)
 		if given != branch {
@@ -295,7 +295,7 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlanThenMoveTasks(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
-			BlockText: "Build the widget.", State: TaskRunning}}, nil)
+			BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep}}, implementerSteps(planIssue, issue.Generation, "a"))
 		given, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID)
 		must(t, err)
 		if given != branch {

@@ -39,6 +39,8 @@ var (
 	OwnersPlan           = ownersPlan
 	PutPlan              = putPlan
 	PutPlanThenMoveTasks = putPlanThenMoveTasks
+	ImplementerSteps     = implementerSteps
+	AtFirstStep          = atFirstStep
 	ReadPlan             = readPlan
 	ChainIssue           = chainIssue
 	RecordOf             = recordOf

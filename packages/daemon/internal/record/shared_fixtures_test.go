@@ -27,6 +27,19 @@ const (
 
 var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
 
+// atFirstStep is where a task's start moves it: its first step.
+var atFirstStep = TaskPlace{Kind: PlaceStep, Position: 1}
+
+// implementerSteps is one step of each of tasks of the plan of issue at generation, its
+// implementer's, the first place each runs at.
+func implementerSteps(issue string, generation uint64, tasks ...string) []PlanStep {
+	steps := make([]PlanStep, len(tasks))
+	for i, task := range tasks {
+		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: planStepOne, Type: "implementation"}
+	}
+	return steps
+}
+
 // planRole fills every stored role field so round trips expose a dropped column.
 func planRole(issue string, generation uint64, version int, name string) PlanRole {
 	return PlanRole{

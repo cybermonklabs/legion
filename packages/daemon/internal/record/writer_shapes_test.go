@@ -196,6 +196,23 @@ func TestPutStandingRefusesAPhaseWithoutTheIssuesOwnStateItStandsOn(t *testing.T
 	}
 }
 
+// A task runs at a place of its line: its start moves it to its first step, and a later move to
+// another place of it. MoveTask refuses a running task at no act, naming the place, and takes the
+// same task to running at its first step.
+func TestMoveTaskRefusesARunningTaskAtNoAct(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	inTx(t, st, func(tx pgx.Tx) {
+		v, tasks, steps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
+		err := NewStore().MoveTask(ctx, tx, tasks[0].ID, TaskPlace{}, TaskRunning)
+		if err == nil || !strings.Contains(err.Error(), "(Place)") {
+			t.Fatalf("MoveTask of a running task to no act = %v, want it refused naming the place", err)
+		}
+		must(t, NewStore().MoveTask(ctx, tx, tasks[0].ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+	})
+}
+
 // SeedTaskAt is the one write of a task of a plan of several at a place, which the daemon reaches
 // with the version that gives it waiting and the move of its start: the task runs at the place,
 // with its branch, an ended run of each earlier place and an open run of its own, and the seed of
