@@ -800,10 +800,12 @@ func (b *bridge) journalOptions(path string) JournalOptions {
 
 // journalOpenEnded takes the end of the open: an open journal is the bridge's from now on, and a
 // failed one leaves the journal unwritable until an open that is tried again succeeds. The
-// transcript's rows take it before the restart reads the transcript (transcriptRows.opened).
-// Dispatch hears of each withdrawal, each older plugin's Send the first-start rule refused, and
-// each give-up the journal holds where it has not (replyWithdrawals, replyCannotTells,
-// replyGivenUps).
+// transcript's rows take it before the restart reads the transcript (transcriptRows.opened). A
+// read made while no journal was open loaded no restored rows (readNative), so where one loaded a
+// snapshot, or is under way, a read that loads them follows, and no frame is handed over before
+// it (sendable). Dispatch hears of each withdrawal, each older plugin's Send the first-start rule
+// refused, and each give-up the journal holds where it has not (replyWithdrawals,
+// replyCannotTells, replyGivenUps).
 func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.journalOpening = nil
 	if o.err != nil {
@@ -817,6 +819,14 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.indexJournal(records)
 	b.standing = b.standingWithdrawals(records)
 	b.pumpJournal()
+	if !b.restoredLoaded {
+		switch {
+		case b.reading != nil:
+			b.readWanted = true
+		case b.native != nil:
+			b.readNative()
+		}
+	}
 	b.recoverJournal()
 	b.replyWithdrawals(records)
 	b.replyCannotTells(records)

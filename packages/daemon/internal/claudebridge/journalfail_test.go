@@ -2,9 +2,12 @@ package claudebridge
 
 import (
 	"errors"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -123,6 +126,67 @@ func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
 			r.stepEnds()
 			if n := r.writes(dispatchUUID); n != 1 {
 				t.Fatalf("Claude Code read the recovered frame %d times, want once", n)
+			}
+		})
+	}
+}
+
+// The journal cannot be opened at the first start after a bridge that kept no journal, which left
+// row R in the transcript. A person's Send arrives while it is shut: it is refused frame_unrecorded,
+// and the read of the transcript it starts loads no restored rows, since no journal is open. An
+// open tried again succeeds, and the plugin offers the Send again. A read that loads the restored
+// rows comes first, and the journal records them and how far that read went before any handover.
+// The journal held no record of a read before this start, so the first-start rule applies: a Send
+// of R's words is answered transcript_unread and never written, and a Send of other words is
+// handed over once. A bridge that hands the Send over on the first read's snapshot records no read
+// at this start and matches no row by its words.
+func TestAJournalOpenedLateLoadsTheRestoredRowsBeforeAnyHandover(t *testing.T) {
+	const restoredWords = "Upgrade row case J: the row a bridge that kept no journal wrote."
+	const row = "3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c"
+	for _, matches := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a Send of other words", true: "a Send of the row's words"}[matches], func(t *testing.T) {
+			issued := time.Now()
+			files := &journalFiles{}
+			files.holdSyncs(t)
+			clock := &stopClock{}
+			r := restartRig(t, files, clock, readAhead, nil, func(config string) {
+				writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"),
+					mintedRow(t, row, "", issued.Add(time.Second), textBlock(restoredWords)))
+			}, "-p", "--resume", sessionID)
+			opening := heldSync(t, files, "the journal's open")
+			files.mu.Lock()
+			files.failSync = errors.New("the disk cannot sync")
+			files.mu.Unlock()
+			opening.free()
+			r.logged("the journal cannot be opened")
+			words := "say the Send ran"
+			if matches {
+				words = restoredWords
+			}
+			send := upgradeSend(t, countX1Message, words, issued)
+			uuid := send["uuid"].(string)
+			refused := r.dialInbox()
+			refused.writeLine(send)
+			refused.refusedAs(send["id"].(string), codeFrameUnrecorded)
+			clock.raise(rereadDelay)
+			heldSync(t, files, "the sync of the open tried again")
+			freeHeldSyncs(files)
+			if matches {
+				r.cannotTellByWords(send, row)
+				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(uuid) != 0 }) {
+					t.Fatalf("Claude Code read a Send whose words a restored row holds:\n%s", r.recorded())
+				}
+				return
+			}
+			handedOverOnce(t, r, send)
+			records := r.journal()
+			read := slices.IndexFunc(records, func(record JournalRecord) bool { return record.Kind == JournalTranscriptRead })
+			handover := slices.IndexFunc(records, func(record JournalRecord) bool { return record.Kind == JournalHandover && record.UUID == uuid })
+			restored := slices.ContainsFunc(records, func(record JournalRecord) bool {
+				return record.Kind == JournalRestoredRows && slices.Contains(record.Rows, row)
+			})
+			if read < 0 || handover < read || !restored {
+				t.Fatalf("the journal holds %v, want the restored rows naming %s and the read's record before the Send's handover", journalKinds(records), row)
 			}
 		})
 	}

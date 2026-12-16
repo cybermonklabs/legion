@@ -315,8 +315,9 @@ type bridge struct {
 	untold             map[string]struct{}
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
 	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
-	// readWanted is a frame having become undecided while a read was under way: the next read
-	// may find what Claude Code recorded of it since (undecide).
+	// readWanted is a frame having become undecided while a read was under way, or the journal
+	// having opened while a read that loads no restored rows was: the next read may find what
+	// Claude Code recorded of the frame since (undecide), and loads them (journalOpenEnded).
 	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
 	// delivery's bound names (refuseUnread). unread is the native UUIDs refused because no read
 	// decided them, each with the number of the first read that started after its step's end, the
@@ -1195,17 +1196,19 @@ func (b *bridge) deliver(d delivery) {
 }
 
 // sendable is whether the oldest queued delivery can be Claude Code's next user message. One
-// with a native UUID waits for the transcript's snapshot to load (reconciled) and for a journal
-// that records (journalWritable), and every one waits while a stop whose turn has ended may still
-// withdraw it (settling) or waits for the record of a withdrawal (withdrawing), while a frame's
-// record is being made durable (recording), behind a frame Claude Code may still hold
-// (framesHold), while its own held record is being made durable (saveBehind), and while it is a
-// frame given back whose row its client has not acknowledged (awaitsRehand).
+// with a native UUID waits for the read that loads the restored transcript (restoredLoaded,
+// reconciled), whose record of how far it read the journal appends before any handover record
+// of this start, and for a journal that records (journalWritable); every one waits while a stop
+// whose turn has ended may still withdraw it (settling) or waits for the record of a withdrawal
+// (withdrawing), while a frame's record is being made durable (recording), behind a frame Claude
+// Code may still hold (framesHold), while its own held record is being made durable
+// (saveBehind), and while it is a frame given back whose row its client has not acknowledged
+// (awaitsRehand).
 func (b *bridge) sendable() bool {
 	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving || b.awaitsRehand() {
 		return false
 	}
-	return b.queue[0].uuid == "" || b.native != nil && b.journalWritable() && b.recovered
+	return b.queue[0].uuid == "" || b.restoredLoaded && b.journalWritable() && b.recovered
 }
 
 // startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
