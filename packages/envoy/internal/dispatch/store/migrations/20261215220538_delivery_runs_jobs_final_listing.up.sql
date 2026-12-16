@@ -28,7 +28,12 @@
 --
 -- The change trigger is restated with the three columns among those it ignores, as it ignores
 -- jobs_complete: recording the proof changes nothing a reader of the run shows.
-alter table delivery_runs add column jobs_final_attempt integer, add column jobs_final_digest bytea,
+alter table delivery_runs
+  -- jobs_final_attempt is compared with run_attempt, which is integer (20261125125702), as is
+  -- GitHub's run_attempt (https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run).
+  -- squawk-ignore prefer-bigint-over-int
+  add column jobs_final_attempt integer,
+  add column jobs_final_digest bytea,
   add column jobs_final_rule text;
 
 create or replace function delivery_runs_changed() returns trigger language plpgsql as $$
