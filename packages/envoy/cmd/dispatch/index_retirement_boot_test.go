@@ -40,14 +40,21 @@ func bootHNSWIndexes(t *testing.T, database *store.Store) []string {
 	return names
 }
 
+// bootServesWithin bounds how long a boot may take to become healthy while maintenance holds
+// embeddings: under half of pgmigrate.IndexBuildLockTimeout's five minutes, so a boot that waited
+// for the retirement's drop, which waits up to that bound for the maintenance, fails it.
+const bootServesWithin = 2 * time.Minute
+
 // A boot of this release retires embeddings_cosine once it serves, and serves meanwhile. The
 // database holds the graph again, built as its migration built it, as a database of the release
 // before holds it, and a session of the test holds SHARE UPDATE EXCLUSIVE on embeddings, as a
 // vacuum or a concurrent rebuild of the table does, from before the boot. The process becomes
-// healthy while its retirement's DROP INDEX CONCURRENTLY waits behind that session, and it writes
-// an issue, whose windows it writes into embeddings, while the drop still waits, the graph still
-// standing, valid. Once the session ends, the same drop goes on, the process logs the removal, and
-// the HNSW indexes of embeddings are the three per-kind graphs alone; it writes on.
+// healthy within bootServesWithin while its retirement's DROP INDEX CONCURRENTLY waits behind that
+// session, and it writes an issue, whose windows it writes into embeddings, while the drop still
+// waits, the graph still standing, valid. Once the session ends, the same drop goes on, the process
+// logs the removal, and the HNSW indexes of embeddings are the three per-kind graphs alone; it
+// writes on. Control: a boot that drops the graph before it serves becomes healthy only once the
+// drop's five-minute lock wait has ended, and fails the bound.
 func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -72,8 +79,12 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	if _, err := maintenance.Exec(ctx, "lock table embeddings in share update exclusive mode"); err != nil {
 		t.Fatalf("hold SHARE UPDATE EXCLUSIVE on embeddings: %v", err)
 	}
+	started := time.Now()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
 	process.waitHealthy(t)
+	if took := time.Since(started); took > bootServesWithin {
+		t.Fatalf("the process became healthy %v after its start while maintenance held embeddings; want within %v, before any wait for the drop's lock bound could end", took, bootServesWithin)
+	}
 	testwait.Until(t, "the retirement's drop to wait behind the maintenance", func() (int32, bool) {
 		var pid int32
 		err := database.Pool.QueryRow(ctx, `select pid from pg_stat_activity
