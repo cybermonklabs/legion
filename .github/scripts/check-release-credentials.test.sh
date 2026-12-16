@@ -20,7 +20,7 @@
 # workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_release_credentials_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

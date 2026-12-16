@@ -1,7 +1,7 @@
 # On a GitHub-hosted runner
 
 [`.github/workflows/e2e.yaml`](../../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
-Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
+Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `test-x86_64` job of `ci.yaml` also runs `stage1-skeleton.sh`, as the Bazel test `//scripts:stage1_skeleton_test`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
 `role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 `shared-review-kind.sh` also uses that pinned build for its reviewer sessions.

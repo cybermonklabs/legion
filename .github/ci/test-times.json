@@ -2,8 +2,7 @@
   "head": "61b3bdad9f8fbb7a1b7ec275b0651d1fa9c52825",
   "runs": {
     "pack": ["49384048764", "49384059347", "49384068897", "49422519350", "49603570972"],
-    "ordinary": [],
-    "pair": ["49384048764", "49384059347", "49384068897"]
+    "ordinary": []
   },
   "supplemental_heads": {
     "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
@@ -22,14 +21,6 @@
     },
     "//.github/actions/setup-bazel:remote_cache_test": {
       "uncached_seconds": 40.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/ci/jobs:envoy-go-race-docs_steps": {
-      "uncached_seconds": 0.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/ci/jobs:envoy-go_steps": {
-      "uncached_seconds": 0.2,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:actionlint": {
@@ -354,14 +345,6 @@
     },
     "//.github/scripts:go_cache_working_set_test": {
       "uncached_seconds": 2.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:go_cpu_record_test": {
-      "uncached_seconds": 59.9,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:go_cpu_test": {
-      "uncached_seconds": 41.2,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:go_name_lists_test": {
@@ -1888,10 +1871,6 @@
       "uncached_seconds": 135.5,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/scripts:database_skips_test": {
-      "uncached_seconds": 332.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/scripts:dev_airlock_test": {
       "uncached_seconds": 11.4,
       "uncached_runs": ["49384059347"]
@@ -2432,17 +2411,14 @@
   "limits": {
     "test-arm64": {
       "ordinary_minutes": null,
-      "pair_minutes": 180,
       "setup_minutes": null
     },
     "test-browser": {
       "ordinary_minutes": null,
-      "pair_minutes": 160,
       "setup_minutes": null
     },
     "test-x86_64": {
       "ordinary_minutes": null,
-      "pair_minutes": 145,
       "setup_minutes": null
     }
   }

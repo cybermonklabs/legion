@@ -54,7 +54,7 @@ bun_test(
     ],
 )
 
-# Job test-arm64: "Test the worker image's tar patch applier and tar-check.sh" (`bun test
+# Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
 # scripts/e2e/lib/worker-tar.test.ts` from the root). The test runs apply-patches.sh's header check
 # and its application of Ubuntu's series over this directory's testdata/worker-tar, and
 # tar-check.sh's ELF and jail checks over stand-ins and the host's tar, readelf and nm. It reads
@@ -105,7 +105,7 @@ bun_script_test(
     directory = "",
 )
 
-# Job test-arm64: "Check the Go daemon's formatting", for this directory's standalone Go file
+# Job test-arm64: the gofmt check of this directory's standalone Go file
 # (live-rig-grants.go, which `go run` runs alone, outside any module): gofmt -l over
 # scripts/e2e/lib, failing when it lists one (.github/scripts/gofmt-check.sh). In the sandbox, where
 # the directory holds its Go files alone, so gofmt's walk of it reads exactly them; //:go_work holds
@@ -183,7 +183,6 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
     ],

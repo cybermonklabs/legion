@@ -99,9 +99,9 @@
 #      the recipe hash folds in the Dockerfile's own path and not only the files of the
 #      directory it sits in; the argument for that path is .github/scripts/ci_images.py's
 #      recipe_sha256 docstring, which is where this repository makes it. This rule is that same
-#      refusal made in lint, which reads the files of this tree alone and runs on every change,
-#      so a row nothing builds is refused where it is written rather than in the one job that
-#      reads the package. Another image this repository builds is another BUILT_IMAGES entry
+#      refusal made in the tree mode, which reads the files of this tree alone and runs on every
+#      change, so a row nothing builds is refused where it is written rather than in the one job
+#      that reads the package. Another image this repository builds is another BUILT_IMAGES entry
 #      and another image-publish.yaml job that calls the shared workflow with its Dockerfile.
 #
 # IN PACKAGE MODE:
@@ -1076,8 +1076,8 @@ for row in readable:
 # no build ever ran, and refuse it there. That holds for a file of a registered Dockerfile's
 # own directory as much as for one anywhere else, because recipe_sha256 folds the Dockerfile's
 # path in beside the files of the context; the argument for that path is written in
-# recipe_sha256's own docstring, beside the fold. This rule is that refusal made in lint: the
-# tree alone says which files the workflow builds, so the row is refused on every change
+# recipe_sha256's own docstring, beside the fold. This rule is that refusal made in the tree mode:
+# the tree alone says which files the workflow builds, so the row is refused on every change
 # rather than in the one job that reads the package. The path is compared as a path, which is
 # how the build reads the same key when it looks its own row up.
 for row in readable:
@@ -1091,7 +1091,7 @@ for row in readable:
             f"hash of a recipe no build ever ran — that hash covers the Dockerfile's own "
             f"path, so a row naming another file of a registered Dockerfile's directory is "
             f"refused there too (.github/scripts/ci_images.py's recipe_sha256 says why the "
-            f"path is in it). This is that refusal in lint, which reads "
+            f"path is in it). This is that refusal in the tree mode, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
             f"in BUILT_IMAGES and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}."
         )

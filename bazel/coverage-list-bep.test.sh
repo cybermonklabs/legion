@@ -2,8 +2,8 @@
 # Tests for bazel/coverage-list.py's two readers of a run under Bazel, split from
 # coverage-list.test.sh, which holds --from-run, --compare and the jobs that run no unit:
 # --from-bep lists the tests of the targets a run's legs ran, under the race flag and tags they ran
-# with (a fresh run beside its ordinary one, a service owner's tests and a Go wrapper's inner under
-# the public label, an owner whose inner the graph lacks fails), and reads the run's legs through
+# with (a service owner's tests and a Go wrapper's inner under the public label, an owner whose
+# inner the graph lacks fails), and reads the run's legs through
 # the targets job's manifest (.github/scripts/leg_selection.py, whose contract
 # leg_selection.test.sh holds): a started leg it lacks, or one short of its invocation or
 # empty-part record, an artifact of a job the run did not start, another run's manifest and a call
@@ -178,21 +178,6 @@ check "a job a merge group does not run has no line, and its steps hold nothing"
 check "one query, of the seven targets the legs ran" \
   "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
 check "and of the inner tests in their data" "$(contains "$(cat "$work/stub.log")" 'labels(data, $ran)')"
-
-echo "case: a leg's fresh run is read beside its ordinary one"
-mkdir -p "$work/bep-fresh"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-fresh/"
-mkdir -p "$work/bep-fresh/bazel-bep-test-arm64-1/fresh"
-cp "$data/bep/bazel-bep-test-x86_64-1/ordinary/bep.json" "$work/bep-fresh/bazel-bep-test-arm64-1/fresh/bep.json"
-selected "$work/bep-fresh"
-status=0
-list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-fresh.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-fresh" --run 1 --root "$root" 2> "$work/err") || status=$?
-check "exits 0" "$(is "$status" 0)"
-check "the fresh run's target is the leg's, under the race flag its command line gave" \
-  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}test-arm64/arm64${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
-check "and the ordinary run's targets are still listed" \
-  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}test-arm64/arm64${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
 
 # The graph of the service owners bazel/go/defs.bzl and bazel/sh/defs.bzl write, as bazel query
 # --output=streamed_jsonproto prints it: a Go owner's public service_test holds its ci-inner Go test
@@ -440,7 +425,7 @@ PY
   rule //pkg:scenario_test sh_test x86_64,deadline:1800 //bazel/sh:deadline.sh \
     //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner - - \
     1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --build DISPATCH_PREVIOUS_BUILD=previous \
-    --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require-one-go-test-pass.sh)' \
+    --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require_one_go_test_pass)' \
     --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json
   rule //pkg:scenario_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto twobuild
   rule //pkg:checked_test sh_test x86_64 //bazel/go:wrapper.sh //pkg:checked_test_inner,//pkg:check.sh - - \

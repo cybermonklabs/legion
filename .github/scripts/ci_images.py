@@ -210,9 +210,10 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     without that path they would hash alike, and a row built from the other file of
     .github/docker would carry the hash the browser image's own label holds — rule 10 of
     .github/scripts/check-ci-images.sh would pass it on that label, and rule 8, which refuses
-    such a row in lint because rule 10 refuses it over the network, would be resting on a
-    refusal that never came. The build is told which file to build (the build step's `file:`),
-    so that name is as much of the recipe as the bytes it names.
+    such a row in the tree mode (//.github/scripts:check_ci_images_tree) because rule 10 refuses
+    it over the network, would be resting on a refusal that never came. The build is told which
+    file to build (the build step's `file:`), so that name is as much of the recipe as the bytes
+    it names.
 
     Each of these decides the bytes that get pushed. The Dockerfile and
     every other file of the context, because the build reads them: a `COPY` takes a context

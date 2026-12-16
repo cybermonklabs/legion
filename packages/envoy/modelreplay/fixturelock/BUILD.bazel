@@ -58,7 +58,7 @@ step_test(
     ],
 )
 
-# Job test-arm64: "Run the fixture simulation as in a pod", as the step runs it from the root:
+# Job test-arm64: the fixture simulation as in a pod, run from the root:
 # `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the tools in a
 # directory of the test's own (MODELS_TOOLS_DIR). `env` runs the command by its runfiles path, which
 # checkout.sh expands.

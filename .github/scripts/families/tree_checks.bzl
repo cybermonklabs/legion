@@ -378,9 +378,9 @@ def tree_checks_targets():
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
-    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME), as
-    # the step did, to choose check or check --exact. Its data are the files the step reads, so a
-    # change to any of them reaches it, as such a change reached the step's go_notices gate.
+    # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
+    # choose check or check --exact. Its data are the files the check reads, so a change to any of
+    # them reaches it.
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",

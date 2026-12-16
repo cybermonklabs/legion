@@ -42,9 +42,9 @@ on:
       job:
         description: >-
           The way to measure one lane: run that job alone, over its machine class's whole
-          population (test-arm64, test-x86_64, test-browser, envoy-go-legs or envoy-go-race-docs),
-          and no other test job. Leave it empty only on a dispatch of main, which runs every job; a
-          dispatch of any other ref must name a job or two-builds-previous.
+          population (test-arm64, test-x86_64 or test-browser), and no other test job. Leave it
+          empty only on a dispatch of main, which runs every job; a dispatch of any other ref must
+          name a job or two-builds-previous.
         type: string
         required: false
       fresh:
@@ -66,15 +66,7 @@ on:
           release before each one it tags. Not on main, and not beside job.
         type: string
         required: false
-      round-trips:
-        description: >-
-          Envoy Postgres timing for the envoy-go legs. default adds no control or delay and is used
-          on pull requests, merge groups and the daily run. plain adds a control. delay-0.5ms and
-          delay-1ms also add delay. sample-alone adds the same control as plain.
-        type: choice
-        options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
-        default: default
-      # The merge bot's two inputs (eight inputs in all, of GitHub's 25). merge-bot-staging true,
+      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,
       # with migration-base and the intent and no job, on a refs/heads/automation/merge-bot/ or
       # refs/heads/gh-readonly-queue/main/ ref, is the bot's merge group: the group route, tested
       # once (ci-route.sh). The description's text is the one cmd/dispatch's merge bot runtime proof
@@ -409,8 +401,8 @@ jobs:
   # selection needs (at most 12, at least one). Step conditions read the part, through
   # `ci-leg.sh restores`, this job's own step: a leg whose part is empty (empty=true, a class
   # that selected nothing) skips every restore, install and setup and runs only the leg's
-  # validate and verdict; the go-envoy-infra restore (about 1.2 GB) runs only in a leg whose part
-  # holds a test of the infra module. Where a leg's part needs nothing else a step provides, the
+  # validate and verdict; the go-envoy-infra restore runs only in a leg whose part holds one of
+  # that entry's two host-go readers. Where a leg's part needs nothing else a step provides, the
   # script decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
@@ -477,11 +469,12 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-daemon, then go-envoy-test, for the tests that run the host go (api_census_test,
-      # supervise_table_pins_test, legion-carry_test, the textcheck targets, the API's counted
-      # coverage build in api_norace_counted_test, and cmd/cipher's agent-secrets builds):
-      # restored before setup-bazel and any module download, and passed at one fixed path (GOCACHE
-      # in the leg's runtime.bazelrc).
+      # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
+      # api_census_test, supervise_table_pins_test and textcheck_go_list_test, legion-carry_test,
+      # and the envoy module's command builds: e2e_local's and callout_check_stack_test's stacks,
+      # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
+      # Dispatch server. Restored before setup-bazel and any module download, and passed at one
+      # fixed path (GOCACHE in the leg's runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -498,7 +491,7 @@ jobs:
         name: Make the module cache writable for the go-envoy-test restore
         if: steps.restores.outputs.empty != 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - &restore-go-envoy-test
         if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -510,10 +503,11 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # go-envoy-race, last: the race builds that the forced-order tests and
       # session_stale_bound_ten_runs_then_package_test make with the host go's `go test -race` in
-      # these legs, which ci-caches.yaml's envoy-race fill builds on each push to main. Without it
-      # each compiled its race build from nothing, beside the leg's other actions. The same chmod
-      # comes first, for the modules the earlier entries left read-only.
-      # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+      # these legs, and the connection sizing program pg-connection-ceiling.sh runs with `go run`,
+      # which ci-caches.yaml's envoy-race fill builds on each push to main. Without it each
+      # compiled its race build from nothing, beside the leg's other actions. The same chmod comes
+      # first, for the modules the earlier entries left read-only.
+      # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.empty != 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
@@ -525,13 +519,14 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # go-envoy-infra, for the infra module's tests that build with the host go: the two vets
-      # (go_vet_live, go_vet_darwin) here and the stamped provider build of plugin_schema in the
-      # x86_64 legs, which compile the module's Pulumi SDKs. ci-caches.yaml's envoy-infra fill
-      # builds both vets on both architectures and the module's test binaries on x86_64; without
-      # it plugin_schema compiled the SDKs from nothing and passed its 900 s timeout in run
-      # 49317923722. The key is the fill's and release-envoy-infra.yaml's, and the same chmod
-      # comes first. Only a leg whose part holds a test of the infra module restores it.
+      # go-envoy-infra, for the infra module's tests that build with the host go:
+      # //packages/envoy/infra:go_vet_darwin here, and host_pulumilive_test's build of the provider
+      # in the x86_64 legs, which compiles the module's Pulumi SDKs. ci-caches.yaml's envoy-infra
+      # fill builds that vet on arm64 and the module's test binaries on x86_64. Without the entry a
+      # host-go build of the same provider (plugin_schema's, which Bazel builds now) compiled the
+      # SDKs from nothing and passed its 900 s timeout in run 49317923722. The key is the fill's and
+      # release-envoy-infra.yaml's, and the same chmod comes first. Only a leg whose part holds one
+      # of those two tests restores it (ci-leg.sh restores).
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore
@@ -625,7 +620,7 @@ jobs:
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
       - &ordinary
         name: Run this leg's ordinary bazel test
-        env: &test-env
+        env:
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
@@ -633,12 +628,7 @@ jobs:
       - &evidence
         name: Keep the ordinary run's evidence
         if: always()
-        run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
-      - &daily
-        name: Run the daily fresh pair and compare it with the ordinary run
-        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
-        env: *test-env
-        run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
+        run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}"
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
@@ -754,7 +744,7 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for plugin_schema's stamped provider build.
+      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's build of the provider.
       - *writable-go-modules-infra
       - *restore-go-envoy-infra
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
@@ -884,7 +874,6 @@ jobs:
       - *service
       - *ordinary
       - *evidence
-      - *daily
       - *upload
       - *upload-warning
       - *verdict
@@ -927,36 +916,12 @@ jobs:
       - *service
       - *ordinary
       - *evidence
-      - *daily
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - name: Keep this leg's evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: *upload-with
       - *verdict
-
-  # The five native envoy-go legs, kept native until their port lands. Its display name keeps the
-  # check runs `envoy-go / envoy-go (leg N)`, while dispatch names its job id.
-  # why: .github/ci-notes/ci-job-envoy-go.md#why-the-native-legs-remain
-  envoy-go-legs:
-    name: envoy-go
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-legs' }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci-job-envoy-go.yaml
-    with:
-      round-trips: ${{ inputs.round-trips }}
-
-  # The three native race legs of the document service, kept native until their port lands: leg 3
-  # on every route that starts the call, legs 1 and 2 off pull requests (the called file's two jobs).
-  # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-this-package-keeps-the-race-and-cleanup-detectors
-  envoy-go-race-docs:
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-race-docs' }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
 
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
@@ -969,7 +934,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs, private-names]
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, private-names]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

@@ -150,17 +150,20 @@
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
-# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in ci.yaml's
-# private-names job and in the Bazel test //.github/scripts:check_private_names; over the built
-# site in docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed
-# plugin in the Bazel test //packages/claude-envoy:pack (tests/pack-check.sh); and over a pull
-# request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
-# that is not a draft, when a draft is marked ready and on the merge queue's group, and
-# pr-title.yaml when the pull request is edited); and in its tests, the Bazel tests
-# check_private_names_test, check_private_names_terms_test, check_private_names_keys_test and
-# check_private_names_port_test, which run with placeholder terms of their own and no release
-# credential. ci.yaml's test-arm64 legs run these Bazel tests and receive only the four R2 cache
-# secrets; its other public-only runs here receive no secret.
+# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
+# test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
+# private-names job on a merge group, the scheduled run and the merge bot's dispatch; over the
+# built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
+# docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
+# plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
+# tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a pull request's text through
+# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
+# a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
+# is edited); and in its tests, the Bazel tests check_private_names_test,
+# check_private_names_terms_test, check_private_names_keys_test and check_private_names_port_test,
+# which run with placeholder terms of their own and no release credential. ci.yaml's test legs run
+# these Bazel tests and receive only the four R2 cache secrets; its other public-only runs here
+# receive no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.

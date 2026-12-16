@@ -27,13 +27,13 @@ import (
 // what that build leaves. A build before the deleted mark removes a document of an issue that
 // nobody wrote in, and that removal deletes the row. Such a build from before document nodes
 // writes no document node and states none gone. Such a build from document nodes on, such as the
-// newest release CI's dispatch-two-builds job pairs this tree with, writes a document's node in
+// newest release dispatch_twobuild_previous_test pairs this tree with, writes a document's node in
 // the transaction that makes its row and states it gone in the one that removes it. This build's
 // delete keeps the row and marks it deleted, and states nothing of the node (api's
 // deleteArtifactAs), and so does the delete of a build of the deleted mark, such as this tree
-// built as the previous build in the merge group's dispatch-two-builds-same. That build removes no
-// row, so beside it the orders of a removal have nothing to order and skip, and the delete's row
-// covers the pairing.
+// built as the previous build in dispatch_twobuild_same_test. That build removes no row, so
+// beside it the orders of a removal have nothing to order and skip, and the delete's row covers
+// the pairing.
 //
 // So this build's delete leaves the census nothing to name beside any of the three: the node stays
 // live behind the row the delete marked, as a deleted comment's node stays behind its row, and

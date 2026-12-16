@@ -37,8 +37,8 @@ Change the source and regenerate; never edit these by hand.
   In `packages/envoy`, `go run ./cmd/dispatch openapi` updates those entries.
   `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry.
   A conflict in an entry resolves by running `go run ./cmd/dispatch openapi` in
-  `packages/envoy` after the sources merge and build, never by hand, and CI's `envoy-go-build`
-  job checks both trees with `--check`.
+  `packages/envoy` after the sources merge and build, never by hand, and CI's
+  `//packages/envoy/cmd/dispatch:openapi_check` checks both trees with `--check`.
   The default developer root postinstall and `bun run gen:api` assemble the ignored
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
   The assembled bytes match the Go emitter.

@@ -23,7 +23,7 @@
 # would fail its case instead of hanging the job.
 #
 # Run from anywhere: .github/scripts/cancel-started-act.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:cancel_started_act_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

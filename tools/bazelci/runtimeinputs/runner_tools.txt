@@ -35,6 +35,7 @@ env
 false
 file
 find
+fish
 flock
 gcc
 getconf

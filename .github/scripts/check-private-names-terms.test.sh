@@ -16,7 +16,7 @@
 # the last case runs the guard over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names-terms.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_private_names_terms_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print every term the cases below expand.
@@ -459,9 +459,10 @@ public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_P
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
 # ci.yaml's private-names and pr-title jobs, pr-title.yaml's job, docs-site.yaml's build job and
-# the packed plugin's check (the Bazel test //packages/claude-envoy:pack, in a test-arm64 leg) hold
-# no private-name terms and no release credential (the test-arm64 leg receives only the four R2
-# cache secrets, the others no secret), so they run public-only and say so;
+# the Bazel tests //.github/scripts:check_private_names, //packages/claude-envoy:pack (the packed
+# plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
+# test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
+# only the four R2 cache secrets, the others no secret), so they run public-only and say so;
 # private-names.yaml's job reads the list, with the base branch's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do

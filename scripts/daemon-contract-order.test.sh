@@ -6,10 +6,9 @@
 # line past main adds D, then C again with an id earlier than D's, and holds no merge commit;
 # another line adds two entries in one commit. Every case of the script reads a clone of that
 # repository, as a build does, so main is refs/remotes/origin/main there, the default the script
-# reads. One case runs the script from the clone's packages/daemon, where ci-job-daemon-go.yaml's
-# stamped shape gate runs it, and requires the list the root prints. Another reads a clone that
-# holds main's history and only the merge group's newest commit, and requires the script to fail
-# naming the commit before it, which that clone lacks.
+# reads. One case runs the script from the clone's packages/daemon and requires the list the root
+# prints. Another reads a clone that holds main's history and only the merge group's newest
+# commit, and requires the script to fail naming the commit before it, which that clone lacks.
 #
 # The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
 # stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
