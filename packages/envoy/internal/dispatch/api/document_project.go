@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -141,7 +142,7 @@ func hiddenDocumentError(route apiRoute, of projectPath) func(*http.Request) err
 // answers an issue that does not exist.
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
-	varies := asksVaryingReads[name]
+	varies := route.VariesOnAsks
 	if name == "GET /api/v1/issues/{key}/artifacts" {
 		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
 	}
@@ -152,21 +153,6 @@ func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath) http.Handl
 		}
 		s.writeHandlerError(w, r, missing(r))
 	}
-}
-
-// asksVaryingReads are the document reads whose handler names Dispatch-Asks in Vary before it reads
-// anything, since they answer markdown in the form that header asks for, so their answer for a
-// missing document carries it too (getArtifactText, getArtifactV2, listIssueArtifactsV2,
-// listProjectArtifactsV2). TestAPrivateProjectsDocumentAnswersAsAMissingOne compares every
-// header of each document read with its answer for a missing document, so a read that comes to
-// vary or stops is named there.
-var asksVaryingReads = map[string]bool{
-	"GET /api/v1/artifacts/{id}/text":                  true,
-	"GET /api/v1/issues/{key}/artifacts/{slug}/text":   true,
-	"GET /api/v1/projects/{key}/artifacts/{slug}/text": true,
-	"GET /api/v2/artifacts/{id}":                       true,
-	"GET /api/v2/issues/{key}/artifacts":               true,
-	"GET /api/v2/projects/{key}/artifacts":             true,
 }
 
 // documentSocket is the document service's socket as register mounts it: its handler, and its
@@ -190,7 +176,17 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			return
 		}
 		login, err := s.deps.Identity.Login(r)
-		if err != nil || s.roomReadBy(r, login) {
+		if err != nil {
+			socket.ServeHTTP(w, r)
+			return
+		}
+		// The document service resolves the same sign-in again to admit the socket, so the
+		// request carries this resolution to it and the open reads the sign-in once
+		// (identity.WithLogin, TestASocketOpenReadsTheIssueAndTheCallerOnce). The heartbeat
+		// reads a request made before this one, so it still reads the sign-in each time
+		// (whileCallerResolves).
+		r = r.WithContext(identity.WithLogin(r.Context(), login))
+		if s.roomReadBy(r, login) {
 			socket.ServeHTTP(w, r)
 			return
 		}

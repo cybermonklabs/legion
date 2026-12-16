@@ -1,5 +1,7 @@
 package api
 
+import "github.com/google/uuid"
+
 // project_scope.go answers what a write is about to touch — which project does the object it
 // addresses belong to, and which session does its path name? — and refuses a caller whose
 // credential does not cover that project, or proves another session. owner.go is not this: it
@@ -263,8 +265,13 @@ func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Reque
 // artifactProject reads the project_key every artifact carries (docs.ArtifactColumns), which is
 // its issue's for an issue document and its own for a project document, and that project's
 // visibility. An agent conversation's artifact carries none, so it resolves to no project and a
-// project-scoped caller is refused it.
+// project-scoped caller is refused it. An id that is no uuid is no artifact's, so it resolves to
+// no project and reads nothing: a route that takes such an id refuses it itself, before it uses
+// the database (TestArtifactIDRoutesValidateBeforeDatabaseUse).
 func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
 		from artifacts a

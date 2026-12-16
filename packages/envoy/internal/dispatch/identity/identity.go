@@ -2,6 +2,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,10 +51,28 @@ type CookieIdentity struct {
 	Membership *Membership
 }
 
+// loginKey marks a request whose sign-in a handler has read already (WithLogin).
+type loginKey struct{}
+
+// WithLogin carries a sign-in a handler has read on ctx, so a handler it hands the request to
+// reads the same person without reading the session row again. Only a resolution is carried; an
+// unresolved request is read again, since nothing is saved by remembering it. A later request
+// derives its own context, so each request still reads the sign-in at least once: the document
+// socket's upgrade reads it for its project check and hands it to the document service, whose
+// admission asks the same question (api.seenDocumentSocket), and the socket's heartbeat, whose
+// request is made before that one, reads it again on every beat (api.whileCallerResolves).
+func WithLogin(ctx context.Context, login string) context.Context {
+	return context.WithValue(ctx, loginKey{}, login)
+}
+
 // Login returns the email of a valid session cookie whose generation is current and whose person
 // is still a member; otherwise ErrNoIdentity, an error matching ErrSignInUnavailable when a lapsed
-// confirmation could not be renewed (Membership.Confirm), or the store's own error.
+// confirmation could not be renewed (Membership.Confirm), or the store's own error. A request
+// whose sign-in another handler already read (WithLogin) answers that person and reads nothing.
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
+	if login, read := r.Context().Value(loginKey{}).(string); read {
+		return login, nil
+	}
 	session, ok := auth.SessionFromRequest(r, i.SigningKey)
 	if !ok {
 		return "", ErrNoIdentity
