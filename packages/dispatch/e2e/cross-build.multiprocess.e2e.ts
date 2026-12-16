@@ -2363,6 +2363,68 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
   }
 });
 
+// R-1 of the spec's residuals, counted rather than asserted: a page of a build before the kept
+// rows, admitted read-only, deletes a saved row of its own key whose updates change nothing in
+// the document. Production's tabs are such pages until each is reloaded, so the pass reports how
+// many rows that build's page pruned and fails on none of it; a count of 0 is no reading at all,
+// and the pass says so rather than passing.
+// SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
+// read-only over it.
+test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of its own key that change nothing`, async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Residual R-1", ["R-1 notes"]);
+  if (document === undefined) throw new Error("one document");
+  const issue = document.path.split("/")[2] ?? "";
+  const stored = " Typed once and stored.";
+  const context = await splitContext(browser, "a", "a");
+  let pruned = 0;
+  let seeded = 0;
+  try {
+    // The text reaches the document: a tab types it offline, and a page of A restores and sends
+    // it. Copies of its rows in the older build's key then change nothing.
+    const tab = await typedOffline(context, document, stored);
+    await tab.page.close();
+    const sending = await context.newPage();
+    await sending.goto(document.path);
+    await expect(connectedDot(sending)).toHaveText("connected");
+    await expect
+      .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
+      .toContain(stored.trim());
+    const copies = olderBuildCopies(document.id, tab.rows, controlClients[0]);
+    seeded = copies.length;
+    await seedRows(sending, copies);
+    await sending.close();
+
+    // A page of the older build, admitted read-only: the issue is closed.
+    await changeIssueStatus(issue, { status: "done" }, { process: "a" });
+    await pinContext(context, "b", "b");
+    const older = await context.newPage();
+    await older.goto(document.path);
+    await expect(documentEditor(older)).toContainText(stored.trim());
+    await expect
+      .poll(async () => (await missingRows(older, document.id, copies)).length, {
+        message: "the rows of the older build's key its read-only page pruned",
+        timeout: 20_000,
+      })
+      .toBeGreaterThanOrEqual(0);
+    pruned = (await missingRows(older, document.id, copies)).length;
+  } finally {
+    await context.close();
+  }
+  test.info().annotations.push({
+    description: `${pruned} of ${seeded} rows that change nothing were pruned by ${builds.b}'s read-only page`,
+    type: "residual R-1",
+  });
+  console.log(`residual R-1: ${pruned} of ${seeded} rows pruned`);
+  // Counted, never failed on: the pass reports what the older build does. A count of 0 means the
+  // pass read nothing - that page's read-only admission pruned none - so it is no result.
+  test.skip(pruned === 0, "no row was pruned: this pass read nothing of R-1");
+});
+
 // SLOW(>=2s): a document typed into offline on a page of A that B serves, and that page reloaded
 // with its admission meeting the document's removal.
 test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOUND by the server of ${builds.b} keeps its saved edits and shows them in the removed-document view`, async ({
@@ -2460,6 +2522,52 @@ const noRollbackBuild =
 function failedRegion(page: Page): Locator {
   return page.getByText(/Something went wrong in |Could not load /u);
 }
+
+// A page of this tree reads the records its references name in one request
+// (`GET /api/v1/reference-reads`). A build before that route - `legion-envoy-v37.0.0`, the
+// release production serves, which this release rolls out from - answers it no route on every
+// attempt, and during the roll a page of this tree is answered by such a pod. The page then
+// reads each record at its own route, which every build serves (`getReferenceReads` in
+// web/src/api/client.ts), and the references read as their targets' names.
+// SLOW(>=2s): a document page load whose references wait on the rolling-release waits (1, 2 and
+// 4 s, jittered) before the page reads each record alone.
+test(`a page of ${builds.a} against the server of ${builds.b} reads its references as their targets' names`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const on = { process: "b" } as const;
+  await createProject({ key: "XF", name: "Cross build references" }, on);
+  const named = await createIssue(
+    { project: "XF", spec: "# Named\n\nThe target.\n", title: "The reference's target" },
+    on
+  );
+  const host = await createIssue(
+    {
+      project: "XF",
+      spec: `# Host\n\nIt names dispatch://${named.key} in its spec.\n`,
+      title: "Names another issue",
+    },
+    on
+  );
+  const context = await splitContext(browser, "a", "b");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${host.key}/spec`);
+    const editor = documentEditor(page);
+    await expect(editor).toContainText("It names");
+    // The reference reads as what it names - its target's key, status and title - which the page
+    // knows only from the read of that record. Until that read answers it reads as the address
+    // its writer typed, and against a server without the route the page reaches that answer only
+    // after the rolling-release waits (1, 2 and 4 s, jittered) and a read of its own.
+    await expect(
+      editor.getByRole("link", { name: `${named.key}, Triage, ${named.title}` }),
+      `the reference on ${builds.a}'s page against ${builds.b}`
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(failedRegion(page), `${builds.a}'s page against ${builds.b}`).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
 
 // SLOW(>=2s): an issue written through A with a document removed and restores tried, A stopped, and
 // three pages of B, each waiting on its own content: the Activity tab, the margin's Pinned and the

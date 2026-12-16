@@ -1957,6 +1957,59 @@ test("listAgentStates against a Dispatch with no states route answers the same r
   expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
 });
 
+// A page reads the records its references name in one request. A Dispatch from before that route
+// - `legion-envoy-v37.0.0`, which a release rolls out from, and which answers a page of this
+// build while the roll runs - answers it no route on every attempt. Every record is then read at
+// its own route, which every build serves, and the page draws what it would have drawn; from
+// then on the client asks the route no more.
+test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
+  const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: "no route for GET /api/v1/reference-reads",
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === reads[0]) return Response.json({ key: "CORE-1", title: "Ship it" });
+    if (path === reads[1]) {
+      return Response.json(
+        { code: "ASK_NOT_FOUND", error: "ask ask-1 not found" },
+        { headers: { "Retry-After": "3" }, status: 404 }
+      );
+    }
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  expect(await api.getReferenceReads(reads)).toEqual({
+    items: [
+      { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+      {
+        body: { code: "ASK_NOT_FOUND", error: "ask ask-1 not found" },
+        read: reads[1] as string,
+        retry_after: "3",
+        status: 404,
+      },
+    ],
+    limit: 2,
+    offset: 0,
+    total: 2,
+  });
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  expect(several.length).toBeGreaterThan(0);
+  expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
+
+  expect((await api.getReferenceReads([reads[0] as string])).items).toEqual([
+    { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+  ]);
+  expect(stub.requests.slice(several.length + 2).map(({ path }) => path)).toEqual([reads[0]]);
+});
+
 // Only a Dispatch that serves no states route is read through the full list: a states read the
 // route refuses rejects with its refusal - here the listener's refill, which a view says in place
 // of a gone agent - reads no full list, and leaves the next read asking the states route.

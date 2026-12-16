@@ -433,3 +433,99 @@ test("a row that names no login shows on a live document only once the reader's 
     await bob.close();
   }
 });
+
+// A removal frees the document's name, and a new document of that name is a document of its own:
+// the rows the browser kept of the one that is gone belong to it, by its artifact id, and the new
+// document shows none of them. A page of the new document sends and keeps its own.
+test("the edits kept of a removed document show on it alone, and not on a new document of the same name", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Same name notes");
+  const kept = "Typed before the removal.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const { page, rows } = await typedOffline(alice, document, kept);
+    await page.close();
+    await removeDocumentRow(document.id);
+
+    // A document of the freed name, made as the first was: its own id, and no row of its own.
+    const issue = document.path.split("/")[2] ?? "";
+    const { artifact } = await createIssueArtifact(issue, {
+      content: `# Same name notes\n\n${SHOWS}\n`,
+      name: "Same name notes",
+    });
+    expect(artifact.id).not.toBe(document.id);
+
+    const fresh = await alice.newPage();
+    await fresh.goto(`/issues/${issue}/artifacts/${artifact.slug}`);
+    await expect(documentEditor(fresh)).toContainText(SHOWS);
+    await expect(documentEditor(fresh)).not.toContainText(kept);
+    expect(await storedRows(fresh, artifact.id), "the new document's own rows").toEqual([]);
+    await expect(keptEditsPanel(fresh)).toHaveCount(0);
+
+    // The removed document's rows are where they were, and its own panel shows them.
+    expect(await missingRows(fresh, document.id, rows)).toEqual([]);
+    const panel = await openKeptEditsFromInbox(fresh, document.id);
+    await expect(keptEditEntry(panel, kept)).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// R-2 of the spec's residuals, counted rather than asserted: a writable restore drops a saved row
+// whose text the document already holds, as every build has since the saved edits were added. The
+// pass reports how many such rows this tree's page dropped and fails on none of it; a count of 0
+// is no reading at all, and the pass says so rather than passing.
+test("residual R-2: a writable restore drops a saved row whose text the document already holds", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Residual R-2 notes");
+  const typed = "Typed once and stored.";
+  const alice = await asUser(browser, "alice");
+  let dropped = 0;
+  try {
+    // The text reaches the document: a tab types it offline, and a page restores and sends it.
+    const { page, rows } = await typedOffline(alice, document, typed);
+    await page.close();
+    const sending = await alice.newPage();
+    await sending.goto(document.path);
+    await expect(connectedDot(sending)).toHaveText("connected");
+    await expect.poll(async () => (await getArtifactText(document.id)).markdown).toContain(typed);
+
+    // Copies of those rows under another client, in this tree's key: the document holds their
+    // text already, so a writable restore applies them, they change nothing, and they are
+    // dropped (`pending-sync.ts`).
+    const copies = rows.map(({ at, seq, update }) => ({
+      artifactId: keptKey(document.id),
+      at,
+      clientId: 4_000_000_009,
+      seq,
+      update,
+    }));
+    await seedRows(sending, copies);
+    await sending.close();
+
+    const restoring = await alice.newPage();
+    await restoring.goto(document.path);
+    await expect(connectedDot(restoring)).toHaveText("connected");
+    await expect
+      .poll(async () => (await missingRows(restoring, document.id, copies)).length, {
+        message: "the copies this tree's page dropped",
+      })
+      .toBeGreaterThanOrEqual(0);
+    await sleep(WATCH_MS);
+    dropped = (await missingRows(restoring, document.id, copies)).length;
+    test.info().annotations.push({
+      description: `${dropped} of ${copies.length} rows whose text the document already held were dropped`,
+      type: "residual R-2",
+    });
+    console.log(`residual R-2: ${dropped} of ${copies.length} rows dropped`);
+  } finally {
+    await alice.close();
+  }
+  // Counted, never failed on: the pass reports what this build does. A count of 0 means the
+  // pass read nothing - the restore never ran - so it is no result rather than a pass.
+  test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
+});

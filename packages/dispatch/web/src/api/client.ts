@@ -1080,6 +1080,13 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
+/** What the read of several records answers, as the document holds it
+ *  (`ApiClient.getReferenceReads`). */
+type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+
+/** One member of that answer: the status and body one record's own route gave. */
+type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
+
 /** The wait a response's `Retry-After` names (`retryAfterDelayMs`). */
 function retryAfterMs(response: Response): number | undefined {
   return retryAfterDelayMs(response.headers.get("Retry-After"));
@@ -2627,14 +2634,53 @@ export class DispatchApiClient {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
   }
 
+  /** Whether a Dispatch answered the read of several records with no route (`isNotOfferedYet`):
+   *  the build behind the page is one from before that route, `legion-envoy-v37.0.0` among them.
+   *  From then on `getReferenceReads` reads each record at its own route, which every build
+   *  serves, for as long as this client lives. */
+  #referenceReadsRouteAbsent = false;
+
   /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
    *  names each single read by the path and query this client sends it at (`routeUrl`), and the
    *  answer holds one member per read, in order, each the status and the JSON body that single
    *  read's route answers this caller, its refusal included. At most `REFERENCE_TARGETS_MAX`
    *  reads: past that the server answers `400 CAP_EXCEEDED`. A page reads its references through
-   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`). */
-  getReferenceReads(reads: readonly string[]) {
-    return this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`).
+   *
+   *  A Dispatch from before the route - one a release rolls out from or rolls back to - answers
+   *  it no route on every attempt. The read then sends each member at its own path, which every
+   *  build serves, and answers the members those reads give, so the page draws what it would
+   *  have drawn; this client asks the route no more (`#referenceReadsRouteAbsent`). Any other
+   *  refusal is the read's own. */
+  async getReferenceReads(reads: readonly string[]): Promise<ReferenceReadsPage> {
+    if (!this.#referenceReadsRouteAbsent) {
+      try {
+        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        this.#referenceReadsRouteAbsent = true;
+      }
+    }
+    const items = await Promise.all(reads.map((read) => this.oneReferenceRead(read)));
+    return { items, limit: items.length, offset: 0, total: items.length };
+  }
+
+  /** One member of a read of several records, read at its own path: the status and body that
+   *  path answers this caller, a refusal's among them, in the shape the route's member holds. */
+  private async oneReferenceRead(read: string): Promise<ReferenceReadMember> {
+    try {
+      return { body: (await this.json<Record<string, unknown>>(read)) ?? {}, read, status: 200 };
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      return {
+        body: { code: error.code, error: error.message },
+        read,
+        status: error.status,
+        ...(error.retryAfterMs === undefined
+          ? {}
+          : { retry_after: String(Math.round(error.retryAfterMs / 1_000)) }),
+      };
+    }
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,
