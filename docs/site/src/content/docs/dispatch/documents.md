@@ -128,7 +128,9 @@ On an empty item that holds a sublist, such as the outer item of `- - `, the new
 Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.
 A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
-One undo restores the text before one press of `Tab` or `Shift+Tab`.
+A moved item takes the marker of the list it joins: its bullet, or its delimiter and the next number, and the items after it keep their numbers.
+In a textarea, a list inside a footnote's definition is a list, as in a document, and lines of front matter at the start of the text are not list lines.
+One undo restores the text, and the cursor or selection, from before one press of `Tab` or `Shift+Tab`.
 
 To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.

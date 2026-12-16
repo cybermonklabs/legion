@@ -13,6 +13,8 @@
  * - The newline key over a selection, by any path: the list keys leave that key to the browser,
  *   which makes its own edit, with no delete before a split.
  * - A composition over a selection: a composition replaces the selection.
+ * - Words after Tab or Shift-Tab over a selection: the key leaves the selection, and words put in
+ *   replace it, which is the browser's own edit and no list key's.
  */
 
 import { type CDPSession, expect, type Locator, type Page, test } from "./textarea-list-test";
@@ -120,11 +122,11 @@ async function plant(field: Locator, tag: "span" | "textarea", mark: string): Pr
   return field.page().locator(`[${mark}]`);
 }
 
-/** Puts WORDS in at the start of the line of two markers by `path`. */
-async function putWords(page: Page, field: Locator, path: string): Promise<void> {
+/** Puts WORDS in at `at` of the box's text by `path`. */
+async function putWords(page: Page, field: Locator, path: string, at: number): Promise<void> {
   if (path === "a drag of selected text") {
     // Text no one can edit, so the drop copies it.
-    await dragOnto(field, await plant(field, "span", "data-planted-words"), LINE_START);
+    await dragOnto(field, await plant(field, "span", "data-planted-words"), at);
     return;
   }
   if (path === "a clipboard paste") {
@@ -134,12 +136,21 @@ async function putWords(page: Page, field: Locator, path: string): Promise<void>
     await copy.press("ControlOrMeta+c");
     await copy.evaluate((element) => element.remove());
   }
-  await caret(field, LINE_START);
+  await caret(field, at);
   if (path === "keys one by one") await field.pressSequentially(WORDS);
   else if (path === "one inserted text") await page.keyboard.insertText(WORDS);
   else if (path === "a clipboard paste") await field.press("ControlOrMeta+V");
   else await composeText(page, WORDS);
 }
+
+/** Each way words go in at a caret, as `putWords` names them. */
+const WORD_PATHS = [
+  "keys one by one",
+  "one inserted text",
+  "a clipboard paste",
+  "a composition",
+  "a drag of selected text",
+] as const;
 
 for (const box of [...boxes, "issue page composer"] as const) {
   for (const { action, after, at, before, key, to } of keyCells(box)) {
@@ -172,6 +183,35 @@ for (const box of [...boxes, "issue page composer"] as const) {
       await expect(field).toHaveValue(`${before.slice(0, at)}${WORDS}${before.slice(at)}`);
       await expectCaret(field, at + WORDS.length);
     });
+
+    // Words go in where the key left the caret, by each path, as the person types on: the box's
+    // text then holds them there, with the caret after them.
+    for (const path of WORD_PATHS) {
+      // SLOW(>=2s): Seeds the writing world and opens the real box before the key and the words.
+      test(`grid: ${box}: words after ${action} by ${path}`, async ({ page }) => {
+        const field = await openWith(page, box, before);
+        await caret(field, at);
+        await field.press(key);
+        await expect(field).toHaveValue(after);
+        await putWords(page, field, path, to);
+        await expect(field).toHaveValue(`${after.slice(0, to)}${WORDS}${after.slice(to)}`);
+        await expectCaret(field, to + WORDS.length);
+      });
+    }
+
+    // SLOW(>=2s): Seeds the writing world and opens the real box before the key, the typed key and
+    // its Undo. One Undo takes back the typed key alone, and the caret stands where the list key
+    // left it.
+    test(`grid: ${box}: words after ${action} by a key then Undo`, async ({ page }) => {
+      const field = await openWith(page, box, before);
+      await caret(field, at);
+      await field.press(key);
+      await field.pressSequentially("Z");
+      await expect(field).toHaveValue(`${after.slice(0, to)}Z${after.slice(to)}`);
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(after);
+      await expectCaret(field, to);
+    });
   }
 
   for (const { action, after, before, key } of SELECTION_CELLS) {
@@ -194,6 +234,21 @@ for (const box of [...boxes, "issue page composer"] as const) {
       await expect(field).toHaveValue(before);
       await expectSelected(field, ...twoItems(before), "backward");
     });
+
+    // Words typed over the selection the key left are the browser's own edit, as at `main`: they
+    // replace the selected text, and the list keys take no part.
+    if (box === "comment") {
+      // SLOW(>=2s): Seeds the writing world and opens the real box before the key and the words.
+      test(`grid: ${box}: words typed over the selection ${action} left`, async ({ page }) => {
+        const field = await openWith(page, box, before);
+        await select(field, ...twoItems(before), "backward");
+        await field.press(key);
+        const [start, end] = twoItems(after);
+        await field.pressSequentially(WORDS);
+        await expect(field).toHaveValue(`${after.slice(0, start)}${WORDS}${after.slice(end)}`);
+        await expectCaret(field, start + WORDS.length);
+      });
+    }
   }
 
   // `@firefox @webkit`: each engine puts typed keys, a paste and a drop into a box its own way:
@@ -211,7 +266,7 @@ for (const box of [...boxes, "issue page composer"] as const) {
       page,
     }) => {
       const field = await openWith(page, box, TWO_MARKERS);
-      await putWords(page, field, path);
+      await putWords(page, field, path, LINE_START);
       await expect(field).toHaveValue(TYPED);
       await expectCaret(field, "- Alpha\n- Zed".length);
     });

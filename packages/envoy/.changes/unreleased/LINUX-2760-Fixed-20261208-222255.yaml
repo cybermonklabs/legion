@@ -3,13 +3,16 @@ body: |-
   In every Dispatch writing box, Tab and Shift+Tab indent and outdent the list item at the cursor,
   or each list item a selection touches, and the box's newline key continues a bullet, numbered
   or task list, splits an item at the cursor, moves an empty last item out one level and then ends
-  the list, as the document editor does with the same list. The box writes Markdown that Dispatch
-  reads as the items, depths, task states and words the editor would hold, and changes nothing
-  where no such Markdown exists. One Undo restores the text before each key. The newline key is
-  Shift+Enter in the boxes where Enter sends. Tab outside a list still moves the focus. The
-  writing instructions that sat on the boxes and the live view's message box help are now in the
-  keyboard help and the docs. In a document, Enter in a checked task starts an unchecked task,
-  and Enter on an empty last task of a sublist moves it out one level as an unchecked task.
+  the list, as the document editor does with the same list. A moved item takes the marker of the
+  list it joins. The box writes Markdown that Dispatch reads as the items, depths, task states and
+  words the editor would hold, footnotes and front matter included, and changes nothing where no
+  such Markdown exists. One Undo restores the text and the cursor from before each key. Words
+  that would not fit the box's length limit once a line of two markers is rewritten do not go in.
+  The newline key is Shift+Enter in the boxes where Enter sends. Tab outside a list still moves
+  the focus. The writing instructions that sat on the boxes and the live view's message box help
+  are now in the keyboard help and the docs. In a document, Enter in a checked task starts an
+  unchecked task, and Enter on an empty last task of a sublist moves it out one level as an
+  unchecked task.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

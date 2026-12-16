@@ -904,7 +904,7 @@
     },
     {
       "script": "dispatch-browser-rows-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job, or a kubeconfig that may (--kubeconfig, a MultiKueue manager's included), python3, kubectl, a Google identity that writes the results bucket from the Job's pod and reads it from the caller's, the worker image digest (--image), and the deployment's bucket, object prefix, namespace, compute class, labels and annotations (--bucket, --object-prefix, --namespace, --node-selector, --label, --annotation); it starts one gVisor Job of that image, which fetches the commit from GitHub, builds Dispatch and runs the browser rows, an hour and more for the textareas' list-key rows, and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job, or a kubeconfig that may (--kubeconfig, a MultiKueue manager's included), python3, kubectl, setsid, a Google identity that writes the results bucket from the Job's pod and reads it from the caller's, the Job's one with no permission beyond writing objects under the object prefix, since the commits it tests run their install scripts and tests under it, the worker image digest (--image), and the deployment's bucket, object prefix, namespace, compute class, labels and annotations (--bucket, --object-prefix, --namespace, --node-selector, --label, --annotation); it starts one gVisor Job of that image, which fetches the commit from GitHub, builds Dispatch and runs the browser rows, an hour and more for the textareas' list-key rows, and nothing of its own"
     },
     {
       "script": "repository-cache-burst-job.sh",

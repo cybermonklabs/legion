@@ -7,11 +7,12 @@
 # Playwright's Chromium, and runs each row of the row list, one spec file at a time with
 # --workers=1 and --retries=0, each on a database of its own. A row of `expect: pass`, a row of the
 # tested tree, holds when Playwright exits 0 with at least one test passed and none failed. A row
-# of `expect: fail`, a negative control served the control commit's client, must name a grep, and
-# holds only when Playwright exits 1 with at least one test failed, each failed test's report
-# naming an assertion's error (`expect(`), and no test interrupted or unrun: a spec or grep that
-# matches no test, a server start that fails, and a fixture or hook that throws rather than
-# asserts hold no row. Each row's result names its failed tests.
+# of `expect: fail`, a negative control served the control commit's client, must name a grep and a
+# fail_at, and holds only when Playwright exits 1 with at least one test failed, the first error of
+# each failed test an assertion's (`expect(`) at the place fail_at names, and no test interrupted,
+# skipped or unrun: a spec or grep that matches no test, a server start that fails, a fixture or
+# hook that throws rather than asserts, and an assertion of the test's setup before the one
+# fail_at names hold no row. Each row's result names its failed tests.
 #
 # It is two files: this harness, which renders the Job, creates it and reads its verdict, and
 # `lib/dispatch-browser-rows-job.py`, the program the Job runs inside the image, whose header says
@@ -22,12 +23,16 @@
 # placed on a worker cluster is gone with its log once the Job ends: <bucket>/<prefix>/<job>/
 # results.json after every step, and <bucket>/<prefix>/<job>/logs.tar.gz, every step's log, at its
 # end. The Job's pod writes with the token its own metadata server gives it, and this harness reads
-# with the token of the pod that runs it, so both identities must reach the bucket. Both read the
-# metadata server at GCE_METADATA_HOST where that is set. This harness reads Cloud Storage at
-# STORAGE_EMULATOR_HOST where it is set, the variable Google's own clients read for a Storage
-# emulator, as lib/dispatch-browser-rows-job.test.ts sets it, and sends the emulator no token, as
-# those clients send it no credential; the manifest gives the Job no such variable, so the program
-# writes to https://storage.googleapis.com.
+# with the token of the pod that runs it, so both identities must reach the bucket. The Job's pod
+# runs the install scripts and the tests of the commits it is given, and it can be given any commit
+# the public repository serves, a fork's pull request head among them. That code can read the
+# metadata server's token as the program does, which automountServiceAccountToken: false does not
+# prevent, so the Job's identity must hold no permission beyond writing objects under the one
+# object prefix. Both read the metadata server at GCE_METADATA_HOST where that is set. This harness
+# reads Cloud Storage at STORAGE_EMULATOR_HOST where it is set, the variable Google's own clients
+# read for a Storage emulator, as lib/dispatch-browser-rows-job.test.ts sets it, and sends the
+# emulator no token, as those clients send it no credential; the manifest gives the Job no such
+# variable, so the program writes to https://storage.googleapis.com.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, credentials, compute class, bucket and the
@@ -42,13 +47,19 @@
 #   --repo <owner>/<name>           the public repository the commits are in (default
 #                                   cybermonklabs/legion).
 #   --rows <file>                   required: a JSON array of rows, each {"label", "spec",
-#                                   "project", "grep", "client", "expect"}; "spec" is a file under
-#                                   packages/dispatch/e2e/, "project" a Playwright project of
-#                                   e2e/playwright.config.ts (default chromium), "grep" a --grep
-#                                   pattern or null, "client" head or control (default head) and
-#                                   "expect" pass or fail (default pass); a row that expects fail
-#                                   names a grep. packages/dispatch/e2e/textarea-list.rows.json
-#                                   holds the rows of the textareas' list keys.
+#                                   "project", "grep", "client", "expect", "fail_at"}; "spec" is a
+#                                   file under packages/dispatch/e2e/, "project" a Playwright
+#                                   project of e2e/playwright.config.ts (default chromium), "grep" a
+#                                   --grep pattern or null, "client" head or control (default head),
+#                                   "expect" pass or fail (default pass), and "fail_at" null, or,
+#                                   for a row that expects fail, which names a grep too, a Python
+#                                   regular expression that the first error of each failed test
+#                                   must match by its message's first line, such as `Error:
+#                                   expect(received).toBe(expected) // Object.is equality`, or by
+#                                   its stack's first frame under e2e/, such as
+#                                   `e2e/textarea-list-tab.e2e.ts:23:36`.
+#                                   packages/dispatch/e2e/textarea-list.rows.json holds the rows of
+#                                   the textareas' list keys.
 #   --image <ref>@sha256:<64 hex>   required: the worker image the Job runs, by digest, never by
 #                                   tag. It must hold git, bun, go, python3 and PostgreSQL under
 #                                   /usr/lib/postgresql/<version>/bin.
@@ -93,16 +104,16 @@
 # Exit statuses:
 #
 #   0  every row held: results.json is complete, says `verdict: pass`, `exit: 0` and no
-#      `failure`, names this run's commit, --merge-with and rows, and logs.tar.gz matches its
-#      `artifact.sha256`.
+#      `failure`, names this run's commit, --merge-with, --control-commit and rows, and
+#      logs.tar.gz matches its `artifact.sha256`.
 #   1  the Job ran and a row did not hold: the same checks held, results.json says
 #      `verdict: fail`, and each row's `held`, `exit`, `totals` and `failed_tests` say which.
 #   2  the harness could not run or the Job proved nothing: a usage error, a missing input, no
 #      Kubernetes credential or a namespace that refuses the Job, results that could not be read,
 #      a Job that failed short of its deadline without complete results, results.json that names
 #      a `failure` or a non-zero `exit`, a logs archive that could not be read or does not match
-#      results.json's digest, or results.json whose commit, merge_with or rows are not this run's
-#      inputs. Nothing is proved either way.
+#      results.json's digest, or results.json whose commit, merge_with, control_commit or rows are
+#      not this run's inputs. Nothing is proved either way.
 #   3  the Job reached no verdict inside its deadline: it failed at its activeDeadlineSeconds
 #      without complete results, or it had not ended when the wait passed that deadline and the
 #      time a Job may wait to start. Nothing is proved either way.
@@ -179,9 +190,10 @@ usage: scripts/e2e/dispatch-browser-rows-job.sh --commit <40 hex> --rows <file>
   --merge-with      a commit merged into --commit before the build, such as the base branch's tip.
   --control-commit  a commit whose web client the rows with "client": "control" are served.
   --repo            the public GitHub repository of the commits (default cybermonklabs/legion).
-  --rows            a JSON array of rows {label, spec, project, grep, client, expect}, such as
-                    packages/dispatch/e2e/textarea-list.rows.json. A row that expects fail names a
-                    grep.
+  --rows            a JSON array of rows {label, spec, project, grep, client, expect, fail_at},
+                    such as packages/dispatch/e2e/textarea-list.rows.json. A row that expects fail
+                    names a grep, and a fail_at: a Python regular expression for the place each of
+                    its failed tests must fail first.
   --image           the worker image the Job runs, by digest.
   --bucket          the Cloud Storage bucket the Job writes its results to.
   --object-prefix   the object prefix under that bucket.
@@ -362,12 +374,13 @@ if not isinstance(rows, list) or not rows:
     fail('the row list is no non-empty JSON array')
 seen = set()
 for row in rows:
-    if not isinstance(row, dict) or set(row) - {'label', 'spec', 'project', 'grep', 'client', 'expect'}:
-        fail('a row is no object of label, spec, project, grep, client and expect: %s' % json.dumps(row))
+    if not isinstance(row, dict) or set(row) - {'label', 'spec', 'project', 'grep', 'client', 'expect', 'fail_at'}:
+        fail('a row is no object of label, spec, project, grep, client, expect and fail_at: %s' % json.dumps(row))
     row.setdefault('project', 'chromium')
     row.setdefault('grep', None)
     row.setdefault('client', 'head')
     row.setdefault('expect', 'pass')
+    row.setdefault('fail_at', None)
     if not isinstance(row.get('label'), str) or not re.match(r'^[a-z0-9][-a-z0-9]{0,50}$', row['label']) or row['label'] in seen:
         fail('the row label %r is no unique lower-case name of letters, digits and hyphens' % row.get('label'))
     seen.add(row['label'])
@@ -385,6 +398,15 @@ for row in rows:
         fail('the row %s expects %r, not pass or fail' % (row['label'], row['expect']))
     if row['expect'] == 'fail' and row['grep'] is None:
         fail('the row %s expects fail and names no grep: a negative control holds only on the failure of the tests its grep names' % row['label'])
+    if row['expect'] == 'fail':
+        if not isinstance(row['fail_at'], str) or not row['fail_at']:
+            fail('the row %s expects fail and names no fail_at: a negative control holds only on the assertion its fail_at names' % row['label'])
+        try:
+            re.compile(row['fail_at'])
+        except re.error as error:
+            fail('the fail_at of the row %s is no Python regular expression: %s' % (row['label'], error))
+    elif row['fail_at'] is not None:
+        fail('the row %s expects pass and names a fail_at, which only a row that expects fail has' % row['label'])
 
 env = {
     'DBR_REPO': get('REPO'), 'DBR_COMMIT': get('COMMIT'), 'DBR_MERGE_WITH': get('MERGE_WITH'),
@@ -582,26 +604,36 @@ fi
 echo "======== the verdict ($results)"
 # One read of results.json prints the verdict and checks it. A verdict counts only when the Job ran
 # to its end and published its logs, and ran this run's inputs: results.json names no failure and
-# exit 0, logs.tar.gz is the archive whose digest it names, and its commit, merge_with and rows are
-# this harness's own, the rows as the manifest carries them with their defaults filled in. Anything
-# else proved nothing, and so does results.json the program cannot read: it exits 2 then, never the
-# 1 of a row that did not hold.
+# exit 0, logs.tar.gz is the archive whose digest it names, and its commit, merge_with,
+# control_commit and rows are this harness's own, the rows as the manifest carries them with their
+# defaults filled in. Anything else proved nothing, and so does results.json this read cannot
+# parse: it exits 2 then, never the 1 of a row that did not hold. The tested commit's code can
+# write results.json, so each value printed from it goes through the program's escape, with a line
+# feed printed as a space.
 verdict_exit=0
-python3 - "$results" "$manifest" "$commit" "$merge_with" "$logs_archive" << 'PYTHON' || verdict_exit=$?
-import hashlib, json, sys
+python3 -B - "$results" "$manifest" "$commit" "$merge_with" "$control_commit" "$logs_archive" "$program" << 'PYTHON' || verdict_exit=$?
+import hashlib, importlib.util, json, sys
 
-results_file, manifest, commit, merge_with, logs_archive = sys.argv[1:6]
+results_file, manifest, commit, merge_with, control_commit, logs_archive, program_file = sys.argv[1:8]
+try:
+    spec = importlib.util.spec_from_file_location('dispatch_browser_rows_job', program_file)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+except Exception as error:
+    print('not proved: the program %s could not be loaded: %s' % (program_file, error))
+    sys.exit(2)
+shown = lambda value: program.escape.sub('', str(value)).replace('\n', ' ')
 try:
     results = json.load(open(results_file))
-    print('tested:  %s (tree %s), %s merged with %s' % (results.get('tested_commit'), results.get('tested_tree'), results.get('commit'), results.get('merge_with') or 'nothing'))
+    print('tested:  %s (tree %s), %s merged with %s' % tuple(map(shown, (results.get('tested_commit'), results.get('tested_tree'), results.get('commit'), results.get('merge_with') or 'nothing'))))
     print('clients: %s' % json.dumps(results.get('entries')))
     for label, row in results.get('rows', {}).items():
-        print('%-28s exit=%-3s expect=%-4s held=%-5s %s' % (label, row['exit'], row['expect'], str(row['held']).lower(), ' '.join(count + ' ' + kind for count, kind in row['totals'])))
+        print('%-28s exit=%-3s expect=%-4s held=%-5s %s' % (shown(label), shown(row['exit']), shown(row['expect']), shown(row['held']).lower(), shown(' '.join(count + ' ' + kind for count, kind in row['totals']))))
         for title in row.get('failed_tests', []):
-            print('    failed: ' + title)
+            print('    failed: ' + shown(title))
     if results.get('failure'):
-        print('failure: ' + results['failure'])
-    print('verdict: %s' % results.get('verdict', 'none'))
+        print('failure: ' + shown(results['failure']))
+    print('verdict: %s' % shown(results.get('verdict', 'none')))
 
     container = json.load(open(manifest))['spec']['template']['spec']['containers'][0]
     rows = json.loads(next(item['value'] for item in container['env'] if item['name'] == 'DBR_ROWS'))
@@ -615,16 +647,19 @@ try:
     if results.get('commit') != commit or (results.get('merge_with') or '') != merge_with:
         problems.append("results.json is of %s merged with %s, not of this run's %s merged with %s"
                         % (results.get('commit'), results.get('merge_with') or 'nothing', commit, merge_with or 'nothing'))
+    if (results.get('control_commit') or '') != control_commit:
+        problems.append("results.json names the control commit %s, not this run's %s"
+                        % (results.get('control_commit') or 'none', control_commit or 'none'))
     found = results.get('rows') or {}
     if list(found) != [row['label'] for row in rows] or any(
             not isinstance(found[row['label']], dict) or any(found[row['label']].get(key) != value for key, value in row.items())
             for row in rows):
         problems.append("results.json's rows are not this run's rows")
     for problem in problems:
-        print('not proved: ' + problem)
+        print('not proved: ' + shown(problem))
     code = 2 if problems else {'pass': 0, 'fail': 1}.get(results.get('verdict'), 2)
 except Exception as error:
-    print('not proved: the results could not be read: %s' % error)
+    print('not proved: the results could not be read: %s' % shown(error))
     code = 2
 sys.exit(code)
 PYTHON

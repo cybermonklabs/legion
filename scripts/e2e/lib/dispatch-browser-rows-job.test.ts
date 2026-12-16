@@ -294,7 +294,7 @@ verdictHost.describe("row_verdict", () => {
   // Coloured as the reporter writes to a terminal or under FORCE_COLOR, which the verdict reads
   // through.
   verdictHost.test(
-    "an expect-fail row holds on the assertion its grep names and records its title",
+    "an expect-fail row holds on the assertion its fail_at names and records its title",
     () => {
       const verdict = rowVerdict(negativeControl, 1, [
         "",

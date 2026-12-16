@@ -259,8 +259,9 @@ The newline key also splits a later paragraph held directly by the item, keeping
 A paragraph inside a quote or child item belongs to that container instead.
 When changing a bullet to avoid a thematic break would join an adjacent list, nested markers move to lines of their own instead, keeping the lists separate and the cursor before the original words.
 A new numbered sublist starts at 1.
-One undo takes back one list key.
+One undo takes back one list key, and the cursor or selection goes back where it was before the key.
 In a writing box, words typed, pasted, dropped or written with an input method right before the second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the first item's own line, and the second marker moves to a line of its own under them, as in a document.
 Spaces at the start of words put in there, or typed alone there, add nothing, as in a document, and empty lines before pasted or dropped words are left out, as a document leaves them out.
+Where the box's length limit leaves no room for the second marker's own line, the words do not go in.
 Outside a list, `Tab` and `Shift+Tab` move focus as before, and a new line has no marker.
 Another key, or leaving the box, cancels a pending `Control+M` exit.
