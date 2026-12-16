@@ -711,4 +711,6 @@ func TestTheAppJWTIsNineMinutesFromAMinuteAgo(t *testing.T) {
 	}
 }
 
-func decodeSegment(segment string) ([]byte, error) { return base64.RawURLEncoding.DecodeString(segment) }
+func decodeSegment(segment string) ([]byte, error) {
+	return base64.RawURLEncoding.DecodeString(segment)
+}

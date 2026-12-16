@@ -1,0 +1,19 @@
+# tokens-no-advisory-lock: replicas read and replace the stored installation token without the
+# advisory lock they all take, so two replicas that find it due at once both mint, and each sends
+# a token the other's validators never received.
+# must fail: TestRotationMintsOnceAndRaisesTheGeneration
+# Applied with patch -p1 from a copy.
+--- a/packages/github/gateway/tokens/installation.go
++++ b/packages/github/gateway/tokens/installation.go
+@@ -107,10 +107,7 @@
+ 		return Token{}, false, &databaseError{err: err}
+ 	}
+ 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+-	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+-		"gateway.installation_tokens:"+strconv.FormatInt(installation, 10)); err != nil {
+-		return Token{}, false, &databaseError{err: err}
+-	}
++	// MUTANT: replicas read and replace the stored token without the lock they all take.
+ 	var stored *Token
+ 	var generation int64
+ 	var sealed []byte

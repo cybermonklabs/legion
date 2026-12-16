@@ -1,0 +1,19 @@
+# tokens-validators-survive-rotation: a rotation leaves the validators of older generations, and
+# those of generation 0 unused for a week, in place, so the table keeps rows no token can use.
+# must fail: TestRotationMintsOnceAndRaisesTheGeneration
+# Applied with patch -p1 from a copy.
+--- a/packages/github/gateway/tokens/installation.go
++++ b/packages/github/gateway/tokens/installation.go
+@@ -148,11 +148,7 @@
+ 		installation, next.Generation, t.sealed(installation, next.Generation, next.Value), next.Expires, answer.Permissions); err != nil {
+ 		return Token{}, false, &databaseError{err: err, minted: &next}
+ 	}
+-	if _, err := tx.Exec(ctx, `delete from gateway.validators where installation_id = $1
+-		and (generation <> 0 and generation < $2 or generation = 0 and used_at < now() - interval '7 days')`,
+-		installation, next.Generation); err != nil {
+-		return Token{}, false, &databaseError{err: err, minted: &next}
+-	}
++	// MUTANT: a rotation leaves the older generations' validators in place.
+ 	if _, err := tx.Exec(ctx, "select pg_notify($1, $2)", channel, strconv.FormatInt(installation, 10)); err != nil {
+ 		return Token{}, false, &databaseError{err: err, minted: &next}
+ 	}
