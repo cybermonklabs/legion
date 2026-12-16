@@ -20,6 +20,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -227,8 +228,9 @@ func sizedPlan(sizes map[string]string, notes string) string {
 // that list the blocks answer 200, no 409 DOC_SCHEMA, with each size's minutes. The previous build
 // then saves the text it read with another paragraph changed, 201.
 //
-// Negative control: this tree at the head before it took sizes refuses the upload, 400
-// INVALID_MARKDOWN (this Dispatch build reads attribute "size" ... but cannot write it yet).
+// Negative control: a tree that reads size but cannot create it, and writes it only as its store's
+// manifest allows, with no write in the version-16 build's grammar, refuses the upload, 400
+// INVALID_MARKDOWN: its parse takes no size spelled 1h30m or 2h, and its check no first size.
 func TestASizeThisBuildWritesReadsOnThePreviousBuild(t *testing.T) {
 	t.Parallel()
 	builds, previous, current := requireSizeBuilds(t)
@@ -311,15 +313,38 @@ func previousPageSetsSize(t *testing.T, builds *twoBuilds, artifactID, want, id 
 // new document. Each stored version writes every size as its count followed by one `m`, which the
 // previous build reads back.
 //
-// Negative control: this tree at the head before it took sizes takes only the first upload, and
-// refuses the other three, 400 INVALID_MARKDOWN.
+// A previous build whose own manifest does not create size yet writes a size only as its code
+// does: one with the bridge this tree carries takes the spelling 1h30m, and one without it, such as
+// a release cut from main after size was declared and before the bridge, refuses it, so it writes
+// no size this tree could read. The row asks that build's markdown round trip (POST
+// /api/v2/markdown-round-trips) about a plan whose task spells 1h30m, which reads no row of the
+// store, and skips, saying so, where it is refused.
+//
+// Negative control: a tree that reads size but cannot create it, and writes it only as its store's
+// manifest allows, with no write in the version-16 build's grammar, takes only the first upload,
+// and refuses the other three, 400 INVALID_MARKDOWN.
 func TestASizeThePreviousBuildWritesReadsAndSavesOnThisBuild(t *testing.T) {
 	t.Parallel()
 	builds, previous, current := requireSizeBuilds(t)
+	previousManifest := readManifest(t, builds.build.path("pmdoc", "schema", "blocks.json"))
+	_, creatableSince := previousManifest.declared()["plan_task.size"].numbers()
+	if creatableSince > previousManifest.Version {
+		probe := previous.send(t, http.MethodPost, "/api/v2/markdown-round-trips",
+			jsonBody(t, map[string]any{"markdown": sizedPlan(map[string]string{"a": "1h30m"}, "Notes.")}), asUser(dispatchTestLogin))
+		switch {
+		case probe.status == http.StatusOK:
+			t.Logf("the %s's manifest (version %d) creates size only from %d, and its round trip takes a size spelled 1h30m, so it writes sizes in the version-16 build's grammar; no refusal of a first size to check",
+				builds.previousName(), previousManifest.Version, creatableSince)
+		case probe.header.Get(contracts.TextRefusalHeader) != "":
+			t.Skipf("the %s's manifest (version %d) creates size only from %d, and its round trip refuses a size spelled 1h30m (%s): it writes no size in the grammar of the build that stored the `m` form, so it has no write of a size for this tree to read",
+				builds.previousName(), previousManifest.Version, creatableSince, probe)
+		default:
+			t.Fatalf("the %s's round trip of a plan whose task spells 1h30m: %s, want 200 or a refusal of the text", builds.previousName(), probe)
+		}
+	}
 	issue := sizeIssue(t, current, "Sizes the previous build writes")
 
-	previousManifest := readManifest(t, builds.build.path("pmdoc", "schema", "blocks.json"))
-	if _, creatableSince := previousManifest.declared()["plan_task.size"].numbers(); creatableSince <= previousManifest.Version {
+	if creatableSince <= previousManifest.Version {
 		first, _ := sizeUpload(t, previous, issue, "first.md", sizedPlan(map[string]string{"a": "90m"}, "Notes."))
 		var refusal struct {
 			Error string `json:"error"`
@@ -330,8 +355,6 @@ func TestASizeThePreviousBuildWritesReadsAndSavesOnThisBuild(t *testing.T) {
 		} else {
 			t.Logf("leftover: the %s refuses the first size of a new document on the store this tree migrated: %s", builds.previousName(), first)
 		}
-	} else {
-		t.Logf("the %s's manifest (version %d) does not create size itself, so it writes a first size as this tree does; no refusal to check", builds.previousName(), previousManifest.Version)
 	}
 
 	seeded, plan := sizeUpload(t, current, issue, "plan.md", sizedPlan(nil, "Notes."))
