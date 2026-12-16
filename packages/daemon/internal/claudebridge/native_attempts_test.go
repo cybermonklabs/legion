@@ -1,13 +1,18 @@
 package claudebridge
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 // The person's message has one legacy UUID, dispatchUUID, which a client that predates attempt
@@ -733,8 +738,10 @@ func mintedRow(t *testing.T, uuid, source string, at time.Time, content []map[st
 // attachment Claude Code writes for an input that came mid-turn, and a picture's markdown, which
 // reaches Claude Code as a block of its own, is no word of the row. A row 1.5 s before the message
 // takes the card; one 3 s before takes none. Each row takes one card: of two Sends of the same
-// words, only one of which Claude Code took, one card is taken and the other is written once. Any
-// row at a start that found a journal takes no card, which is written once.
+// words, only one of which Claude Code took, the first card is taken and the second, which finds
+// the row taken, is refused transcript_unread and not written either. A journal a start left that
+// never read the restored transcript, as one refused before Claude Code started leaves, leaves the
+// rule on: the card is taken.
 func TestAtAnUnjournaledStartACardIsTakenByTheRestoredRowOfItsWords(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 11, 24, 45, 997_000_000, time.UTC)
 	rowAt := time.Date(2026, 12, 15, 11, 24, 46, 23_000_000, time.UTC)
@@ -817,19 +824,21 @@ func TestAtAnUnjournaledStartACardIsTakenByTheRestoredRowOfItsWords(t *testing.T
 		r := relaunchedRig(t, nil, mintedRow(t, minted, "", rowAt, textBlock(legacyRowWords)), nil)
 		second := upgradeCard(t, "second-card", other, legacyRowWords, issued)
 		taken(t, r, card)
-		written(t, r, second)
+		cards := r.dialInbox()
+		cards.writeLine(second)
+		cards.refusedAs("second-card", codeTranscriptUnread)
 		r.quiet()
-		writtenOnce(t, r, second)
+		notWritten(t, r, second)
 		if n := r.writes(cardUUID); n != 0 {
 			t.Fatalf("the card the row took was written %d times, want never:\n%s", n, r.recorded())
 		}
 	})
-	t.Run("a start that found a journal", func(t *testing.T) {
+	t.Run("a journal a start left that never read the transcript", func(t *testing.T) {
 		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 		r := relaunchedRig(t, []JournalRecord{start}, mintedRow(t, minted, "", rowAt, textBlock(legacyRowWords)), nil)
-		written(t, r, card)
+		taken(t, r, card)
 		r.quiet()
-		writtenOnce(t, r, card)
+		notWritten(t, r, card)
 	})
 }
 
@@ -858,8 +867,9 @@ func upgradeSend(t *testing.T, message, words string, issued time.Time) map[stri
 // resting on that row, and the model reads the Send once. A line that gives no time, as an older
 // plugin's, is handed over as before. A row 1.5 s before the message takes the line; one 3 s
 // before takes none, nor does a row a journal record names. Each row takes one Send: of two Sends
-// of the same words, only one of which Claude Code took, one is taken and the other written once.
-// Any row at a start that found a journal takes no line.
+// of the same words, only one of which Claude Code took, the first is taken and the second, which
+// finds the row taken, is refused transcript_unread and never written. A journal a start left that
+// never read the restored transcript leaves the rule on: the line is taken.
 func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRowOfItsWords(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 14, 27, 27, 816_000_000, time.UTC)
 	rowAt := time.Date(2026, 12, 15, 14, 27, 45, 661_000_000, time.UTC)
@@ -934,14 +944,205 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRow
 		r := relaunchedRig(t, nil, row, nil)
 		second := upgradeSend(t, other, words, issued)
 		taken(t, r, send)
-		handedOver(t, r, second)
-		if n := r.writes(sendUUID); n != 0 {
-			t.Fatalf("the Send the row took was written %d times, want never:\n%s", n, r.recorded())
+		inbox := r.dialInbox()
+		inbox.writeLine(second)
+		inbox.refusedAs(second["id"].(string), codeTranscriptUnread)
+		r.quiet()
+		seenOnce(t, r)
+		if n := r.writes(second["uuid"].(string)); n != 0 {
+			t.Fatalf("the Send the row did not take was written %d times, want never:\n%s", n, r.recorded())
 		}
 	})
-	t.Run("a start that found a journal", func(t *testing.T) {
+	t.Run("a journal a start left that never read the transcript", func(t *testing.T) {
 		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 		r := relaunchedRig(t, []JournalRecord{start}, row, nil)
-		handedOver(t, r, send)
+		taken(t, r, send)
+		r.quiet()
+		seenOnce(t, r)
 	})
+}
+
+// countX1Message and countX2Message are the Dispatch messages of two Sends of the same words, X1
+// and X2, that a bridge which kept no journal had in flight when its pod went.
+const (
+	countX1Message = "5c1a0d7e-2b3f-4a6c-8d9e-0f1a2b3c4d5e"
+	countX2Message = "9e8d7c6b-5a49-4382-a716-151413121110"
+)
+
+// The upgrade once more, with two Sends of the same words in flight, X1 and X2: the bridge that
+// kept no journal had written X2, whose row Claude Code wrote under a UUID of its own, and never
+// X1. The current plugin sends a session's frames one after another, so X1's line comes, is
+// answered, and then X2's. X1 is taken on X2's row, which the rule cannot tell from X1's own, and
+// X2, which finds the one row of its words taken, is refused transcript_unread and never written:
+// Claude Code is written neither, so the model has read those words once, in X2's row. A restart
+// answers X2's line from the journal the same way. Where both were written, each takes its own
+// row, in order. Where the two wait together for the read that loads the restored transcript and
+// outnumber the one row, neither is taken: both are refused transcript_unread, and neither is
+// written. A rule that writes the Send that finds no row writes X2 twice; one that refuses at
+// equal counts refuses a Send whose own row is there.
+func TestAtAnUnjournaledStartTheSendsOfOneTextThatOutnumberItsRestoredRowsAreNeverWritten(t *testing.T) {
+	issued := time.Date(2026, 12, 15, 16, 2, 10, 250_000_000, time.UTC)
+	const words = "Upgrade row case N, Send X: reply with URNX."
+	const minted1, minted2 = "b1e2c3d4-5f60-4718-8a9b-0c1d2e3f4a51", "c2f3d4e5-6a71-4829-9bac-1d2e3f4a5b62"
+	x1 := upgradeSend(t, countX1Message, words, issued)
+	x2 := upgradeSend(t, countX2Message, words, issued.Add(4*time.Second))
+	rowOf := func(uuid string, at time.Time) string { return mintedRow(t, uuid, "", at, textBlock(words)) }
+	taken := func(t *testing.T, r *rig, line map[string]any, row string) {
+		t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(line)
+		r.takenOnceSynced(inbox, line["id"].(string))
+		if take := r.journalHolds(JournalTake, line["uuid"].(string)); take == nil || take.Row != row {
+			t.Fatalf("the journal's take of %s is %+v, want one resting on row %s", line["id"], take, row)
+		}
+	}
+	cannotTell := func(t *testing.T, r *rig, line map[string]any) {
+		t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(line)
+		inbox.refusedAs(line["id"].(string), codeTranscriptUnread)
+	}
+	nothingWritten := func(t *testing.T, r *rig) {
+		t.Helper()
+		r.quiet()
+		if recorded := r.recorded(); userWritesIn(recorded) != 0 || strings.Contains(recorded, words) {
+			t.Fatalf("Claude Code was written a Send of the restored row's words:\n%s", recorded)
+		}
+	}
+	t.Run("X1 never written and X2 written, one after the other", func(t *testing.T) {
+		rows := rowOf(minted2, issued.Add(5*time.Second))
+		r := relaunchedRig(t, nil, rows, nil)
+		taken(t, r, x1, minted2)
+		cannotTell(t, r, x2)
+		nothingWritten(t, r)
+		again := r.restartedWith(func(config string) {
+			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
+		})
+		cannotTell(t, again, x2)
+		nothingWritten(t, again)
+	})
+	t.Run("both written, one after the other", func(t *testing.T) {
+		r := relaunchedRig(t, nil, rowOf(minted1, issued.Add(2*time.Second))+rowOf(minted2, issued.Add(5*time.Second)), nil)
+		taken(t, r, x1, minted1)
+		taken(t, r, x2, minted2)
+		nothingWritten(t, r)
+	})
+	t.Run("two waiting together for the read, one row", func(t *testing.T) {
+		r := relaunchedRig(t, nil, rowOf(minted2, issued.Add(5*time.Second)), nil)
+		held := r.holdTranscriptIn("held")
+		inbox := r.dialInbox()
+		inbox.writeLine(x1)
+		inbox.writeLine(x2)
+		r.logged("Envoy delivery " + countX2Message + " waits")
+		r.readSucceeds(held, "", 1)
+		inbox.refusedAs(countX1Message, codeTranscriptUnread)
+		inbox.refusedAs(countX2Message, codeTranscriptUnread)
+		nothingWritten(t, r)
+	})
+}
+
+// refusedStartJournal runs a bridge of the session on a Claude configuration directory that
+// prepare readies, whose Claude Code cannot start, as a first start refused before Claude Code
+// starts is, and answers the journal file that start left.
+func refusedStartJournal(t *testing.T, prepare func(config string)) []byte {
+	t.Helper()
+	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
+	dir := t.TempDir()
+	prepare(dir)
+	env := append(rigEnviron(), "CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
+	for _, name := range providerSwitches {
+		env = append(env, name+"=")
+	}
+	cfg, err := Configure([]string{filepath.Join(dir, "no-claude-code"), "-p", "--resume", sessionID}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := &lockedBuffer{}
+	cfg.Stdin, cfg.Stdout, cfg.Log = strings.NewReader(""), io.Discard, logged
+	if _, err := Run(context.Background(), cfg); err == nil {
+		t.Fatalf("a bridge whose Claude Code cannot start ran; it logged:\n%s", logged)
+	}
+	data, err := os.ReadFile(claudelaunch.JournalPath(dir, sessionID))
+	if err != nil {
+		t.Fatalf("the refused start left no journal file: %v; it logged:\n%s", err, logged)
+	}
+	return data
+}
+
+// withJournal readies config with the journal file data and the restored transcript rows.
+func withJournal(t *testing.T, data []byte, rows string) func(config string) {
+	return func(config string) {
+		path := claudelaunch.JournalPath(config, sessionID)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
+	}
+}
+
+// The first start after a bridge that kept no journal, whose Claude Code had taken the person's
+// Send S, is refused before Claude Code starts: that start wrote the journal file, and loaded no
+// restored transcript. The next start still has the rule: S's line, which gives its frame's time,
+// is taken by the restored row of its words, so Claude Code runs S once. A rule that ends once a
+// journal file exists hands S to Claude Code a second time.
+func TestTheFirstStartRuleOutlivesAStartRefusedBeforeClaudeCodeStarts(t *testing.T) {
+	issued := time.Date(2026, 12, 15, 17, 40, 3, 120_000_000, time.UTC)
+	const words = "Upgrade row case R, Send S: reply with URRS."
+	const minted = "d3a4b5c6-7d8e-49fa-8b1c-2d3e4f5a6b73"
+	row := mintedRow(t, minted, "", issued.Add(1500*time.Millisecond), textBlock(words))
+	journal := refusedStartJournal(t, func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), row)
+	})
+	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, withJournal(t, journal, row), "-p", "--resume", sessionID)
+	send := upgradeSend(t, countX1Message, words, issued)
+	inbox := r.dialInbox()
+	inbox.writeLine(send)
+	r.takenOnceSynced(inbox, countX1Message)
+	if take := r.journalHolds(JournalTake, send["uuid"].(string)); take == nil || take.Row != minted {
+		t.Fatalf("the journal's take of S is %+v, want one resting on row %s; the bridge logged:\n%s", take, minted, r.log)
+	}
+	r.quiet()
+	if recorded := r.recorded(); userWritesIn(recorded) != 0 || strings.Contains(recorded, words) {
+		t.Fatalf("Claude Code read S a second time:\n%s", recorded)
+	}
+}
+
+// A rollback ran a bridge that kept no journal on a session whose journal a later bridge left, and
+// its Claude Code took the person's Send S just before its pod went; the roll forward starts a
+// bridge that finds that old journal. The restored transcript holds S's row past every row that
+// journal names, so the rule applies: S's line is taken by that row, and Claude Code runs S once.
+// A rule that ends once a journal file exists hands S to Claude Code a second time.
+func TestTheFirstStartRuleAppliesAtARollForward(t *testing.T) {
+	issued := time.Date(2026, 12, 15, 18, 5, 41, 640_000_000, time.UTC)
+	const words = "Upgrade row case F, Send S: reply with URFS."
+	const minted = "e4b5c6d7-8e9f-4a0b-9c2d-3e4f5a6b7c84"
+	before := relaunchedRig(t, nil, "", nil)
+	earlier := upgradeSend(t, countX2Message, "say the Send before the rollback ran", time.Time{})
+	inbox := before.dialInbox()
+	inbox.writeLine(earlier)
+	before.takenOnceSynced(inbox, countX2Message)
+	before.stepEnds()
+	before.quiet()
+	transcript, err := os.ReadFile(filepath.Join(filepath.Dir(before.record), "projects", "project", sessionID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := string(transcript) + mintedRow(t, minted, "", issued.Add(900*time.Millisecond), textBlock(words))
+	r := before.restartedWith(func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
+	})
+	send := upgradeSend(t, countX1Message, words, issued)
+	inbox = r.dialInbox()
+	inbox.writeLine(send)
+	r.takenOnceSynced(inbox, countX1Message)
+	if take := r.journalHolds(JournalTake, send["uuid"].(string)); take == nil || take.Row != minted {
+		t.Fatalf("the journal's take of S is %+v, want one resting on row %s; the bridge logged:\n%s", take, minted, r.log)
+	}
+	r.quiet()
+	if recorded := r.recorded(); strings.Contains(recorded, words) {
+		t.Fatalf("Claude Code read S a second time:\n%s", recorded)
+	}
 }
