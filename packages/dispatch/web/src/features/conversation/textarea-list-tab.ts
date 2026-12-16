@@ -22,6 +22,7 @@ import {
   itemTabEdit,
   joinSublist,
   liftItems,
+  movedColumn,
   moveItem,
   type Sublist,
   sublistOf,
@@ -37,6 +38,7 @@ import {
   needsSpaceAt,
   ownLineItem,
   placeMarker,
+  wordsAfterBoxBelow,
   wordsPlace,
 } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
@@ -97,9 +99,11 @@ export function listTabEdit(
     const own = ownLineItem(text, continued.item, blocks);
     if (own === undefined) return undefined;
     const edit = itemTabEdit(text, own.start, own.found, outdent);
-    return edit === undefined || changesNothing(edit)
-      ? edit
-      : spaceRewrittenLines(text, edit, blocks);
+    if (edit === undefined || changesNothing(edit)) return edit;
+    const spaced = spaceRewrittenLines(text, edit, blocks);
+    const words = caretPastBox(text, own.found.item, own.found.quotes);
+    if (words === undefined || caret >= words) return spaced;
+    return { ...spaced, map: (position) => spaced.map(position === caret ? words : position) };
   }
   if (candidate === undefined) return undefined;
   const item = caretLineItem(text, start, caret, blocks);
@@ -112,6 +116,19 @@ export function listTabEdit(
   if (words === caret) return edit;
   const placed = afterOpeners(text, item.nodes, words);
   return { ...edit, map: (position) => edit.map(position === caret ? placed : position) };
+}
+
+/** Where the Proof editor's caret stands at the start of the words of `item`, read inside
+ *  `quotes` quotes: past the task's box that opens them on the line after a marker that nothing
+ *  follows (`wordsAfterBoxBelow`) and the opening delimiters of the marks they open with
+ *  (`afterOpeners`). A caret on that line before them, in its indent or in the box, goes there, as
+ *  one on the marker line does. Undefined for any other item. */
+function caretPastBox(text: string, item: Item, quotes: number): number | undefined {
+  const head = selectionMarker(text, item, quotes);
+  const first = item.children[0];
+  if (head === undefined || first?.type !== "paragraph") return undefined;
+  const words = wordsAfterBoxBelow(text, item, head);
+  return words === undefined ? undefined : afterOpeners(text, first.children, words);
 }
 
 /** `edit`, a list key's edit of `text`, with a space put at `at`, right after the bare marker, or
@@ -330,7 +347,8 @@ function sinkItem(
     target.sublist = sublistOf(text, other, quotes);
   }
   const { sublist, token } = joinSublist(text, edits, target.sublist, head);
-  const opening = itemOpening(text, item, head, target.paragraphEnd, quotes);
+  const column = movedColumn(head, by, token);
+  const opening = itemOpening(text, item, head, target.paragraphEnd, quotes, column);
   const placed = moveItem(text, item, head, by, token, edits, opening);
   if (placed === undefined) return false;
   if (blanks !== undefined) edits.push(blanks);

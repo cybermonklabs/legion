@@ -12,6 +12,7 @@ import {
   interruptingToken,
   type ListMarker,
   marker,
+  markerAt,
   nextMarker,
   numberedMarker,
   selectionMarker,
@@ -168,14 +169,16 @@ function lineIsBlank(text: string, line: SourceLine, depth: number): boolean {
 }
 
 /** Moves whole lines in [start, end) by `shift` columns at container ordinal `depth`. A partial
- *  first line belongs to the caller; blank lines move only when code or HTML holds them. */
+ *  first line belongs to the caller; blank lines move only when code or HTML holds them. A bare
+ *  marker that starts at one of `bare` takes no space after it (`bareAboveBoxes`). */
 export function shiftLines(
   text: string,
   start: number,
   end: number,
   shift: number,
   depth: number,
-  edits: SourceEdit[]
+  edits: SourceEdit[],
+  bare: ReadonlySet<number> = new Set()
 ): void {
   if (shift === 0) return;
   let at = lineStart(text, start);
@@ -193,12 +196,38 @@ export function shiftLines(
       (!blank || line.verbatim) &&
       (!blank || line.end > (line.pieces[lastQuote]?.end ?? line.start))
     ) {
-      writeLine(line, shift, lineTarget(line, depth), edits);
+      const last = line.pieces.at(-1);
+      const to = last?.kind === "list" && bare.has(last.start) ? last.start : line.end;
+      writeLine(line, shift, lineTarget(line, depth), edits, line.start, to);
     }
     const next = text.indexOf("\n", at);
     if (next === -1) break;
     at = next + 1;
   }
+}
+
+/** Where the markers of the items among `nodes`, at any depth, start, of each item that opens its
+ *  words on the line after its marker line with the task's box GFM reads there only while nothing
+ *  follows the marker (`boxOpensBelow`): a key that moves their lines keeps those markers bare,
+ *  as it does the marker of the item it moves (`moveItem`). */
+function bareAboveBoxes(text: string, nodes: readonly Block[]): Set<number> {
+  const bare = new Set<number>();
+  const visit = (blocks: readonly Block[]) => {
+    for (const node of blocks) {
+      if (node.type === "list") {
+        for (const item of node.children) {
+          const at = item.position?.start.offset;
+          const head = at === undefined ? undefined : markerAt(text, at);
+          if (head !== undefined && boxOpensBelow(text, item, head)) bare.add(head.at);
+          visit(item.children);
+        }
+      } else if (holdsBlocks(node)) {
+        visit(node.children);
+      }
+    }
+  };
+  visit(nodes);
+  return bare;
 }
 
 /** A new marker with no words cannot keep lazy paragraph lines without their missing containers.
@@ -281,17 +310,19 @@ export interface Opening {
 }
 
 /** What the marker line of `item`, whose marker `head` reads, holds once its first block goes on
- *  it (`itemOpening`): the edits that put that block's first line there, after the marker or the
- *  box and one space, or `words` where the line already holds the item's words, and `none` where
- *  the item holds nothing more or its first block cannot go there. A list goes there where it can
- *  interrupt a paragraph, a bullet list or one numbered from 1, and its first item's line then
- *  holds words, its own or those its first block puts there in turn; its marker keeps its column
- *  past the item's content column. Over another block, a box alone is the words CommonMark reads. */
+ *  it (`itemOpening`), where that line's content then starts at `column`: the edits that put that
+ *  block's first line there, after the marker or the box and one space, or `words` where the line
+ *  already holds the item's words, and `none` where the item holds nothing more or its first block
+ *  cannot go there. A list goes there where it can interrupt a paragraph, a bullet list or one
+ *  numbered from 1, and its first item's line then holds words, its own or those its first block
+ *  puts there in turn; its marker keeps its column past the item's content column. Over another
+ *  block, a box alone is the words CommonMark reads. */
 function markerLineOpening(
   text: string,
   item: Item,
   head: ListMarker,
-  quotes: number
+  quotes: number,
+  column: number
 ): Opening | "words" | "none" {
   if (!holdsBoxOrNothing(text, head)) return "words";
   const opening = openingWords(text, item, head);
@@ -310,7 +341,7 @@ function markerLineOpening(
   }
   if (opening !== undefined) {
     const joined = put(head.tokenEnd, opening);
-    return { ...joined, edits: [...joined.edits, ...boxAsWords(text, head, opening)] };
+    return { ...joined, edits: [...joined.edits, ...boxAsWords(text, head, opening, column)] };
   }
   const first = item.children[0];
   const start = first?.position?.start.offset;
@@ -318,9 +349,10 @@ function markerLineOpening(
   const inner = first.children[0];
   const innerHead = inner === undefined ? undefined : marker(text, inner, quotes);
   if (innerHead === undefined || !interruptingToken(innerHead.token)) return "none";
-  const rest = markerLineOpening(text, inner, innerHead, quotes);
-  if (rest === "none") return "none";
   const past = Math.max(0, innerHead.indent - contentIndent(head));
+  const innerColumn = column + past + innerHead.token.length + 1;
+  const rest = markerLineOpening(text, inner, innerHead, quotes, innerColumn);
+  if (rest === "none") return "none";
   const own = put(head.tokenEnd, innerHead.at, " ".repeat(1 + past));
   if (rest === "words") return own;
   return { ...own, edits: [...own.edits, ...rest.edits], words: rest.words };
@@ -328,14 +360,16 @@ function markerLineOpening(
 
 /** The edit that keeps the task's box at `at`, which opens the words of the item whose marker
  *  `head` reads on the line after its marker line, the words it is, once a key joins that line
- *  onto the marker line (`markerLineOpening`): GFM reads it as words where it is not the item's
- *  first content (`opensItemContent`), as where a blank follows the marker, and on the marker line
- *  as the item's task box, so its `[` takes a backslash, as the Proof editor writes it there. None
- *  where GFM reads it as the item's box already, where no box opens the words, and where the line
- *  holds columns of a tab its indent cuts, which the join writes before the words: the key then
- *  writes the task, and the read-back refuses it (`readsBack`). */
-function boxAsWords(text: string, head: ListMarker, at: number): SourceEdit[] {
-  if (!taskBoxAt(text, at, "gfm") || opensItemContent(text, head.at, at)) return [];
+ *  onto the marker line at `column` (`markerLineOpening`): GFM reads it as words where it is not
+ *  the item's first content (`opensItemContent`), as where a blank follows the marker, and on the
+ *  marker line as the item's task box where it is one at that column, as a `[\t]` box is only
+ *  where its tab is one column wide (`taskBoxAt`), so its `[` takes a backslash, as the Proof
+ *  editor writes it there; the box's bytes stay. None where GFM reads it as the item's box
+ *  already, where no box opens the words there, and where the line holds columns of a tab its
+ *  indent cuts, which the join writes before the words: the key then writes the task, and the
+ *  read-back refuses it (`readsBack`). */
+function boxAsWords(text: string, head: ListMarker, at: number, column: number): SourceEdit[] {
+  if (!taskBoxAt(text, at, "gfm", column) || opensItemContent(text, head.at, at)) return [];
   if (sourceLine(text, at).remainder > 0) return [];
   return [{ end: at + 1, start: at, text: "\\[" }];
 }
@@ -348,21 +382,35 @@ function boxAsWords(text: string, head: ListMarker, at: number): SourceEdit[] {
  *  line, or with a list that can go on the marker line, its first block's first line goes there
  *  (`- more`, `- [ ] more`, `- - kid`): the line break and the next line's indent go, and the
  *  first edit ends at the marker line's end, which then stands right before the words or the
- *  inner marker. Undefined where the line opens right after no paragraph, and where the item
- *  holds nothing more or opens with another block, such as code, a quote or a heading: the key
- *  then moves the marker line as it stands, and the read-back refuses a move that the paragraph
- *  would take in. Undefined too for a box alone over another block, which CommonMark reads as
- *  words, and for a marker after another on its line. */
+ *  inner marker. `column` is where that line's content then starts (`movedColumn`). Undefined
+ *  where the line opens right after no paragraph, and where the item holds nothing more or opens
+ *  with another block, such as code, a quote or a heading: the key then moves the marker line as
+ *  it stands, and the read-back refuses a move that the paragraph would take in. Undefined too for
+ *  a box alone over another block, which CommonMark reads as words, and for a marker after
+ *  another on its line. */
 export function itemOpening(
   text: string,
   item: Item,
   head: ListMarker,
   paragraphEnd: number | undefined,
-  quotes: number
+  quotes: number,
+  column: number
 ): Opening | undefined {
   if (head.split !== undefined || !followsParagraph(text, head, paragraphEnd)) return undefined;
-  const line = markerLineOpening(text, item, head, quotes);
+  const line = markerLineOpening(text, item, head, quotes, column);
   return line === "words" || line === "none" ? undefined : line;
+}
+
+/** The column, from the start of its line, at which the content of the item whose marker `head`
+ *  reads starts once a key moves the marker `by` columns and writes `token` for it, as the parser
+ *  sets its content column: past the line's quotes and the prefixes that hold the item, or, for a
+ *  marker split onto a line of its own, past that line's prefix, which writes a footnote
+ *  definition's label as the four columns of a later line, not as the label's own columns. */
+export function movedColumn(head: ListMarker, by: number, token: string): number {
+  const nextIndent = head.indent + by;
+  const quoteSpace = head.needsQuoteSpace && nextIndent > 0 ? 1 : 0;
+  const base = head.split === undefined ? head.baseColumn : head.split.prefix.length;
+  return base + quoteSpace + contentIndent(head) + by + token.length - head.token.length;
 }
 
 /** Re-indents the source lines of `item`, whose marker `head` reads: its marker line by `by`, with
@@ -388,10 +436,6 @@ export function moveItem(
   if (end === undefined) return undefined;
   const nextIndent = head.indent + by;
   const quoteSpace = head.needsQuoteSpace && nextIndent > 0 ? 1 : 0;
-  // A marker split onto a line of its own stands past that line's prefix, which writes a footnote
-  // definition's label as the four columns of a later line, not as the label's own columns.
-  const nextBase =
-    (head.split === undefined ? head.baseColumn : head.split.prefix.length) + quoteSpace;
   const line = sourceLine(text, head.at);
   const depth = itemDepth(text, head);
   // The opening rewrites the marker line from where it starts on, so the line's own writing stops
@@ -427,8 +471,8 @@ export function moveItem(
     rest = lineEndAt(text, inner);
     writeLine(sourceLine(text, inner), 0, inner, edits, inner);
   }
-  shiftLines(text, rest, end, delta, depth, edits);
-  return { column: nextBase + content, content, end };
+  shiftLines(text, rest, end, delta, depth, edits, bareAboveBoxes(text, item.children));
+  return { column: movedColumn(head, by, token), content, end };
 }
 
 /** The edit that takes out the blank lines between the marker line of an empty item, whose marker
@@ -673,23 +717,23 @@ function liftStep(
   if (head === undefined) return false;
   const token = liftToken(text, list, parent, head, lifts, lift, edits);
   const { last } = lift;
-  const indent =
-    lifts || last === undefined
+  const by =
+    (lifts || last === undefined
       ? parent.indent
-      : last.column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
+      : last.column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0)) - head.indent;
   // The first adopted item comes right after the lifted item's last paragraph, where one ends
   // it. Where its marker line holds nothing but its marker and box, it goes on as the document
   // editor writes it there (`itemOpening`).
   const firstAdopted = !lifts && last !== undefined && index === last.index + 1;
   const paragraphEnd = firstAdopted ? endingParagraph(list.children[last.index]) : undefined;
-  const opening = itemOpening(text, item, head, paragraphEnd, quotes);
+  const opening = itemOpening(text, item, head, paragraphEnd, quotes, movedColumn(head, by, token));
   // A lifted item that holds nothing keeps the first item it takes in only with no blank line
   // between them.
   if (firstAdopted && list.children[last.index].children.length === 0) {
     const blanks = blanksAfterEmptyItem(text, last.head, head.at - head.indentEnd);
     if (blanks !== undefined) edits.push(blanks);
   }
-  const placed = moveItem(text, item, head, indent - head.indent, token, edits, opening);
+  const placed = moveItem(text, item, head, by, token, edits, opening);
   if (placed === undefined) return false;
   if (lifts) {
     moved.push({ at: head.at, marker: token, to: { item: parent.at, kind: "beside" } });
@@ -810,7 +854,15 @@ function liftBlocksAfter(
   if (takenIn !== undefined && !ended && firstIndent + shift >= takenIn.content) {
     shift = last.content - firstIndent;
   }
-  shiftLines(text, blocksStart, blocksEnd, shift, itemDepth(text, parent), edits);
+  shiftLines(
+    text,
+    blocksStart,
+    blocksEnd,
+    shift,
+    itemDepth(text, parent),
+    edits,
+    bareAboveBoxes(text, after)
+  );
   // The lifted item ends with the list its taken-in items stand in, or else with its own.
   const ending = takenIn?.token ?? sublistOf(text, list.children[last.index], quotes)?.last;
   const apart = apartEdits(text, after, ending, quotes);
@@ -916,7 +968,8 @@ function itemSinkPlan(
   if (!fits(found.item, found.depth + 2)) return "unchanged";
   const edits: SourceEdit[] = blanks === undefined ? [] : [blanks];
   const { token } = joinSublist(text, edits, sublistOf(text, previous, quotes), current);
-  const opening = itemOpening(text, found.item, current, endingParagraph(previous), quotes);
+  const column = movedColumn(current, by, token);
+  const opening = itemOpening(text, found.item, current, endingParagraph(previous), quotes, column);
   const placed = moveItem(text, found.item, current, by, token, edits, opening);
   if (placed === undefined) return undefined;
   const moved: MovedBlock[] = [

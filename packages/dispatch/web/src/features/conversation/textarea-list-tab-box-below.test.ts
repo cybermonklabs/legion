@@ -171,3 +171,211 @@ for (const caret of [16, 17]) {
     expect(tasks(moved)).toEqual(tasks("- Al0x\n  - Xx2x\n  -\n    [x]"));
   });
 }
+
+/** `text` with each line in a quote. */
+function quoted(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+}
+
+/** `text` as a footnote's definition: its first line after the label, each later one four columns
+ *  in. */
+function defined(text: string): string {
+  return text
+    .split("\n")
+    .map((line, index) => (index === 0 ? `[^1]: ${line}` : `    ${line}`))
+    .join("\n");
+}
+
+// A bare marker whose item's task box opens the next line keeps no space after it wherever the
+// key moves its line: also where a moved item holds it, at any depth, in a quote and in a
+// footnote's definition, as the editor keeps the task. A blank after the marker, a box on the
+// marker line, a taken-in item and a list after the old list move as they did.
+for (const [plain, outdent, moved] of [
+  [
+    "- Pa0x\n- Al0x\n  - Br1x\n  -\n    [x] Qu9x",
+    false,
+    "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [x] Qu9x",
+  ],
+  [
+    "- Pa0x\n- Al0x\n  - Br1x\n  -\n    [X] Qu9x",
+    false,
+    "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [X] Qu9x",
+  ],
+  [
+    "- Pa0x\n- Al0x\n  - Br1x\n  -\n    [x]\n    Qu9x",
+    false,
+    "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [x]\n      Qu9x",
+  ],
+  [
+    "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [x] Qu9x",
+    true,
+    "- Pa0x\n- Al0x\n  - Br1x\n  -\n    [x] Qu9x",
+  ],
+  [
+    "1. Pa0x\n2. Al0x\n   1. Br1x\n   2.\n      [x] Qu9x",
+    false,
+    "1. Pa0x\n   1. Al0x\n      1. Br1x\n      2.\n         [x] Qu9x",
+  ],
+  [
+    "1. Pa0x\n   1. Al0x\n      1. Br1x\n      2.\n         [ ] Qu9x",
+    true,
+    "1. Pa0x\n2. Al0x\n   1. Br1x\n   2.\n      [ ] Qu9x",
+  ],
+  [
+    "- Pa1x\n  - Pa0x\n    - Al0x\n      - Br1x\n      -\n        [x] Qu9x",
+    true,
+    "- Pa1x\n  - Pa0x\n  - Al0x\n    - Br1x\n    -\n      [x] Qu9x",
+  ],
+  [
+    "- Pa0x\n- Al0x\n  - Br1x\n  - \n    [x] Qu9x",
+    false,
+    "- Pa0x\n  - Al0x\n    - Br1x\n    - \n      [x] Qu9x",
+  ],
+  ["- Pa0x\n- Al0x\n  - Br1x\n  - [x] Qu9x", false, "- Pa0x\n  - Al0x\n    - Br1x\n    - [x] Qu9x"],
+] as const) {
+  for (const holder of [(text: string) => text, quoted, defined]) {
+    const before = holder(plain);
+    test(`${outdent ? "Shift+Tab" : "Tab"} keeps the task of a held item's box below its bare marker: ${JSON.stringify(before)}`, async () => {
+      const edit = listTabEdit(before, before.indexOf("Al0x") + 1, outdent);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const after = applyEdit(before, edit);
+      expect(after).toBe(holder(moved));
+      const editor = await editorTab(before, outdent, ["Al0x", 1]);
+      if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
+      expect(tasks(after)).toEqual(tasks(editor));
+    });
+  }
+}
+
+for (const [before, outdent, words, after] of [
+  [
+    "- Pa0x\n  - Br1x\n  - Ch3x\n  -\n    [x] Qu9x",
+    true,
+    "Br1x",
+    "- Pa0x\n- Br1x\n  - Ch3x\n  -\n    [x] Qu9x",
+  ],
+  [
+    "- Pa0x\n  - Br1x\n  + Ot5x\n  +\n    [x] Qu9x",
+    true,
+    "Br1x",
+    "- Pa0x\n- Br1x\n  + Ot5x\n  +\n    [x] Qu9x",
+  ],
+] as const) {
+  test(`Shift+Tab keeps the task of a taken-in item's box below its bare marker: ${JSON.stringify(before)}`, async () => {
+    const edit = listTabEdit(before, before.indexOf(words) + 1, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    const editor = await editorTab(before, outdent, [words, 1]);
+    if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
+    expect(tasks(after)).toEqual(tasks(editor));
+  });
+}
+
+for (const [before, outdent, after] of [
+  [
+    "- Pa0x\n- Al0x\n  - Br1x\n  -\n    [x] Qu9x",
+    false,
+    "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [x] Qu9x",
+  ],
+  [
+    "- Pa0x\n  - Al0x\n    - Br1x\n    -\n      [x] Qu9x",
+    true,
+    "- Pa0x\n- Al0x\n  - Br1x\n  -\n    [x] Qu9x",
+  ],
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} over a selection keeps the task of a held item's box below its bare marker: ${JSON.stringify(before)}`, () => {
+    const from = before.indexOf("Al0x") + 1;
+    const edit = listSelectionTabEdit(before, from, before.indexOf("Qu9x") + 2, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+  });
+}
+
+// On a line of only markers right under an item's words, the box reads an empty item that holds a
+// task where GFM and the editor read the words of one paragraph (`paragraph`, the editor's); the
+// key keeps that marker bare too, which reads as the editor's paragraph, its soft line breaks as
+// spaces.
+for (const [before, outdent, paragraph, after] of [
+  [
+    "- W0x\n- W1x\n  *\n    [ ] W3x",
+    false,
+    "W1x * [ ] W3x",
+    "- W0x\n  - W1x\n    *\n      [ ] W3x",
+  ],
+  ["- W0x\n  - W1x\n    *\n      [x] W3x", true, "W1x * [x] W3x", "- W0x\n- W1x\n  *\n    [x] W3x"],
+  [
+    "- W0x\n-\n  [ ] W2x\n  *\n    [ ] W3x",
+    false,
+    "W2x * [ ] W3x",
+    "- W0x\n  - [ ] W2x\n    *\n      [ ] W3x",
+  ],
+  [
+    "- W0x\n- [ ] W2x\n  *\n    [ ] W3x",
+    false,
+    "W2x * [ ] W3x",
+    "- W0x\n  - [ ] W2x\n    *\n      [ ] W3x",
+  ],
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} keeps a bare marker under an item's words bare: ${JSON.stringify(before)}`, async () => {
+    const edit = listTabEdit(before, before.indexOf(paragraph.slice(0, 3)) + 1, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    const editor = await editorTab(before, outdent, [paragraph, 1]);
+    if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
+    const oneLine = (markdown: string) => JSON.stringify(tasks(markdown)).replace(/\\n/g, " ");
+    expect(oneLine(moved)).toBe(oneLine(editor));
+  });
+}
+
+// A `[\t]` box that a join puts on the marker line is GFM's box there only where its tab is one
+// column wide, so the join writes the backslash by the column the box then stands at, keeping the
+// box's bytes, as the editor keeps it words. A task's `[\t]` box that a move takes to another
+// column, where its tab is wider, would read as words, so the key changes nothing there.
+for (const [before, place, after] of [
+  ["1. Al0x\n2. \n   [\t] Qu9x", ["[\t] Qu9x", 5], "1. Al0x\n   1. \\[\t] Qu9x"],
+  ["> - Al0x\n> - \n>   [\t] Qu9x", ["[\t] Qu9x", 5], "> - Al0x\n>   - \\[\t] Qu9x"],
+] satisfies readonly (readonly [string, Place, string])[]) {
+  test(`Tab keeps a tab box words where a join puts it at a column that makes it a box: ${JSON.stringify(before)}`, async () => {
+    const edit = listTabEdit(before, before.indexOf("Qu9x") + 1, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    const editor = await editorTab(before, false, place);
+    if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
+    expect(tasks(moved)).toEqual(tasks(editor));
+  });
+}
+
+test("Tab changes nothing where a task's tab box would stand at a column that makes it words", () => {
+  const text = "- Al0x\n- [\t] Qu9x";
+  const edit = listTabEdit(text, text.indexOf("Qu9x") + 1, false);
+  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe(text);
+});
+
+// After the key, a caret on the task's marker line, in the indent before its box below, or in
+// that box, stands where the editor's does, after the box, at the start of the task's words, so a
+// word typed there stays the task's.
+for (const [before, outdent, carets, after] of [
+  ["- a\n-\n  [x] q", false, [4, 5, 8, 9, 10], "- a\n  - [x] q"],
+  ["- a\n  - b\n  -\n    [x] q", true, [10, 13, 18, 20], "- a\n  - b\n-\n  [x] q"],
+  ["- a\n  - x\n-\n  [x] q", false, [10], "- a\n  - x\n  -\n    [x] q"],
+  ["> - a\n>   - b\n>   -\n>     [x] q", true, [14, 27], "> - a\n>   - b\n> -\n>   [x] q"],
+] as const) {
+  for (const caret of carets) {
+    test(`${outdent ? "Shift+Tab" : "Tab"} leaves a caret before a task's box below its marker after the box: ${JSON.stringify(before)} at ${caret}`, () => {
+      const edit = listTabEdit(before, caret, outdent);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      const placed = edit.map(caret);
+      expect(placed).toBe(moved.indexOf("q"));
+      expect(tasks(`${moved.slice(0, placed)}Z${moved.slice(placed)}`)).toEqual(
+        tasks(moved.replace("] q", "] Zq"))
+      );
+    });
+  }
+}

@@ -269,6 +269,20 @@ export function boxBelowMarker(
   return { at, box: text.slice(at, at + TASK_BOX_WIDTH + blanks.length) };
 }
 
+/** Where the words of `item`, whose marker `head` reads, start past the task's box that opens
+ *  them on the line after its marker line (`boxOpensBelow`), as GFM reads them (`afterTaskBox`):
+ *  the Proof editor holds that box aside, and its caret has no place before those words.
+ *  Undefined for any other item. */
+export function wordsAfterBoxBelow(text: string, item: Item, head: ListMarker): number | undefined {
+  const first = item.children[0];
+  const start = first?.position?.start.offset;
+  const end = first?.position?.end.offset;
+  if (start === undefined || end === undefined || !boxOpensBelow(text, item, head)) {
+    return undefined;
+  }
+  return afterTaskBox(text, start, end);
+}
+
 /** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,
  *  a task's box aside (`holdsBoxOrNothing`), and its first paragraph goes on past that line: at
  *  that paragraph's start on the next line, or, after a box alone on the marker line, `[X]`
@@ -330,17 +344,21 @@ export function wordsSplitPlace(
 
 /** Where a list Tab puts `offset`, on the marker line whose marker `head` reads: as `itemPlace`
  *  reads it, but at the start of the words of `item`, the item `head` marks, where its marker line
- *  holds none and its first paragraph goes on past it (`openingWords`). If blanks follow an
- *  empty non-task item's marker, its one place is one character past the marker: its content
- *  column after a space, or the column a tab reaches, a spelling the editor never writes. A bare
- *  marker keeps its end, where Tab writes the space the caret then goes past. */
+ *  holds none and its first paragraph goes on past it (`openingWords`), past a task's box that
+ *  opens them there (`wordsAfterBoxBelow`). If blanks follow an empty non-task item's marker, its
+ *  one place is one character past the marker: its content column after a space, or the column a
+ *  tab reaches, a spelling the editor never writes. A bare marker keeps its end, where Tab writes
+ *  the space the caret then goes past. */
 export function wordsPlace(
   text: string,
   head: ListMarker,
   offset: number,
   item: Item | undefined
 ): number {
-  const words = item === undefined ? undefined : openingWords(text, item, head);
+  const words =
+    item === undefined
+      ? undefined
+      : (wordsAfterBoxBelow(text, item, head) ?? openingWords(text, item, head));
   if (words !== undefined) return words;
   if (blankStart(head) && head.padding !== "") return head.tokenEnd + 1;
   return itemPlace(text, head, offset);
