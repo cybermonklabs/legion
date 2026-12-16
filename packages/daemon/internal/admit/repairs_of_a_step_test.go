@@ -388,13 +388,13 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 					} else {
 						fact := intake.WorkerSilent{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
 							LastStep: fixedNow.Add(-6 * time.Hour), Bound: silenceBound}
-						result, err := intake.ApplyFact(context.Background(), pool, "supervise", "mixed-phase-silence", fact, twoStepsEngine())
+						result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "mixed-phase-silence", fact, twoStepsEngine())
 						if err != nil || result.Unspent != (tc.background && !tc.covered) {
 							t.Fatalf("apply the silence: %v, unspent %t; want unspent %t", err, result.Unspent, tc.background && !tc.covered)
 						}
 						background := intake.WorkerBackgroundStalled{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
 							ReportedAt: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
-						if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "mixed-phase-background", background, twoStepsEngine()); err != nil {
+						if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "mixed-phase-background", background, twoStepsEngine()); err != nil {
 							t.Fatal(err)
 						}
 						for _, kind := range []record.NoticeKind{"worker-silent", record.WorkerBackgroundStalledNotice} {
