@@ -4428,8 +4428,13 @@ const recoveryPruneInterval = time.Minute
 //     (api/delivery_sweep.go owedMessageAttempt, owedCommentAttempt);
 //   - the Legion facts consumer (startup_late_background.go:32, :39 at H) reads the events,
 //     observations and delivery changes past its cursors (legionfacts/feeds.go:916-1000);
-//   - the reference excerpt reconciliation, the compaction sweep and the reference forms drain
-//     (startup_store_loops.go:173, :177, :209) work their queues;
+//   - the reference excerpt reconciliation and the reference forms drain (startup_store_loops.go:173,
+//     :209) work their queues, and the compaction queue each process starts with its document service
+//     (docs/service.go:1247 at H and b8d58194, :1196 at W) compacts the documents that process wrote
+//     or read (compaction_queue.go:69), taking one off doc_compaction_owed once a compaction leaves no
+//     row above its fold point (compaction.go:303); the hourly compaction sweep
+//     (startup_store_loops.go:177) runs under document-compaction, an idle duty the exercise holds
+//     (identifierIdleDuties), so a document only it would compact stays owed;
 //   - delivery.DrainPending moves the pending changes at the target's boot (startup_database.go:99-104);
 //   - the BM25 counts fill (startup_store_loops.go:105-108) counts each long search text once its
 //     process serves, until it records its pass done (search_items_bm25_fill.done, migration
@@ -4468,7 +4473,10 @@ var recoveryOwedWork = []struct{ work, count string }{
 // appends, as the last row a request wrote, once it is identifierSuggestionSettle old, in a pass
 // that comes within identifierSuggestionPassGrace of that; a prune comes due within
 // recoveryWindowSpan and runs within recoveryPruneInterval, which is less. A work that takes
-// longer, as the hourly compaction sweep does, must owe nothing at all, and a timeout names it.
+// longer must owe nothing at all, and a timeout names it: the compaction queue compacts a document
+// no sooner than compactTail (docs/compaction.go:23) after its write, and under the tail-age rule
+// compactMaxTailAge (compaction_queue.go:27) after it, and the hourly compaction sweep, whose lease
+// the exercise holds, runs no pass at all.
 const recoveryDrainBound = 30*time.Second + identifierSuggestionSettle + identifierSuggestionPassGrace
 
 // recoveryDrivenDuties are the idle duties (identifierIdleDuties) the exercise leaves free: the
