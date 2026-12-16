@@ -984,9 +984,11 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 			seedAt(t, tx, member, at)
 		}
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: noPlan, Role: claim.RoleImplementer}))
+		// The task's counts are of the line it walked to its merge, where it was done.
 		seedPlan(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
 			[]PlanTask{{Issue: converted, Generation: 2, Task: "default", BlockText: "The project's default steps.",
-				StepsByDefault: true, State: TaskDone, Counts: counts}}, nil)
+				StepsByDefault: true, State: TaskDone, Place: TaskPlace{Kind: PlaceMerge}, Counts: counts}},
+			implementerSteps(converted, 2, "default"))
 		_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = any($1)`,
 			[]string{root.Key, converted, outside})
 		must(t, err)
