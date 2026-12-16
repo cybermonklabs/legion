@@ -32,6 +32,32 @@ Run every bun step from `<root>/packages/proof-editor`, where the editor harness
 - `build-key-census.ts`: the program that wrote `key-census-set1.json.gz`, which reads data files and Markdown only and imports no checkout code: `bun build-key-census.ts --scratch <directory holding l2760-audit/ and tester-*/> --table <intent table v21> --posted <directory of the posted comment exports> --supplement <file>… --out key-census-set1.json.gz`, with the supplements `tester-posted-probe-texts.json`, `tester-posted-probe-texts-v1-to-v2-delta.json`, `tester-posted-probe-texts-v2.json`, `tester-posted-probe-texts-v2-to-v3-delta.json`, `tester-posted-probe-texts-v3.json`, `tester-logged-probe-texts-v3.json`, `audit-probe-program-texts.json` and `reviewer-tierA-posted.json`. It reads a supplement only after its SHA-256 matches one that a plan names, leaves the rest of the supplements' extraction directory unread, writes each text in its LF form, and pipes the compact JSON through `gzip -9 -n`.
 - `key-census-corpus.ts`: set 1's loader and read-count shapes, and set 2's inputs (the audit entries, the generated texts and the reviewer's probe-data texts, with that file's digest) and list-item-line carets.
 - `validation/`: 15 readings of a real browser: the Markdown the server stored after the editor's Enter at the end of the first item's first line, no typing (`before`, the text; `start`, what was stored before the key; `after`, what was stored after it).
+- `browser-sample.ts`, `browser-sample.json` and `browser-sample.test.ts`: the browser sample of a finished run, its cases and the selection's tests (The browser sample, below).
+
+## The browser sample
+
+`browser-sample.json` holds key-stage cases of one finished `--go` run, which the browser check's `jobs/browser-probes/editor-sample.e2e.ts` replays in the real document editor in Chromium (`jobs/README.md`, browser, step 4): the stored Markdown after each case's key must be the Go rendering of the headless editor's document after it.
+So the sample checks the headless editor this tool judges every case against.
+
+`browser-sample.ts` reads the run's `records-*.jsonl`, `states-*.json`, `documents-*.json`, `renderings-*.json` and `compare-go/results.jsonl`, and picks, deduplicated, one case of each text-id family (the id's first two parts), one case of each class stratum in each key mode, and three cases from three texts of each class stratum.
+A class stratum is a class of `CLASSES` (`named.ts`) that one of the case's comparisons gives, right after the key or after typing, with `held-no-op` split by its kind and, for `read-back-refusal`, by its reason; the key modes are Enter at a caret (its line-end and mid-line cases alike), Tab and Shift+Tab at a caret, and Tab and Shift+Tab over a selection.
+Among a bucket's candidates it takes a case whose editor loaded the text as it is first, before one seeded with placeholders (`withPlaceholders`) or the box's reading (`boxReadingSeed`), then the lowest case id.
+Only the key is replayed: a case a typed-stage class picked is replayed at its key stage.
+It refuses to write a sample of 500 cases or more, and stops on a class `CLASSES` does not hold, a case without a Go rendering, or a text without its record.
+
+Each case holds the run's case fields (`id`, `textId`, `text`, `key`, `scope`, `place`, the key-stage `class`, every `classes` and `strata` of its comparisons, `seed` and `boxReadingSeed`), its `family`, `mode` and test `title` (`headless editor sample <part>/4: <id> [<strata>]`, the parts dealt round the cases in id order), and `editor`: the headless selection's anchor and head (`selection`), the shard and document indices, the document right before the key with its block ids left out (`beforeDoc`), `getMarkdown()` before and after the key (`beforeMarkdown`, `markdown`), `pmdoc.Render` after it (`goMarkdown`) and whether the key changed the document (`changed`).
+`counts` gives the cases per class, stratum, family and key mode, and how many were seeded; `control` is the lowest changed case of an unchanged seed whose Go rendering holds `Alpha`, with its first `Alpha` replaced by `Planted`, which the browser check's planted-word control must see fail.
+
+The committed sample is that of run `20261216T005149Z-43330afc2c5f-3881` (application 43330afc): 460 cases over 393 families, 411 Enter, 16 Tab and 17 Shift+Tab at a caret, 8 Tab and 8 Shift+Tab over a selection, 24 of them seeded.
+By class, a case counted under each class its comparisons give: `same` 394, `box-only` 64, `tab-empty-under-words` 31, `held-no-op` 26 (`first-item` 4, `first-level` 4, read-back refusals by reason: `outside-block-changed` 7, `moved-item-not-preserved` 5, `empty-item-read-as-words` 3, `typed-word-changes-later-block` 3), `editor-defect` 18, `typed-after-blank-paragraph` 12, `typed-syntax` 12, `typed-at-address-edge` 5, `typed-at-person-caret` 4, `typed-in-delimiters` 4, `split-space-in-mark` 3; no failing class appears in that run.
+Write it again, with the four `editor-sample-*` rows of `jobs/browser-probe-groups.json` and their frozen titles, from a directory that holds the run's `compare/head/` files, in `<root>/packages/proof-editor` of an installed checkout:
+
+```sh
+bun <tool>/browser-sample.ts <run id> <run>/compare/head <tool>/browser-sample.json <tool>/../jobs/browser-probe-groups.json
+```
+
+It prints `BROWSER_SAMPLE` and the counts.
+`bun test <tool>/browser-sample.test.ts` checks the selection on a few hand-made candidates.
 
 ## In this pod: `--stand-in`
 
