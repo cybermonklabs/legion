@@ -77,7 +77,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     stop (record.HoldTaskStopped); stopped at no act for a stop held from admitted, the stop of
 //     a task its owner stopped before its first act (workflow's stop of a waiting task); and done
 //     at its merge for verifying and done. A task it puts at a place takes its branch as its first
-//     start gives it (record.Store.AssignTaskBranch). A plan of several tasks is the test's, its
+//     start gives it (record.Store.StartTask). A plan of several tasks is the test's, its
 //     tasks standing where the test put them, but for verifying and done, where each task that is
 //     not done or left is moved to done, the task that merges at its merge, and each open run of
 //     the generation is ended.

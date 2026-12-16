@@ -394,8 +394,7 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 // start after the wait raises the entry and tells the task that start would have. Every move and
 // every stop of the task clears it (MoveTask, StopTask), and so does the end of its join (EndJoin);
 // a carry that carries its run copies it (CarryPlan). A task that is not running, whose step waits
-// for neither, or that the plan does not
-// hold is refused, naming it.
+// for neither, or that the plan does not hold is refused, naming it.
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
