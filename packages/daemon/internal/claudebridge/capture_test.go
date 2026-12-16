@@ -1820,12 +1820,22 @@ func TestCaptureHoldsTheRestOfALaterAnswerOnceAHandoverComes(t *testing.T) {
 	rig.setStoreFailure(unreachable)
 	passed := captureStart + captureText(0, "Unrecorded, before the hand-over.")
 	steps <- passed
-	resp, err := client.Do(captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall))
-	if err != nil {
-		t.Fatal(err)
+	type started struct {
+		resp *http.Response
+		err  error
 	}
-	body := captureReadAll(resp.Body)
-	testwait.Eventually(t, "the later answer's first block at the client while the store refuses", func() bool { return body.String() == passed })
+	head := make(chan started, 1)
+	req := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	go func() {
+		resp, err := client.Do(req)
+		head <- started{resp, err}
+	}()
+	got := testwait.ReceiveWithin(t, 10*time.Second, "the later answer's head", "the capture lets it through while the journal refuses its records", head)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	body := captureReadAll(got.resp.Body)
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the later answer's first block at the client while the store refuses", func() bool { return body.String() == passed })
 	// The store takes the hand-over's record and refuses again before the answer's next block.
 	seq, _, err := rig.handOver("during-the-later-answer", clock, func() { rig.setStoreFailure(nil) })
 	if err != nil {
