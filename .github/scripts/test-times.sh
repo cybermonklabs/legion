@@ -15,11 +15,13 @@
 #                              with the group runs it has not read (its runs.read) merged in by the
 #                              writer ($TEST_TIMES, a build of tools/bazelci/cmd/test-times),
 #                              whatever order they ended in, the newest GROUP_RUNS (5) of them. A
-#                              group run is a successful run of ci.yaml of a merge group, of the
+#                              group run is a successful run of ci.yaml of a merge group or of the
 #                              train (a dispatch of a force-march/ branch by an account of
-#                              TRAIN_ACTORS) or of main's schedule. The pair limits, the leg limits
-#                              of main's scheduled run, which runs the daily pair, are bound by the
-#                              newest completed scheduled run of main newer than the runs that bound
+#                              TRAIN_ACTORS), or a scheduled run of main whatever its conclusion,
+#                              of which the writer counts only the targets that passed where it
+#                              failed. The pair limits, the leg limits of main's scheduled run,
+#                              which runs the daily pair, are bound by the newest completed
+#                              scheduled run of main newer than the runs that bound
 #                              them, and by each run of main in PAIR_RUNS, a dispatch's list
 #                              (test-times.yaml's input pair-runs). With no new run the table is
 #                              written as it was. With no earlier table, or none whose artifact has
@@ -187,13 +189,15 @@ fetch() {
   fi
 }
 
-# group_runs <table>: the successful group runs of ci.yaml that <table> has not read (its
-# runs.read), whatever order they ended in, that started no more than LOOKBACK_SECONDS before the
-# newest run it read, oldest first, one per line as `<id> <event>`, at most GROUP_RUNS of the
-# newest. A group run is a merge group's run, a train's (a dispatch of a force-march/ branch by an
-# account of TRAIN_ACTORS) or a scheduled run of main. Fails where a list fails.
+# group_runs <table>: the group runs of ci.yaml that <table> has not read (its runs.read), whatever
+# order they ended in, that started no more than LOOKBACK_SECONDS before the newest run it read,
+# oldest first, one per line as `<id> <event>`, at most GROUP_RUNS of the newest. A group run is a
+# successful merge group's run, a successful train's (a dispatch of a force-march/ branch by an
+# account of TRAIN_ACTORS), or a scheduled run of main whatever its conclusion: the daily run is
+# the only run of main that runs the tests tagged merge-group-excluded, and the writer counts only
+# the targets that passed in a run that did not succeed. Fails where a list fails.
 group_runs() {
-  local read newest started floor=0 event list all="" filter
+  local read newest started floor=0 event status list all="" filter
   read=$(jq -c '[.runs.read[]?]' "$1") || return 1
   newest=$(jq -r '[.runs.read[]? | tonumber] | max // empty' "$1") || return 1
   if [ -n "$newest" ]; then
@@ -212,7 +216,9 @@ group_runs() {
     | select((.run_started_at // .created_at | fromdateiso8601) >= $floor)
     | \"\(.id) \(.event)\""
   for event in merge_group workflow_dispatch schedule; do
-    list=$(gh api "repos/$repo/actions/workflows/ci.yaml/runs?event=$event&status=success&per_page=100" --jq "$filter") || return 1
+    status=success
+    [ "$event" = schedule ] && status=completed
+    list=$(gh api "repos/$repo/actions/workflows/ci.yaml/runs?event=$event&status=$status&per_page=100" --jq "$filter") || return 1
     all+=$list$'\n'
   done
   grep -v '^$' <<< "$all" | sort -n | tail -n "$GROUP_RUNS" || true

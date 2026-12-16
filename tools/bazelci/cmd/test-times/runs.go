@@ -30,31 +30,32 @@ var pairEvents = []string{"workflow_dispatch", "schedule"}
 
 // runInfo is the part of a run's API object the table reads.
 type runInfo struct {
-	ID    int64  `json:"id"`
-	Event string `json:"event"`
-	Path  string `json:"path"`
+	ID         int64  `json:"id"`
+	Event      string `json:"event"`
+	Path       string `json:"path"`
+	Conclusion string `json:"conclusion"`
 }
 
 // checkRun reads <dir>/run.json and holds it to the run id, to CI's workflow and to the events
 // the run's list takes.
-func checkRun(artifacts, id string, events ...string) error {
+func checkRun(artifacts, id string, events ...string) (runInfo, error) {
 	var info runInfo
 	data, err := os.ReadFile(filepath.Join(artifacts, id, "run.json"))
 	if err != nil {
-		return fmt.Errorf("run %s: %w", id, err)
+		return info, fmt.Errorf("run %s: %w", id, err)
 	}
 	if err := json.Unmarshal(data, &info); err != nil {
-		return fmt.Errorf("run %s: run.json: %w", id, err)
+		return info, fmt.Errorf("run %s: run.json: %w", id, err)
 	}
 	switch {
 	case strconv.FormatInt(info.ID, 10) != id:
-		return fmt.Errorf("run %s: run.json is run %d's", id, info.ID)
+		return info, fmt.Errorf("run %s: run.json is run %d's", id, info.ID)
 	case info.Path != workflowPath && !strings.HasPrefix(info.Path, workflowPath+"@"):
-		return fmt.Errorf("run %s: a run of %q, not of %s", id, info.Path, workflowPath)
+		return info, fmt.Errorf("run %s: a run of %q, not of %s", id, info.Path, workflowPath)
 	case !slices.Contains(events, info.Event):
-		return fmt.Errorf("run %s: a %s run, where this list takes %s runs", id, info.Event, strings.Join(events, " or "))
+		return info, fmt.Errorf("run %s: a %s run, where this list takes %s runs", id, info.Event, strings.Join(events, " or "))
 	}
-	return nil
+	return info, nil
 }
 
 // sample is one run's measurement of a target.
@@ -87,14 +88,18 @@ func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads every build-event stream under a run whose event is one of events.
+// readRun reads every build-event stream under a run whose event is one of events. In a run that
+// did not conclude success (a scheduled run of main is read whatever its conclusion), a stream
+// gives a target a sample only where its own summary there passed (PASSED, or FLAKY: it passed on
+// a retry): a failed target's time is its failure's, and a cancelled one's is cut short.
 func readRun(artifacts, id string, events ...string) (*runRead, error) {
-	if err := checkRun(artifacts, id, events...); err != nil {
+	info, err := checkRun(artifacts, id, events...)
+	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(artifacts, id)
 	var streams []string
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -131,11 +136,20 @@ func readRun(artifacts, id string, events ...string) (*runRead, error) {
 				exclusive[c.Label] = true
 			}
 		}
+		var passed map[string]bool
+		if info.Conclusion != "success" {
+			passed = map[string]bool{}
+			for _, s := range stream.TestSummaries {
+				if s.Aborted == nil && (s.OverallStatus == "PASSED" || s.OverallStatus == "FLAKY") {
+					passed[s.Label] = true
+				}
+			}
+		}
 		shards := map[string]map[int32]float64{}
 		first := map[string]time.Time{}
 		for _, t := range stream.TestResults {
 			r.reached[t.ID.Label] = true
-			if !executed(t) {
+			if !executed(t) || (passed != nil && !passed[t.ID.Label]) {
 				continue
 			}
 			if shards[t.ID.Label] == nil {
@@ -261,7 +275,7 @@ func familyOf(name string) string {
 func legTimes(artifacts string, ids []string, cutAt map[string]int, warn io.Writer, events ...string) (longest, setup map[string]float64, runs map[string][]string, err error) {
 	longest, setup, runs = map[string]float64{}, map[string]float64{}, map[string][]string{}
 	for _, id := range ids {
-		if err := checkRun(artifacts, id, events...); err != nil {
+		if _, err := checkRun(artifacts, id, events...); err != nil {
 			return nil, nil, nil, err
 		}
 		jobs, err := readJobs(artifacts, id)

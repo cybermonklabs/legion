@@ -79,7 +79,12 @@ case "${args[0]}:${args[1]}" in
   api:repos/owner/repo/actions/workflows/ci.yaml/runs*)
     event=${args[1]#*event=}
     list="$FIX/ci-${event%%&*}.json"
-    # GitHub's own branch= and per_page= filters, which the list's jq filter leaves to the API.
+    # GitHub's own status=, branch= and per_page= filters, which the list's jq filter leaves to the
+    # API (status=completed holds every run of the fixture, all of which ended).
+    if [[ ${args[1]} == *status=success* ]]; then
+      jq '.workflow_runs |= map(select(.conclusion == "success"))' "$list" > "$list.success"
+      list="$list.success"
+    fi
     if [[ ${args[1]} == *branch=main* ]]; then
       jq '.workflow_runs |= map(select(.head_branch == "main"))' "$list" > "$list.main"
       list="$list.main"
@@ -123,11 +128,12 @@ chmod +x "$bin/gh" "$bin/writer"
 own='"head_repository": {"full_name": "owner/repo"}'
 fork='"head_repository": {"full_name": "fork/repo"}'
 # run <id> <event> <branch> [<actor>] [<repository>]: a run as the runs API lists it, at commit
-# sha<id>, started on 12-15 at 10:00 plus <id> - 100 minutes (12:00 for a run of test-times.yaml).
+# sha<id>, concluded success, started on 12-15 at 10:00 plus <id> - 100 minutes (12:00 for a run of
+# test-times.yaml).
 run() {
   local start=2026-12-15T12:00:00Z
   [ "$1" -ge 1000 ] || start=$(printf '2026-12-15T10:%02d:00Z' $(($1 - 100)))
-  printf '{"id": %s, "event": "%s", "head_branch": "%s", "head_sha": "sha%s", %s, "triggering_actor": {"login": "%s"}, "run_started_at": "%s"}' \
+  printf '{"id": %s, "event": "%s", "head_branch": "%s", "head_sha": "sha%s", %s, "triggering_actor": {"login": "%s"}, "run_started_at": "%s", "conclusion": "success"}' \
     "$1" "$2" "$3" "$1" "${5:-$own}" "${4:-sjawhar-agent[bot]}" "$start"
 }
 
@@ -320,6 +326,18 @@ jq '.workflow_runs |= map(if .id == 111 then .triggering_actor.login = "sjawhar"
   mv "$FIX/list" "$FIX/ci-workflow_dispatch.json"
 times write "$work/actor"
 check "control: run 111, dispatched by sjawhar, is read" "$(is "$(writer_runs)" "--group-runs 102,103,106,111 --pair-runs 102")"
+
+echo "case: write reads a scheduled run of main that failed, and no other run that failed"
+fixture failed-schedule
+jq '.workflow_runs |= map(.conclusion = "failure")' "$FIX/ci-schedule.json" > "$FIX/list" && mv "$FIX/list" "$FIX/ci-schedule.json"
+jq '.workflow_runs |= map(.conclusion = "failure")' "$FIX/ci-merge_group.json" > "$FIX/list" && mv "$FIX/list" "$FIX/ci-merge_group.json"
+jq '.workflow_runs |= map(if .id == 106 then .conclusion = "cancelled" else . end)' "$FIX/ci-workflow_dispatch.json" > "$FIX/list" &&
+  mv "$FIX/list" "$FIX/ci-workflow_dispatch.json"
+times write "$work/failed-schedule"
+check "exits 0" "$(is "$status" 0)"
+check "reads failed schedule 102, and not failed merge group 103 nor cancelled train run 106" \
+  "$(is "$(writer_runs)" "--group-runs 102 --pair-runs 102")"
+check "lists scheduled runs by completion" "$(contains "$(cat "$FIX/calls")" "ci.yaml/runs?event=schedule&status=completed&per_page=100")"
 
 echo "case: write with no earlier table starts from main's committed table and reads the newest 5 group runs"
 fixture first

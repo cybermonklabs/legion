@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -25,6 +26,9 @@ type result struct {
 	cached, remote bool
 	// tags, where set, are the label's tags in a TargetConfigured before the attempt.
 	tags []string
+	// status is the attempt's status, PASSED where empty; summary is the label's overall status in
+	// the stream's TestSummary, PASSED where empty and no summary where "none".
+	status, summary string
 }
 
 func (r result) line() string {
@@ -38,7 +42,7 @@ func (r result) line() string {
 	event := map[string]any{
 		"id": map[string]any{"testResult": map[string]any{"label": r.label, "run": 1, "shard": r.shard, "attempt": r.attempt}},
 		"testResult": map[string]any{
-			"status": "PASSED", "testAttemptStart": start.Format(time.RFC3339Nano), "testAttemptDuration": fmt.Sprintf("%gs", r.seconds),
+			"status": cmp.Or(r.status, "PASSED"), "testAttemptStart": start.Format(time.RFC3339Nano), "testAttemptDuration": fmt.Sprintf("%gs", r.seconds),
 			"cachedLocally": r.cached, "executionInfo": map[string]any{"cachedRemotely": r.remote},
 		},
 	}
@@ -63,10 +67,16 @@ func (f *fixture) write(path, value string) {
 	}
 }
 
-// runJSON writes a run's API object.
+// runJSON writes a run's API object, concluded success.
 func (f *fixture) runJSON(id int, event, head string) {
 	f.t.Helper()
-	meta, _ := json.Marshal(map[string]any{"id": id, "event": event, "head_sha": head, "path": workflowPath})
+	f.runJSONConcluded(id, event, head, "success")
+}
+
+// runJSONConcluded writes a run's API object with its conclusion.
+func (f *fixture) runJSONConcluded(id int, event, head, conclusion string) {
+	f.t.Helper()
+	meta, _ := json.Marshal(map[string]any{"id": id, "event": event, "head_sha": head, "path": workflowPath, "conclusion": conclusion})
 	f.write(fmt.Sprintf("%d/run.json", id), string(meta))
 }
 
@@ -93,6 +103,19 @@ func (f *fixture) stream(id int, name string, started bool, results []result) {
 			lines = append(lines, string(event))
 		}
 		lines = append(lines, result.line())
+	}
+	// Each label's TestSummary, after its attempts, as Bazel writes it.
+	summarized := map[string]bool{}
+	for _, result := range results {
+		if summarized[result.label] || result.summary == "none" {
+			continue
+		}
+		summarized[result.label] = true
+		event, _ := json.Marshal(map[string]any{
+			"id":          map[string]any{"testSummary": map[string]any{"label": result.label}},
+			"testSummary": map[string]any{"overallStatus": cmp.Or(result.summary, "PASSED")},
+		})
+		lines = append(lines, string(event))
 	}
 	f.write(fmt.Sprintf("%d/%s/ordinary/bep.json", id, name), strings.Join(lines, "\n")+"\n")
 }
@@ -446,6 +469,44 @@ func TestRowKeepsItsNewestSamplesWhateverOrderRunsAreRead(t *testing.T) {
 	}
 	if r := rowOf(t, got, "//:x"); samplesOf(r) != "111:10:0 112:11:0 113:10:0 114:10:0 115:12:0" {
 		t.Errorf("x samples after runs 112 again and 115 = %s; want 110 out, 112 replaced and 115 in", samplesOf(r))
+	}
+}
+
+// A scheduled run that did not conclude success gives a sample only for a target whose own result
+// passed there: a failed target's time is its failure's, a cancelled one (no summary) is cut short,
+// and a flaky one passed on its retry. A run that concluded success counts every executed target.
+func TestRunThatDidNotSucceedCountsOnlyTargetsThatPassed(t *testing.T) {
+	f := newFixture(t)
+	f.runJSONConcluded(100, "schedule", candidate, "failure")
+	f.stream(100, "bazel-bep-test-browser-1", true, []result{
+		{label: "//:passed", seconds: 40},
+		{label: "//:failed", seconds: 3600, status: "TIMEOUT", summary: "TIMEOUT"},
+		{label: "//:cancelled", seconds: 12, summary: "none"},
+		{label: "//:flaky", seconds: 5, status: "FAILED", summary: "FLAKY"},
+		{label: "//:flaky", attempt: 2, seconds: 6, summary: "FLAKY"},
+	})
+	got, status, _, stderr := f.table("--group-runs", "100")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if r := rowOf(t, got, "//:passed"); r.UncachedSeconds != 40 {
+		t.Errorf("passed row = %+v", r)
+	}
+	if r := rowOf(t, got, "//:flaky"); r.UncachedSeconds != 11 {
+		t.Errorf("flaky row = %+v, want both attempts' 11 s", r)
+	}
+	for _, label := range []string{"//:failed", "//:cancelled"} {
+		if r := got.Targets[label]; r != nil {
+			t.Errorf("%s row = %+v; a target that did not pass in a run that failed gives no sample", label, r)
+		}
+	}
+	f.runJSON(101, "schedule", candidate)
+	f.stream(101, "bazel-bep-test-browser-1", true, []result{{label: "//:cancelled", seconds: 12, summary: "none"}})
+	if got, status, _, stderr = f.table("--group-runs", "101"); status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if r := rowOf(t, got, "//:cancelled"); r.UncachedSeconds != 12 {
+		t.Errorf("cancelled row after a run that succeeded = %+v, want its 12 s", r)
 	}
 }
 
