@@ -798,7 +798,11 @@ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
 // replay hands attempt s's exact frame, d's, over once more, under the row id it went to Claude
 // Code under (handoverRow), which no Claude Code since the restart has read. The frame's own
 // handover record, durable before Claude Code reads it, names this bridge's capture, so the next
-// restart judges the replay by its own evidence (replayBar).
+// restart judges the replay by its own evidence (replayBar). Before it goes out, the first-start
+// rule decides it (takeByRestoredRow): a bridge that kept no journal, as main's during a rollback,
+// may have run the frame since its handover under a row id of its own, which neither the frame's
+// row nor the capture witnesses. That happens when the snapshot loads (answeredNatively), or here
+// where it has loaded already.
 func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover
 	s.outcome = recoveredReplayed
@@ -806,6 +810,9 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 	// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
 	// what comes again is the card, which names no attempt to hand over.
 	d.owned = !h.ReceiptRequired && h.DispatchMessageID != "" && h.ID == h.DispatchMessageID && h.UUID == heldTag(h.DispatchMessageID)
+	if b.native != nil && b.takeByRestoredRow(d) {
+		return
+	}
 	b.queue = slices.Insert(b.queue, 0, d)
 	// A frame with a native UUID is written only once a snapshot of the transcript is
 	// loaded (sendable). No inbox line need arrive to start that read, as one does for a
