@@ -91,8 +91,8 @@ type Config struct {
 	// Deployment is the roles a step may name, each with its type, its model and its harness, as
 	// the deployment this engine is given defines them, with the models it lists: a stored step
 	// takes the type plan.RolesOf gives its role, the plan's own role's before the deployment's
-	// (planSteps). The daemon refuses to boot where a registered plan names a role or a model
-	// this deployment lost (LostRoles). A Config that sets no
+	// (planSteps). A step of a role or a model this deployment lost starts all the same, and its
+	// claim fails to start for it (tellLostRole). A Config that sets no
 	// roles takes Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings'
 	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
 	Deployment plan.Deployment
@@ -2187,8 +2187,29 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		Failure: failure, Summary: heldSummary(s)}); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
-		Failure: failure, Reason: deathReason(fact, failure != nil)})
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
+		Failure: failure, Reason: deathReason(fact, failure != nil)}); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.tellLostRole(ctx, tx, s, from)
+}
+
+// tellLostRole tells the project's controller, in a worker-died of its own, where the step s's
+// task stands held at, from, names a role the engine's deployment no longer defines, or a role the
+// plan defines on a model the deployment no longer lists (Walk.lostWork): the claim of that step
+// failed to start for it (the daemon's spawn refuses it, design row 3,
+// dispatch://INFRA-3570/artifact/design-2026-12-15-md), and no start of it can run until the
+// deployment gives the role or the model again, or the owner's later version of the plan gives that
+// step's next attempt another role (R16). The notice names the issue, the task and the step. Any
+// other failed claim tells the controller nothing here.
+func (e *Engine) tellLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, from phase.Phase) error {
+	why, role, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment)
+	if !lost {
+		return nil
+	}
+	return e.enqueue(ctx, tx, s.issue.Key, record.ControllerNotice(record.Notice{Kind: "worker-died", Role: claim.Role(role), Phase: from,
+		Reason: fmt.Sprintf("%s task %s cannot start: %s. Give the deployment the role or the model again, or the owner gives that step's next attempt another role in a later version of the plan.",
+			s.issue.Key, s.walk.Task, why)}))
 }
 
 // deathReason is what a worker-died notice says of how a claim ended: the whole reason on the two
@@ -5086,51 +5107,6 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return err
 	}
 	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
-}
-
-// LostRoles is nil where every step a registered plan of the engine's project still names can
-// start under the engine's deployment, and else an error naming each issue, task and step whose
-// role or model the deployment lost (Walk.lostWork): a role neither the deployment nor the plan in
-// force defines, or a role the plan defines on a model the deployment does not list. The daemon
-// refuses to boot on it, before it records its boot (openWorkflow), so no fact runs under a
-// deployment that cannot start a step a plan still has to run: an engine's deployment is set when
-// it is built (New), so a boot is where a role leaves the deployment, or a model leaves `models`,
-// while the store still names it, and nothing records a step that no role may start. A plan is
-// registered for every issue of the project that is not done, in the workflow or out of it, since
-// a todo takes an issue in backlog back to its work; each of its tasks that is not done or left
-// still has every step of its line to run, since a return can take it back to any of them. The
-// operator gives the deployment the role or the model again; once the daemon runs, the owner can
-// register a later version of its plan that no longer names it.
-func (e *Engine) LostRoles(ctx context.Context, tx pgx.Tx) error {
-	issues, err := e.store.Issues(ctx, tx)
-	if err != nil {
-		return err
-	}
-	var lost []string
-	for _, issue := range issues {
-		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || issue.Status == record.DoneStatus {
-			continue
-		}
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		for _, s := range scopesOn(issue, stored) {
-			if s.walk.State == record.TaskDone || s.walk.State == record.TaskLeft {
-				continue
-			}
-			for n := range s.walk.Steps {
-				if why, _, gone := s.walk.lostWork(record.TaskPlace{Kind: record.PlaceStep, Position: n + 1}, e.cfg.Deployment); gone {
-					lost = append(lost, fmt.Sprintf("%s task %s: %s", issue.Key, s.walk.Task, why))
-				}
-			}
-		}
-	}
-	if len(lost) == 0 {
-		return nil
-	}
-	return fmt.Errorf("the deployment lost a role or a model that a registered plan of project %s uses, so the daemon does not boot; give the deployment each of them again, and the owner of each plan can then register one that names none of them: %s",
-		e.cfg.Project, strings.Join(lost, "; "))
 }
 
 // noteShadowedRoles logs, at the daemon's boot, each role of the deployment whose name a role the

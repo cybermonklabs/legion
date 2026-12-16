@@ -361,6 +361,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
+	if lost := s.lostRole(c, resolved); lost != nil {
+		return runtime.SpawnSpec{}, lost
+	}
 	// A role the deployment or the claim's issue's plan defines runs the model its definition gives
 	// it; Legion's roles name none and run the profile's own (runtime.SpawnSpec.Model). A role the
 	// plan defines runs on Oh My Pi and takes none of the settings the deployment keys by its name
@@ -494,6 +497,20 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
 	return spec, nil
+}
+
+// lostRole is the refusal of c's spawn where its role, resolved on its issue, is one the deployment
+// lost (design row 3): a role of the deployment that neither the deployment nor the plan defines
+// now, or a role the plan defines on a model the deployment does not list (s.models, where it lists
+// any). nil for every other claim. supervise fails the claim at once on it (runtime.RoleLost).
+func (s specs) lostRole(c supervise.Claim, resolved claimRole) *runtime.RoleLost {
+	switch {
+	case resolved.source == stepplan.SourceNone && claim.IsDeploymentRole(c.Role):
+		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("the deployment no longer defines the role %s", c.Role)}
+	case resolved.source == stepplan.SourcePlan && len(s.models) > 0 && !slices.Contains(s.models, resolved.def.Model):
+		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("the plan's role %s runs on the model %s, which the deployment no longer lists", c.Role, resolved.def.Model)}
+	}
+	return nil
 }
 
 // reviewerEnvironment prepares the recorded objects and supplies the optional verified reader's

@@ -4889,7 +4889,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
 		}
 		var tooLarge *runtime.PromptTooLarge
-		if errors.As(err, &tooLarge) {
+		var lost *runtime.RoleLost
+		if errors.As(err, &tooLarge) || errors.As(err, &lost) {
 			return m.promptRefused(ctx, starting, err)
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
@@ -5043,20 +5044,20 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 	})
 }
 
-// promptRefused is a start the runtime refused because the role's composed system prompt is larger
-// than the one bound that still applies to it (runtime.PromptTooLarge): the start frame a pod's
-// launcher reads, which the sandbox runtime measures before anything starts. Nothing was
-// started, and every later try would compose the same text from the same files and be refused
-// the same way until the deployment changes them, which takes a restart of the daemon, or, for a
-// role of the issue's plan, until a later version of the plan changes its prompt. So it is
+// promptRefused is a start the runtime or the spawn refused for a cause no later try changes: the
+// role's composed system prompt is larger than the one bound that still applies to it
+// (runtime.PromptTooLarge), the start frame a pod's launcher reads, which the sandbox runtime
+// measures before anything starts; or the role, or its plan role's model, is one the deployment
+// lost (runtime.RoleLost, design row 3). Nothing was started, and every later try would meet the
+// same files and settings until the deployment changes them, which takes a restart of the daemon,
+// or, for a role of the issue's plan, until a later version of the plan changes it. So it is
 // charged no launch failure and not tried again: the claim fails at once, under the cause the
-// charged path at its limit would name (launchTries), with the refusal's sentence — the role, the
-// prompt's size and the limit — as its failure and as LastStartFailure, which read_state serves as
-// the claim view's `failure.detail` and `lastStartFailure`. The process the launch let go is
-// stopped first, as every refused start's is.
+// charged path at its limit would name (launchTries), with the refusal's sentence as its failure
+// and as LastStartFailure, which read_state serves as the claim view's `failure.detail` and
+// `lastStartFailure`. The process the launch let go is stopped first, as every refused start's is.
 func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) error {
 	err := errors.Join(refusal, m.stopPrevious(starting))
-	m.log.Error("supervise: the role's system prompt is too large to launch; failing the claim, charging no launch failure",
+	m.log.Error("supervise: the launch is refused for a cause no try changes; failing the claim, charging no launch failure",
 		"generation", m.claim.Generation, "error", err, "launchFailures", m.claim.Budgets.LaunchFailures)
 	return m.failLaunch(ctx, err, fmt.Sprintf("launch refused, charged no launch failure: %v", refusal))
 }

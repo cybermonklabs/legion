@@ -90,6 +90,22 @@ func (e *PromptTooLarge) Error() string {
 		e.Role, e.Bytes, e.Frame, shimwire.MaxFrameBytes)
 }
 
+// RoleLost is the refusal of a spawn whose role neither the deployment nor the issue's plan
+// defines, or whose plan role runs on a model the deployment does not list: the deployment lost it
+// since a plan named it (design row 3, dispatch://INFRA-3570/artifact/design-2026-12-15-md).
+// Nothing of the launch was started, and every try meets the same settings until the deployment
+// gives the role or the model again, or a later version of the plan gives the step another role,
+// so supervise charges it no launch failure and fails the claim at once with this sentence, which
+// names the role and why (promptRefused).
+type RoleLost struct {
+	Role claim.Role
+	Why  string
+}
+
+func (e *RoleLost) Error() string {
+	return fmt.Sprintf("the %s cannot start: %s", e.Role, e.Why)
+}
+
 // WriteSystemPrompt writes text, a composed system prompt, to `<state_dir>/secrets/<owner>-system-prompt.md`
 // as every secret file under stateDir is written (WriteSecretFile: 0600 in the 0700 secrets
 // directory, replaced whole, and under a pane user the group's instead), and returns that path,

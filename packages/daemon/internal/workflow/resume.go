@@ -61,9 +61,8 @@ import (
 // already covers (StartFor) gets no second.
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The log of each role
-// of the deployment whose name a plan's own role takes (noteShadowedRoles) comes next; a boot
-// under a deployment that lost a role or a model a plan uses never reaches here (LostRoles). The
-// owners' read
+// of the deployment whose name a plan's own role takes (noteShadowedRoles) comes next. The owners'
+// read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers

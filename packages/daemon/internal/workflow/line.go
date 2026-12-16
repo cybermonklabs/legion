@@ -885,8 +885,8 @@ func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []rec
 // (config.Config.Deployment, and New's default), and a role of the plan is kept with the version
 // that defines it, so only a role of a deployment's own can be lost. register_plan judged a plan
 // role's model against the models listed then, and the role, carried into each later generation
-// (record.Store.CarryPlan), keeps it while the settings change under it. The daemon refuses to boot
-// where a step a plan still has to run is lost (Engine.LostRoles).
+// (record.Store.CarryPlan), keeps it while the settings change under it. A step whose role or model
+// is lost starts all the same: its claim fails to start (Engine.tellLostRole).
 func (w Walk) lostWork(place record.TaskPlace, d plan.Deployment) (why, role string, lost bool) {
 	step, ok := record.StepAt(w.Steps, place)
 	if !w.Stored || !ok {
