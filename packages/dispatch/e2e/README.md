@@ -1367,7 +1367,7 @@ Every row must fail its flush assertion (`each watched page's flush`), the track
 
 Allocate the context before the production reporter's tracking check, without sending while disabled: the reporter's `report` builds its context first, and hands that context to `rumMark` after the check.
 This builds both delete contexts and the fallback context containing its two lengths.
-The real page-code off-path unit assertion of the fallback must fail; a delete's context is only its case, so building it early cannot be observed, and a browser's empty receiver cannot observe an allocation.
+The reporter's three off-path unit rows must fail, one for each of `fresh-character`, `paste` and `alignment-fallback`: each hands the reporter a context builder that records its calls, and a browser's empty receiver cannot observe an allocation.
 
 ```bash
 (cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'with tracking off, the reporter of')

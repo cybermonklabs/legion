@@ -51,10 +51,10 @@ bun_script_test(
 )
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map
-# names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
-# re-exports, the manifest, its tsconfig.json, and @legion/contracts, which they import. The
-# upstream modules the tarball beside the manifest installs are the install's
-# (//:bun_install_inputs holds the tarball).
+# names (src/), tests/pending-fixture.ts and tests/carry-timing-page.ts, whose helpers and page
+# type the `./testing` entry (src/testing.ts) re-exports, the manifest, its tsconfig.json, and
+# @legion/contracts, which they import. The upstream modules the tarball beside the manifest
+# installs are the install's (//:bun_install_inputs holds the tarball).
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -62,6 +62,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
+        "tests/carry-timing-page.ts",
         "tests/pending-fixture.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
