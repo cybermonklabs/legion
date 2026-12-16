@@ -83,9 +83,8 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
-	// Staging is a dispatch with merge-bot-staging true, the one kind of dispatch ci.yaml runs its
-	// private-names job for, as `private-names (dispatch)`.
-	Staging bool
+	// Tree is a push run at a merge group's head, which the tree check pushed to its own branch.
+	Tree bool
 }
 type runtimeCheck struct {
 	ID         int64  `json:"id"`
@@ -109,7 +108,6 @@ type runtimeScenario struct {
 	HoldCI                    bool
 	HoldStaging               bool
 	Members                   int
-	MissingPrivate            int
 	FailedTitle               int
 	Stacked                   bool
 	Repo                      string
@@ -141,12 +139,13 @@ type mergeBotRuntime struct {
 	checks                                                                 []runtimeCheck
 	queue                                                                  []runtimeQueueEntry
 	nextCheck                                                              int64
-	dispatches                                                             int
-	treeDispatches                                                         int   // accepted dispatches on a merge group's ref
-	treeRun                                                                int64 // the run the first of them started
-	declared                                                               map[string]bool
-	accepted                                                               chan struct{}
-	release                                                                chan struct{}
+	pushRuns                                                               int               // push runs started, which number them
+	pushed                                                                 map[string]string // each bot branch's commit a push run started at
+	pushBranches                                                           []string          // the branch patterns ci.yaml's push trigger names
+	treePushes                                                             int               // push runs started at a merge group's head
+	treeRun                                                                int64             // the run the first of them started
+	accepted                                                               chan struct{}     // closed when the worker took a merge group head's push
+	release                                                                chan struct{}     // lets the worker's answer to that push through
 	once                                                                   sync.Once
 	ciComplete                                                             bool
 	sequence                                                               int
@@ -213,7 +212,7 @@ func runtimeZip(name string, data []byte) []byte {
 
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, fast bool) *mergeBotRuntime {
 	t.Helper()
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, pushed: map[string]string{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
 	h.visible = scenario.Members
 	if h.visible == 0 {
 		h.visible = 3
@@ -238,7 +237,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		t.Fatal(err)
 	}
 	t.Logf("runtime traces: %s (fast=%t)", h.trace, fast)
-	h.declared = h.declaredDispatchInputs()
+	h.pushBranches = h.ciPushBranches()
 	t.Cleanup(func() {
 		for i, p := range h.processes {
 			runtimeWrite(t, filepath.Join(h.trace, fmt.Sprintf("dispatch-%d.log", i)), []byte(p.Output.String()))
@@ -304,7 +303,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	t.Cleanup(ci.StopWatch)
 	for _, p := range h.pulls {
 		checks := []string{"ci-ok", "pr-title"}
-		if p.BaseRef == "main" && p.Number != scenario.MissingPrivate {
+		if p.BaseRef == "main" {
 			checks = append(checks, "private-names")
 		}
 		for i, check := range checks {
@@ -361,6 +360,24 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		answer, _ := io.ReadAll(response.Body)
 		record.Status, record.Answer = response.StatusCode, string(answer)
 		h.workerRecorder.add(record)
+		// The restart case stops the server after the worker pushed a merge group's head and before
+		// its answer arrives: the push a stopped sender made.
+		h.mu.Lock()
+		accepted, release := h.accepted, h.release
+		h.mu.Unlock()
+		var stage struct {
+			Members []json.RawMessage `json:"members"`
+			Push    bool              `json:"push"`
+		}
+		if accepted != nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/staging") &&
+			json.Unmarshal(body, &stage) == nil && stage.Push && len(stage.Members) == 0 {
+			h.once.Do(func() { close(accepted) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		for key, values := range response.Header {
 			for _, value := range values {
 				w.Header().Add(key, value)
@@ -429,10 +446,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	if intended, err := st.IntendPush(t.Context(), runtimeRepo, id, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + id.String() + "/1", Reason: mergebot.PushFirst}); err != nil || !intended {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
 	}
-	// The next write a live bot owes is the sent push's CI dispatch.
-	if sent, err := st.MarkPushSent(t.Context(), runtimeRepo, id, 1); err != nil || !sent {
-		t.Fatalf("seed inactive sent push: %t %v", sent, err)
-	}
+	// The next write a live bot owes is the intended push's send through the staging worker.
 	for i, state := range []string{"post_intended", "ci_intended"} {
 		_, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_tree_checks
 			(repo,id,kind,head_sha,head_ref,base_sha,verdict,state,check_run)
@@ -463,12 +477,10 @@ func (h *mergeBotRuntime) startServer() {
 	h.process.waitHealthy(h.t)
 }
 
-// declaredDispatchInputs is the set of workflow_dispatch inputs the stand-in admits, the inputs
-// .github/workflows/ci.yaml declares, since GitHub refuses a dispatch with any other: main's own
-// ci.yaml at the head, with a "workflow" control's mutation applied.
-func (h *mergeBotRuntime) declaredDispatchInputs() map[string]bool {
+// ciPushBranches is the branch patterns ci.yaml's push trigger names, on which GitHub starts a push
+// run: main's own ci.yaml at the head, with a "workflow" control's mutation applied.
+func (h *mergeBotRuntime) ciPushBranches() []string {
 	t := h.t
-	declared := map[string]bool{}
 	path := ".github/workflows/ci.yaml"
 	b, err := os.ReadFile(filepath.Join(h.root, path))
 	if err != nil {
@@ -486,21 +498,26 @@ func (h *mergeBotRuntime) declaredDispatchInputs() map[string]bool {
 	}
 	var workflow struct {
 		On struct {
-			WorkflowDispatch struct {
-				Inputs map[string]yaml.Node `yaml:"inputs"`
-			} `yaml:"workflow_dispatch"`
+			Push struct {
+				Branches []string `yaml:"branches"`
+			} `yaml:"push"`
 		} `yaml:"on"`
 	}
 	if err := yaml.Unmarshal([]byte(text), &workflow); err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	for name := range workflow.On.WorkflowDispatch.Inputs {
-		declared[name] = true
-	}
-	if len(declared) == 0 {
-		t.Fatalf("%s declares no workflow_dispatch input: the stand-in would refuse every dispatch", path)
-	}
-	return declared
+	return workflow.On.Push.Branches
+}
+
+// pushTriggers reports whether ci.yaml's push trigger names branch: a pattern's `/**` matches every
+// branch under its prefix, and any other pattern the branch itself.
+func (h *mergeBotRuntime) pushTriggers(branch string) bool {
+	return slices.ContainsFunc(h.pushBranches, func(pattern string) bool {
+		if prefix, ok := strings.CutSuffix(pattern, "/**"); ok {
+			return strings.HasPrefix(branch, prefix+"/")
+		}
+		return branch == pattern
+	})
 }
 func (h *mergeBotRuntime) publishPull(p runtimePull) {
 	h.publishPullAction(p, "opened")

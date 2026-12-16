@@ -11,10 +11,9 @@ import (
 	"testing"
 )
 
-// The stand-in's jobs carry ci.yaml's own verdict names on a merge-bot staging dispatch: jobs.json
-// holds the verdict jobs ci.yaml runs there, by its names there (pr-title skips every dispatch),
-// which workflow-expressions.test.sh holds equal to ci.yaml and to merge-bot-check's staging
-// verdicts.
+// The stand-in's jobs carry ci.yaml's own verdict names on the merge bot's push run: jobs.json holds
+// the verdict jobs ci.yaml runs there, by its names there (pr-title skips the push), which
+// workflow-expressions.test.sh holds equal to ci.yaml and to the bot's judge.
 func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "merge-bot-runtime", "jobs.json"))
 	if err != nil {
@@ -24,7 +23,7 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	if err := json.Unmarshal(b, &names); err != nil {
 		t.Fatal(err)
 	}
-	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test"}
+	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test", ciComplete: true}
 	named := func(run runtimeRun) map[string]bool {
 		seen := map[string]bool{}
 		for _, raw := range h.jobs(run) {
@@ -32,20 +31,18 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 		}
 		return seen
 	}
-	staging := named(runtimeRun{ID: 101, Event: "workflow_dispatch", Staging: true})
-	for _, name := range []string{"ci-ok (dispatch)", "private-names (dispatch)", "envoy-go / envoy-go (leg 5)"} {
-		if !staging[name] {
-			t.Errorf("a staging dispatch's jobs lack %q", name)
+	for _, run := range []runtimeRun{{ID: 101, Event: "push", Push: 1}, {ID: 102, Event: "push", Tree: true}} {
+		got := named(run)
+		for _, name := range []string{"ci-ok", "private-names", "envoy-go / envoy-go (leg 5)"} {
+			if !got[name] {
+				t.Errorf("push run %d's jobs lack %q", run.ID, name)
+			}
 		}
-	}
-	for _, name := range []string{"ci-ok", "private-names", "pr-title", "pr-title (dispatch)"} {
-		if staging[name] {
-			t.Errorf("a staging dispatch's jobs list %q, which ci.yaml does not run there", name)
+		for _, name := range []string{"ci-ok (dispatch)", "private-names (dispatch)", "pr-title"} {
+			if got[name] {
+				t.Errorf("push run %d's jobs list %q, which ci.yaml does not run on the bot's push", run.ID, name)
+			}
 		}
-	}
-	other := named(runtimeRun{ID: 102, Event: "workflow_dispatch"})
-	if !other["ci-ok (dispatch)"] || other["private-names (dispatch)"] {
-		t.Errorf("another dispatch's job names = %v, want the dispatch verdict without private-names", other)
 	}
 }
 
@@ -62,7 +59,7 @@ func TestRuntimeFailureArtifactNamesTheFailedLegsCheckRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test", scenario: runtimeScenario{Failure: "one"}}
-	run := runtimeRun{ID: 101, Push: 1, Event: "workflow_dispatch", Staging: true}
+	run := runtimeRun{ID: 101, Push: 1, Event: "push"}
 	_, name, _ := h.artifact(run)
 	var failed []string
 	for _, job := range h.jobs(run) {

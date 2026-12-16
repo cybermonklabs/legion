@@ -38,7 +38,6 @@ var runtimeControls = map[string]runtimeControl{
 	"skip-member":                 {"group", "", "worker", []runtimeMutation{{runtimeWorker, "for _, member := range req.Members {\n\t\tvar options []string", "for index, member := range req.Members {\n\t\tif index == 1 { continue }\n\t\tvar options []string"}}},
 	"swap-members":                {"group", "", "worker", []runtimeMutation{{runtimeWorker, "tip := req.Base", "req.Members[0], req.Members[1] = req.Members[1], req.Members[0]\n\ttip := req.Base"}}},
 	"always-split":                {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
-	"private-stacked":             {"group", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/mergewindow/head_checks.go", `name == "private-names" && base != defaultBranch`, `name == "private-names" && false`}}},
 	"never-split":                 {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":              {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
 	"hold-ignored":                {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
@@ -53,7 +52,7 @@ var runtimeControls = map[string]runtimeControl{
 	"earlier-ci":                  {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "c.Verdict, c.Staging = TreeEarlierPart, prefix.ID", "c.Verdict, c.Staging = TreeRunsCI, prefix.ID"}}},
 	"skip-queue":                  {"land", "land", "server", []runtimeMutation{{runtimeBot + "landing.go", `if len(queue) > len(s.Members) {`, `if len(queue) >= 0 { return nil }; if len(queue) > len(s.Members) {`}}},
 	"gate-admits-closed":          {"land", "gate-block", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "return open != nil && *open", "return open != nil && *open || true"}}},
-	"repeat-dispatch":             {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\t_, _ = b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String())\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
+	"repeat-push":                 {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\tif c.CISends == 1 {\n\t\t\t\t\tc.CISends++\n\t\t\t\t\t_ = b.pushTreeCI(ctx, c)\n\t\t\t\t}\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
 	"suffix-is-head":              {"tree", "same", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "staged[j] = Member{Number: m.Number, Head: m.Head}", "staged[j] = Member{Number: m.Number, Head: c.HeadRef[len(c.HeadRef)-40:]}"}}},
 	"missing-comment":             {"tell", "", "server", []runtimeMutation{{runtimeBot + "staging.go", "if b.Teller != nil {", "if false && b.Teller != nil {"}}},
 	"missing-run":                 {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", "Run: https://github.com/%s/actions/runs/%d\\nFailed test:\\n", "Evidence: %s %d\\nFailed test:\\n"}}},
@@ -61,7 +60,7 @@ var runtimeControls = map[string]runtimeControl{
 	"fourth-retry":                {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "CancelLimit               = 3", "CancelLimit               = 4"}}},
 	"missing-cause":               {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, \", \"))", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, \"\")"}}},
 	"reset-attempt":               {"recovery", "fail-fast", "server", []runtimeMutation{{runtimeBot + "staging.go", "if count < CancelLimit {", "if count >= 0 {"}}},
-	"admit-scratch":               {"recovery", "scratch", "server", []runtimeMutation{{runtimeBot + "staging.go", "if run.ID == push.Run && run.Branch == push.Ref {", "if run.ID == push.Run {"}}},
+	"admit-scratch":               {"recovery", "scratch", "server", []runtimeMutation{{runtimeBot + "staging.go", "if run.Branch == push.Ref && (push.Run == 0", "if run.Branch != \"\" && (push.Run == 0"}}},
 	"drop-member":                 {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "req.Push = true\n\t\treq.Ref = push.Ref", "if push.N > 1 { req.Members = req.Members[:len(req.Members)-1] }\n\t\treq.Push = true\n\t\treq.Ref = push.Ref"}}},
 	"late-recovery":               {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)", "if push.N == 1 {\n\t\tselect {\n\t\tcase <-time.After(2 * b.intervals().StagingRunGrace):\n\t\tcase <-ctx.Done():\n\t\t\treturn false, ctx.Err()\n\t\t}\n\t}\n\treturn b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)"}}},
 	"cancel-is-pass":              {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)", "return b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes[s.Repo])"}}},
@@ -70,7 +69,6 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-dequeue":            runtimeInactiveFault("dequeue", false),
 	"inactive-check":              runtimeInactiveFault("check", false),
 	"inactive-push":               runtimeInactiveFault("push", false),
-	"inactive-ci":                 runtimeInactiveFault("ci", false),
 	// c-person-order's planted faults, each run alone against its named TestMergeBotPersonOrderRuntime case.
 	"order-ignored":          {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "placements[o.Number] = PersonOrderPlacement{", "_ = PersonOrderPlacement{"}}},
 	"order-recheck-end":      {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)", "_, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)"}}},
@@ -79,7 +77,7 @@ var runtimeControls = map[string]runtimeControl{
 	"order-any-change":       {"person-order", "new-change", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil", "return true, nil"}}},
 	"order-no-scope":         {"person-order", "no-approve-scope", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/asks/order_answers.go", "given.Act.Holds(model.ScopeApprove)", "(given.Act.Holds(model.ScopeApprove) || true)"}}},
 	"order-text":             {"person-order", "answer-text", "server", []runtimeMutation{{runtimeBot + "person_order.go", `if candidate.Text != nil && *candidate.Text != "" {`, `if false && candidate.Text != nil && *candidate.Text != "" {`}}},
-	"order-failed-title":     {"person-order", "failed-pr-title", "server", []runtimeMutation{{runtimeBot + "group.go", "readiness := Ready(in.Repo, pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)", "readiness := Ready(in.Repo, pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)\n\t\tif _, ordered := in.PersonOrders[admission.Number]; ordered {\n\t\t\treadiness = Readiness{Ready: true}\n\t\t}"}}},
+	"order-failed-title":     {"person-order", "failed-pr-title", "server", []runtimeMutation{{runtimeBot + "group.go", "readiness := Ready(pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)", "readiness := Ready(pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)\n\t\tif _, ordered := in.PersonOrders[admission.Number]; ordered {\n\t\t\treadiness = Readiness{Ready: true}\n\t\t}"}}},
 	"order-cancels-inflight": {"person-order", "next-keeps-inflight-staging", "server", []runtimeMutation{{runtimeBot + "staging.go", "if found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {", `if found && slices.ContainsFunc(group.Members, func(m Member) bool { return m.OrderLink != "" }) || found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {`}}},
 	"order-holder-stays":     {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_placement.go", "ok && order.Next {", "ok && order.Next && false {"}}},
 	"order-comment-unnamed":  {"person-order", "next", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", `if left.Detail != "" {`, `if false && left.Detail != "" {`}}},
@@ -97,16 +95,16 @@ var runtimeControls = map[string]runtimeControl{
 	// step's completion arrives late. The held step's own completion and record line never come.
 	"inactive-late-completion": {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { time.Sleep(3 * time.Second); slog.Info(\"runtime inactive bot step completed\"); <-ctx.Done() }"}}},
 	"exact-hides-prefix":       {"tree", "two-candidates", "server", []runtimeMutation{{runtimeBot + "tree_check.go", `if c.Verdict != TreeTestedTree && hasPrefix {`, `if c.Verdict != TreeTestedTree && hasPrefix && !hasExact {`}}},
-	// The workflow at the head stops declaring an input the bot sends: GitHub refuses that
-	// dispatch (review finding N2's class), so the stand-in must too.
-	"workflow-drops-staging-input": {"dispatch-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "      merge-bot-staging:\n        description: Test the merge bot's staged group from migration-base.", "      merge-bot-staging-renamed:\n        description: Test the merge bot's staged group from migration-base."}}},
-	// A bot that stages in print mode sends the seeded push's CI dispatch.
-	"inactive-dispatch-ci-writer": {"inactive", "", "server", []runtimeMutation{
+	// The workflow at the head stops naming the bot's branches in its push trigger: GitHub starts no
+	// run on the bot's push, so the stand-in must start none either.
+	"workflow-drops-push-trigger": {"push-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "    branches: ['automation/merge-bot/**']", "    branches: ['automation/merge-bot-renamed/**']"}}},
+	// A bot that stages in print mode sends the seeded intended push through the staging worker.
+	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || mode == ModeLand || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand && mode != ModePrint {"},
 	}},
 	"attempt-start-moved": {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
-	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "run, err := b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, dispatchBase, c.ID.String())", "run, err := int64(0), error(nil)"}}},
+	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.pushTreeCI(ctx, c); err != nil {", "if err := error(nil); err != nil {"}}},
 }
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
@@ -116,9 +114,6 @@ func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	}
 	if action == "check" {
 		path, body = runtimeRepoPath+"/check-runs", `{"name":"merge-bot","head_sha":"${HEAD}","status":"completed","conclusion":"success"}`
-	}
-	if action == "ci" {
-		path, body = runtimeRepoPath+"/actions/workflows/ci.yaml/dispatches", `{"ref":"main","inputs":{"merge-bot-intent":"planted"}}`
 	}
 	base := "boot.GitHubAPIBase"
 	if action == "push" {
@@ -163,7 +158,7 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 	for _, sub := range []struct {
 		name string
 		run  func(*testing.T)
-	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"land", runtimeLand}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}, {"dispatch-ci", runtimeDispatchCI}} {
+	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"land", runtimeLand}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}, {"push-ci", runtimePushCI}} {
 		if *mergeBotRuntimeControl != "" && runtimeControls[*mergeBotRuntimeControl].Subtest != sub.name {
 			continue
 		}
@@ -171,7 +166,10 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 	}
 }
 
-func runtimeDispatchCI(t *testing.T) {
+// The bot's CI is GitHub's push run of ci.yaml on each staging branch: the stand-in starts it when
+// the bot pushes, the bot binds the run of the push's own branch and judges it by its ci-ok, and the
+// bot starts and cancels no run.
+func runtimePushCI(t *testing.T) {
 	for _, tc := range []struct {
 		name, failure, conclusion string
 		verdict                   mergebot.StagingVerdict
@@ -179,59 +177,48 @@ func runtimeDispatchCI(t *testing.T) {
 		{"success", "", "success", mergebot.StagingPassed},
 		{"failure", "two", "failure", mergebot.StagingSplits},
 	} {
+		if !runtimeSelect(t, "push-ci", tc.name) {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
-			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "dispatch-" + tc.name, Failure: tc.failure}, false)
-			s := h.awaitStaging("dispatch staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
-			h.assert("dispatch-verdict", "c-staging-runtime", nil, s.Verdict == tc.verdict, s.Verdict)
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "push-" + tc.name, Failure: tc.failure}, true)
+			s := h.awaitStaging("push staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+			h.assert("push-ci-verdict", "c-staging-runtime", []string{"workflow-drops-push-trigger"}, s.Verdict == tc.verdict, s.Verdict)
 			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)
-			if tc.verdict == mergebot.StagingPassed {
+			if s.Verdict == mergebot.StagingPassed {
 				h.checkStaging(s)
 			}
-			var dispatchIntent string
-			if err := h.database.Pool.QueryRow(t.Context(), `select dispatch_intent::text from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=1`, runtimeRepo, s.ID).Scan(&dispatchIntent); err != nil {
-				t.Fatal(err)
-			}
-			found, foundJob := false, false
+			h.mu.Lock()
+			run, bound := h.runs[s.Pushes[0].Run]
+			h.mu.Unlock()
+			h.assert("bound-run-is-its-branchs-push-run", "c-staging-runtime", []string{"workflow-drops-push-trigger"},
+				bound && run.Event == "push" && run.Branch == s.Pushes[0].Ref && run.SHA == s.SHA, map[string]any{"run": run, "pushes": s.Pushes})
+			foundJob := false
 			for _, request := range h.recorder.all() {
-				if request.Method == "POST" && strings.HasSuffix(request.URL, "/actions/workflows/ci.yaml/dispatches") {
-					var body struct {
-						Ref    string            `json:"ref"`
-						Inputs map[string]string `json:"inputs"`
-					}
-					var answer struct {
-						Run int64 `json:"workflow_run_id"`
-					}
-					if json.Unmarshal([]byte(request.Body), &body) == nil && json.Unmarshal([]byte(request.Answer), &answer) == nil &&
-						body.Ref == s.Pushes[0].Ref && answer.Run == s.Pushes[0].Run && answer.Run > 0 &&
-						len(body.Inputs) == 3 && body.Inputs["migration-base"] == s.BaseSHA && body.Inputs["merge-bot-staging"] == "true" && body.Inputs["merge-bot-intent"] == dispatchIntent {
-						found = true
-					}
-				}
 				jobPath := fmt.Sprintf("/actions/runs/%d/attempts/1/jobs", s.Pushes[0].Run)
-				if request.Method == "GET" && strings.Contains(request.URL, jobPath) {
-					var answer struct {
-						Jobs []struct {
-							Name, Status, Conclusion string
-						} `json:"jobs"`
-					}
-					if json.Unmarshal([]byte(request.Answer), &answer) == nil {
-						for _, job := range answer.Jobs {
-							if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && job.Conclusion == tc.conclusion {
-								foundJob = true
-							}
-						}
+				if request.Method != "GET" || !strings.Contains(request.URL, jobPath) {
+					continue
+				}
+				var answer struct {
+					Jobs []struct {
+						Name, Status, Conclusion string
+					} `json:"jobs"`
+				}
+				if json.Unmarshal([]byte(request.Answer), &answer) == nil {
+					for _, job := range answer.Jobs {
+						foundJob = foundJob || job.Name == mergebot.CIOKCheck && job.Status == "completed" && job.Conclusion == tc.conclusion
 					}
 				}
 			}
-			h.assert("staging-dispatch-payload", "c-staging-runtime", nil, found, s.Pushes)
-			h.assert("started-run-aggregate", "c-staging-runtime", nil, foundJob, tc.conclusion)
-			refused := []runtimeHTTP{}
+			h.assert("started-run-aggregate", "c-staging-runtime", []string{"workflow-drops-push-trigger"}, foundJob, tc.conclusion)
+			started := []runtimeHTTP{}
 			for _, request := range h.recorder.all() {
-				if request.Method == "POST" && strings.HasSuffix(request.URL, "/actions/workflows/ci.yaml/dispatches") && request.Status != http.StatusOK && request.Status != http.StatusNoContent {
-					refused = append(refused, request)
+				path := strings.SplitN(request.URL, "?", 2)[0]
+				if request.Method == http.MethodPost && (strings.HasSuffix(path, "/dispatches") || strings.HasSuffix(path, "/cancel")) {
+					started = append(started, request)
 				}
 			}
-			h.assert("dispatch-inputs-declared", "c-staging-runtime", []string{"workflow-drops-staging-input"}, len(refused) == 0, refused)
+			h.assert("bot-starts-and-cancels-no-run", "c-staging-runtime", nil, len(started) == 0, started)
 		})
 	}
 }
@@ -351,34 +338,11 @@ func runtimeGroup(t *testing.T) {
 	h.assert("origin-ref-is-staging-sha", "c-group", nil, ref == s.SHA, ref)
 	report := h.cli("merge-bot-staging", "--repo", runtimeRepo, "--day", s.StartedAt.UTC().Format(time.DateOnly))
 	h.assert("cli-shows-staging", "c-group", nil, strings.Contains(report, s.ID.String()) && strings.Contains(report, "passed"), report)
-	if *mergeBotRuntimeControl == "" || *mergeBotRuntimeControl == "private-stacked" {
-		t.Run("main-head-missing-private-names", func(t *testing.T) {
-			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "main-missing-private", MissingPrivate: 1}, false)
-			var got mergebot.Group
-			testwait.Until(t, "the group with the missing check", func() (withOutput[string], bool) {
-				group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
-				got = group
-				ready := found && slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool {
-					return l.Number == 1 && l.Check == "private-names" && l.Reason == mergebot.LeftOutCheckNotPassed
-				})
-				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && ready
-			})
-			h.assert("main-head-missing-private-names", "c-staging-runtime", nil, len(got.Members) == 2, got)
-			var staged mergebot.Staging
-			testwait.Until(t, "the other heads to stage", func() (withOutput[string], bool) {
-				rows := h.stagings()
-				for _, row := range rows {
-					if len(row.Members) == 2 {
-						staged = row
-						return readWith(fmt.Sprintf("%+v", rows), h.process.Output), true
-					}
-				}
-				return readWith(fmt.Sprintf("%+v", rows), h.process.Output), false
-			})
-			h.assert("other-heads-stage", "c-staging-runtime", nil, len(staged.Members) == 2, staged)
-		})
-		t.Run("stacked-head-without-private-names", func(t *testing.T) {
-			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "stacked-private", Members: 2, Stacked: true}, false)
+	// A stacked pair: the upper layer is held to the ruleset's checks as a main-based head is, and
+	// the chain stages whole.
+	if *mergeBotRuntimeControl == "" {
+		t.Run("stacked-pair", func(t *testing.T) {
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "stacked", Members: 2, Stacked: true}, false)
 			var got mergebot.Group
 			testwait.Until(t, "both stacked heads to be judged", func() (withOutput[string], bool) {
 				group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
@@ -386,7 +350,7 @@ func runtimeGroup(t *testing.T) {
 				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && len(group.Members)+len(group.LeftOut) == 2
 			})
 			ok := len(got.Members) == 2 && got.Members[0].Number == 1 && got.Members[1].Number == 2 && got.Members[1].Lower == 1
-			h.assert("stacked-head-without-private-names", "c-staging-runtime", []string{"private-stacked"}, ok, got)
+			h.assert("stacked-head-is-a-member", "c-staging-runtime", nil, ok, got)
 			s := h.awaitStaging("stacked pair to stage", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("stacked-pair-staged", "c-staging-runtime", nil, len(s.Members) == 2 && s.Members[1].Lower == 1, s.Members)
 		})
@@ -453,7 +417,7 @@ func runtimeStaging(t *testing.T) {
 	})
 }
 
-// checkStaging runs merge-bot-check staging on the bot's dispatched ci.yaml run of a passed
+// checkStaging runs merge-bot-check staging on the push run of ci.yaml that a passed staging bound,
 // staging, as the stand-in serves it: the run, its jobs, and synthetic-pass's bazel-bep evidence
 // bound to that run.
 func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
@@ -587,8 +551,8 @@ func runtimeRecovery(t *testing.T) {
 			}
 			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: name, Cancel: name == "cancel", FailFast: name == "fail-fast", Scratch: name == "scratch", ReRun: name == "fail-fast"}, true)
 			if name == "scratch" {
-				// The dispatched run lists on another branch than the push's ref, so it is not the
-				// push's run: the start grace ends, and the same commit is pushed again.
+				// The push run lists on another branch than the push's ref, so it is not the push's
+				// run: the start grace ends, and the same commit is pushed again.
 				s := h.awaitStaging("scratch run to be rejected through the start grace", func(s mergebot.Staging) bool {
 					return len(s.Pushes) >= 2 || !s.EndedAt.IsZero()
 				})
@@ -641,7 +605,7 @@ func runtimeInactive(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			// The fast build: its staging claim, aged one second at start, comes due within a
 			// two-second staging interval, so a bot that would stage gets its chance before the
-			// writes are counted below (control inactive-dispatch-ci-writer).
+			// writes are counted below (control inactive-print-stager).
 			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: "inactive-" + mode, Failure: "one"}, true)
 			request, err := http.NewRequest(http.MethodPost, h.githubURL+runtimeRepoPath+"/check-runs", strings.NewReader(`{"name":"visibility-control","head_sha":"control","status":"completed","conclusion":"success"}`))
 			if err != nil {
@@ -718,7 +682,7 @@ func runtimeInactive(t *testing.T) {
 					err := json.Unmarshal([]byte(r.Body), &posted)
 					newCheck = err != nil || posted.Name != "merge-window"
 				}
-				if strings.Contains(r.URL, "/dispatches") || newCheck || strings.Contains(r.Body, "enqueuePullRequest") || strings.Contains(r.Body, "dequeuePullRequest") {
+				if newCheck || strings.Contains(r.Body, "enqueuePullRequest") || strings.Contains(r.Body, "dequeuePullRequest") {
 					writes = append(writes, r)
 				}
 			}
@@ -733,8 +697,8 @@ func runtimeInactive(t *testing.T) {
 }
 
 func runtimeTree(t *testing.T) {
-	// different: the final merge group's CI starts through the staging route's dispatch, which the
-	// stand-in admits only with the inputs main's ci.yaml declares (review findings B1 and N2).
+	// different: the final merge group's CI starts by the tree check's push of the group's head to its
+	// own branch, where ci.yaml's push trigger runs it; the bot starts and cancels no run.
 	for _, name := range []string{"same", "different", "earlier", "restart", "duplicates", "two-candidates"} {
 		if !runtimeSelect(t, "tree", name) {
 			continue
@@ -809,7 +773,7 @@ func runtimeTree(t *testing.T) {
 				select {
 				case <-h.accepted:
 				case <-time.After(30 * time.Second):
-					t.Fatalf("dispatch was not accepted\n%s", h.process.Output.String())
+					t.Fatalf("the merge group head's push was not accepted\n%s", h.process.Output.String())
 				}
 				if err := h.process.Cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 					t.Fatalf("kill dispatch for restart: %v", err)
@@ -831,10 +795,10 @@ func runtimeTree(t *testing.T) {
 					return c.Name == "merge-bot" && (c.Status == "in_progress" || c.Status == "completed")
 				})
 				h.assert("different-tree-starts-pending", "c-tree", []string{"different-tree"}, first.Status == "in_progress" && first.Conclusion == "", first)
-				testwait.Until(t, "the pending check's CI dispatch", func() (int, bool) {
+				testwait.Until(t, "the pending check's push run", func() (int, bool) {
 					h.mu.Lock()
 					defer h.mu.Unlock()
-					return h.treeDispatches, h.treeDispatches > 0
+					return h.treePushes, h.treePushes > 0
 				})
 				if name == "duplicates" {
 					h.mu.Lock()
@@ -842,27 +806,24 @@ func runtimeTree(t *testing.T) {
 					h.nextCheck++
 					duplicate.ID = h.nextCheck
 					h.checks = append(h.checks, duplicate)
-					// A later-listed copy of the check's own run, with its intent, on its branch.
+					// A later-listed copy of the check's own push run, on its branch: the bot keeps
+					// the lowest run it bound and cancels nothing.
 					extra := h.runs[h.treeRun]
 					extra.ID = h.treeRun + 1000
 					h.runs[extra.ID] = extra
-					extraCancel := fmt.Sprintf("/actions/runs/%d/cancel", extra.ID)
 					h.mu.Unlock()
-					testwait.Until(t, "the extra intent run to be cancelled", func() (bool, bool) {
-						for _, r := range h.recorder.all() {
-							if strings.Contains(r.URL, extraCancel) {
-								return true, true
-							}
-						}
-						return false, false
+					testwait.Until(t, "the check's own push run to be bound", func() (int64, bool) {
+						var bound int64
+						err := h.database.Pool.QueryRow(t.Context(), `select coalesce(ci_run,0) from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&bound)
+						return bound, err == nil && bound != 0
 					})
 				}
 				h.mu.Lock()
 				pending := slices.Clone(h.checks)
-				sends := h.treeDispatches
+				sends := h.treePushes
 				h.ciComplete = true
 				for id, r := range h.runs {
-					if r.Event == "workflow_dispatch" && id != 900 {
+					if r.Tree {
 						r.Status, r.Conclusion = "completed", "success"
 						h.runs[id] = r
 					}
@@ -884,44 +845,43 @@ func runtimeTree(t *testing.T) {
 			}
 			h.assert("merge-group-conclusion", "c-tree", runtimeCaseControls("tree", name), check.Conclusion == want, check)
 			h.mu.Lock()
-			sends := h.treeDispatches
+			sends := h.treePushes
 			h.mu.Unlock()
 			wantSends := 0
 			if different || name == "restart" || name == "duplicates" {
 				wantSends = 1
 			}
-			h.assert("exact-ci-dispatch-count", "c-tree", runtimeCaseControls("tree", name), sends == wantSends, sends)
+			h.assert("exact-ci-push-count", "c-tree", runtimeCaseControls("tree", name), sends == wantSends, sends)
 			if different {
-				var dispatchIntent string
-				if err := h.database.Pool.QueryRow(t.Context(), `select id::text from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&dispatchIntent); err != nil {
+				var checkID string
+				if err := h.database.Pool.QueryRow(t.Context(), `select id::text from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&checkID); err != nil {
 					t.Fatal(err)
 				}
-				routed, dispatchBase := false, ""
-				for _, r := range h.recorder.all() {
+				// The merge group's head itself, pushed through the staging worker to the check's own
+				// branch, where ci.yaml's push trigger starts its run.
+				ref := "automation/merge-bot/" + checkID + "/1"
+				pushed := false
+				for _, r := range h.workerRecorder.all() {
 					var body struct {
-						Ref    string            `json:"ref"`
-						Inputs map[string]string `json:"inputs"`
+						Base      string            `json:"base"`
+						Members   []json.RawMessage `json:"members"`
+						Push      bool              `json:"push"`
+						Ref       string            `json:"ref"`
+						ExpectSHA string            `json:"expect_sha"`
 					}
-					if r.Method == "POST" && strings.HasSuffix(r.URL, "/actions/workflows/ci.yaml/dispatches") && json.Unmarshal([]byte(r.Body), &body) == nil &&
-						strings.Contains(body.Ref, "gh-readonly-queue/main/pr-") && r.Status == http.StatusOK &&
-						len(body.Inputs) == 3 && body.Inputs["merge-bot-staging"] == "true" && body.Inputs["migration-base"] == h.base && body.Inputs["merge-bot-intent"] == dispatchIntent {
-						routed = true
-						dispatchBase = body.Inputs["migration-base"]
-					}
+					pushed = pushed || r.Method == http.MethodPost && strings.HasPrefix(r.URL, "/v1/staging") && r.Status == http.StatusOK &&
+						json.Unmarshal([]byte(r.Body), &body) == nil && body.Push && len(body.Members) == 0 && body.Base == target && body.ExpectSHA == target && body.Ref == ref
 				}
-				h.assert("dispatch-tree-ci-uses-the-staging-route", "c-tree", nil, routed, h.recorder.all())
+				h.assert("tree-ci-pushes-the-group-head", "c-tree", nil, pushed, h.workerRecorder.all())
 				oracle := h.origin.Clone(t)
 				h.origin.Git(t, oracle, "checkout", "--quiet", "--detach", target)
 				entries := exec.CommandContext(t.Context(), "bash", filepath.Join(h.root, ".github/scripts/merge-group-entries.sh"), "--staging")
 				entries.Dir = oracle
 				entries.Env = append(h.origin.Environment(),
 					"GITHUB_WORKSPACE="+oracle,
-					"GITHUB_EVENT_NAME=workflow_dispatch",
-					"GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-"+strconv.Itoa(last.Number)+"-"+groups[len(groups)-2].Group,
+					"GITHUB_EVENT_NAME=push",
+					"GITHUB_REF=refs/heads/"+ref,
 					"GITHUB_SHA="+target,
-					"GITHUB_BASE_REF=main",
-					"BOT_STAGING=true",
-					"MIGRATION_BASE="+dispatchBase,
 				)
 				var found, diagnostics bytes.Buffer
 				entries.Stdout, entries.Stderr = &found, &diagnostics
@@ -930,7 +890,7 @@ func runtimeTree(t *testing.T) {
 				for _, g := range groups {
 					wantEntries = append(wantEntries, fmt.Sprintf("%s %d", g.Group, g.Number))
 				}
-				h.assert("staging-dispatch-checks-every-group-entry", "c-tree", nil,
+				h.assert("tree-push-checks-every-group-entry", "c-tree", nil,
 					err == nil && strings.TrimSpace(found.String()) == strings.Join(wantEntries, "\n"),
 					map[string]any{"stdout": found.String(), "stderr": diagnostics.String(), "error": fmt.Sprint(err)})
 			}
@@ -956,14 +916,6 @@ func runtimeTree(t *testing.T) {
 				h.mu.Unlock()
 				h.awaitCheck(late.Head, func(c runtimeCheck) bool {
 					return c.ID == late.ID && c.Status == "completed" && c.Conclusion == "success"
-				})
-				testwait.Until(t, "the late earlier run to be cancelled", func() (bool, bool) {
-					for _, r := range h.recorder.all() {
-						if strings.Contains(r.URL, "/actions/runs/799/cancel") {
-							return true, true
-						}
-					}
-					return false, false
 				})
 				var canonical int64
 				if err := h.database.Pool.QueryRow(t.Context(), `select ci_run from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&canonical); err != nil {
@@ -1070,7 +1022,7 @@ func runtimeRecoveryGroupCI(t *testing.T) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		for _, run := range h.runs {
-			if run.Event == "workflow_dispatch" && run.SHA == last.Group {
+			if run.Tree && run.SHA == last.Group {
 				return true
 			}
 		}
