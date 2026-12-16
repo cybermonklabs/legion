@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createConnection, type Socket } from "node:net";
@@ -28,7 +29,24 @@ type Frame = {
   request_id?: string;
   message?: { role?: string; content?: string | Block[] };
 };
-type Answer = { id?: string; ok?: boolean; error?: string; code?: string };
+// The bridge's answer line (inbox.go's InboxAnswer).
+type Answer = {
+  id?: string;
+  ok?: boolean;
+  error?: string;
+  code?: string;
+  drop?: string;
+  row_uuid?: string;
+};
+// A line of the bridge's receipts connection (receipts.go's receiptLine).
+type Receipt = {
+  kind?: string;
+  id?: string;
+  uuid?: string;
+  row_uuid?: string;
+  drop?: string;
+  count?: number;
+};
 type Message = {
   name: string;
   // The Envoy event's id and the native UUID the plugin gives it (packages/claude-envoy's
@@ -36,8 +54,22 @@ type Message = {
   id: string;
   uuid: string;
   content: string;
+  // A person's Send as claude-envoy writes it: its Dispatch message, take_receipts and
+  // rehand_uuid. An unmarked line is an agent's message.
+  marked: boolean;
+  // Whether claude-envoy holds the frame on the bridge's hold answer, until a receipts line
+  // decides it.
+  held: boolean;
   sends: number[];
-  answers: { ms: number; ok: boolean; error?: string; code?: string }[];
+  answers: {
+    ms: number;
+    ok: boolean;
+    error?: string;
+    code?: string;
+    drop?: string;
+    row?: string;
+  }[];
+  receipts: { ms: number; kind: string; row?: string; drop?: string; count?: number }[];
 };
 
 // What the bridge says when a step ended without taking a delivery: errNotTaken, in
@@ -50,6 +82,17 @@ const notTaken = "Claude Code ended the step without taking the delivery";
 const windowMs = 30_000;
 // The pinned Claude Code under bunx can take a while to start; the fake starts at once.
 const startupMs = 120_000;
+// The fake Claude Code drops the first line of each text that holds this, with no row or echo.
+const dropMark = "REDELIVERY-DROPPED-";
+// The bridge's answers that hold a marked line, neither taken nor refused, which claude-envoy
+// keeps the frame on until a receipts line decides it (InboxHoldCode in
+// packages/claude-envoy/src/legion-inbox.ts).
+const holdCodes = ["undecided", "take_unrecorded", "frame_unrecorded"];
+// Case 2 writes each line once the bridge has answered the one before it, as claude-envoy does,
+// or this long after it, where the bridge holds an unmarked line's answer.
+const answerWaitMs = 5_000;
+// How long case 2 watches the dropped line held before the fake names it in a prompt_check result.
+const holdMs = 5_000;
 
 // Envoy's listener gives a frame the session refused back to the server with the delay
 // relayNakDelayFor(relayNakDelay, delivered) asks for (packages/envoy/cmd/listener/session_relay.go):
@@ -104,11 +147,14 @@ function shellQuote(value: string): string {
 
 // The fake Claude Code: stream-json on stdin and stdout. Each user message but the seed's
 // `/rename` gets a transcript row of the message's own uuid (one of its own where the message
-// names none), unless --no-transcript, before an init, an assistant line and a result. It writes
-// no `isReplay` line, as Claude Code 2.1.310 writes none for a user message that holds
-// `<local-command-stdout>` or `<bash-stdout>`.
+// names none) before an init, an assistant line and a result. The first message of each text
+// that holds dropMark gets no row: the fake dropped it, and runs that text when it comes again
+// under another uuid, as Claude Code runs a line again only under a uuid it has not read. It
+// writes no `isReplay` line, as Claude Code 2.1.310 writes none for a user message that holds
+// `<local-command-stdout>` or `<bash-stdout>`. A file `prompt-check-<uuid>` the driver leaves
+// beside the trace has it write the result Claude Code 2.1.310 writes of a line it refused at its
+// prompt check: that uuid alone, no turn, and the prompt_check error.
 function fakeClaude(trace: string, args: string[]) {
-  const skip = args.includes("--no-transcript");
   const flag = args.findIndex((arg) => arg === "--session-id" || arg === "--resume");
   const session = flag >= 0 ? args[flag + 1] : undefined;
   const config = process.env.CLAUDE_CONFIG_DIR;
@@ -116,11 +162,7 @@ function fakeClaude(trace: string, args: string[]) {
     throw new Error("the fake Claude Code needs a session and CLAUDE_CONFIG_DIR");
   const transcript = join(config, "projects", projectOf(process.cwd()), `${session}.jsonl`);
   mkdirSync(dirname(transcript), { recursive: true });
-  record(
-    trace,
-    "tap",
-    JSON.stringify({ inbox: process.env.LEGION_CLAUDE_INBOX, fake: true, skip })
-  );
+  record(trace, "tap", JSON.stringify({ inbox: process.env.LEGION_CLAUDE_INBOX, fake: true }));
   const out = (frame: object) => {
     const line = JSON.stringify(frame);
     record(trace, "claude.out", line);
@@ -140,6 +182,7 @@ function fakeClaude(trace: string, args: string[]) {
       session_id: session,
     });
   };
+  const dropped = new Set<string>();
   readLines(process.stdin, (line) => {
     record(trace, "claude.in", line);
     const input = parse<Frame>(line);
@@ -151,12 +194,16 @@ function fakeClaude(trace: string, args: string[]) {
       return;
     }
     if (input?.type !== "user") return;
-    if (textOf(input.message).startsWith("/rename ")) {
+    const text = textOf(input.message);
+    if (text.startsWith("/rename ")) {
       answer("Session renamed");
       return;
     }
     const uuid = input.uuid || randomUUID();
-    if (!skip) {
+    if (text.includes(dropMark) && !dropped.has(text)) {
+      dropped.add(text);
+      record(trace, "fake", JSON.stringify({ dropped: uuid }));
+    } else {
       const row = {
         type: "user",
         uuid,
@@ -169,6 +216,22 @@ function fakeClaude(trace: string, args: string[]) {
     out({ type: "system", subtype: "init", session_id: session, model: "fake-claude" });
     answer("OK");
   });
+  const triggers = dirname(trace);
+  setInterval(() => {
+    for (const name of readdirSync(triggers)) {
+      if (!name.startsWith("prompt-check-")) continue;
+      rmSync(join(triggers, name));
+      out({
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        num_turns: 0,
+        session_id: session,
+        user_message_uuids: [name.slice("prompt-check-".length)],
+        errors: ["prompt_check: the turn was stopped before its prompt was checked"],
+      });
+    }
+  }, 50);
   process.stdin.on("end", () => process.exit(0));
 }
 
@@ -280,10 +343,14 @@ class Launch {
 // Envoy and the Legion inbox client at once: one connection, as the plugin keeps one, each
 // answer read in the order the lines went, and a delivery the bridge refused written again, the
 // same line, after the delay Envoy waits before it delivers a refused frame again, for as long as
-// that delivery's window lasts.
+// that delivery's window lasts. A marked line the bridge answers with a hold code is held, as
+// claude-envoy holds its frame, until a receipts line decides it: a refused line rejects the frame,
+// which Envoy then delivers again, and a settled line ends the hold.
 class Envoy {
   readonly socket: Socket;
+  receipts?: Socket;
   readonly waiting: Message[] = [];
+  readonly delivered = new Map<string, Message>();
   readonly connected = Promise.withResolvers<void>();
   closed = false;
   failure?: Error;
@@ -302,9 +369,18 @@ class Envoy {
   }
 
   deliver(message: Message) {
-    const line = JSON.stringify({ id: message.id, uuid: message.uuid, content: message.content });
+    const marks = message.marked
+      ? { message: `dispatch-${message.id}`, take_receipts: true, rehand_uuid: true }
+      : {};
+    const line = JSON.stringify({
+      id: message.id,
+      uuid: message.uuid,
+      content: message.content,
+      ...marks,
+    });
     message.sends.push(Date.now());
     this.waiting.push(message);
+    this.delivered.set(message.id, message);
     record(this.trace, "inbox.in", line);
     this.socket.write(`${line}\n`);
   }
@@ -312,7 +388,7 @@ class Envoy {
   answered(line: string) {
     record(this.trace, "inbox.out", line);
     const message = this.waiting.shift();
-    // The bridge's answer line (inbox.go's InboxAnswer); its id is checked against the delivery.
+    // Its id is checked against the delivery.
     const answer = parse<Answer>(line);
     if (!message || answer?.id !== message.id) {
       this.failure ??= new Error(
@@ -325,8 +401,18 @@ class Envoy {
       ok: answer.ok === true,
       error: answer.error,
       code: answer.code,
+      drop: answer.drop,
+      row: answer.row_uuid,
     });
     if (answer.ok === true || answer.code === "withdrawn") return;
+    if (message.marked && answer.code !== undefined && holdCodes.includes(answer.code)) {
+      message.held = true;
+      return;
+    }
+    this.redeliver(message);
+  }
+
+  redeliver(message: Message) {
     const delay = redeliveryDelayMs(message.sends.length);
     if (Date.now() + delay > message.sends[0] + windowMs) return;
     record(
@@ -339,9 +425,62 @@ class Envoy {
     }, delay);
   }
 
+  // The receipts connection claude-envoy opens on the same inbox, reading transcript_unread and
+  // rehand lines (receipts.go). It acknowledges each line, a rehand line as claude-envoy does once
+  // it has saved the row id.
+  async openReceipts(path: string) {
+    const socket = createConnection({ path });
+    this.receipts = socket;
+    const connected = Promise.withResolvers<void>();
+    socket.once("connect", () => connected.resolve());
+    socket.once("error", connected.reject);
+    await connected.promise;
+    socket.on("error", (error) => {
+      this.failure ??= error;
+    });
+    readLines(socket, (line) => this.receipt(line));
+    const opening = JSON.stringify({
+      kind: "receipts",
+      id: "claude-bridge-redelivery",
+      reads: ["transcript_unread", "rehand"],
+    });
+    record(this.trace, "receipts.in", opening);
+    socket.write(`${opening}\n`);
+  }
+
+  receipt(line: string) {
+    record(this.trace, "receipts.out", line);
+    const receipt = parse<Receipt>(line);
+    const message = receipt?.id === undefined ? undefined : this.delivered.get(receipt.id);
+    if (!receipt?.kind || !message || receipt.uuid !== message.uuid) {
+      this.failure ??= new Error(`the receipts connection wrote ${line}, which names no delivery`);
+      return;
+    }
+    message.receipts.push({
+      ms: Date.now(),
+      kind: receipt.kind,
+      row: receipt.row_uuid,
+      drop: receipt.drop,
+      count: receipt.count,
+    });
+    const ack = JSON.stringify({
+      kind: "ack",
+      id: message.id,
+      uuid: message.uuid,
+      of: receipt.kind,
+      ...(receipt.kind === "refused" ? { count: receipt.count } : {}),
+    });
+    record(this.trace, "receipts.in", ack);
+    this.receipts?.write(`${ack}\n`);
+    if (!message.held || (receipt.kind !== "refused" && receipt.kind !== "settled")) return;
+    message.held = false;
+    if (receipt.kind === "refused") this.redeliver(message);
+  }
+
   close() {
     this.closed = true;
     this.socket.destroy();
+    this.receipts?.destroy();
   }
 }
 
@@ -350,8 +489,11 @@ type Seen = {
   id: string;
   uuid: string;
   content: string;
+  marked: boolean;
   sends: number[];
   answers: Message["answers"];
+  // Each line of the receipts connection that named it, in order.
+  receipts: Message["receipts"];
   // Each user message the bridge wrote to Claude Code within the window, and the uuid it carried.
   writes: { ms: number; uuid: string | null }[];
   echoes: number;
@@ -406,8 +548,10 @@ function observe(launch: Launch, message: Message): Seen {
     id: message.id,
     uuid: message.uuid,
     content: message.content,
+    marked: message.marked,
     sends: message.sends,
     answers: message.answers,
+    receipts: message.receipts,
     writes: writes.map((row) => ({ ms: row.ms, uuid: row.frame?.uuid ?? null })),
     echoes: rows.filter(
       (row) =>
@@ -457,14 +601,119 @@ function takenOnce(seen: Seen): string[] {
   return why;
 }
 
-function message(name: string, content: string): Message {
+// Before the prompt_check result: written to Claude Code once, under its own uuid, with no echo and
+// no transcript row, and held: a marked line answered undecided once, an unmarked line answered
+// nothing, its request left pending.
+function heldUndecided(seen: Seen, promptCheckMs: number): string[] {
+  const why: string[] = [];
+  const before = seen.writes.filter((write) => write.ms < promptCheckMs);
+  if (before.length !== 1 || before[0].uuid !== seen.uuid)
+    why.push(
+      `before the prompt_check result the bridge wrote ${seen.name} under ${JSON.stringify(before.map((write) => write.uuid))}, not once under its uuid`
+    );
+  const answers = seen.answers.filter((answer) => answer.ms < promptCheckMs);
+  if (seen.marked && (answers.length !== 1 || answers[0].code !== "undecided"))
+    why.push(
+      `before the prompt_check result ${seen.name} was answered ${JSON.stringify(answers)}, not undecided once`
+    );
+  if (!seen.marked && answers.length > 0)
+    why.push(
+      `before the prompt_check result ${seen.name} was answered ${JSON.stringify(answers)}, not left pending`
+    );
+  if (seen.echoes > 0) why.push(`Claude Code echoed ${seen.name} ${seen.echoes} times`);
+  if (seen.transcriptRows.some((row) => row.uuid === seen.uuid))
+    why.push(`the transcript holds a row of ${seen.name}'s own uuid`);
+  return why;
+}
+
+// After the prompt_check result that names it: not taken, by a refused line that names the
+// prompt_check drop for a marked line already answered undecided, and by errNotTaken that names it
+// for an unmarked line. Envoy delivers it again, and the bridge writes that redelivery once, under
+// a row id of its own that a rehand line announced first for a marked line and nothing announced
+// for an unmarked one; the redelivery is taken under that row, its one transcript row.
+function notTakenThenOnceUnderARow(seen: Seen, promptCheckMs: number): string[] {
+  const why: string[] = [];
+  if (seen.marked) {
+    const refused = seen.receipts.filter((receipt) => receipt.kind === "refused");
+    if (refused.length !== 1 || refused[0].ms < promptCheckMs || refused[0].drop !== "prompt_check")
+      why.push(
+        `${seen.name}'s refused lines are ${JSON.stringify(refused)}, not one after the prompt_check result naming the prompt_check drop`
+      );
+  } else {
+    const answer = seen.answers[0];
+    if (
+      !answer ||
+      answer.ms < promptCheckMs ||
+      answer.ok ||
+      answer.error !== notTaken ||
+      answer.drop !== "prompt_check"
+    )
+      why.push(
+        `${seen.name} was first answered ${JSON.stringify(answer ?? "nothing")}, not ${JSON.stringify(notTaken)} naming the prompt_check drop after the prompt_check result`
+      );
+  }
+  if (seen.sends.length < 2) why.push(`Envoy did not deliver ${seen.name} again`);
+  const row = seen.writes[1]?.uuid ?? undefined;
+  if (seen.writes.length !== 2 || row === undefined || row === seen.uuid)
+    why.push(
+      `the bridge wrote ${seen.name} under ${JSON.stringify(seen.writes.map((write) => write.uuid))}, not under its uuid and then once under a row id of its own`
+    );
+  const rehands = seen.receipts.filter((receipt) => receipt.kind === "rehand");
+  if (
+    seen.marked &&
+    (rehands.length !== 1 || rehands[0].row !== row || rehands[0].ms > (seen.writes[1]?.ms ?? 0))
+  )
+    why.push(
+      `${seen.name}'s rehand lines are ${JSON.stringify(rehands)}, not one naming its row before the bridge wrote it under that row`
+    );
+  if (!seen.marked && rehands.length > 0)
+    why.push(`the bridge announced a row of ${seen.name}, a line with no rehand_uuid mark`);
+  const taken =
+    seen.answers.some((answer) => answer.ok && answer.row === (seen.marked ? row : undefined)) ||
+    (seen.marked &&
+      seen.receipts.some((receipt) => receipt.kind === "settled" && receipt.row === row));
+  if (!taken)
+    why.push(
+      `${seen.name}'s redelivery was not answered taken under ${row}: answers ${JSON.stringify(seen.answers)}, receipts ${JSON.stringify(seen.receipts)}`
+    );
+  const rows = seen.transcriptRows.filter((each) => each.uuid === row).length;
+  if (rows !== 1)
+    why.push(`the transcript holds ${rows} rows of ${seen.name}'s row ${row}, not one`);
+  return why;
+}
+
+// A marked line written behind the dropped one: answered undecided and not written while that one
+// is undecided, then written once and taken once the prompt_check result decides it.
+function waitedBehind(seen: Seen, promptCheckMs: number): string[] {
+  const why: string[] = [];
+  const answer = seen.answers[0];
+  if (!answer || answer.ms >= promptCheckMs || answer.code !== "undecided")
+    why.push(
+      `${seen.name} was first answered ${JSON.stringify(answer ?? "nothing")}, not undecided while it waited`
+    );
+  if (seen.writes.some((write) => write.ms < promptCheckMs))
+    why.push(`the bridge wrote ${seen.name} to Claude Code while the line before it was undecided`);
+  if (seen.writes.length !== 1)
+    why.push(`the bridge wrote ${seen.name} to Claude Code ${seen.writes.length} times, not once`);
+  if (
+    !seen.answers.some((each) => each.ok) &&
+    !seen.receipts.some((receipt) => receipt.kind === "settled")
+  )
+    why.push(`${seen.name} was never taken`);
+  return why;
+}
+
+function message(name: string, content: string, marked = false): Message {
   return {
     name,
     id: randomUUID().replaceAll("-", ""),
     uuid: randomUUID(),
     content,
+    marked,
+    held: false,
     sends: [],
     answers: [],
+    receipts: [],
   };
 }
 
@@ -490,6 +739,43 @@ async function runCase(
   return launch;
 }
 
+// Case 2's run: each message goes once the bridge has answered the one before it, as claude-envoy
+// writes a line only then, or answerWaitMs after it went, where the bridge leaves an unmarked
+// line's request pending. The fake drops the first. holdMs later the fake names that one in a
+// prompt_check result, and the run lasts until the first message's window ends. It answers the
+// launch and when the driver asked for the prompt_check result.
+async function runDropped(
+  work: string,
+  legion: string,
+  name: string,
+  messages: Message[],
+  claude: (launch: Launch) => string[]
+): Promise<{ launch: Launch; promptCheckMs: number }> {
+  const launch = new Launch(work, legion, name, claude, {});
+  let promptCheckMs = 0;
+  try {
+    const path = await launch.inbox();
+    const envoy = new Envoy(launch.trace, path);
+    await envoy.connected.promise;
+    await envoy.openReceipts(path);
+    for (const each of messages) {
+      envoy.deliver(each);
+      const deadline = performance.now() + answerWaitMs;
+      while (each.answers.length === 0 && performance.now() < deadline) await Bun.sleep(50);
+    }
+    await Bun.sleep(holdMs);
+    promptCheckMs = Date.now();
+    record(launch.trace, "driver", JSON.stringify({ promptCheck: messages[0].uuid }));
+    writeFileSync(join(launch.dir, `prompt-check-${messages[0].uuid}`), "");
+    await Bun.sleep(Math.max(messages[0].sends[0] + windowMs + 1_000 - Date.now(), 0));
+    envoy.close();
+    if (envoy.failure) throw envoy.failure;
+  } finally {
+    await launch.stop();
+  }
+  return { launch, promptCheckMs };
+}
+
 async function main() {
   const [work, legion, label, casesArg, pin, bunx, keyFile] = process.argv.slice(2);
   const cases = new Set(casesArg.split(","));
@@ -513,12 +799,11 @@ async function main() {
     "--verbose",
     "--replay-user-messages",
   ];
-  const fake = (skip: boolean) => (launch: Launch) => [
+  const fake = (launch: Launch) => [
     process.execPath,
     import.meta.path,
     "fake-claude",
     launch.trace,
-    ...(skip ? ["--no-transcript"] : []),
     ...stream,
     "--session-id",
     launch.session,
@@ -546,7 +831,7 @@ async function main() {
     });
     const said = seen.map(
       (each) =>
-        `${each.name} answered ${each.answers.map((a) => (a.ok ? "taken" : JSON.stringify(a.error))).join(", ")}, written ${each.writes.length} time(s) in ${windowMs / 1000} s`
+        `${each.name} answered ${each.answers.map((a) => (a.ok ? "taken" : (a.code ?? JSON.stringify(a.error)))).join(", ")}, receipts ${each.receipts.map((r) => r.kind).join(", ") || "none"}, written ${each.writes.length} time(s) in ${windowMs / 1000} s`
     );
     console.log(`${verdict} case ${number} (${label}): ${[...why, ...said].join("; ")}`);
   };
@@ -561,30 +846,45 @@ async function main() {
   if (cases.has("1"))
     await attempt(1, async () => {
       const messages = pasted();
-      const launch = await runCase(work, legion, "case-1", messages, fake(false));
+      const launch = await runCase(work, legion, "case-1", messages, fake);
       const seen = messages.map((each) => observe(launch, each));
       report(1, launch, seen, seen.flatMap(takenOnce));
     });
 
   if (cases.has("2"))
     await attempt(2, async () => {
-      const dropped = message(
-        "dropped",
-        `REDELIVERY-DROPPED-${tag}: a message the fake Claude Code neither writes nor echoes.`
+      const send = message(
+        "dropped-send",
+        `${dropMark}SEND-${tag}: a person's Send the fake Claude Code drops the first time.`,
+        true
       );
-      const launch = await runCase(work, legion, "case-2", [dropped], fake(true));
-      const seen = observe(launch, dropped);
-      const why: string[] = [];
-      const answer = seen.answers[0];
-      if (answer?.ok !== false || answer.error !== notTaken)
-        why.push(
-          `dropped was first answered ${JSON.stringify(answer ?? "nothing")}, not ${JSON.stringify(notTaken)}`
-        );
-      if (seen.writes.length < 2)
-        why.push(
-          `the bridge wrote dropped to Claude Code ${seen.writes.length} time(s) within ${windowMs / 1000} s, never again after the refusal`
-        );
-      report(2, launch, [seen], why);
+      const behind = message(
+        "send-behind",
+        `REDELIVERY-BEHIND-${tag}: the person's next Send.`,
+        true
+      );
+      const agent = message(
+        "dropped-agent",
+        `${dropMark}AGENT-${tag}: an agent's message the fake Claude Code drops the first time.`
+      );
+      const persons = await runDropped(work, legion, "case-2", [send, behind], fake);
+      const agents = await runDropped(work, legion, "case-2-agent", [agent], fake);
+      const sendSeen = observe(persons.launch, send);
+      const behindSeen = observe(persons.launch, behind);
+      const agentSeen = observe(agents.launch, agent);
+      const why = [
+        ...heldUndecided(sendSeen, persons.promptCheckMs),
+        ...waitedBehind(behindSeen, persons.promptCheckMs),
+        ...notTakenThenOnceUnderARow(sendSeen, persons.promptCheckMs),
+        ...heldUndecided(agentSeen, agents.promptCheckMs),
+        ...notTakenThenOnceUnderARow(agentSeen, agents.promptCheckMs),
+      ];
+      report(2, persons.launch, [sendSeen, behindSeen, agentSeen], why, {
+        promptCheckMs: persons.promptCheckMs,
+        agentDir: agents.launch.dir,
+        agentReads: reads(agents.launch),
+        agentPromptCheckMs: agents.promptCheckMs,
+      });
     });
 
   if (cases.has("3"))
