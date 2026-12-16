@@ -550,19 +550,94 @@
       "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
     },
     {
-      "name": "Workflow.Witnesses.DoneInputs.w1_runs_its_step_again",
+      "name": "Workflow.Witnesses.DoneInputs.w1_revokes_its_done_input",
       "module": "Cores.Workflow.Witnesses.DoneInputs",
-      "test": "TestLean_Witnesses_DoneInputs_w1_runs_its_step_again"
+      "test": "TestLean_Witnesses_DoneInputs_w1_revokes_its_done_input"
     },
     {
-      "name": "Workflow.Witnesses.DoneInputs.w2_runs_its_step_again",
+      "name": "Workflow.Witnesses.DoneInputs.w2_revokes_both_done_inputs",
       "module": "Cores.Workflow.Witnesses.DoneInputs",
-      "test": "TestLean_Witnesses_DoneInputs_w2_runs_its_step_again"
+      "test": "TestLean_Witnesses_DoneInputs_w2_revokes_both_done_inputs"
     },
     {
-      "name": "Workflow.Witnesses.DoneInputs.passed_input_still_waits",
+      "name": "Workflow.Witnesses.DoneInputs.passed_and_done_inputs_return",
       "module": "Cores.Workflow.Witnesses.DoneInputs",
-      "test": "TestLean_Witnesses_DoneInputs_passed_input_still_waits"
+      "test": "TestLean_Witnesses_DoneInputs_passed_and_done_inputs_return"
+    },
+    {
+      "name": "Workflow.RevokeRules.revocable_iff",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revocable_iff"
+    },
+    {
+      "name": "Workflow.RevokeRules.returnAttested_claims",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_returnAttested_claims"
+    },
+    {
+      "name": "Workflow.RevokeRules.no_rerun_at_failing_head",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_no_rerun_at_failing_head"
+    },
+    {
+      "name": "Workflow.RevokeRules.onMain_refused",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_onMain_refused"
+    },
+    {
+      "name": "Workflow.RevokeRules.doneState_passed",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_doneState_passed"
+    },
+    {
+      "name": "Workflow.RevokeRules.returnedInput_running",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_returnedInput_running"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_keeps",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_keeps"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_others",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_others"
+    },
+    {
+      "name": "Workflow.RevokeRules.settle_keeps_pass",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_settle_keeps_pass"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.done_input_revoked",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_done_input_revoked"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_verifying_input_revoked"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_on_main_input_skipped"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.all_on_main_refused",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_all_on_main_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_all_on_main_refused_rule"
+    },
+    {
+      "name": "Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested",
+      "module": "Cores.Workflow.Witnesses.RevokeInputs",
+      "test": "TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested"
     },
     {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
@@ -5497,6 +5572,66 @@
       "test": "TestLean_Faults_EmptyFailedStays_refutes",
       "valid": "Workflow.Faults.EmptyFailedStays.stays_differs",
       "valid_test": "TestLean_Faults_EmptyFailedStays_stays_differs"
+    },
+    {
+      "id": "revoke-loop",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeLoop",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeLoop.refutes_rule",
+      "test": "TestLean_Faults_RevokeLoop_refutes_rule",
+      "valid": "Workflow.Faults.RevokeLoop.loop_differs",
+      "valid_test": "TestLean_Faults_RevokeLoop_loop_differs"
+    },
+    {
+      "id": "revoke-loop-copy-cases",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeLoop",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeLoop.refutes",
+      "test": "TestLean_Faults_RevokeLoop_refutes",
+      "valid": "Workflow.Faults.RevokeLoop.loop_differs",
+      "valid_test": "TestLean_Faults_RevokeLoop_loop_differs"
+    },
+    {
+      "id": "revoke-on-main",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeOnMain",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeOnMain.refutes_rule",
+      "test": "TestLean_Faults_RevokeOnMain_refutes_rule",
+      "valid": "Workflow.Faults.RevokeOnMain.skip_differs",
+      "valid_test": "TestLean_Faults_RevokeOnMain_skip_differs"
+    },
+    {
+      "id": "revoke-on-main-copy-cases",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeOnMain",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.RevokeOnMain.refutes",
+      "test": "TestLean_Faults_RevokeOnMain_refutes",
+      "valid": "Workflow.Faults.RevokeOnMain.skip_differs",
+      "valid_test": "TestLean_Faults_RevokeOnMain_skip_differs"
+    },
+    {
+      "id": "on-main-refusal-spends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainRefusalSpends",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.OnMainRefusalSpends.refutes_rule",
+      "test": "TestLean_Faults_OnMainRefusalSpends_refutes_rule",
+      "valid": "Workflow.Faults.OnMainRefusalSpends.spend_differs",
+      "valid_test": "TestLean_Faults_OnMainRefusalSpends_spend_differs"
+    },
+    {
+      "id": "on-main-refusal-spends-copy-cases",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainRefusalSpends",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.OnMainRefusalSpends.refutes",
+      "test": "TestLean_Faults_OnMainRefusalSpends_refutes",
+      "valid": "Workflow.Faults.OnMainRefusalSpends.spend_differs",
+      "valid_test": "TestLean_Faults_OnMainRefusalSpends_spend_differs"
     },
     {
       "id": "mr-review-report-bad-input",

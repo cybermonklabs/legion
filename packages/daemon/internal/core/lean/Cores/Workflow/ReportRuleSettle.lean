@@ -143,7 +143,7 @@ theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
     fun h1 h2 h3 => ex (c26 h1 h2 h3), fun h1 h2 h3 h4 => (c27 h1 h2 h3 h4).mono hS,
     fun h1 h2 h3 h4 => (c28 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c29 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c30 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c31 h1 h2 h3 h4 h5).mono hS,
-    fun h1 h2 h3 h4 h5 h6 h7 h8 => (c32 h1 h2 h3 h4 h5 h6 h7 h8).mono hS,
+    fun h1 h2 h3 h4 h5 h6 h7 => (c32 h1 h2 h3 h4 h5 h6 h7).mono hS,
     fun h1 h2 h3 h4 h5 => (c33 h1 h2 h3 h4 h5).mono hS, fun h1 h2 h3 h4 h5 => (c34 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c35 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 => (c36 h1 h2 h3 h4).mono hS⟩
   · exact (c13 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
