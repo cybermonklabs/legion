@@ -125,9 +125,9 @@ go_test(
     }),
 )
 
-# build_test.go builds the package with the host go in the checkout (testcheckout) for each client
-# GOOS and GOARCH, with the runner's module cache: outside the sandbox, in a part of its own that
-# reads no database.
+# build_test.go builds the package with the declared go and module proxy for each client GOOS and
+# GOARCH, in the tree of the files declared here (source_tree, testcheckout): in the sandbox, in a
+# part of its own that reads no database.
 # keep
 go_test_part(
     name = "onepassword_build_test",
@@ -141,12 +141,11 @@ go_test_part(
         "//:go_work",
     ],
     services = [],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
+    tags = ["daily-compare"],
+    tools = [
+        "go",
+        "source_tree",
     ],
-    tools = ["go"],
 )
 
 # The package onepassword_build_test builds with the host go for each client target, as its sources

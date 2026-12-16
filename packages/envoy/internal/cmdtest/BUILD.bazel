@@ -137,8 +137,8 @@ go_test(
     }),
 )
 
-# The host-build tests (HOST_GO): the host go builds testdata/hello in the checkout's module, with
-# the runner's module cache, so the part runs outside the sandbox and is external.
+# The host-build tests (HOST_GO): the declared go and module proxy build testdata/hello in the tree
+# of the files declared here (source_tree, testcheckout), in the sandbox.
 # keep
 go_test_part(
     name = "cmdtest_host_go_test",
@@ -148,11 +148,11 @@ go_test_part(
         anchored(HOST_GO),
     ],
     data = glob(["testdata/**"]) + [":commands_go_srcs"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
     ],
-    tools = ["go"],
 )
 
 # keep

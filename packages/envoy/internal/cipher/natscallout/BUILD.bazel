@@ -653,8 +653,8 @@ go_test_part(
 )
 
 # The go list tests (GO_LIST), in a plain build: go list -deps -export compiles config's and
-# natsgrant's packages with the host go in the checkout's module, with the runner's module cache,
-# so they run outside the sandbox and are external.
+# natsgrant's packages with the declared go and module proxy, in the tree of the files declared here
+# (source_tree, testcheckout), in the sandbox, with no server.
 # keep
 go_test_part(
     name = "natscallout_go_list_test",
@@ -669,11 +669,11 @@ go_test_part(
     ],
     race = "off",
     services = [],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
     ],
-    tools = ["go"],
 )
 
 # The sources natscallout_go_list_test's go list reads: config's and natsgrant's, which

@@ -143,6 +143,9 @@ go_test(
     embed = [":mergebot"],
     services = ["postgres"],  # keep
     tags = ["daily-compare"],  # keep
+    # required_checks_test.go reads workflow_paths.py through testcheckout, from the tree of the
+    # declared files (source_tree), not the live checkout.
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",

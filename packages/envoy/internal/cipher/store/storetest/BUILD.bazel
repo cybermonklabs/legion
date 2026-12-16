@@ -68,9 +68,10 @@ go_test(
     ],
 )
 
-# TestStoretestLinksNoContainerRuntime lists the package's dependencies with the host go's
-# go list -deps in the checkout (testcheckout), with the runner's module cache: outside the
-# sandbox, in a part of its own that reads no database and needs no BROKER_TEST_POSTGRES (env).
+# TestStoretestLinksNoContainerRuntime lists the package's dependencies with go list -deps, the
+# declared go and module proxy, in the tree of the files declared here (source_tree, testcheckout):
+# in the sandbox, in a part of its own that reads no database and needs no BROKER_TEST_POSTGRES
+# (env).
 # keep
 go_test_part(
     name = "storetest_go_list_test",
@@ -85,12 +86,11 @@ go_test_part(
     ],
     env = {},
     services = [],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
+    tags = ["daily-compare"],
+    tools = [
+        "go",
+        "source_tree",
     ],
-    tools = ["go"],
 )
 
 # The package storetest_go_list_test lists with the host go, as its sources (bazel/go:srcs.bzl).

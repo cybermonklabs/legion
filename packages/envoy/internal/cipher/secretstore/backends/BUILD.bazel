@@ -56,9 +56,9 @@ go_test(
 )
 
 # TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...`, the
-# host go in the checkout (loadListing, testcheckout) with the runner's module cache, so it reads
-# the module's whole tree and the root go.work, outside the sandbox. It runs as a part of its own,
-# so the store contract tests above do not start on every change under packages/envoy.
+# declared go and module proxy, in the tree of the files declared here (loadListing, source_tree,
+# testcheckout): the module's whole tree and the root go.work, in the sandbox. It runs as a part of
+# its own, so the store contract tests above do not start on every change under packages/envoy.
 # keep
 go_test_part(
     name = "backends_listing_test",
@@ -71,10 +71,9 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
+    tags = ["daily-compare"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
-    tools = ["go"],  # keep
 )

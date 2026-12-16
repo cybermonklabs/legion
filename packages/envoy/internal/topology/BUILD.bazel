@@ -174,9 +174,9 @@ go_test(
     }),
 )
 
-# The service-kinds test (SERVICE_KINDS): go list -deps -export of cipher/config with the host go
-# in the checkout's module, with the runner's module cache, so it runs outside the sandbox and is
-# external. Its calloutd is the base's declared binary.
+# The service-kinds test (SERVICE_KINDS): go list -deps -export of cipher/config with the declared
+# go and module proxy, in the tree of the files declared here (source_tree, testcheckout), in the
+# sandbox. Its calloutd is the base's declared binary.
 # keep
 go_test_part(
     name = "topology_service_kinds_test",
@@ -189,11 +189,11 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
     ],
-    tools = ["go"],
 )
 
 # The sources topology_service_kinds_test's go list reads.
