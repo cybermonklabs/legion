@@ -10,7 +10,8 @@ On that case (epic 50 of project 3, which the deployment does not run, carries n
 root 51 of project 1 is below it) `refutes` shows that `LabelUnread` does not hold of the old
 reading, and `refutes_stop_rule` that `UnrunStopsOnlyWhenHeld` does not: the unheld epic stops 51.
 `refutes_strict` shows the opposite reading, where every issue of an unrun project stops what is
-below it, fails `UnrunStopsOnlyWhenHeld` too, though it meets `LabelUnread`.
+below it, fails `UnrunStopsOnlyWhenHeld` too. That reading never reads an unrun issue's label
+either, so `LabelUnread` alone does not rule it out; `UnrunStopsOnlyWhenHeld` does.
 -/
 
 namespace Tree.Faults.AnyUnlabelledStops

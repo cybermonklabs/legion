@@ -165,12 +165,13 @@ example : runnableSet today 1 = false ∧ engineRepair today (runnableSet today)
 
 /-! ## Rule 2 and the projects the deployment runs (LEGION, 00:01Z) -/
 
-/-- Project 1 is listed and run; project 3 (SAMI-1's) is neither. 50 is an unlabelled SAMI-1 epic
-above Legion root 51 and its child 52; 53 is a held SAMI-1 epic above Legion root 54; 55 is an
-unlabelled issue of project 1 above 56; 57 is a labelled issue of project 3. 60 is a held issue of
-project 1 above unlabelled SAMI-1 issue 61 above Legion issue 62, and 63 an unlabelled issue of
-project 1 above unlabelled SAMI-1 issue 64 above Legion issue 65: the walk must pass over the
-SAMI-1 issue and read what is above it. -/
+/-- Project 1 is run but not listed; project 3 (SAMI-1's) is listed but not run, so a reading of
+rule 2 that read `listed` for `runs` fails here. 50 is an unlabelled SAMI-1 epic above Legion root
+51 and its child 52; 53 is a held SAMI-1 epic above Legion root 54; 55 is an unlabelled issue of
+project 1 above 56; 57 is a labelled issue of project 3. 60 is a held issue of project 1 above
+unlabelled SAMI-1 issue 61 above Legion issue 62, and 63 an unlabelled issue of project 1 above
+labelled SAMI-1 issue 64 above Legion issue 65: the walk must pass over the SAMI-1 issue, labelled
+or not, and read what is above it. -/
 def sami : State := ⟨[
   (50, ⟨.todo, none, false, 3, 0⟩),
   (51, iss .todo (some 50) 1 1),
@@ -184,8 +185,8 @@ def sami : State := ⟨[
   (61, ⟨.todo, some 60, false, 3, 0⟩),
   (62, iss .todo (some 61) 1 1),
   (63, ⟨.todo, none, false, 1, 0⟩),
-  (64, ⟨.todo, some 63, false, 3, 0⟩),
-  (65, iss .todo (some 64) 1 1)], [1], [1]⟩
+  (64, ⟨.todo, some 63, true, 3, 0⟩),
+  (65, iss .todo (some 64) 1 1)], [3], [1]⟩
 
 /-- The SAMI-1 epic's missing label is never read: 51 and 52 run. A held epic stops what is below
 it in any project; a missing label in a project the deployment runs stops what is below it; an
@@ -193,6 +194,12 @@ issue of a project the deployment does not run never runs; and a stop above a SA
 reaches the work below it (62 and 65). -/
 example : Runnable sami 51 ∧ Runnable sami 52 ∧ ¬ Runnable sami 54 ∧ ¬ Runnable sami 56 ∧
     ¬ Runnable sami 57 ∧ ¬ Runnable sami 62 ∧ ¬ Runnable sami 65 := by decide
+
+/-- A write above a SAMI-1 issue reaches the work below it: the return of 60 starts 62, and the
+label on 63 starts 65. -/
+example : runnableSet sami 62 = false ∧ engine sami (.setStatus 60 .todo) (runnableSet sami) 62 = true ∧
+    runnableSet sami 65 = false ∧ engine sami (.setLabel 63 true) (runnableSet sami) 65 = true := by
+  decide
 
 /-- A label write on the SAMI-1 epic stops and starts nothing: 51 stays in the engine's set when
 the epic gains the label, and when it loses it again. -/
