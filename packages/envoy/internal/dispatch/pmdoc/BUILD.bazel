@@ -375,6 +375,7 @@ go_cover_test_binary(
     ],
     cover_imports = True,
     covermode = "count",
+    memory_mb = 1300,
 )
 
 # keep

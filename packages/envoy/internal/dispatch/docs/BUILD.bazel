@@ -709,6 +709,7 @@ go_cover_test_binary(
         "github.com/sjawhar/envoy/internal/dispatch/docs",
         "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
     ],
+    memory_mb = 2900,
 )
 
 # keep

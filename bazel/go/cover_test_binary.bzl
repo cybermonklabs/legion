@@ -39,8 +39,8 @@ free of paths and of cmd/go's build IDs, which hash the C environment; a coverag
 packages by import path, so neither changes what a profile counts.
 
 The build compiles the package's whole closure from an empty cache whenever an input changes, four
-packages at a time (-p 4), so the action reserves what it was measured to use (_build_resources):
-4 CPUs, a hosted arm64 runner's count, and the memory of its largest compile.
+packages at a time (-p 4), so the action reserves 4 CPUs, a hosted arm64 runner's count, and the
+memory its target names (memory_mb) from what its build was measured to use.
 """
 
 load("@rules_go//go:def.bzl", "go_context", "go_rule")
@@ -129,14 +129,35 @@ fi
   ${gcflags:+-gcflags="all=$gcflags"} -vet=off "$covermode" -coverpkg="$coverpkg" .
 """
 
-def _build_resources(_os, _inputs_size):
-    """What the action reserves from Bazel's local resources: the four CPUs of its -p 4, and 8,500
-    MB. Built cold on 4 CPUs, its process tree peaked at 6,157 MB on x86_64 (its largest process,
-    the API package's compile, at 6,029 MB), and that package's plain compile peaks 1.1 times higher
-    in CI than here (8.1 against 7.4 GB, .github/ci-notes/ci-job-test-arm64.md), so it takes the
-    8,500 MB step patches/rules_go-action-memory.patch gives the largest compiles. Above the 8,000
-    MB that build:ci leaves Bazel, it runs alone, as such a compile does."""
+# The memory a build reserves, by its memory_mb: the steps of patches/rules_go-action-memory.patch's
+# compiles. resource_set takes only a top-level function, so each step is one, and each reserves the
+# four CPUs of the script's -p 4.
+def _build_resources_1300(_os, _inputs_size):
+    return {"cpu": 4, "memory": 1300}
+
+def _build_resources_1900(_os, _inputs_size):
+    return {"cpu": 4, "memory": 1900}
+
+def _build_resources_2900(_os, _inputs_size):
+    return {"cpu": 4, "memory": 2900}
+
+def _build_resources_4300(_os, _inputs_size):
+    return {"cpu": 4, "memory": 4300}
+
+def _build_resources_6400(_os, _inputs_size):
+    return {"cpu": 4, "memory": 6400}
+
+def _build_resources_8500(_os, _inputs_size):
     return {"cpu": 4, "memory": 8500}
+
+_BUILD_RESOURCES = {
+    1300: _build_resources_1300,
+    1900: _build_resources_1900,
+    2900: _build_resources_2900,
+    4300: _build_resources_4300,
+    6400: _build_resources_6400,
+    8500: _build_resources_8500,
+}
 
 def _abs(path):
     """path when it is absolute, else path under the execution root's token."""
@@ -244,7 +265,7 @@ def _go_cover_test_binary_impl(ctx):
         env = env,
         mnemonic = "GoCoverTestBinary",
         progress_message = "Building the coverage test binary %{label}",
-        resource_set = _build_resources,
+        resource_set = _BUILD_RESOURCES[ctx.attr.memory_mb],
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out, packages, imported]))]
 
@@ -267,6 +288,14 @@ go_cover_test_binary = go_rule(
             # set records only whether a block ran, so a test of how much work a run did cannot read it.
             values = ["count", "atomic"],
             doc = "go test's -covermode: what a block's counter holds, and the mode line of each profile the binary writes.",
+        ),
+        "memory_mb": attr.int(
+            default = 8500,
+            values = sorted(_BUILD_RESOURCES),
+            doc = "The memory, in MB, the build reserves from Bazel's local resources: the smallest step at or above its " +
+                  "process tree's peak measured cold in linux-sandbox on 4 CPUs, times 1.1, the ratio of a compile's peak " +
+                  "in CI to its peak on x86_64, and times 1.2 for what a sample every 0.1 s misses and for the package's " +
+                  "growth. A build above build:ci's 8,000 MB runs alone.",
         ),
         "_proxy": attr.label(
             default = Label("@go_module_proxy//:proxy"),

@@ -2445,6 +2445,7 @@ go_cover_test_binary(
         "slices",
         "sort",
     ],
+    memory_mb = 8500,
 )
 
 # The sources a build of api_test reads, this package's and those of every package of this
