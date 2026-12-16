@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `legion leak-check credentials` refuses a password or token that starts with `true`, contains
+  `false` or ends with `null`. It runs gitleaks' default rules without gitleaks' global
+  allowlists, whose regex `(?i)^true|false|null$` let such a secret pass; each rule's own
+  allowlists and the check's three allowlists stay.
+time: 2026-12-16T11:55:42Z
+custom:
+  Issue: pr9877
