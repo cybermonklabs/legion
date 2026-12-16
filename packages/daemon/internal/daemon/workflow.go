@@ -3434,16 +3434,16 @@ const (
 
 // runBooted applies this boot's fact (booted), then the repair of the owners' acceptances a
 // release before left (repairOwnersAcceptances), beside the serving API, retrying every failure — a
-// timeout included — on a backoff, each logged at ERROR, until both land or the daemon stops. Both
-// are keyed by the boot, so a retry after a commit whose answer was lost is a duplicate, not a
-// second census or repair. Only the daemon's stop leaves them unapplied, and the next boot applies
-// its own.
+// timeout included — on a backoff, each logged at ERROR, until both land or the daemon stops. The
+// fact is keyed by the boot and the repair by the project, so a retry after a commit whose answer
+// was lost is a duplicate, not a second census or repair. Only the daemon's stop leaves them
+// unapplied: the next boot applies its own fact, and the repair if no boot applied it yet.
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
 		if err := w.booted(ctx, bootID); err != nil {
 			return err
 		}
-		return w.repairOwnersAcceptances(ctx, bootID)
+		return w.repairOwnersAcceptances(ctx)
 	})
 }
 
@@ -3693,10 +3693,12 @@ func (w *workflowRuntime) wakeAtCorePointsOf(ctx context.Context, runner coreTim
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left
 // with no owner at work (intake.OwnersAcceptanceRepair, workflow's ownersAcceptanceRepair): a run
 // that release started under the architect above the issue, and an owner it left failed with no
-// start queued. It runs after the boot fact, so it reads the runs and claims that fact settled,
-// and it is applied under an id of the boot, so each boot applies it once.
-func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context, bootID int64) error {
-	id := fmt.Sprintf("owners-acceptance-repair:%s:%d", w.dispatchProject, bootID)
+// start queued. It runs after the boot fact, so it reads the runs and claims that fact settled.
+// Like repairCutoverMergers it is applied under the one event id the project keeps for it, so
+// processed_events records that it ran and a later boot's apply is a duplicate that repairs
+// nothing: a boot replays nothing it does not owe (Main's decision, INFRA-3570).
+func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
+	id := "owners-acceptance-repair:" + w.dispatchProject
 	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
 		return fmt.Errorf("repair the owners' acceptances of %s a release before left: %w", w.dispatchProject, err)
 	}
