@@ -135,6 +135,10 @@ func (c *Client) watchConnection() connWatch {
 		watch.life, watch.quit = life.current(), life.quit
 		watch.reconnects = watch.conn.Stats().Reconnects
 	}
+	if c.stopped() {
+		// Mutant: a stopped client's watch follows no signal at all.
+		watch.changed, watch.stop, watch.epoch, watch.life, watch.quit = nil, nil, nil, nil, nil
+	}
 	return watch
 }
 

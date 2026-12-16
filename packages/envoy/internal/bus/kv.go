@@ -995,6 +995,10 @@ type earlyWatch struct {
 // case nothing updates.
 func earlyWatchOf(client *Client, conn *nats.Conn) earlyWatch {
 	early := earlyWatch{client: client}
+	if client != nil && client.stopped() {
+		// Mutant: a stopped client's call follows no early signal.
+		return early
+	}
 	if client != nil {
 		early.stop = client.connClosing
 	}
