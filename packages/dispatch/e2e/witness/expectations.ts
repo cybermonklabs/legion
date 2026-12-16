@@ -17,6 +17,7 @@
 import { binaryB, harnessProcessCount } from "../harness-processes";
 import { KEPT, type OrderId, type StepEdit, type WitnessCase } from "./cases";
 import { type Judgement, netChange } from "./judge";
+import { measuredAtMergeBase } from "./merge-base-results";
 import type { PlacementExpectation } from "./placement";
 import {
   pageProcessOf,
@@ -185,9 +186,10 @@ export const doubledHeader: PlacementExpectation = {
  *  - `one copy`: the same, for two header-row promotions that a page of this release dedupes (R2);
  *  - `doubled header`: no loss, and the header cells `AA1` and `AA2` (`doubledHeader`);
  *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read; or, where
- *    the case names `main`'s measured result (`WitnessCase.atMergeBase`), exactly its losses and
- *    its placement: at the merge base, and in every run of a case this release leaves as `main`
- *    gives it (`WitnessCase.keepsMainResult`);
+ *    the case names `main`'s measured result (`WitnessCase.atMergeBase`), or the merge base's
+ *    records give one (`measuredAtMergeBase`), exactly its losses and its placement: at the merge
+ *    base, and in every run of a case this release leaves as `main` gives it
+ *    (`WitnessCase.keepsMainResult`);
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;
  *  - `typed-word loss asserted; rest recorded`: a limit with no main record (an unmeasured
@@ -341,7 +343,10 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       return { class: "deletion control", why, ...placed(placement) };
     }
     if (main !== undefined) return { class: "lost as at main", lost: main.lost, why: main.record };
-    const measured = witnessCase.atMergeBase?.[order];
+    // The case's own measured result, else the one `measure-merge-base.ts` read from the merge
+    // base's records of a case and order the witness child recorded no loss of.
+    const measured =
+      witnessCase.atMergeBase?.[order] ?? measuredAtMergeBase.get(`${witnessCase.id} ${order}`);
     if (measured !== undefined) {
       return {
         class: "lost as at main",

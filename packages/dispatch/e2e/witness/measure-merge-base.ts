@@ -1,0 +1,270 @@
+/** bun e2e/witness/measure-merge-base.ts <merge-base records dir>... > e2e/witness/merge-base-results.ts,
+ *  then `bunx biome check --write e2e/witness/merge-base-results.ts`.
+ *
+ *  Writes `main`'s measured result (`MeasuredResult`) for each case and order that the merge base's
+ *  records class `recorded only`: the losses every surface shows, and where the case's text stands,
+ *  read from the stored tree in the shape of the case's own placement for that order. A row of
+ *  such a case then asserts that result at the merge base, single-build and cross-build alike
+ *  (`rowExpectation`, `expectations.ts`). It refuses a case and order whose records disagree,
+ *  across surfaces, topologies, process counts or builds, since one result per order must hold for
+ *  every one of them, and it reads each record back through `placementOf` before it writes. */
+
+import { readFileSync } from "node:fs";
+
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
+
+import { type MeasuredResult, type OrderId, witnessCases } from "./cases";
+import { textBlockOf } from "./judge";
+import {
+  type DocumentBlock,
+  type ItemShape,
+  type ListShape,
+  type PlacedWord,
+  type PlacementExpectation,
+  placementOf,
+  type TableShape,
+} from "./placement";
+import type { WitnessRecord } from "./record";
+import { recordFiles } from "./report";
+
+const LISTS: Readonly<Partial<Record<string, true>>> = { bullet_list: true, ordered_list: true };
+const ROWS: Readonly<Partial<Record<string, true>>> = { table_header_row: true, table_row: true };
+
+/** Marks a placement does not compare (`placement.ts`). */
+const PROVENANCE: Readonly<Partial<Record<string, true>>> = { proofAuthored: true };
+
+/** The words of a text block: its runs of characters that are no whitespace and carry the same
+ *  marks, so a word typed against another with other marks is a word of its own. */
+export function wordsOf(block: DocumentJSON): PlacedWord[] {
+  const { marks, text } = textBlockOf(block);
+  const words: PlacedWord[] = [];
+  let word = "";
+  let held: string[] = [];
+  const close = () => {
+    if (word !== "") words.push({ marks: held, word });
+    word = "";
+  };
+  for (let at = 0; at < text.length; at += 1) {
+    const character = text[at] ?? "";
+    if (/\s/u.test(character)) {
+      close();
+      continue;
+    }
+    const here = (marks[at] ?? []).filter((mark) => !PROVENANCE[mark]).sort();
+    if (word !== "" && here.join(" ") !== held.join(" ")) close();
+    if (word === "") held = here;
+    word += character;
+  }
+  close();
+  return words;
+}
+
+function firstParagraphText(item: DocumentJSON): string {
+  const paragraph = item.content?.[0];
+  return paragraph === undefined ? "" : textBlockOf(paragraph).text;
+}
+
+function shapeOfList(list: DocumentJSON): ListShape {
+  const items = (list.content ?? []).map((item): ItemShape => {
+    const checked = item.attrs?.checked;
+    const nested = (item.content ?? []).find((child) => LISTS[child.type]);
+    return {
+      checked: typeof checked === "boolean" ? checked : null,
+      text: firstParagraphText(item),
+      ...(nested === undefined ? {} : { list: shapeOfList(nested) }),
+    };
+  });
+  return { items, type: list.type as ListShape["type"] };
+}
+
+/** The list items of `tree` whose first paragraph starts with `start`, each with the outermost
+ *  list that holds it. */
+function itemsStarting(
+  tree: DocumentJSON,
+  start: string
+): { item: DocumentJSON; outer: DocumentJSON }[] {
+  const found: { item: DocumentJSON; outer: DocumentJSON }[] = [];
+  const visit = (node: DocumentJSON, outer: DocumentJSON | undefined) => {
+    const holder = outer ?? (LISTS[node.type] ? node : undefined);
+    if (node.type === "list_item" && holder !== undefined) {
+      if (firstParagraphText(node).startsWith(start)) found.push({ item: node, outer: holder });
+    }
+    for (const child of node.content ?? []) visit(child, holder);
+  };
+  visit(tree, undefined);
+  return found;
+}
+
+function topLevelBlocks(tree: DocumentJSON): DocumentBlock[] {
+  return (tree.content ?? []).map((block) =>
+    LISTS[block.type] ? shapeOfList(block) : textBlockOf(block).text
+  );
+}
+
+function tableOf(tree: DocumentJSON): DocumentJSON {
+  const tables: DocumentJSON[] = [];
+  const visit = (node: DocumentJSON) => {
+    if (node.type === "table") tables.push(node);
+    for (const child of node.content ?? []) visit(child);
+  };
+  visit(tree);
+  const [table, ...more] = tables;
+  if (table === undefined || more.length > 0)
+    throw new Error(`the tree holds ${tables.length} tables`);
+  return table;
+}
+
+/** Where the case's text stands in `tree`, in the shape of `head`, the case's placement at the
+ *  head: the same target, read as `tree` holds it, and only those of `head`'s deliberately
+ *  deleted words that no text of `tree` holds. */
+export function measuredPlacement(
+  tree: DocumentJSON,
+  head: PlacementExpectation
+): PlacementExpectation {
+  const text = JSON.stringify(tree);
+  const deleted = (head.deleted ?? []).filter((word) => !text.includes(word));
+  const withDeleted = deleted.length > 0 ? { deleted } : {};
+  if ("item" in head) {
+    const [only, ...more] = itemsStarting(tree, head.item);
+    if (only === undefined || more.length > 0) {
+      throw new Error(
+        `the tree holds ${more.length + (only === undefined ? 0 : 1)} items starting ${head.item}`
+      );
+    }
+    const paragraph = only.item.content?.[0];
+    if (paragraph === undefined)
+      throw new Error(`the item starting ${head.item} holds no paragraph`);
+    return {
+      item: head.item,
+      list: shapeOfList(only.outer),
+      words: wordsOf(paragraph),
+      ...(head.document === undefined ? {} : { document: topLevelBlocks(tree) }),
+      ...withDeleted,
+    };
+  }
+  if ("paragraph" in head) {
+    const blocks = (tree.content ?? []).map((block) => textBlockOf(block).text);
+    const found = (tree.content ?? []).filter(
+      (block) => block.type === "paragraph" && textBlockOf(block).text.startsWith(head.paragraph)
+    );
+    const [paragraph, ...more] = found;
+    if (paragraph === undefined || more.length > 0) {
+      throw new Error(`the tree holds ${found.length} paragraphs starting ${head.paragraph}`);
+    }
+    return { blocks, paragraph: head.paragraph, words: wordsOf(paragraph), ...withDeleted };
+  }
+  const table = tableOf(tree);
+  const rows = (table.content ?? []).filter((row) => ROWS[row.type]);
+  const shape: TableShape = {
+    headerRows:
+      rows.findIndex((row) => row.type !== "table_header_row") < 0
+        ? rows.length
+        : rows.findIndex((row) => row.type !== "table_header_row"),
+    rows: rows.map((row) =>
+      (row.content ?? []).map((cell) => textBlockOf(cell.content?.[0] ?? cell).text)
+    ),
+  };
+  const cell = rows[head.cell.row]?.content?.[head.cell.column];
+  const block = cell?.content?.[0];
+  if (block === undefined)
+    throw new Error(`the table holds no cell at ${head.cell.row}, ${head.cell.column}`);
+  return { cell: head.cell, table: shape, words: wordsOf(block), ...withDeleted };
+}
+
+/** The losses every surface of `record` shows, each `<kind> <what>`; refused where surfaces differ. */
+export function measuredLosses(record: WitnessRecord): string[] {
+  const judgement = record.judgement;
+  if (judgement === null || judgement.verdict === "not producible") {
+    throw new Error("the record has no content judgement");
+  }
+  const by = new Map<string, Set<string>>();
+  for (const surface of judgement.surfaces) by.set(surface, new Set());
+  for (const loss of judgement.lost) by.get(loss.surface)?.add(`${loss.kind} ${loss.what}`);
+  const sets = [...by.values()].map((set) => [...set].sort().join("\n"));
+  if (new Set(sets).size !== 1) throw new Error("the surfaces show different losses");
+  return [...(by.values().next().value ?? [])].sort();
+}
+
+/** Every recorded tree of `record`: the stored final one, each reloaded page's and reader's, and
+ *  after a rollback the stored one and each page's then. */
+function recordedTrees(record: WitnessRecord): [string, DocumentJSON][] {
+  const trees: [string, DocumentJSON][] = [];
+  if (record.stored.final !== null) trees.push(["stored", record.stored.final.tree]);
+  const reads = [
+    ...Object.entries(record.reloaded.pages).map(([name, read]) => [`page:${name}`, read] as const),
+    ...Object.entries(record.reloaded.readers).map(
+      ([name, read]) => [`reader:${name}`, read] as const
+    ),
+    ...Object.entries(record.rollback?.pages ?? {}).map(
+      ([name, read]) => [`rollback:page:${name}`, read] as const
+    ),
+  ];
+  for (const [name, read] of reads) if (read?.tree) trees.push([name, read.tree]);
+  if (record.rollback !== undefined) trees.push(["rollback:stored", record.rollback.stored.tree]);
+  return trees;
+}
+
+/** `main`'s result for each case and order the records class `recorded only`, keyed
+ *  `<case> <order>`, read back from every record through `placementOf`. */
+export function measureMergeBase(records: readonly WitnessRecord[]): Map<string, MeasuredResult> {
+  const results = new Map<string, { result: MeasuredResult; key: string }>();
+  for (const record of records) {
+    if (record.expectation?.class !== "recorded only" || record.case.control !== null) continue;
+    const witnessCase = witnessCases.find((candidate) => candidate.id === record.case.id);
+    const order = record.order.id as OrderId;
+    const head = witnessCase?.placement?.[order];
+    if (witnessCase === undefined || head === undefined) {
+      throw new Error(`${record.case.id} ${order}: no placement at the head to read main's in`);
+    }
+    const tree = record.stored.final?.tree;
+    if (tree === undefined) throw new Error(`${record.case.id} ${order}: no stored tree`);
+    const result: MeasuredResult = {
+      lost: measuredLosses(record),
+      placement: measuredPlacement(tree, head),
+    };
+    const id = `${record.case.id} ${order}`;
+    const key = JSON.stringify(result);
+    const known = results.get(id);
+    if (known !== undefined && known.key !== key) {
+      throw new Error(`${id}: two records disagree on main's result:\n${known.key}\n${key}`);
+    }
+    for (const [name, recorded] of recordedTrees(record)) {
+      const failures = placementOf(recorded, result.placement);
+      if (failures.length > 0) {
+        throw new Error(`${id} ${name}: ${JSON.stringify(failures)}`);
+      }
+    }
+    results.set(id, { key, result });
+  }
+  return new Map(
+    [...results].sort(([a], [b]) => a.localeCompare(b)).map(([id, { result }]) => [id, result])
+  );
+}
+
+if (import.meta.main) {
+  const directories = process.argv.slice(2);
+  if (directories.length === 0) {
+    console.error("usage: bun e2e/witness/measure-merge-base.ts <merge-base records dir>...");
+    process.exit(2);
+  }
+  const records = directories.flatMap((directory) =>
+    recordFiles(directory).map((file) => JSON.parse(readFileSync(file, "utf8")) as WitnessRecord)
+  );
+  const results = measureMergeBase(records);
+  const entries = [...results].map(
+    ([id, result]) => `  [${JSON.stringify(id)}, ${JSON.stringify(result)}],`
+  );
+  process.stdout.write(
+    [
+      "/** `main`'s measured result for each case and order whose merge-base rows the witness child",
+      " *  recorded no loss of: written by `bun e2e/witness/measure-merge-base.ts` from the merge",
+      " *  base's records, single-build and cross-build, which agree on each. */",
+      'import type { MeasuredResult } from "./cases";',
+      "",
+      "export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map([",
+      ...entries,
+      "]);",
+      "",
+    ].join("\n")
+  );
+}

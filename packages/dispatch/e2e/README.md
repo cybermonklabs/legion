@@ -1128,6 +1128,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
 - `lost as at main`: exactly #8471's recorded word losses, on every judged surface, including
   `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
   for a case #8471 did not record, exactly the losses and the whole document measured at the merge base (`atMergeBase` in `witness/cases.ts`), as in `K-api-move-list` and `K-api-move-list-adjacent`;
+  for every other case and order of the structural driver's rows, exactly the losses and the target's text, marks, boxes and list or table that `witness/merge-base-results.ts` holds, which `bun e2e/witness/measure-merge-base.ts <merge-base records dir>...` reads from the merge base's records, single-build and cross-build alike, refusing a case and order whose records disagree;
   a case this release leaves as `main` gives it (`keepsMainResult`), such as `K-api-move-list-delete-second`, asserts that measured result at the head too;
 
 - `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
@@ -1138,7 +1139,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
 - `typed-word loss asserted; rest recorded`: the marker-only producer's `page-before-api` rows,
   including their variants, which #8471 did not record: `KEPT` absent on every judged surface;
 
-- `recorded only`: every other row, including other unmeasured variants, records its verdict and passes.
+- `recorded only`: a single-writer control, whose stored document and Markdown `compare-controls.ts` holds to the head's instead, and every row of a class the structural driver does not run, records its verdict and passes.
   Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
   Where main's server refuses the parked API write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as in `K-api-move-delete-item page-before-api`, whose page deletes the item that main's move rewrites, the order events keep the refusal, and the row records the document as the page left it.
   Any other harness error still fails the row.

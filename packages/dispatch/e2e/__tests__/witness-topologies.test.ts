@@ -18,6 +18,7 @@ import {
   rowExpectation,
 } from "../witness/expectations";
 import { judge, netChange } from "../witness/judge";
+import { measuredAtMergeBase } from "../witness/merge-base-results";
 import { placementOf } from "../witness/placement";
 import { emptyRecord, recordName } from "../witness/record";
 import { recordHeading, witnessDocuments } from "../witness/report";
@@ -501,10 +502,50 @@ test("merge-base mode separates recorded loss, doubled headers, deliberate delet
   for (const variant of ["strong", "checked", "unchecked"]) {
     expect(classification(`${markers.id}-${variant}`, "page-before-api")).toMatchObject(typedLoss);
   }
-  expect(classification(markers.id, "api-while-held").class).toBe("recorded only");
-  expect(classification("K-tab-strong", "a-first").class).toBe("recorded only");
+  // A case and order the witness child recorded no loss of asserts main's result measured at the
+  // merge base (`merge-base-results.ts`): the KEPT main lost, and where its text stands.
+  for (const [id, order] of [
+    [markers.id, "api-while-held"],
+    ["K-tab-strong", "a-first"],
+  ] as const) {
+    const measured = classification(id, order);
+    expect(measured).toMatchObject({ class: "lost as at main", namedLosses: ["word KEPT"] });
+    expect(measuredAtMergeBase.get(`${id} ${order}`)?.placement).toEqual(measured.placement);
+  }
+  const atMain = classification(markers.id, "api-while-held");
+  expect(resultFailures(atMain, judged(markers, base))).toEqual([]);
+  expect(resultFailures(atMain, judged(markers, typed(base)))).not.toEqual([]);
+  expect(misplaced(base, atMain)).toEqual([]);
+  expect(misplaced(typed(base), atMain)).not.toEqual([]);
   expect(mainResults.size).toBe(38);
   expect(mainResults.get("K-tab b-offline 2")).toBeUndefined();
+});
+
+test("at the merge base no row of a case the structural driver runs is only recorded: each asserts a result", () => {
+  // The cases of scripts/e2e/structural-witness-job.sh's check_rows; the other classes are other
+  // issues' to measure.
+  const driven = /^(K-|T-(api-delete|menu-delete|two-header|repair-promote))/u;
+  const recorded = witnessCases
+    .filter((entry) => driven.test(entry.id))
+    .flatMap((entry) =>
+      ([1, 2] as const).flatMap((processes) =>
+        ordersOf(entry, processes).flatMap((order) =>
+          topologiesOf(entry, processes).flatMap((topology) => {
+            const expected = rowExpectation({
+              case: entry,
+              crossBuild: processes === 2,
+              mergeBase: true,
+              order,
+              topology: topologyOf(entry, processes, topology),
+            });
+            return expected.class === "recorded only"
+              ? [`${entry.id} ${order} ${processes} ${topology}`]
+              : [];
+          })
+        )
+      )
+    );
+  expect(recorded).toEqual([]);
 });
 
 test("the marker-only producer's page-before-api rows carry KEPT on current pages and lose it under D1 and R4", () => {
