@@ -546,10 +546,10 @@ func (c *knownClock) set(at time.Time) {
 }
 
 // stillNow is a store clock that does not move: it reads the instant it was made at every call. A
-// test whose stores need no clock that moves opens them on it (two such tests read the time
-// themselves, and only read it), so kvchunk.WriteBound, a minute from just before a chunked
-// write's first chunk is sent to its head, read off the store's clock, cannot end a write a loaded
-// machine paused.
+// store whose test needs no clock of its own to move opens on it (two of these tests move a clock of
+// their own for another store), so kvchunk.WriteBound, a minute from just before a chunked write's
+// first chunk is sent to its head, read off the store's clock, cannot end a write a loaded machine
+// paused.
 func stillNow() func() time.Time {
 	return (&knownClock{at: time.Now()}).Now
 }
