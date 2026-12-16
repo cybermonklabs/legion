@@ -378,7 +378,7 @@ const shipIt = issueAsk({
 
 test("a decision's early form, its question and its card with their option rows drawn before the document places them: the list names what the application tags", async () => {
   registry();
-  const node = loadedEngine()?.parse(SHIP_IT_BLOCK).firstChild;
+  const node = loadedEngine()?.parse(SHIP_IT_BLOCK)?.firstChild;
   if (node?.type.name !== "ask") throw new Error("the engine parsed no decision block");
   const readiness: BlockReadiness = {
     admission: { state: "writable" },

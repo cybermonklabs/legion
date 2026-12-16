@@ -452,7 +452,7 @@ async function timingWritesOn(body: (page: TimedPage) => Promise<void>): Promise
   const hold = BrowserDraws.prototype.holdInboxPaints;
   const holding = spyOn(BrowserDraws.prototype, "holdInboxPaints").mockImplementation(function (
     this: BrowserDraws,
-    root: Node
+    root: ParentNode & Node
   ) {
     const held = hold.call(this, root);
     holds.push(held);

@@ -441,6 +441,8 @@ function instrument({
               shown: inView(element),
               tagged: element.matches(state.tagged),
             };
+      // A note records where the picture stands at the instant it is taken; each later note
+      // takes its own, so no answer here decides what the sequence does next.
       const drawn = place(picture);
       return {
         a: place(a),
@@ -1189,6 +1191,8 @@ async function resizeAfterB(page: Page, notes: number): Promise<void> {
       }
     );
   if (!placed) return;
+  // B must paint below the pane before the window grows, so Chromium's only entry for it is out
+  // of view when the resize brings it in; RESIZE_AFTER_MS spans several frames for that paint.
   await page.waitForTimeout(RESIZE_AFTER_MS);
   await page.setViewportSize({
     height: LAYOUTS.intermediate.height + RESIZE_PX,

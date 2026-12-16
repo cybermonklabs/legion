@@ -313,10 +313,9 @@ test("a mark of `main`, which writes no element_timing and sends its estimate at
 });
 
 test("an entry painted after the element was put in again past the decision belongs to that later draw, never to the end", () => {
-  const record = {
-    ...placedAgain,
-    decision: { ...placedAgain.decision, moment: 1_200 },
-  };
+  const decision = placedAgain.decision;
+  if (decision === null) throw new Error("the record put in again holds no decision");
+  const record = { ...placedAgain, decision: { ...decision, moment: 1_200 } };
   expect(insertionProbeEnd(record, null)).toEqual({ end: 1_083 });
 });
 

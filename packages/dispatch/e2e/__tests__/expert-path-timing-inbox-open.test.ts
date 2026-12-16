@@ -494,7 +494,10 @@ test("a missing observation keeps its page's missed-paint record as event eviden
   const estimate = { render_source: "frame_bound", render_bound_ms: 16 };
   const scrolled = { ...missedPaint, reader_scroll: { at_ms: 60 } };
   const resized = { ...missedPaint, reader_resize: { at_ms: 70 } };
-  const ambiguous = { ...missedPaint, ambiguous_scroll: { at_ms: 80, limit: "mixed_frame" } };
+  const ambiguous = {
+    ...missedPaint,
+    ambiguous_scroll: { at_ms: 80, limit: "mixed_frame" as const },
+  };
   const garbled = [
     { ...missedPaint, incomplete: "elsewhere" },
     { ...missedPaint, lower_bound: undefined },
