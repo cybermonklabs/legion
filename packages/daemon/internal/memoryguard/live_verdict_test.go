@@ -5,20 +5,91 @@ package memoryguard
 import (
 	"cmp"
 	"fmt"
+	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/liveprogram"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The tests of the pure parts of guardLiveProgram's built-in scenarios: its readers of the guard's
-// lines and its verdicts of v2 and v7, which an operator's run of the program checks and CI does not. Each
-// line here is written by the guard's own format (lines.go), so a reader that drifts from the
-// writer fails here. This file names what main's package lacks, and so stays out of the negative
-// controls, which copy live_test.go alone into main's package.
+// lines and its verdicts of v2 and v7, which an operator's run of the program checks and CI does
+// not, and the command the guide gives for it. Each line here is written by the guard's own format
+// (lines.go), so a reader that drifts from the writer fails here. This file names what main's
+// package lacks, and so stays out of the negative controls, which copy live_test.go alone into
+// main's package.
+
+// liveGuide is the issue-pod memory guard guide, whose "Measuring it again" gives the command an
+// operator runs the guard's live program with. The test reads the guide itself and not a copy, so
+// the command it holds is the one an operator copies.
+const liveGuide = "../../../../docs/kubernetes/the-memory-guard-in-an-issue-pod.md"
+
+// The guide's command for the guard's live program is one the program takes. Its binary is this
+// package's test binary under the name //packages/daemon:memory_guard_live gives it, the program it
+// names is one the binary holds (livePrograms), every variable it sets is one the program reads,
+// and readLiveConfig, given those variables and no other of the program's, accepts them. A command
+// that leaves out a variable its scenario needs exits 1 at that first check and measures nothing,
+// and the guide is the one record of how the measurement runs.
+func TestTheGuidesGuardCommandIsOneTheProgramTakes(t *testing.T) {
+	text, err := os.ReadFile(liveGuide)
+	if err != nil {
+		t.Fatalf("read the guide: %v", err)
+	}
+	opens := "`env " + liveprogram.Env + "=guard "
+	var commands []string
+	for line := range strings.Lines(string(text)) {
+		if _, after, found := strings.Cut(line, opens); found {
+			span, _, closed := strings.Cut(after, "`")
+			if !closed {
+				t.Fatalf("%s: the code span that opens %s does not close on its line: %q", liveGuide, opens, line)
+			}
+			commands = append(commands, strings.TrimPrefix(opens, "`")+span)
+		}
+	}
+	if len(commands) != 1 {
+		t.Fatalf("%s gives %d commands that start %s, want one: %q", liveGuide, len(commands), strings.TrimPrefix(opens, "`"), commands)
+	}
+	fields := strings.Fields(commands[0])
+	env, binary := map[string]string{}, ""
+	for i, field := range fields[1:] {
+		name, value, isVariable := strings.Cut(field, "=")
+		if !isVariable {
+			if i != len(fields)-2 {
+				t.Fatalf("the guide's command %q gives arguments after the binary %s, which the program reads none of", commands[0], field)
+			}
+			binary = field
+			break
+		}
+		env[name] = value
+	}
+	if path.Base(binary) != "memoryguard.test" {
+		t.Errorf("the guide's command %q runs %q, want the memoryguard.test that //packages/daemon:memory_guard_live writes", commands[0], binary)
+	}
+	if _, held := livePrograms[env[liveprogram.Env]]; !held {
+		t.Errorf("the guide's command %q names the program %q, which this binary does not hold", commands[0], env[liveprogram.Env])
+	}
+	read := []string{liveGuardEnv, liveSettingsEnv, liveRunEnv, liveExpectEnv, liveSecondsEnv, liveCPUSecondsEnv, liveScenarioEnv, liveSparedBytesEnv, liveIssuePodEnv}
+	for name := range env {
+		if name != liveprogram.Env && !slices.Contains(read, name) {
+			t.Errorf("the guide's command %q sets %s, which the program does not read", commands[0], name)
+		}
+	}
+	for _, name := range read {
+		t.Setenv(name, env[name])
+	}
+	c, err := readLiveConfig()
+	if err != nil {
+		t.Fatalf("readLiveConfig refuses the guide's command %q: %v", commands[0], err)
+	}
+	if c.scenario != env[liveScenarioEnv] || c.guardOn != (env[liveGuardEnv] == "on") {
+		t.Errorf("readLiveConfig read the guide's command %q as scenario %q with the guard on %t", commands[0], c.scenario, c.guardOn)
+	}
+}
 
 // The guard's words live_test.go writes itself, so it builds in main's package, are the head's.
 func TestLiveVerdictReadsTheGuardsOwnWords(t *testing.T) {
@@ -46,7 +117,7 @@ func TestLiveVerdictReadsTheGuardsOwnWords(t *testing.T) {
 // follow the list's own.
 const liveName = `a "quoted", spaced\name <b> no_role={} roles={"x":1} processes=[`
 
-// The live test reads back a processes line the guard's own writer wrote, field by field, its JSON
+// The live program reads back a processes line the guard's own writer wrote, field by field, its JSON
 // fields and a name that holds what they hold among them; any other line is no processes line, and
 // one whose list is cut off reads as one that does not read.
 func TestLiveParserReadsBackTheGuardsOwnProcessesLine(t *testing.T) {
@@ -96,7 +167,7 @@ func TestLiveParserReadsBackTheGuardsOwnProcessesLine(t *testing.T) {
 	}
 }
 
-// The live test reads the guard's started, ended and stopped lines as the guard writes them, and a
+// The live program reads the guard's started, ended and stopped lines as the guard writes them, and a
 // holder's lines as the holder writes them; an ended line's name that holds `rule=` and `pid=`
 // changes nothing it reads.
 func TestLiveParserReadsBackTheGuardsOwnStartedEndedAndStoppedLines(t *testing.T) {

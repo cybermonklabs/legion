@@ -52,13 +52,13 @@ const (
 	liveSecondsEnv = "LEGION_MEMORY_GUARD_LIVE_SECONDS"
 	// liveCPUSecondsEnv is how long the guard runs alone before the scenario, for its CPU time.
 	liveCPUSecondsEnv = "LEGION_MEMORY_GUARD_LIVE_CPU_SECONDS"
-	// liveScenarioEnv names a built-in scenario, one whose processes the test starts itself in
-	// place of liveRunEnv's: liveV2Scenario or liveV7Scenario. Empty, the test runs liveRunEnv's
+	// liveScenarioEnv names a built-in scenario, one whose processes the program starts itself in
+	// place of liveRunEnv's: liveV2Scenario or liveV7Scenario. Empty, the program runs liveRunEnv's
 	// scenario. A built-in scenario runs the guard (liveGuardEnv on), names neither a liveRunEnv
 	// nor a liveExpectEnv, since its verdict is its own checks, and measures no CPU time
 	// (liveCPUSecondsEnv).
 	liveScenarioEnv = "LEGION_MEMORY_GUARD_LIVE_SCENARIO"
-	// liveSparedBytesEnv is how many bytes the test's own process, which the guard spares, holds,
+	// liveSparedBytesEnv is how many bytes the program's own process, which the guard spares, holds,
 	// every page written, before the scenario (holdSpared); empty for none. liveV7Scenario holds
 	// liveV7SparedPercent of the limit there itself, and refuses it.
 	liveSparedBytesEnv = "LEGION_MEMORY_GUARD_LIVE_SPARED_BYTES"
@@ -185,6 +185,10 @@ while True:
     time.sleep(3600)
 `
 
+// livePrograms are the programs this test binary runs in place of its tests where liveprogram.Env
+// names one: the guard's live program alone.
+var livePrograms = map[string]func(*testing.T){"guard": guardLiveProgram}
+
 // TestMain runs a holder (holdMemory) in a copy of the test binary the guard's live program started
 // as one, and the live program liveprogram.Env names, where it names one, in place of the tests
 // (liveprogram.Run). Otherwise it runs the tests.
@@ -192,7 +196,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(liveHolderEnv) == "1" {
 		holdMemory()
 	}
-	liveprogram.Run(map[string]func(*testing.T){"guard": guardLiveProgram})
+	liveprogram.Run(livePrograms)
 	os.Exit(m.Run())
 }
 

@@ -18,12 +18,26 @@ The measurements on this page and in [The memory guard in the controller's pod](
 They are programs an operator runs, not tests: each needs a gVisor pod with a memory limit to itself, so no CI job runs one.
 `bazel build //packages/daemon:memory_guard_live` writes two binaries to `bazel-bin/packages/daemon/memory_guard_live/`:
 `launcher.test`, which holds the `controller` and `issue` programs (`packages/daemon/internal/launcher/memoryguard_live_test.go`), and `memoryguard.test`, which holds the `guard` program (`packages/daemon/internal/memoryguard/live_test.go`).
-Each is its package's Go test binary, which runs the program that `LEGION_MEMORY_GUARD_LIVE` names in place of its tests.
+Each is its package's Go test binary, which runs the program that `LEGION_MEMORY_GUARD_LIVE` names in place of its tests, once, whatever `-test.` flag the command adds.
+Bazel builds them for the machine it runs on, so build them on a machine of the pod's CPU type.
 Copy the binary into a gVisor pod whose memory request equals its limit, and make it the container's command, so that it is the container's first process, PID 1:
 
-- `env LEGION_MEMORY_GUARD_LIVE=controller LEGION_CONTROLLER_LIVE_SCENARIO=grow /live/launcher.test` runs the controller pod's guard in the launcher's single-role form against one scenario: `grow`, `mapped`, `shared`, `pool`, `protpool`, `sharedpool`, `latepool` or `band` (`controllerLiveProgram`). It needs `python3` on `PATH`.
-- `env LEGION_MEMORY_GUARD_LIVE=issue TMPDIR=/live/tmp /live/launcher.test` runs an issue pod's guard in the launcher's roles-dir form, with a tester whose agent grows and a reviewer (`issueLiveProgram`). Its binary and its `TMPDIR`, where it lays out the roles' directories, must be outside every directory a role's namespace replaces with its own, such as `/tmp`, `/var/tmp` and `/dev/shm`; the program fails naming any it finds. `LEGION_ISSUE_LIVE_AGENT_KILLS=0` has its daemon end answer without `agentKills`, and `LEGION_ISSUE_LIVE_GROW_CAP_PERCENT` caps the agent's growth at that share of the limit.
-- `env LEGION_MEMORY_GUARD_LIVE=guard LEGION_MEMORY_GUARD_LIVE_GUARD=on LEGION_MEMORY_GUARD_LIVE_SCENARIO=v2-processes /live/memoryguard.test` runs the guard alone against a built-in scenario, `v2-processes` or `v7-after-stop` (`guardLiveProgram`). In place of a built-in scenario, `LEGION_MEMORY_GUARD_LIVE_RUN` gives a scenario of your own, run as `/bin/sh -c`, and `LEGION_MEMORY_GUARD_LIVE_EXPECT` is `ended` or `kept`, what the guard must do to it. `LEGION_MEMORY_GUARD_LIVE_GUARD=off` runs no guard: the negative control, which the kernel ends. `LEGION_MEMORY_GUARD_LIVE_SETTINGS` (the guard's settings as JSON), `_SECONDS` and `_CPU_SECONDS` (the time bounds), `_SPARED_BYTES` (the memory the program itself holds) and `_ISSUE_POD` (an issue pod's rules) set the rest.
+- `env LEGION_MEMORY_GUARD_LIVE=controller LEGION_CONTROLLER_LIVE_SCENARIO=grow /live/launcher.test` runs the controller pod's guard in the launcher's single-role form (`controllerLiveProgram`).
+  Its scenario is one of `grow`, `mapped`, `shared`, `pool`, `protpool`, `sharedpool`, `latepool` and `band`.
+  It needs `python3` on `PATH`.
+
+- `sh -c 'mkdir -p /live/tmp && exec env LEGION_MEMORY_GUARD_LIVE=issue TMPDIR=/live/tmp /live/launcher.test'` runs an issue pod's guard in the launcher's roles-dir form, with a tester whose agent grows and a reviewer (`issueLiveProgram`).
+  Its binary and its `TMPDIR`, where it lays out the roles' directories, must be outside every directory a role's namespace replaces with its own, such as `/tmp`, `/var/tmp` and `/dev/shm`, and the program fails naming any it finds.
+  The `exec` keeps the binary the container's first process.
+  `LEGION_ISSUE_LIVE_AGENT_KILLS=0` has its daemon end answer without `agentKills`, and `LEGION_ISSUE_LIVE_GROW_CAP_PERCENT` caps the agent's growth at that share of the limit.
+
+- `env LEGION_MEMORY_GUARD_LIVE=guard LEGION_MEMORY_GUARD_LIVE_GUARD=on LEGION_MEMORY_GUARD_LIVE_SCENARIO=v2-processes LEGION_MEMORY_GUARD_LIVE_SPARED_BYTES=1073741824 /live/memoryguard.test` runs the guard alone against the built-in scenario `v2-processes` (`guardLiveProgram`).
+  That scenario needs `LEGION_MEMORY_GUARD_LIVE_SPARED_BYTES`, the bytes the program's own process holds as the process the guard spares: 1 GiB in the Jobs that ran it.
+  The other built-in scenario, `v7-after-stop`, holds a share of the limit there itself and refuses the variable.
+  Each built-in scenario runs its holders as `python3` processes, so it needs `python3` on `PATH`.
+  In place of a built-in scenario, `LEGION_MEMORY_GUARD_LIVE_RUN` gives a scenario of your own, run as `/bin/sh -c`, and `LEGION_MEMORY_GUARD_LIVE_EXPECT` is `ended` or `kept`, what the guard must do to it.
+  `LEGION_MEMORY_GUARD_LIVE_GUARD=off` runs no guard: the negative control, which the kernel ends.
+  `LEGION_MEMORY_GUARD_LIVE_SETTINGS` (the guard's settings as JSON), `_SECONDS` and `_CPU_SECONDS` (the time bounds) and `_ISSUE_POD` (an issue pod's rules) set the rest.
 
 Each prints its lines to stdout, each starting `live: ` and ending with its time (`at=`), so a pod the kernel ends keeps every line written before the end: the start line with the limit, the mark and the settings; the guard's own lines, relayed; a sample of `AnonPages` and the cgroup's counter once a second; each kill; and a `live: check …` line for each check of a built-in or issue verdict.
 The last line is `live: verdict PASS …` or `live: verdict FAIL …` with the reason, and then the binary prints `PASS` or `FAIL` and exits 0 or 1.

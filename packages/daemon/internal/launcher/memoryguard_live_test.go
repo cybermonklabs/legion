@@ -2738,7 +2738,7 @@ func controllerLiveHelper() {
 		err = fmt.Errorf("no part %q", part)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "controller live test %s: %v\n", part, err)
+		fmt.Fprintf(os.Stderr, "controller live program %s: %v\n", part, err)
 		os.Exit(1)
 	}
 }
@@ -3108,7 +3108,7 @@ func (r *issueLiveRun) probeRoleNamespaces() string {
 // its agent executable, runs the launcher's roles-dir form until the test's end, answers each
 // role's hello (issueLiveAck), starts each role's generation (start), and from there reads each
 // connection on a goroutine of its own (controllerLiveFrames). The guard the launcher builds is
-// handed the run's watch through newMemoryGuard, as the controller pod's live test hands it its
+// handed the run's watch through newMemoryGuard, as the controller pod's live program hands it its
 // own: its Config.Observe and its sink, which goes on to the launcher's. The process works in a
 // directory of the test's own, which the pod's git lock sweep reads as its workspace until a start
 // names one (newGitLockSweep), so no sweep reaches the checkout the Job built the test from; each
@@ -3602,7 +3602,7 @@ func issueLiveHelper() {
 		err = fmt.Errorf("no part %q", part)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "issue pod live test %s: %v\n", part, err)
+		fmt.Fprintf(os.Stderr, "issue pod live program %s: %v\n", part, err)
 		os.Exit(1)
 	}
 }

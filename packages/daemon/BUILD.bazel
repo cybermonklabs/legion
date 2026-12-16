@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -34,6 +35,20 @@ rig_binaries(
         "//packages/daemon/internal/launcher:memory_guard_live": "launcher.test",
         "//packages/daemon/internal/memoryguard:memory_guard_live": "memoryguard.test",
     },
+)
+
+# Job test-x86_64: the collector above, built as a test, so a leg's bazel test checks that the
+# guide's build command still builds both programs. CI's selection leaves the parts it holds out,
+# and nothing else depends on it. //:bazel_pins is among them because build_test takes no data, and
+# every test target holds the pins.
+# keep
+build_test(
+    name = "memory_guard_live_build_test",
+    tags = ["x86_64"],
+    targets = [
+        "//:bazel_pins",
+        ":memory_guard_live",
+    ],
 )
 
 # Job test-x86_64: the worker image's image target. It runs the build that the step "Build and

@@ -2,6 +2,7 @@ package liveprogram
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -9,13 +10,22 @@ import (
 )
 
 // The programs this test binary holds, which TestRunRunsTheProgramEnvNamesAndExitsByItsResult
-// starts it as: one that passes, one that fails, and one that fails where Env is still in its
-// environment.
-const failLine = "the failing program failed"
+// starts it as: one that passes and says it ran, one that fails, and one that fails where Env is
+// still in its environment.
+const (
+	passLine = "the passing program ran"
+	failLine = "the failing program failed"
+)
+
+// copyEnv marks each copy of this test binary that the test starts. A copy that runs the tests
+// rather than a program, as one would where Run returned instead of exiting, fails the test at once
+// on it (TestRunRunsTheProgramEnvNamesAndExitsByItsResult) rather than start copies of its own,
+// each of which would start more without end. Run never touches it, as it takes Env out.
+const copyEnv = "LEGION_LIVEPROGRAM_TEST_COPY"
 
 func TestMain(m *testing.M) {
 	Run(map[string]func(*testing.T){
-		"pass": func(*testing.T) {},
+		"pass": func(*testing.T) { fmt.Println(passLine) },
 		"fail": func(t *testing.T) { t.Error(failLine) },
 		"env": func(t *testing.T) {
 			if value, ok := os.LookupEnv(Env); ok {
@@ -27,27 +37,37 @@ func TestMain(m *testing.M) {
 }
 
 // Run with Env set runs that program in place of the tests and exits 0 where it passed, 1 where it
-// failed, and 2 where Env names no program; the program runs with Env unset. That this test runs at
-// all shows Run returns where Env is unset.
+// failed, and 2 where Env names no program; the program runs with Env unset. A filter flag that
+// leaves the program out (-test.run, -test.skip, -test.list, -test.count=0) runs it all the same,
+// so the binary never passes without a program's verdict. That this test runs at all shows Run
+// returns where Env is unset.
 func TestRunRunsTheProgramEnvNamesAndExitsByItsResult(t *testing.T) {
+	if _, copied := os.LookupEnv(copyEnv); copied {
+		t.Fatalf("this process has %s set, so the test started it as a program, but it runs the tests: Run returned instead of running the program and exiting, and a copy started here would run the tests again", copyEnv)
+	}
 	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	filters := []string{"-test.run=^$", "-test.skip=.", "-test.list=.", "-test.count=0"}
 	for _, c := range []struct {
-		name, output string
-		exit         int
+		label, program string
+		args           []string
+		output         string
+		exit           int
 	}{
-		{name: "pass", output: "PASS", exit: 0},
-		{name: "fail", output: failLine, exit: 1},
-		{name: "env", output: "PASS", exit: 0},
-		{name: "nothing", output: `names no program of this binary; the programs it holds: env, fail, pass`, exit: 2},
+		{label: "pass", program: "pass", output: passLine, exit: 0},
+		{label: "fail", program: "fail", output: failLine, exit: 1},
+		{label: "env", program: "env", output: "PASS", exit: 0},
+		{label: "nothing", program: "nothing", output: `names no program of this binary; the programs it holds: env, fail, pass`, exit: 2},
+		{label: "pass under filters", program: "pass", args: filters, output: passLine, exit: 0},
+		{label: "fail under filters", program: "fail", args: filters, output: failLine, exit: 1},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(c.label, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command(self)
-			cmd.Env = append(os.Environ(), Env+"="+c.name)
+			cmd := exec.Command(self, c.args...)
+			cmd.Env = append(os.Environ(), Env+"="+c.program, copyEnv+"=1")
 			output, err := cmd.CombinedOutput()
 			exit := 0
 			var exited *exec.ExitError
@@ -58,10 +78,10 @@ func TestRunRunsTheProgramEnvNamesAndExitsByItsResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			if exit != c.exit || !strings.Contains(string(output), c.output) {
-				t.Fatalf("%s=%s exited %d with output %q, want exit %d and output that holds %q", Env, c.name, exit, output, c.exit, c.output)
+				t.Fatalf("%s=%s with %q exited %d with output %q, want exit %d and output that holds %q", Env, c.program, c.args, exit, output, c.exit, c.output)
 			}
 			if strings.Contains(string(output), "TestRunRunsTheProgramEnvNamesAndExitsByItsResult") {
-				t.Fatalf("%s=%s ran the tests: %q", Env, c.name, output)
+				t.Fatalf("%s=%s with %q ran the tests: %q", Env, c.program, c.args, output)
 			}
 		})
 	}

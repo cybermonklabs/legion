@@ -1261,3 +1261,11 @@ exports_files(
     ["docs/rollbacks/20261130141605_deployment_roles.md"],
     visibility = ["//packages/daemon/internal/store:__pkg__"],
 )
+
+# The guard's live-program test holds the guide's command for the program to what the program takes,
+# from the guide itself (live_verdict_test.go, liveGuide).
+# keep
+exports_files(
+    ["docs/kubernetes/the-memory-guard-in-an-issue-pod.md"],
+    visibility = ["//packages/daemon/internal/memoryguard:__pkg__"],
+)
