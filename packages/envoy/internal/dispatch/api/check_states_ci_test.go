@@ -740,18 +740,24 @@ func newCISettlementRigWith(t *testing.T, verification string, options checkStat
 	}
 	testcleanup.Add(t, publisher.Close)
 	settlement := &ciSettlementRig{checkStatesRig: rig, publisher: publisher}
-	if options.noSummaryLoop {
-		return settlement
+	if !options.noSummaryLoop {
+		settlement.startSummaryLoop(t)
 	}
+	return settlement
+}
+
+// startSummaryLoop starts the listener's summary loop (cistore.StartSummaryLoop) on the rig's store
+// and publisher until the test ends, or until stopSummary stops it sooner.
+func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := cistore.StartSummaryLoop(ctx, rig.ci.store, publisher, 20*time.Millisecond, 20*time.Millisecond,
+	done := cistore.StartSummaryLoop(ctx, r.ci.store, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
 		metrics.New().NewGauge("ci_legacy_held", "held"), logging.New("listener"))
-	settlement.stopSummary = sync.OnceFunc(func() {
+	r.stopSummary = sync.OnceFunc(func() {
 		cancel()
 		testwait.Receive(t, "the listener's summary loop to stop", done)
 	})
-	testcleanup.Add(t, settlement.stopSummary)
-	return settlement
+	testcleanup.Add(t, r.stopSummary)
 }
 
 // awaitDueMark waits until issue holds a due mark.
@@ -2234,11 +2240,12 @@ func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 // holds k3's run in progress; a reconcile pass stamps the head, which the record carries, and keeps
 // when the record expires; the key expires with no other write (expireRecord), and marks nothing;
 // once its deadline has passed, a pass of the Reconciler it answers finds the record gone, reads
-// H6 again and writes the concluded run with no webhook mark, the listener settles it, the intake
-// marks the issue, and the settle publishes k3 at H6 yes.
+// H6 again and writes the concluded run with no webhook mark, the listener settles it once that
+// pass has returned, the intake marks the issue, and the settle publishes k3 at H6 yes.
 func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client, *cireconcile.Reconciler) {
 	t.Helper()
-	rig := newCISettlementRig(t, checkStatesWithCI)
+	// The listener's summary loop starts once the recovering pass has returned (startSummaryLoop).
+	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 	standIn, client := newReconcileStandIn(t)
 	writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
 	rig.ageHead(t, 70)
@@ -2263,13 +2270,17 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	}
 	standIn.concluded(settledH6, 961, "success")
 	reconciler.Pass(t.Context())
+	// The listener settles the recovered record only now, so no read of the pass's saw the
+	// listener's writes of it (its claim and MarkSettled), and the pass kept no deadline of theirs:
+	// the deadline holds the listener's last write (awaitRecordProcessed) only by the record watch's
+	// statement for that write, before any settle reads the record. A case that expires the
+	// recovered record (expireRecord) then moves the deadline of its last write, and no write of the
+	// watch's is left to move it back.
+	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
 	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
 		t.Fatalf("the settlement of #70 at H6 the reconcile's write brought left %d marks of %s, want 1", marks, rig.issue)
 	}
-	// The listener's settlement writes the record last (MarkSettled), and the row's deadline holds
-	// that write before the settle reads the record: a case that expires the recovered record
-	// (expireRecord) moves the deadline of its last write.
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
 	wantCISuccess(t, "the settle after the reconcile pass", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
