@@ -182,9 +182,10 @@ func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.
 	}
 }
 
-// Every route but the rebuild whose write stores content its caller sent - an edit batch, an
-// upload over a document and an ask's reword - takes a write that names no count of deletes as
-// made at 0: stored on a document never deleted, and refused 409 on one deleted and restored, with
+// Every route but the rebuild whose write stores content its caller sent - an edit batch by id
+// and by an issue's or a project's slug, an upload over a document and an ask's reword - takes a
+// write that names no count of deletes as made at 0: stored on a document never deleted, and
+// refused 409 on one deleted and restored, with
 // nothing stored, at /api/v1 and at /api/v2, each of whose operations lists both codes in the
 // committed document: DOCUMENT_DELETED_SINCE_READ for a page that names the capability and for a
 // caller that names no build, EARLIER_PAGE_REFUSED for an earlier page. An accepted suggestion
@@ -230,6 +231,22 @@ func TestEveryRouteOfCallerContentRefusesAWriteAtAnotherCount(t *testing.T) {
 			operation: "/api/v2/artifacts/{id}/edits",
 			body: func(words string) any {
 				return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Added at v2, " + words + "."}}}
+			},
+			stored: http.StatusOK,
+		},
+		{
+			name: "an edit batch to an issue's document by its slug at /api/v1", method: http.MethodPost,
+			path: "/api/v1/issues/" + issue.Key + "/artifacts/spec/edits", document: spec,
+			body: func(words string) any {
+				return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Added by slug, " + words + "."}}}
+			},
+			stored: http.StatusOK,
+		},
+		{
+			name: "an edit batch to a project's document by its slug at /api/v1", method: http.MethodPost,
+			path: "/api/v1/projects/TEST/artifacts/project-notes-md/edits", document: projectNotes,
+			body: func(words string) any {
+				return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Added to the project by slug, " + words + "."}}}
 			},
 			stored: http.StatusOK,
 		},

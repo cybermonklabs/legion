@@ -84,6 +84,10 @@ type contentWrite struct {
 	// write is the document service's call, on ctx, the request's own context joined to a
 	// transaction (Service.Join), with precondition the one the request carries.
 	write func(ctx context.Context, service *Service, artifactID string, precondition *model.EditPrecondition) error
+	// liveFork is whether the write forks the document's open room when one is resident
+	// (readFork, warmFork), as a write to a document someone has open does. A rebuild refuses
+	// an open room (ErrDocumentLive), so it has no such row.
+	liveFork bool
 }
 
 // contentWrites are the four methods that store content a caller sent: an upload (ReplaceText),
@@ -92,7 +96,7 @@ type contentWrite struct {
 func contentWrites() []contentWrite {
 	return []contentWrite{
 		{
-			name: "ReplaceText",
+			name: "ReplaceText", liveFork: true,
 			seed: func(t *testing.T, database *store.Store, service *Service, number int) string {
 				return pageDocument(t, database, service, number, "Notes.\n")
 			},
@@ -102,7 +106,7 @@ func contentWrites() []contentWrite {
 			},
 		},
 		{
-			name: "ApplyOps",
+			name: "ApplyOps", liveFork: true,
 			seed: func(t *testing.T, database *store.Store, service *Service, number int) string {
 				return pageDocument(t, database, service, number, "Notes.\n")
 			},
@@ -128,7 +132,7 @@ func contentWrites() []contentWrite {
 			},
 		},
 		{
-			name: "SetAskBlockText",
+			name: "SetAskBlockText", liveFork: true,
 			seed: func(t *testing.T, database *store.Store, service *Service, number int) string {
 				return pageDocument(t, database, service, number, flipDecision)
 			},
@@ -210,7 +214,9 @@ func readStoredDocument(t *testing.T, database *store.Store, artifactID string) 
 // that names the document-delete capability and from a caller that names no build
 // (ErrDocumentDeletedSinceRead) as from an earlier page (ErrEarlierPageRefused). A write that
 // names no count is made at 0: stored on a document never deleted, refused on one deleted and
-// restored. With the check turned off by the test hook
+// restored. Each write that forks an open room runs every row twice: with no room resident, so
+// it forks from the store, and with the room open after the delete and restore, so it forks the
+// room. With the check turned off by the test hook
 // (safedeletehooks.Settings.GenerationCheckOff) the stale write is stored, which is what the
 // checks' negative controls rely on. An accepted suggestion applies text the server already
 // holds, so it is stored at any count, from every caller.
@@ -229,50 +235,70 @@ func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 	service.settle = time.Hour
 	number := 0
 	for _, write := range contentWrites() {
-		for _, caller := range contentCallers {
-			for _, state := range []struct {
-				name         string
-				deleted      bool
-				precondition *model.EditPrecondition
-				checkOff     bool
-				stored       bool
-			}{
-				{name: "made at count 0 to a document at count 1", deleted: true, precondition: madeAt(0)},
-				{name: "made at count 2 to a document at count 1", deleted: true, precondition: madeAt(2)},
-				{name: "made at count 1 to a document at count 1", deleted: true, precondition: madeAt(1), stored: true},
-				{name: "with no count to a document at count 1", deleted: true},
-				{name: "with no count to a document at count 0", stored: true},
-				{name: "made at count 0 to a document at count 1 with the check off", deleted: true, precondition: madeAt(0), checkOff: true, stored: true},
-			} {
-				number++
-				artifactID := write.seed(t, database, service, number)
-				if state.deleted {
-					deleteAndRestore(t, database, fmt.Sprintf("DOC-%d", number), artifactID)
-				}
-				t.Run(write.name+"/"+caller.name+"/"+state.name, func(t *testing.T) {
-					deps.SafeDeleteHooks.Set(safedeletehooks.Settings{GenerationCheckOff: state.checkOff})
-					defer deps.SafeDeleteHooks.Set(safedeletehooks.Settings{})
-					before := readStoredDocument(t, database, artifactID)
-					err := contentTransaction(caller.context(context.Background()), service, func(ctx context.Context) error {
-						return write.write(ctx, service, artifactID, state.precondition)
+		for _, open := range []bool{false, true} {
+			if open && !write.liveFork {
+				continue
+			}
+			name := write.name
+			if open {
+				name += " through an open room"
+			}
+			for _, caller := range contentCallers {
+				for _, state := range []struct {
+					name         string
+					deleted      bool
+					precondition *model.EditPrecondition
+					checkOff     bool
+					stored       bool
+				}{
+					{name: "made at count 0 to a document at count 1", deleted: true, precondition: madeAt(0)},
+					{name: "made at count 2 to a document at count 1", deleted: true, precondition: madeAt(2)},
+					{name: "made at count 1 to a document at count 1", deleted: true, precondition: madeAt(1), stored: true},
+					{name: "with no count to a document at count 1", deleted: true},
+					{name: "with no count to a document at count 0", stored: true},
+					{name: "made at count 0 to a document at count 1 with the check off", deleted: true, precondition: madeAt(0), checkOff: true, stored: true},
+				} {
+					number++
+					artifactID := write.seed(t, database, service, number)
+					if state.deleted {
+						deleteAndRestore(t, database, fmt.Sprintf("DOC-%d", number), artifactID)
+					}
+					if open {
+						if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+							t.Fatalf("open the room of %s: %v", artifactID, err)
+						}
+					}
+					t.Run(name+"/"+caller.name+"/"+state.name, func(t *testing.T) {
+						deps.SafeDeleteHooks.Set(safedeletehooks.Settings{GenerationCheckOff: state.checkOff})
+						defer deps.SafeDeleteHooks.Set(safedeletehooks.Settings{})
+						if open && service.srv.GetDoc(artifactID) == nil {
+							t.Fatalf("UNKNOWN: no room of %s is open before the write, so the row cannot reach the room's fork", artifactID)
+						}
+						before := readStoredDocument(t, database, artifactID)
+						err := contentTransaction(caller.context(context.Background()), service, func(ctx context.Context) error {
+							return write.write(ctx, service, artifactID, state.precondition)
+						})
+						after := readStoredDocument(t, database, artifactID)
+						if open && service.srv.GetDoc(artifactID) == nil {
+							t.Fatalf("UNKNOWN: the room of %s closed during the write, so the row cannot say it forked the room", artifactID)
+						}
+						if !state.stored {
+							if !errors.Is(err, caller.refusal) {
+								t.Fatalf("the write answered %v, want the stale write is refused with %v", err, caller.refusal)
+							}
+							if after != before {
+								t.Fatalf("the refused write left the document at %+v, want %+v as it stood", after, before)
+							}
+							return
+						}
+						if err != nil {
+							t.Fatalf("the write answered %v, want it stored", err)
+						}
+						if after == before {
+							t.Fatalf("the write left the document at %+v, want it stored", after)
+						}
 					})
-					after := readStoredDocument(t, database, artifactID)
-					if !state.stored {
-						if !errors.Is(err, caller.refusal) {
-							t.Fatalf("the write answered %v, want the stale write is refused with %v", err, caller.refusal)
-						}
-						if after != before {
-							t.Fatalf("the refused write left the document at %+v, want %+v as it stood", after, before)
-						}
-						return
-					}
-					if err != nil {
-						t.Fatalf("the write answered %v, want it stored", err)
-					}
-					if after == before {
-						t.Fatalf("the write left the document at %+v, want it stored", after)
-					}
-				})
+				}
 			}
 		}
 	}
