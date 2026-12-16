@@ -12,6 +12,23 @@
     "event_omission_off": {
       "type": "boolean"
     },
+    "fail_next_append": {
+      "type": "boolean"
+    },
+    "generation_check_off": {
+      "type": "boolean"
+    },
+    "hold_off_artifact": {
+      "type": "string"
+    },
+    "observer_delay_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "retirement_after_s": {
+      "format": "int64",
+      "type": "integer"
+    },
     "store_delay_ms": {
       "format": "int64",
       "type": "integer"

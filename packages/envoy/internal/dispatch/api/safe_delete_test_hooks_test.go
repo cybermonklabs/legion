@@ -147,10 +147,6 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 					path, cleared.Code, cleared.Body.String(), switches.CapabilityCheckOn(), switches.EventOmissionOn(), switches.StoreDelay())
 			}
 		}
-		if refused := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
-			map[string]any{"store_delay_ms": -1}, "alice"); refused.Code != http.StatusBadRequest {
-			t.Fatalf("PUT of a negative store delay answered %d %s, want 400", refused.Code, refused.Body.String())
-		}
 		// A member the body does not declare is a mistake in the test that sent it: it is refused by
 		// name and changes no switch, rather than answering 204 with every check back on.
 		if set := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
@@ -164,6 +160,40 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			t.Fatalf("PUT of a misspelled switch answered %d %s and left the capability check on %t; want 400 INVALID_JSON naming the member, and the check still off",
 				misspelled.Code, misspelled.Body.String(), deps.SafeDeleteHooks.CapabilityCheckOn())
 		}
+	}
+}
+
+// A switch that counts time is refused 400 INVALID_BODY when the body makes it negative, by its
+// name, and the refused PUT changes no switch: the test that sent it would otherwise run with no
+// delay, or with production's retirement hour, while it took one to be set.
+func TestTheSafeDeleteSwitchesRefuseANegativeTime(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
+	const path = "/api/v1/artifacts/_test/safe-delete"
+	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
+	set := map[string]any{
+		"generation_check_off": true, "store_delay_ms": 5, "observer_delay_ms": 7,
+		"hold_off_artifact": document, "retirement_after_s": 9,
+	}
+	switches := deps.SafeDeleteHooks
+	for _, member := range []string{"store_delay_ms", "observer_delay_ms", "retirement_after_s"} {
+		t.Run(member, func(t *testing.T) {
+			if answer := dispatchRequest(t, handler, http.MethodPut, path, set, "alice"); answer.Code != http.StatusNoContent {
+				t.Fatalf("PUT %v answered %d %s, want 204", set, answer.Code, answer.Body.String())
+			}
+			refused := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: -1}, "alice")
+			if refused.Code != http.StatusBadRequest {
+				t.Fatalf("PUT of %s -1 answered %d %s, want 400 INVALID_BODY naming %s", member, refused.Code, refused.Body.String(), member)
+			}
+			if code, text := refusalOf(t, refused); code != "INVALID_BODY" || !strings.Contains(text, member) {
+				t.Errorf("PUT of %s -1 was refused %s %q, want INVALID_BODY naming %s", member, code, text, member)
+			}
+			if switches.GenerationCheckOn() || switches.StoreDelay() != 5*time.Millisecond || switches.ObserverDelay() != 7*time.Millisecond ||
+				switches.HoldOn(document) || switches.RetiredAfter(time.Hour) != 9*time.Second {
+				t.Errorf("after the refused PUT of %s -1 the switches read generation check %t, store delay %v, observer delay %v, hold on %t, retirement %v; want the PUT before it kept: off, 5ms, 7ms, false, 9s",
+					member, switches.GenerationCheckOn(), switches.StoreDelay(), switches.ObserverDelay(), switches.HoldOn(document), switches.RetiredAfter(time.Hour))
+			}
+		})
 	}
 }
 
