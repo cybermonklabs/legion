@@ -191,14 +191,14 @@ var errViewerCallerMismatch = errors.New("api: the caller's projects were read o
 // withRequestViewer is ctx carrying the projects caller reads now (viewerOf), read the first time
 // a read on ctx, or on a context made from it, asks for them (requestViewer) and kept for every
 // later read: so a request that needs them in more than one place reads them once, and never where
-// nothing asks. caller is the request's own credential as optionalActor resolves it; a
-// request has one caller (resolvedCallerKey), so a ctx that already carries the projects of a
-// caller access.Resolve reads alike (resolvesAlike) is answered as it stands, and one that carries
+// nothing asks. caller is the request's own credential as optionalActor resolves it; a request
+// has one caller (resolvedCallerKey), so a ctx that already carries the projects of a caller
+// access.Resolve reads alike (access.ResolvesAlike) is answered as it stands, and one that carries
 // another caller's is answered a context whose every read of the caller's projects fails
 // (errViewerCallerMismatch).
 func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
 	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
-		if resolvesAlike(carried.caller, caller) {
+		if access.ResolvesAlike(carried.caller, caller) {
 			return ctx
 		}
 		refused := &lazyViewer{caller: caller, err: errViewerCallerMismatch}
@@ -206,17 +206,6 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 		return context.WithValue(ctx, requestViewerKey{}, refused)
 	}
 	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller})
-}
-
-// resolvesAlike is whether access.Resolve reads a and b as one caller: the same kind, id and names
-// (model.Actor.SameCredential), a credential on both or on neither, the same list, a broker's
-// session on both or on neither, and an act for a person on both or on neither.
-func resolvesAlike(a, b model.Actor) bool {
-	if !a.SameCredential(b) || (a.Act == nil) != (b.Act == nil) || (a.Credential == nil) != (b.Credential == nil) {
-		return false
-	}
-	return a.Credential == nil ||
-		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
 }
 
 // requestWithViewer is r whose context carries the projects caller reads (withRequestViewer), and

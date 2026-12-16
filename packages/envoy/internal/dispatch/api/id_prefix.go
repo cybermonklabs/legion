@@ -146,12 +146,12 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// Who asks: the acting person decides which items a prefix may name at all, since an
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
 		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
-		// request (requestViewer), and every later read of them on the request answers from this
-		// one; and whether a direct message's first line is listed among the candidates: a
-		// person reads any, and a bearer the conversations the session it names in ?session= is
-		// in, the claim the message routes already read. A route the decoder reads names the
-		// session it decoded (requestSession, R4); every other route reads it off the raw query,
-		// as it always did.
+		// request through requestViewer, which answers every later read of them on the request
+		// from this one; and whether a direct message's first line is listed among the
+		// candidates: a person reads any, and a bearer the conversations the session it names in
+		// ?session= is in, the claim the message routes already read. A route the decoder reads
+		// names the session it decoded (requestSession, R4); every other route reads it off the
+		// raw query, as it always did.
 		who := actor.Recorded()
 		projects, err := s.requestViewer(r.Context())
 		if err != nil {
