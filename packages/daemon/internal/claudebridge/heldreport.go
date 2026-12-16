@@ -96,9 +96,11 @@ type HeldReporter interface {
 }
 
 // WithdrawalRead is what Withdrawal read: Withdrawn where Dispatch's record shows the attempt
-// withdrawn, and Err where the record could not be read, which says nothing either way.
+// withdrawn, Body the message's body in that record, whole, "" where it gives none (a deleted
+// message), and Err where the record could not be read, which says nothing either way.
 type WithdrawalRead struct {
 	Withdrawn bool
+	Body      string
 	Err       error
 }
 

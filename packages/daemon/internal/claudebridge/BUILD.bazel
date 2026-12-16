@@ -66,6 +66,7 @@ go_test(
         "journal_test.go",
         "journalfail_test.go",
         "journalwire_test.go",
+        "keptcard_test.go",
         "model_calls_test.go",
         "native_attempts_test.go",
         "native_family_test.go",
