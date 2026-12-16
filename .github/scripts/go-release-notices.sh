@@ -4,8 +4,8 @@
 # the ones the target lists and release-build-legion.sh name; it prints the SHA-256 of each binary
 # and the line count of each file it wrote.
 #
-# //.github/scripts:go_release_notices runs it, with the record of each binary it built (BUILD.bazel
-# there): a file named <command>_<os>_<arch> that holds the binary's SHA-256.
+# //.github/scripts:go_release_notices runs it, with the record of each binary it built
+# (families/release.bzl there): a file named <command>_<os>_<arch> that holds the binary's SHA-256.
 #
 # What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
@@ -80,7 +80,7 @@ unlisted=$(LC_ALL=C comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$have")
 if [ -n "$missing$unlisted" ]; then
   {
     echo "::error::go-release-notices.sh: the release binaries the target lists name and the ones built differ;" \
-      "each needs its entry in .github/scripts/BUILD.bazel (_LEGION_RELEASE_TARGETS," \
+      "each needs its entry in .github/scripts/families/release.bzl (_LEGION_RELEASE_TARGETS," \
       "_AGENT_SECRETS_CLIENT_TARGETS, _ENVOY_INFRA_TARGETS and _RELEASE_BINARIES)"
     if [ -n "$missing" ]; then
       echo "listed, not built:"
@@ -115,7 +115,7 @@ for target in "${legion[@]}"; do
     {
       echo "::error::go-release-notices.sh: release-build-legion.sh link $target runs a go command that" \
         "legion_${target/\//_} is not built as; change legion_release, _LEGION_RELEASE_X_DEFS or the" \
-        "release targets in .github/scripts/BUILD.bazel to build what the release builds"
+        "release targets in .github/scripts/families/release.bzl to build what the release builds"
       echo "release-build-legion.sh link $target runs, one word a line:"
       sed 's/^/  /' <<<"$runs"
       echo "legion_${target/\//_} is built as:"

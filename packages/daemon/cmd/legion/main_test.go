@@ -1561,7 +1561,7 @@ func TestStartRefusesItsMovedCheckConfigFlag(t *testing.T) {
 }
 
 // Every broken variant is refused naming its key, and the command exits non-zero — including a
-// key only boot read before (the Dispatch bearer's file, internal/daemon/workflow.go bind).
+// key only boot read before (the Dispatch bearer's file, internal/daemon/bootreads.go readBoot).
 func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)

@@ -24,6 +24,11 @@ func oldHeadWords(head, task, source string) string {
 	return fmt.Sprintf("read head %s has no proof that it contains task %s at %s; nothing was recorded", head, task, source)
 }
 
+func onMainWords(task string, failed []string) string {
+	return fmt.Sprintf("task %s fails only implementation inputs %v, and the own pull request of each is merged, so its work is already on main: "+
+		"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded.", task, failed)
+}
+
 func inputHeadWords(input, issue, verdict, head, source, task string) string {
 	return fmt.Sprintf("Task %s of %s %s attestation at head %s (implementation head %s). Task %s needs its work. "+
 		"Your step and session are unchanged. Decide when to take this head. Preserve your own commits.", input, issue, verdict, head, source, task)

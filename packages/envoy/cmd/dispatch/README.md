@@ -1611,7 +1611,15 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
 
 - While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives 4 minutes with verify on rather than twice the debounce, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
-  Every 10 minutes of waiting it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.
+  At each 5 of those 2-minute looks in a row, 10 minutes, it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.
+
+- Each time Dispatch's verify loop holds its answer because GitHub still runs a check suite of the head, it writes the request's revision as the record's `verify_held_rev`, the bucket's stream identity as `verify_held_stream` and Dispatch's time as `verify_held_at` (`cistore.Writer.MarkHeld`).
+  Within one stream a hold never moves back to an earlier request; a hold of another stream, as one written across the bucket's deletion and re-creation, is replaced whatever its revision, as `verified_rev` is.
+  A hold that fails logs `ci verify did not write its held answer` at WARN, and one that changes no record logs `ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request` at WARN.
+  A listener look that finds a hold of its request newer than the last one it counted logs `checks verify request held; Dispatch read that GitHub still runs a check suite of the head` at INFO in place of the WARN, and starts its count of looks towards the ERROR again.
+  The listener counts only a hold of the stream its request is of, which it reads just before it writes or finds the request: a hold of an earlier bucket's request that lands after the bucket was created again counts for nothing.
+  A stream it cannot read logs `checks verify stream not read` at WARN; the wait still gets its request, counts no hold, and reads the stream again at its next look, so until a read succeeds its ERROR comes as for a request Dispatch never answered.
+  So a head whose suite GitHub still runs logs no ERROR however long the suite runs, and the ERROR means 10 minutes in which Dispatch neither answered nor held the request: its loop is down or behind, or cannot read the head.
 
 - When the bucket no longer holds the request, the listener reads the record fresh, since Dispatch writes its answer before it deletes the request it answered.
   If Dispatch already retired the episode with a guarded stop, the claim is gone: the listener drops its wait without publication or an ERROR.
@@ -5487,6 +5495,12 @@ The release before this one neither reads nor writes any of these tables or colu
 
 Migration `20261206162945_handoffs_check_states_serial` adds `handoffs.check_states_serial`, a nullable `bigint` with no default, and its check (`>= 0`) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
 A `test` handoff stores there the issue's check states serial it was written after (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)); every other handoff, and every handoff the release before this one writes, holds null, which a read leaves out.
+
+Migration `20261216065522_handoffs_step_session` adds `handoffs.step_session`, a nullable `text` with no default, and its check (blank text is refused) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
+The Legion daemon of an issue's own project writes the handoff a step's completion carries once that step's session has gone: it writes the record as itself, the author being the session its own broker token proves, and names the step's session there (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
+Any other caller naming it is `403 HANDOFF_FORBIDDEN`, and blank text `400 HANDOFF_INPUT`.
+A handoff an agent writes of its own step holds null there, as does every handoff the release before this one writes, which a read leaves out.
+The way back is an image rollback alone: that release neither reads nor writes the column.
 
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.

@@ -41,6 +41,16 @@ def stepsPassed (t : Task) : Bool :=
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
+/-- Go's `onMainByOwnPullRequest`: `t`'s work is already on main, read only from its own pull request having merged
+(`PullState`), whoever merged it. LEGION's decision of 2026-12-16 16:46Z, refined at 16:49Z: no other condition. -/
+def onMainByOwnPullRequest (t : Task) : Bool :=
+  t.pullState == PullRequestMerged
+
+/-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
+verifying or done) and its work is not on main by its own pull request. -/
+def revocable (t : Task) : Bool :=
+  stepsPassed t && !onMainByOwnPullRequest t
+
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
   if ok then (tasks.getD i default, true) else (default, false)
@@ -229,6 +239,10 @@ def inputHeadWords (input issue verdict head source task : String) : String :=
   s!"Task {input} of {issue} {verdict} attestation at head {head} (implementation head {source}). Task {task} needs its work. " ++
     "Your step and session are unchanged. Decide when to take this head. Preserve your own commits."
 
+def onMainWords (task : String) (failed : List String) : String :=
+  s!"task {task} fails only implementation inputs {fmtStrings failed}, and the own pull request of each is merged, so its work is already on main: " ++
+    "the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded."
+
 -- The step types of `review.go`. They stand here, before `Review.lean`, because rule 14a's words read
 -- `TypeReview`.
 def TypePlanning : String := "planning"
@@ -338,6 +352,38 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
+/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
+`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
+else `pass`. -/
+def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
+  let inputs := attestedInputs s t t.«at»
+  let fails := r.verdict == VerdictFail ||
+    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+  let failed := (attestationReport t.id inputs r.failedTasks fails).1
+  let expected := (completionInputs s t t.«at»).1
+  let mut kept : List Attestation := []
+  for id in inputs do
+    let mut verdict := VerdictPass
+    if r.role == Reviewer && !fails then
+      verdict := VerdictRead
+    if failed.contains id then
+      verdict := VerdictFail
+    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
+                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
+  return kept
+
+/-- The inputs a failure at `t`'s place fails once the attestations `kept` are kept: its evidence of the run's entry
+`entry` and `t`'s join attempt with verdict fail, as `returnAttested` reads it after the report. -/
+def failedOnceKept (s : State) (t : Task) (entry : Int64) (kept : List Attestation) : List String :=
+  failedInputs { s with evidence := kept.foldl putAttestation s.evidence } t t.«at» entry
+
+/-- Go's `onMainFailure`: `t` implements nothing, its failure fails at least one input once `kept` is kept, and every
+input it fails is on main by its own pull request (`onMainByOwnPullRequest`). Such a failure is main's: no return can
+take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording nothing. -/
+def onMainFailure (s : State) (t : Task) (entry : Int64) (kept : List Attestation) : Bool :=
+  let failed := failedOnceKept s t entry kept
+  !implements t && !failed.isEmpty && failed.all fun id => onMainByOwnPullRequest (taskOf s.tasks id).1
+
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if !current || !s.attests || !isStepPlace t t.«at» then
@@ -368,15 +414,9 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  let mut kept : List Attestation := []
-  for id in inputs do
-    let mut verdict := VerdictPass
-    if r.role == Reviewer && !fails then
-      verdict := VerdictRead
-    if failed.contains id then
-      verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
-                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
+  let kept := attestationsKept s t row entry r
+  if onMainFailure s t entry.entry kept then
+    return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id (failedOnceKept s t entry.entry kept))
   return (kept, "", "")
 
 /-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
@@ -671,12 +711,6 @@ def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
     let st := forgetRunningAgent st t.id
     { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st
-
-/-- Go's `allDone`: `ids` names at least one task, and every task of `ids` is one the state holds and
-is done. A failure of such inputs alone can send nothing back (`returnAttested`, whose copy is in
-`Step.lean`). -/
-def allDone (tasks : List Task) (ids : List String) : Bool :=
-  ids.all (fun id => (taskOf tasks id).2 && isDone (taskOf tasks id).1) && !ids.isEmpty
 
 /-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.
 It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/

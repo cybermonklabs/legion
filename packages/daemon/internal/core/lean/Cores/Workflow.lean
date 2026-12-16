@@ -61,6 +61,11 @@ import Cores.Workflow.Faults.ReviewReportRefused
 import Cores.Workflow.Witnesses.MergedForwardReview
 import Cores.Workflow.Witnesses.NoFailedInputs
 import Cores.Workflow.Faults.EmptyFailedStays
+import Cores.Workflow.RevokeRules
+import Cores.Workflow.Witnesses.RevokeInputs
+import Cores.Workflow.Faults.RevokeLoop
+import Cores.Workflow.Faults.RevokeOnMain
+import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly

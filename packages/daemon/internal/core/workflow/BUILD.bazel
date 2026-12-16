@@ -42,6 +42,7 @@ go_test(
         "resting_root_test.go",
         "retro_busy_agent_test.go",
         "return_while_waiting_test.go",
+        "revoke_table_test.go",
         "settle_gen0_test.go",
         "settle_workstands_test.go",
         "step_attest_test.go",

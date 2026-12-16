@@ -616,13 +616,15 @@ func refusedCompletion(t *testing.T, what string, status int, body string, want 
 }
 
 // ownerStepsHandoff is one handoff record of an issue as Dispatch answers it: its id, phase and
-// version, which the issue's list carries, and its author and body, which the record itself does.
+// version, which the issue's list carries, and its author, step session and body, which the record
+// itself does.
 type ownerStepsHandoff struct {
-	ID      string `json:"id"`
-	Phase   string `json:"phase"`
-	Version int    `json:"version"`
-	Body    string `json:"body"`
-	Author  struct {
+	ID          string `json:"id"`
+	Phase       string `json:"phase"`
+	Version     int    `json:"version"`
+	Body        string `json:"body"`
+	StepSession string `json:"step_session"`
+	Author      struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"author"`
@@ -648,8 +650,9 @@ func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ow
 	if err := l.personRead("/api/v1/handoffs/"+ofWord[0].ID, &read); err != nil {
 		t.Fatalf("read the %s record %s of %s: %v", word, ofWord[0].ID, issue, err)
 	}
-	if read.Author.Kind != "session" || read.Author.ID != session {
-		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s was written by %+v, want the session %s the claim registered", issue, word, read.ID, read.Author, session)
+	if !writtenForStep(read.Author.Kind, read.Author.ID, read.StepSession, issue, session) {
+		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s was written by %+v for session %q, want %s for the session %s the claim registered",
+			issue, word, read.ID, read.Author, read.StepSession, dispatch.DaemonSession(issue), session)
 	}
 	if read.Body != report {
 		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s holds the body %q, want the completion's report %q", issue, word, read.ID, read.Body, report)

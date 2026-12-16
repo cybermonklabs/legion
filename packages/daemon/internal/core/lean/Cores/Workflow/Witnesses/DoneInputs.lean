@@ -1,29 +1,30 @@
 import Cores.Workflow.Proofs
 
 /-!
-# A failure whose failed inputs are all done falls to `returnPlace`
+# A failure of done inputs revokes them: each goes back to its implementation step
 
-LEGION's decision of 2026-12-16 07:45Z (INFRA-3570), made on the owner's no-stopped-tasks comment
-dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585, which LEGION reads as: no run may reach a step
-where it can neither move on nor return. A tester's or reviewer's failure that names inputs, every one of them done,
-claims nothing in `returnAttested` (`allDone`): no return takes a done input's work back, so the failure falls to
-`returnPlace`, and clause 22 of `valid_report_advances` states the outcome (`NormalReturnAttest`, `FailedInputsDone`).
+LEGION's decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
+dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1, replaced the decision of 07:45Z, by which a failure
+whose failed inputs were all done fell to `returnPlace` and ran the attester's step again at the same failing head, with
+nothing ever sending the inputs' work back. Now a tester's or reviewer's failure that names inputs revokes each failed
+input whose steps passed (passed, verifying or done) and whose own pull request did not merge (`revocable`): it goes
+back to its last implementation step, which is entered, and the attester waits for attestation. Clause 23 of
+`valid_report_advances` states the outcome (`ReturnsInputs`).
 
 The three fixtures are, field for field, those of LEGION's Go tests in
 `internal/core/workflow/attester_done_inputs_test.go` (`655c5344`): the same state, the same report event, and the
-same checks of the output, read through the same helpers (`owedAt`, `taskIn`).
+same checks of the output, read through the same helpers (`owedAt`, `taskIn`). The expected outputs are the new rule's;
+on today's Go (94c0e888) the first two still run the attester's step again.
 
-- `w1_runs_its_step_again` (`TestAFailureOfDoneInputsGoesBackToTheImplementationStep`): task `b`, a planner then a
-  tester, fails at the tester naming its one input `a`, which is done. A task that implements attests its own work
-  alone, never its inputs (`attestedInputs`), so a failure that names an input is a failure of a task that implements
-  nothing, and `returnPlace` answers the tester's own place: `b` stays there running with no wait, the failed run of
-  entry 1 ends returning there, a start is owed there, and `a` stays done.
-- `w2_runs_its_step_again` (`TestAnIntegrationTasksFailureOfDoneInputsRunsItsStepAgain`): the integration task `t`,
-  whose one step is its tester, fails naming `a` and `c`, both done. Its step runs again: `t` stays at place 1
-  running with no wait, its pass raised to 1, the failed run ends returning there, and a start is owed there.
-- `passed_input_still_waits` (`TestAFailureOfAPassedInputStillWaitsForAttestation`), the control: `c` passed but is
-  not done, so a return can still take its work back. The failure returns `c` to its implementation step, holds `t`
-  in its attestation wait, and leaves `a` done, as before the decision.
+- `w1_revokes_its_done_input` (`TestAFailureOfDoneInputsGoesBackToTheImplementationStep`): task `b`, a planner then a
+  tester, fails at the tester naming its one input `a`, which is done. `a` goes back to its implementation step, place
+  1, running, its pass raised, a start owed there carrying the failure; `b` stays at its tester waiting for attestation;
+  the failed run of entry 1 ends returning nowhere.
+- `w2_revokes_both_done_inputs` (`TestAnIntegrationTasksFailureOfDoneInputsRunsItsStepAgain`): the integration task
+  `t`, whose one step is its tester, fails naming `a` and `c`, both done. Both go back to their implementation steps,
+  each owed a start, and `t` waits for attestation at its place: it does not run its step again.
+- `passed_and_done_inputs_return` (`TestAFailureOfAPassedInputStillWaitsForAttestation`): `c` passed and `a` is done;
+  both go back, as both did not merge on their own, and `t` waits.
 -/
 
 namespace Workflow.Witnesses.DoneInputs
@@ -94,18 +95,21 @@ def w1Event : Event := NewReport 200 w1Report
 
 def w1Out : State × List Effect := step w1 w1Event
 
-/-- W1: the failure of done inputs alone falls to `returnPlace`, the tester's own place. -/
-theorem w1_runs_its_step_again :
+/-- W1: the failure of a done input revokes it, and `b` waits for attestation at its tester. -/
+theorem w1_revokes_its_done_input :
     Valid w1 w1Report ∧ w1.attests = true ∧ ¬ LateReviewed w1 w1Report ∧ FailedAttest w1 200 w1Report ∧
     implements (failTask w1 200 w1Report) = false ∧
     failedOf (failBase w1 200 w1Report) (Case.index w1 w1Report) = ["a"] ∧
-    FailedInputsDone w1 200 w1Report ∧ NormalReturnAttest w1 200 w1Report ∧
-    (taskIn w1Out.1 "b").«at» = 2 ∧ (taskIn w1Out.1 "b").state = TaskRunning ∧ (taskIn w1Out.1 "b").wait = "" ∧
-    owedAt w1Out.2 "b" 2 = (true, true) ∧
-    (taskIn w1Out.1 "a").state = TaskDone ∧ (taskIn w1Out.1 "a").«at» = 1 ∧
-    w1Out.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-    (w1Out.2.getD 0 default).owe.role = Tester ∧ (w1Out.2.getD 0 default).owe.movedBack = true ∧
-    (w1Out.2.getD 3 default).step.entry = 1 ∧ (w1Out.2.getD 3 default).step.result = ResultFailed := by
+    revocable (taskIn w1 "a") = true ∧
+    (taskIn w1Out.1 "b").«at» = 2 ∧ (taskIn w1Out.1 "b").state = TaskRunning ∧
+    (taskIn w1Out.1 "b").wait = WaitAttestation ∧ (taskIn w1Out.1 "b").pass = 0 ∧
+    owedAt w1Out.2 "b" 2 = (false, false) ∧ owedAt w1Out.2 "a" 1 = (true, false) ∧
+    (taskIn w1Out.1 "a").state = TaskRunning ∧ (taskIn w1Out.1 "a").«at» = 1 ∧ (taskIn w1Out.1 "a").pass = 1 ∧
+    w1Out.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (w1Out.2.getD 0 default).owe.role = Implementer ∧ (w1Out.2.getD 0 default).owe.movedBack = true ∧
+    (w1Out.2.getD 0 default).owe.failed.input = "a" ∧ (w1Out.2.getD 0 default).owe.failed.task = "b" ∧
+    (w1Out.2.getD 2 default).step.entry = 1 ∧ (w1Out.2.getD 2 default).step.result = ResultFailed ∧
+    (w1Out.2.getD 2 default).step.returnedTo = 0 := by
   decide +kernel
 
 /-! ## W2 and its control -/
@@ -139,24 +143,24 @@ def w2Out : State × List Effect := step (integrationOverDone TaskDone) tEvent
 
 def controlOut : State × List Effect := step (integrationOverDone TaskPassed) tEvent
 
-/-- W2: the failure of two done inputs runs `t`'s one step again. -/
-theorem w2_runs_its_step_again :
+/-- W2: the failure of two done inputs revokes both, and `t` waits for attestation: its step does not run again. -/
+theorem w2_revokes_both_done_inputs :
     Valid (integrationOverDone TaskDone) tReport ∧ (integrationOverDone TaskDone).attests = true ∧
     ¬ LateReviewed (integrationOverDone TaskDone) tReport ∧ FailedAttest (integrationOverDone TaskDone) 200 tReport ∧
     implements (failTask (integrationOverDone TaskDone) 200 tReport) = false ∧
     failedOf (failBase (integrationOverDone TaskDone) 200 tReport) (Case.index (integrationOverDone TaskDone) tReport) =
       ["a", "c"] ∧
-    FailedInputsDone (integrationOverDone TaskDone) 200 tReport ∧
-    NormalReturnAttest (integrationOverDone TaskDone) 200 tReport ∧
-    (taskIn w2Out.1 "t").«at» = 1 ∧ (taskIn w2Out.1 "t").state = TaskRunning ∧ (taskIn w2Out.1 "t").wait = "" ∧
-    (taskIn w2Out.1 "t").pass = 1 ∧ owedAt w2Out.2 "t" 1 = (true, true) ∧
-    w2Out.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-    (w2Out.2.getD 3 default).step.entry = 1 ∧ (w2Out.2.getD 3 default).step.result = ResultFailed := by
+    (taskIn w2Out.1 "t").«at» = 1 ∧ (taskIn w2Out.1 "t").state = TaskRunning ∧
+    (taskIn w2Out.1 "t").wait = WaitAttestation ∧ (taskIn w2Out.1 "t").pass = 0 ∧ owedAt w2Out.2 "t" 1 = (false, false) ∧
+    (taskIn w2Out.1 "a").state = TaskRunning ∧ (taskIn w2Out.1 "a").pass = 1 ∧
+    (taskIn w2Out.1 "c").state = TaskRunning ∧ (taskIn w2Out.1 "c").pass = 1 ∧
+    owedAt w2Out.2 "a" 1 = (true, false) ∧ owedAt w2Out.2 "c" 1 = (true, false) ∧
+    w2Out.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (w2Out.2.getD 4 default).step.entry = 1 ∧ (w2Out.2.getD 4 default).step.result = ResultFailed := by
   decide +kernel
 
-/-- The control of W2: `c` passed and is not done, so the failure returns `c` and holds `t` in its attestation wait
-(clause 23, `ReturnsInputs`). -/
-theorem passed_input_still_waits :
+/-- The third case: `c` passed and `a` is done, and the failure revokes both; `t` waits for attestation. -/
+theorem passed_and_done_inputs_return :
     Valid (integrationOverDone TaskPassed) tReport ∧ (integrationOverDone TaskPassed).attests = true ∧
     ¬ LateReviewed (integrationOverDone TaskPassed) tReport ∧ FailedAttest (integrationOverDone TaskPassed) 200 tReport ∧
     implements (failTask (integrationOverDone TaskPassed) 200 tReport) = false ∧
@@ -165,25 +169,25 @@ theorem passed_input_still_waits :
       (failTask (integrationOverDone TaskPassed) 200 tReport).«at» ≠ [] ∧
     failedOf (failBase (integrationOverDone TaskPassed) 200 tReport)
       (Case.index (integrationOverDone TaskPassed) tReport) = ["a", "c"] ∧
-    ¬ FailedInputsDone (integrationOverDone TaskPassed) 200 tReport ∧
     (taskIn controlOut.1 "t").wait = WaitAttestation ∧
     (taskIn controlOut.1 "c").state = TaskRunning ∧ (taskIn controlOut.1 "c").«at» = 1 ∧
-    (taskIn controlOut.1 "a").state = TaskDone ∧
-    controlOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    (controlOut.2.getD 0 default).owe.task = "c" ∧ (controlOut.2.getD 0 default).owe.failed.input = "c" := by
+    (taskIn controlOut.1 "a").state = TaskRunning ∧ (taskIn controlOut.1 "a").«at» = 1 ∧
+    controlOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (controlOut.2.getD 0 default).owe.task = "a" ∧ (controlOut.2.getD 2 default).owe.task = "c" ∧
+    (controlOut.2.getD 2 default).owe.failed.input = "c" := by
   decide +kernel
 
 /--
-info: 'Workflow.Witnesses.DoneInputs.w1_runs_its_step_again' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.DoneInputs.w1_revokes_its_done_input' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms w1_runs_its_step_again
+#guard_msgs in #print axioms w1_revokes_its_done_input
 /--
-info: 'Workflow.Witnesses.DoneInputs.w2_runs_its_step_again' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.DoneInputs.w2_revokes_both_done_inputs' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms w2_runs_its_step_again
+#guard_msgs in #print axioms w2_revokes_both_done_inputs
 /--
-info: 'Workflow.Witnesses.DoneInputs.passed_input_still_waits' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.DoneInputs.passed_and_done_inputs_return' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms passed_input_still_waits
+#guard_msgs in #print axioms passed_and_done_inputs_return
 
 end Workflow.Witnesses.DoneInputs
