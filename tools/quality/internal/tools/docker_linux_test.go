@@ -13,8 +13,9 @@ import (
 )
 
 // This case is deliberately independent of QUALITY_REQUIRE_TOOLS. The existing text-checks
-// Bazel route runs it on GitHub Actions; its tools_test target needs no-sandbox/requires-network.
-// Real Docker proof runs only there, not in local pods or external compilation Jobs.
+// Bazel route runs it on GitHub Actions, in tools_docker_test, the part of tools_test that runs
+// outside the sandbox with the network. Real Docker proof runs only there, not in local pods or
+// external compilation Jobs.
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" {
 		t.Skip("real Docker cancellation proof runs only on GitHub Actions")
