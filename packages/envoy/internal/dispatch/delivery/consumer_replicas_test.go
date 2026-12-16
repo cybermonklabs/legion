@@ -31,9 +31,6 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 		}
 	}
 
-	// A member's record can lose its statistics after the start's AwaitReady, and the meta leader then
-	// refuses a raise to three copies, so the cluster is waited for again right before it.
-	cluster.AwaitReady(t)
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Replicas: 3})
 
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {

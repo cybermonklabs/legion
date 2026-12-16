@@ -91,11 +91,6 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	defer static.Close()
 	js, err := static.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	// A member's record can lose its JetStream statistics after the start's AwaitReady, and the
-	// meta leader then refuses a three-copy create with "no suitable peers for placement, peer
-	// offline" (TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwaitReadyHasSeenThemBack).
-	// So the cluster is waited for again right before the create.
-	cluster.AwaitReady(t)
 	// nats-server v2.15.1 can leave a replicated stream create unanswered.
 	// This fixture can resend an unanswered identical create (CreateStreamOn).
 	// A refusal must fail the test immediately.

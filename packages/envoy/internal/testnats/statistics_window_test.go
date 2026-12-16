@@ -17,18 +17,19 @@ import (
 // registration that is the only connection to its remote stores the remote's record with none
 // (server/route.go:2371-2389, v2.15.1), and only that member's next STATSZ, which comes up to 10 s
 // later, puts them back. The meta leader then refuses a three-copy create, "no suitable peers for
-// placement, peer offline". A row that creates such a stream later in its run calls AwaitReady
-// again right before the create, as the callout cluster row does, since AwaitReady waits until
-// every running member holds every running member's statistics (statisticsHeld).
+// placement, peer offline". AwaitReady waits until every running member holds every running
+// member's statistics (statisticsHeld), so a test calls it after a step that stops, starts,
+// restarts, reloads or lame-ducks a member, before such a create.
 //
 // Each row starts a cluster, waits for it to be ready, and takes a non-leader member's statistics
-// out of every member's record of it, as such a registration does (clearStatistics). Without the
-// check, the create is made at once, and its answer is judged only when every member's record of
-// the member still holds no statistics once the create has answered: then the window held for the
-// whole create, and the create is refused. A STATSZ of the member's that reached a member meanwhile
-// leaves that create proving nothing either way, and the row clears again and makes a create of
-// another name. With the check, AwaitReady waits for the member's next STATSZ, and the create that
-// follows is placed on all three members.
+// out of every member's record of it, the member's own included (clearStatistics). A registration
+// clears only the other members' records; clearing the member's own as well makes that record a
+// witness, since only the member's STATSZ fills it again. Without the check, the create is made at
+// once, and its answer is judged only when no member's record of the member holds statistics once
+// the create has answered: then the window held for the whole create, and the create is refused. A
+// STATSZ of the member's that reached a member meanwhile leaves that create proving nothing either
+// way, and the row clears again and makes a create of another name. With the check, AwaitReady
+// waits for the member's next STATSZ, and the create that follows is placed on all three members.
 func TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwaitReadyHasSeenThemBack(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -51,6 +52,7 @@ func TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwait
 					t.Fatalf("open JetStream: %v", err)
 				}
 				const want = "no suitable peers for placement, peer offline"
+				var skipped []string
 				for attempt := 1; attempt <= windowAttempts; attempt++ {
 					for _, server := range cluster.Servers {
 						clearStatistics(t, server.natsServer(), member)
@@ -58,6 +60,7 @@ func TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwait
 					name := fmt.Sprintf("THREE%d", attempt)
 					_, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"window." + name}, Replicas: 3})
 					if !statisticsMissingEverywhere(t, cluster, member) {
+						skipped = append(skipped, fmt.Sprintf("%s: %v", name, err))
 						continue
 					}
 					if err == nil || !strings.Contains(err.Error(), want) {
@@ -65,7 +68,7 @@ func TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwait
 					}
 					return
 				}
-				t.Fatalf("a STATSZ of %s's reached a member during each of %d creates, so none was made while no member held its statistics", member, windowAttempts)
+				t.Fatalf("a STATSZ of %s's reached a member during each of %d creates, so none was made while no member held its statistics; their answers: %s", member, windowAttempts, strings.Join(skipped, "; "))
 			}
 			for _, server := range cluster.Servers {
 				clearStatistics(t, server.natsServer(), member)
@@ -119,7 +122,8 @@ func clearStatistics(t testing.TB, srv *natsserver.Server, member string) {
 }
 
 // windowAttempts bounds the creates the row without the check makes before one is made while no
-// member holds the member's statistics: a STATSZ comes every 1 to 10 s, and a create takes
+// member holds the member's statistics: a member sends a STATSZ 250 ms after its start, then at
+// twice the last interval up to 10 s (server/events.go:1121-1153), and a create takes
 // milliseconds, so nearly every first create is one.
 const windowAttempts = 20
 

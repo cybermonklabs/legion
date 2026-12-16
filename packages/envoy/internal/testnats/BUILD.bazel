@@ -176,6 +176,7 @@ go_test(
         "relay_test.go",
         "reply_test.go",
         "responsetimer_test.go",
+        "routes_settled_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
         "start_wait_test.go",

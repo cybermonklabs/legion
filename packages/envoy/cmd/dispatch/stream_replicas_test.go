@@ -76,10 +76,6 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 	// redeliver-webhooks opens the database that holds the GitHub rate limits every process obeys.
 	database := storetest.Open(t)
-	// redeliver-webhooks raises the bucket to three copies. A member's record can lose its statistics
-	// after the start's AwaitReady, and the meta leader then refuses that raise, so the cluster is
-	// waited for again right before the command runs.
-	cluster.AwaitReady(t)
 
 	var stdout logtest.Buffer
 	var stderr bytes.Buffer
