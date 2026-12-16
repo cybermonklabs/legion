@@ -18,12 +18,15 @@ import (
 // pullRequestRead is what one read of an open pull request the record holds found
 // (readRecordedPullRequest): held, the record the read started from, the zero record where it read
 // nothing; updatedAt, GitHub's updated_at in its answer; recovered, each fact GitHub answered that
-// held did not hold; and computing, whether GitHub is still computing the merge of the head.
+// held did not hold; reviewsUnread, whether it could not read the pull request's reviews
+// (readReviews), so a review it would have recovered may have gone unseen; and computing, whether
+// GitHub is still computing the merge of the head.
 type pullRequestRead struct {
-	held      record.PullRequest
-	updatedAt time.Time
-	recovered []recoveredFact
-	computing bool
+	held          record.PullRequest
+	updatedAt     time.Time
+	recovered     []recoveredFact
+	reviewsUnread bool
+	computing     bool
 }
 
 // recoveredFact is one fact of a pull request that GitHub answered and its record did not hold:
@@ -122,8 +125,9 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 
 // startReads is what the start read's boot_read_summary line counts of its reads of the open pull
 // requests the record holds (readIssuesAtStart): read, those GitHub answered; failed, those whose
-// read failed or that a rate limit left unread; owed, those of read whose record owed the start a
-// read when it was listed, or owed one when it was read and lacked no other fact (startReadOwed,
+// read failed or that a rate limit left unread, and those of read whose reviews it could not read
+// (pullRequestRead.reviewsUnread); owed, those of read whose record owed the start a read when it
+// was listed, or owed one when it was read and lacked no other fact (startReadOwed,
 // countStartRead); and recovered, those of read that lacked a fact GitHub answered and no debt
 // explains. A reader sums recovered over the starts of a stretch of days, and read and failed say
 // how much of the record those starts read.
@@ -138,15 +142,20 @@ type startReads struct {
 // (mergeAnswerOwed of answer.held) - a push onto its base or a head move the stream's replay,
 // running beside the start read, applied after the listing - has its mergeable left out, which
 // that event owes a read of, and its other facts compared: no such event brings a review, and
-// the cut decides at the listing. It counts as owed where no other fact differs. A read of a
-// task's pull request, which looks the pull request up by its branch, is no read of a record
-// (answer.held is the zero record), and counts nothing.
+// the cut decides at the listing. It counts as owed where no other fact differs. A read whose
+// reviews it could not read counts as failed too, whatever else it counts as: a deciding review it
+// would have recovered may have gone unseen. A read of a task's pull request, which looks the pull
+// request up by its branch, is no read of a record (answer.held is the zero record), and counts
+// nothing.
 func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer pullRequestRead) {
 	held := answer.held
 	if held.Number == 0 {
 		return
 	}
 	counted.read++
+	if answer.reviewsUnread {
+		counted.failed++
+	}
 	recovered := answer.recovered
 	lateDebt := !owed && mergeAnswerOwed(held)
 	if lateDebt {

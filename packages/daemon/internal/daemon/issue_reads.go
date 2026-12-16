@@ -137,7 +137,8 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	// only after that apply returns.
 	prCtx, cancelReads := context.WithTimeout(ctx, issueRead)
 	defer cancelReads()
-	review, stop := w.readReviews(ctx, prCtx, github, pr)
+	review, unread, stop := w.readReviews(ctx, prCtx, github, pr)
+	answer.reviewsUnread = unread
 	if review != 0 {
 		seen := ""
 		if answer.held.ReviewSeen.ID != 0 {

@@ -377,6 +377,7 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 		fail87       bool
 		unknown87    bool
 		baseMoved87  bool
+		reviewsFail  bool
 		want         map[string][2]string
 		summary      map[string]float64
 	}{
@@ -415,6 +416,8 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
 		{name: "a read that fails", pr86: currentAnswer, fail87: true,
 			summary: map[string]float64{"read": 1, "failed": 1, "owed": 0, "recovered": 0}},
+		{name: "a reviews read that fails is counted failed", pr86: currentAnswer, reviewsFail: true,
+			summary: map[string]float64{"read": 2, "failed": 1, "owed": 0, "recovered": 0}},
 		{name: "a rate limit", limit86: true,
 			summary: map[string]float64{"read": 0, "failed": 2, "owed": 0, "recovered": 0}},
 	} {
@@ -470,6 +473,10 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 					}
 					w.Write([]byte(pr87.json(87, "CAPTURE-2", updated)))
 				case "/repos/acme/widgets/pulls/86/reviews":
+					if tc.reviewsFail {
+						http.NotFound(w, r)
+						return
+					}
 					w.Write([]byte(reviews))
 				case "/repos/acme/widgets/pulls/87/reviews":
 					w.Write([]byte("[]"))

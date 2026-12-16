@@ -317,7 +317,9 @@ requests it read (`read`), those whose read failed or that a rate limit left unr
 those of `read` whose record owed the start a read (`owed`), and those it recovered a fact of
 (`recovered`). A read that finds a merge or a close and then fails to apply it counts in `failed`
 alone, and logs none of its facts; a failed apply of a head it follows, of the mergeability or of
-a review is logged as a warning, and the read's facts are still logged. So a stretch of starts
+a review is logged as a warning, and the read's facts are still logged. A read whose reviews it
+could not read (GitHub's list of them failed, or a review in it could not be judged) counts in
+`failed` too, beside `read`: a review it would have recovered goes unseen. So a stretch of starts
 shows that the start read recovers nothing only where both `recovered` and `failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
