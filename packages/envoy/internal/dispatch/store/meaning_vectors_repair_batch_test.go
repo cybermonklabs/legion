@@ -11,9 +11,10 @@ import (
 // call (migration 20261215200438): a comment of 3,100 windows, moved with its issue from LABL
 // into MVTO, whose partition has a graph, is repaired in steps of RepairMeaningVectorOwners, each
 // copying at most 100 windows under the repair's statement bound (a step past it fails with
-// PostgreSQL's statement timeout), with its repair queued and
-// LABL's partition dirty and waiting on it until the last step; then MVTO holds all 3,100 copies
-// and LABL none, and LABL waits on no repair. The control takes the batch's limit out of the
+// PostgreSQL's statement timeout). LABL's partition is dirty and waits on the repair while LABL
+// still holds the comment's copies, and no longer once the repair's first call has swept them
+// (swept_at), though the repair stays queued for the batches that copy the comment into MVTO; then
+// MVTO holds all 3,100 copies and LABL none, and LABL waits on no repair. The control takes the batch's limit out of the
 // function: its first call copies all 3,100 windows in one statement, as the repair before this
 // one did, which a graph large enough takes past the bound on every pass.
 func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
@@ -102,6 +103,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 				return n
 			}
 			steps := 0
+			sweptWhileQueued := 0
 			var slowest time.Duration
 			for queued() > 0 {
 				steps++
@@ -118,9 +120,18 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 				if added := copies("MVTO") - before; added > 100 {
 					t.Errorf("repair step %d copied %d windows, want at most 100", steps, added)
 				}
-				if queued() > 0 && !labl().RepairsPending {
-					t.Errorf("after repair step %d a repair is still queued but LABL waits on none", steps)
+				left, pending := copies("LABL"), labl().RepairsPending
+				switch {
+				case left > 0 && !pending:
+					t.Errorf("after repair step %d LABL still holds %d of the comment's copies but waits on no repair", steps, left)
+				case left == 0 && queued() > 0 && pending:
+					t.Errorf("after repair step %d the repair has swept LABL and is still copying into MVTO, and LABL waits on it", steps)
+				case left == 0 && queued() > 0:
+					sweptWhileQueued++
 				}
+			}
+			if sweptWhileQueued == 0 {
+				t.Error("no step left the repair queued after it swept LABL, so this reads nothing of the wait")
 			}
 			t.Logf("the repair took %d steps, the slowest %s", steps, slowest)
 			if m, l := copies("MVTO"), copies("LABL"); m != windows || l != 0 {

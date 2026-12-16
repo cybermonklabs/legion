@@ -133,8 +133,10 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	}
 	// A call copies at most 100 of the owner's windows (migration 20261215200438); the row stays
 	// queued until the owner's partition holds them all (meaning_vectors_owner_copied), so a large
-	// owner's repair goes on in later transactions, each within the statement bound, and the dirty
-	// partition its move left stays out of search until the last commits.
+	// owner's repair goes on in later transactions, each within the statement bound. The call also
+	// deletes every copy of the owner that no longer belongs where it stands, so the row is swept
+	// after its first call: a partition the owner left waits for that call alone (swept_at), not for
+	// the copies into the owner's new partition.
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
 		if isLockNotAvailable(err) {
 			return false, id, nil
@@ -145,10 +147,12 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err := tx.QueryRow(ctx, `select public.meaning_vectors_owner_copied($1, $2)`, kind, owner).Scan(&finished); err != nil {
 		return false, 0, fmt.Errorf("read whether meaning vector owner %s/%s is copied: %w", kind, owner, err)
 	}
+	step := `update public.meaning_vectors_owner_repairs set swept_at = clock_timestamp() where id = $1 and swept_at is null`
 	if finished {
-		if _, err := tx.Exec(ctx, `delete from public.meaning_vectors_owner_repairs where id = $1`, id); err != nil {
-			return false, 0, fmt.Errorf("delete meaning vector owner repair %d: %w", id, err)
-		}
+		step = `delete from public.meaning_vectors_owner_repairs where id = $1`
+	}
+	if _, err := tx.Exec(ctx, step, id); err != nil {
+		return false, 0, fmt.Errorf("finish meaning vector owner repair %d: %w", id, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, 0, fmt.Errorf("commit meaning vector owner repair: %w", err)

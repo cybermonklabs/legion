@@ -2,14 +2,18 @@ package store
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestAWriteThatHidesAnOwnerMarksItsPartitionDirty holds every write that hides an owner from the
 // readers of its project's partition of meaning_vectors to writing a dirty row of that project in
-// its own transaction (migration 20261215200438), with a repair_through that covers the owner
-// repair the write queued, so the partition is walked by no search until a pass has VACUUMed it
-// after that repair; and holds the repair to removing the hidden copy. Each case's control runs the
+// its own transaction (migration 20261215200438), under the xid of the transaction that queued the
+// owner's repair (queued_xid), so the partition is walked by no search until that repair has swept
+// the owner's copies and a pass has VACUUMed it past that xid; and holds the repair to removing the
+// hidden copy. Each case's control runs the
 // same write with the trigger that writes the dirty row disabled, which writes none.
 func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 	t.Parallel()
@@ -91,7 +95,7 @@ func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 				var dirty int
 				var covered bool
 				if err := db.Pool.QueryRow(ctx, `select count(*),
-					coalesce(bool_or(d.repair_through >= (select max(q.id) from meaning_vectors_owner_repairs q)), false)
+					coalesce(bool_or(exists (select from meaning_vectors_owner_repairs q where q.queued_xid = d.xid and q.swept_at is null)), false)
 					from meaning_vectors_dirty d where d.project_key = 'LABL'`).Scan(&dirty, &covered); err != nil {
 					t.Fatal(err)
 				}
@@ -99,7 +103,7 @@ func TestAWriteThatHidesAnOwnerMarksItsPartitionDirty(t *testing.T) {
 				case control && dirty != 0:
 					t.Errorf("with %s disabled the write left %d dirty rows of LABL, want none", tc.trigger, dirty)
 				case !control && (dirty == 0 || !covered):
-					t.Errorf("the write left %d dirty rows of LABL, covering its queued repair: %t; want one that covers it", dirty, covered)
+					t.Errorf("the write left %d dirty rows of LABL, one written in the transaction that queued an unswept repair: %t; want one", dirty, covered)
 				}
 				if control {
 					return
@@ -153,5 +157,165 @@ func TestAClearedMarkCopiesTheDocumentAgain(t *testing.T) {
 	repair()
 	if n := copies(); n != 1 {
 		t.Errorf("after the mark's clear and its repair the document holds %d copies, want 1", n)
+	}
+}
+
+// TestADirtyPartitionWaitsOnlyForTheRepairsOfItsOwnWrites holds a dirty partition's wait to the
+// repairs the transactions of its own dirty rows queued: OTHR's hiding write queues a repair that
+// stays unswept, since another login holds its source row, and LABL's later hiding write queues
+// its own; once LABL's repair has swept LABL's copy, LABL waits on no repair, though OTHR's older
+// repair is still queued. OTHR, whose own repair is the unswept one, still waits on it: the
+// control that the wait can be read.
+func TestADirtyPartitionWaitsOnlyForTheRepairsOfItsOwnWrites(t *testing.T) {
+	t.Parallel()
+	const (
+		othrComment = "57575757-5757-4575-8575-575757575757"
+		lablComment = "58585858-5858-4585-8585-585858585858"
+	)
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
+	vector := `('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector`
+	exec("seed OTHR", `insert into projects (key, name, default_assignee) values ('OTHR', 'Other', 'alice@d.example')`)
+	exec("seed OTHR's issue", `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('OTHR-1', 'OTHR', 1, 'Other', '{"kind":"user","id":"alice"}', '00000001')`)
+	for _, c := range []struct{ id, issue string }{{othrComment, "OTHR-1"}, {lablComment, "LABL-1"}} {
+		exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Comment')`, c.id, c.issue)
+		exec("embed the comment", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h', `+vector+`, 'model', now())`, c.id)
+	}
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec("clear the fixture's repairs and dirty rows", `delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty`)
+	other := otherLogin(t, db)
+	exec("let the other login lock source rows", `grant select, update on embeddings to `+other.Config().User)
+	hold, err := other.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	if _, err := hold.Exec(ctx, `select 1 from embeddings where kind = 'comment_block' and id = 'comment/' || $1 || '#b1' for update`, othrComment); err != nil {
+		t.Fatalf("hold OTHR's source row: %v", err)
+	}
+	exec("hide OTHR's comment", `update comments set deleted_at = now() where id = $1::uuid`, othrComment)
+	exec("hide LABL's comment", `update comments set deleted_at = now() where id = $1::uuid`, lablComment)
+	var othrRepair, lablRepair int64
+	if err := db.Pool.QueryRow(ctx, `select (select max(id) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1),
+		(select max(id) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $2)`, othrComment, lablComment).Scan(&othrRepair, &lablRepair); err != nil || othrRepair == 0 || othrRepair >= lablRepair {
+		t.Fatalf("OTHR's repair is %d and LABL's %d (error %v); want OTHR's queued first", othrRepair, lablRepair, err)
+	}
+	lablCopies := func() int {
+		t.Helper()
+		var n int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'LABL' and owner_id = $1`, lablComment).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for deadline := time.Now().Add(time.Minute); lablCopies() != 0; time.Sleep(100 * time.Millisecond) {
+		if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("LABL's repair never swept LABL's copy")
+		}
+	}
+	read, err := ReadMeaningVectorIndexes(ctx, db.Pool, []string{"LABL", "OTHR"})
+	if err != nil || len(read) != 2 {
+		t.Fatalf("read the graphs: %v, %v", read, err)
+	}
+	for _, index := range read {
+		if len(index.Dirty) == 0 {
+			t.Fatalf("%s has no dirty row, so this reads nothing", index.Project)
+		}
+		switch {
+		case index.Project == "OTHR" && !index.RepairsPending:
+			t.Errorf("control: OTHR's own repair is unswept, yet OTHR waits on no repair")
+		case index.Project == "LABL" && index.RepairsPending:
+			t.Errorf("LABL's own repair has swept it, yet LABL waits on a repair: OTHR's older one")
+		}
+	}
+}
+
+// TestTheMigrationMarksEveryPartitionDirty holds migration 20261215200438 to marking every named
+// partition dirty: a database at 20261215174226 built LABL's graph, then a comment was soft-deleted
+// and its copy deleted, as the repair of the release before did, leaving a dead graph entry no
+// dirty row covers. After the migration LABL is dirty, and a clean VACUUMs the dead entry away. The
+// control applies the migration without its last statement, the marking of every partition: LABL
+// then has no dirty row, and a pass would record it walkable with the dead entry in its graph.
+func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
+	t.Parallel()
+	const (
+		before  = 20261215174226
+		comment = "59595959-5959-4595-8595-595959595959"
+		marking = "-- Every named partition starts dirty"
+	)
+	for _, control := range []bool{false, true} {
+		name := "the migration"
+		if control {
+			name = "control: the migration without its marking"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := openMigratedTestStore(t, before)
+			ctx := context.Background()
+			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
+			exec("seed the project", `insert into projects (key, name, default_assignee) values ('LABL', 'Label', 'alice@d.example')`)
+			exec("seed the issue", `insert into issues (key, project_key, number, title, created_by, rank)
+				values ('LABL-1', 'LABL', 1, 'An issue', '{"kind":"user","id":"alice"}', '00000001')`)
+			exec("record the label fill finished", `update embeddings_project_key_backfill set done = true`)
+			exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
+			exec("embed the comment", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h',
+				        ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'model', now())`, comment)
+			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+				t.Fatal(err)
+			}
+			exec("soft-delete the comment", `update comments set deleted_at = now() where id = $1::uuid`, comment)
+			exec("delete its copy, as the release before's repair did", `delete from meaning_vectors where owner_id = $1`, comment)
+			for deadline := time.Now().Add(10 * time.Second); deadRows(t, db) == 0; time.Sleep(100 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the statistics never counted the deleted copy as a dead row")
+				}
+			}
+			migrations := slices.Clone(shippedMigrations(t))
+			if control {
+				for i, migration := range migrations {
+					if migration.Version == 20261215200438 {
+						at := strings.Index(migration.SQL, marking)
+						if at < 0 {
+							t.Fatalf("migration %s holds no %q", migration.Name, marking)
+						}
+						migration.SQL = migration.SQL[:at]
+						migrations[i] = migration
+					}
+				}
+			}
+			applyAbove(t, db, migrations, before, latestVersion, nil)
+			index := labelIndex(t, db)
+			if control {
+				if len(index.Dirty) != 0 {
+					t.Errorf("control: without its marking the migration left LABL dirty rows %v", index.Dirty)
+				}
+				return
+			}
+			if len(index.Dirty) == 0 || index.Resident {
+				t.Fatalf("after the migration LABL reads dirty rows %v, resident %t; want it dirty", index.Dirty, index.Resident)
+			}
+			clean, err := db.CleanMeaningVectorPartition(ctx, index)
+			if err != nil || clean.Outcome != MeaningVectorCleaned {
+				t.Fatalf("the clean after the migration answered %+v, %v; want MeaningVectorCleaned", clean, err)
+			}
+			if dead := deadRows(t, db); dead != 0 {
+				t.Errorf("after the clean LABL counts %d dead rows, want none", dead)
+			}
+		})
 	}
 }

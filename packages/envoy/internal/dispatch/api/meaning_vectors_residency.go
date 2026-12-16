@@ -89,10 +89,6 @@ const (
 	// for minutes: the owner repair waits for every transaction older than its move, and vacuum
 	// keeps every row version a snapshot may still read.
 	meaningVectorRowsBatch = 2000
-	// meaningVectorHorizonWait bounds how long a pass waits, before it VACUUMs a dirty partition,
-	// for the transactions that began before it to end (store.CleanMeaningVectorPartition): a
-	// search's statement is bounded at 15 s, and a pass's own reads run in short transactions.
-	meaningVectorHorizonWait = time.Minute
 )
 
 // Log lines of the prewarm, which an operator greps for.
@@ -103,7 +99,9 @@ const (
 	meaningVectorPrewarmUnavailableLine = "dispatch: meaning vector partitions cannot be prewarmed: pg_prewarm is not installed and this login may not create it; a search ranks documents and comments as before"
 	meaningVectorPrewarmReadFailedLine  = "dispatch: reading the meaning vector graphs to prewarm failed"
 	meaningVectorPrewarmStaleLine       = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
-	meaningVectorCleanBusyLine          = "dispatch: a dirty meaning vector partition was not vacuumed: another process is vacuuming it, or a transaction older than its owner repairs stayed open; a later pass tries again"
+	meaningVectorCleanBusyLine          = "dispatch: a dirty meaning vector partition was not vacuumed: another process is vacuuming it; a later pass tries again"
+	meaningVectorCleanHeldLine          = "dispatch: a dirty meaning vector partition is not clean yet: a snapshot that can still see copies its dirty rows deleted is open, so VACUUM's removable cutoff is not past them; a later pass tries again"
+	meaningVectorCleanUnreadLine        = "dispatch: a dirty meaning vector partition's VACUUM report showed no removable cutoff for it, dead rows left on pages it could not lock, or the wraparound failsafe; a later pass tries again"
 )
 
 // RunMeaningVectorPrewarm prewarms meaning vector partitions at start, under
@@ -126,9 +124,11 @@ func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residen
 // meaningVectorRefreshEvery, each resident one after them: the partition and its graph
 // (store.PrewarmMeaningVectorPartition), then every row a search with the arms reads beside it
 // (prewarmMeaningVectorRows). A dirty partition, one whose project a write has hidden an owner of
-// since a pass last cleaned it, waits for every owner repair those writes queued, and the pass
-// VACUUMs it first (store.CleanMeaningVectorPartition), which removes the dead graph entries of the
-// copies the repairs deleted. It records the partition under the epoch as soon as it is read, which
+// since a pass last cleaned it, waits until each repair the transactions of its dirty rows queued
+// has swept the owner's copies, and the pass VACUUMs it first (store.CleanMeaningVectorPartition),
+// which removes the dead graph entries of the deleted copies; the pass accepts it only where that
+// VACUUM's removable cutoff is past every dirty row's transaction. It records the partition under
+// the epoch as soon as it is read, which
 // records nothing where a crash or a restart since the pass began replaced the epoch or a rebuild
 // replaced a file, deletes the dirty rows it read (store.ForgetMeaningVectorDirtyRows), and
 // publishes it. A partition the bound or a failure leaves unread stays out of search until a later
@@ -190,12 +190,18 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 	var blocks, windows int64
 	for _, index := range todo {
 		if len(index.Dirty) > 0 {
-			done, err := database.CleanMeaningVectorPartition(ctx, index, meaningVectorHorizonWait)
-			if err != nil || !done {
-				if err != nil && ctx.Err() == nil {
+			clean, err := database.CleanMeaningVectorPartition(ctx, index)
+			if err != nil || clean.Outcome != store.MeaningVectorCleaned {
+				switch {
+				case err != nil && ctx.Err() == nil:
 					slog.Warn(meaningVectorPrewarmFailedLine, "partition", index.Table, "error", err)
-				} else if err == nil {
+				case err != nil:
+				case clean.Outcome == store.MeaningVectorCleanBusy:
 					slog.Warn(meaningVectorCleanBusyLine, "partition", index.Table)
+				case clean.Outcome == store.MeaningVectorCleanHeld:
+					slog.Warn(meaningVectorCleanHeldLine, "partition", index.Table, "removable_cutoff", clean.Cutoff, "dirty_through", index.DirtyThrough)
+				default:
+					slog.Warn(meaningVectorCleanUnreadLine, "partition", index.Table)
 				}
 				left = append(left, index.Project)
 				continue

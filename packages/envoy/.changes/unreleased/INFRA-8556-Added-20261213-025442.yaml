@@ -10,9 +10,11 @@ body: |-
   under the epoch of the server's start, so a crash restart or a clean restart drops every record
   until a pass reads the partitions again. A write that hides an owner from its project's readers
   (a move, a soft or hard delete, a document's deleted mark) writes a row of the logged
-  meaning_vectors_dirty (migration 20261215200438) in its own transaction, and no search walks that
-  project's graph until a pass has VACUUMed the partition after the owner's repair and read it
-  again. An owner repair copies at most 100 windows a call and keeps its queue row until it copies
+  meaning_vectors_dirty (migration 20261215200438) in its own transaction, under its transaction
+  id, and no search walks that project's graph until the repairs that write queued have swept the
+  owner's copies and a pass's VACUUM of the partition reports a removable cutoff past that
+  transaction, whatever login's snapshot was open. The migration marks every existing partition
+  dirty. An owner repair copies at most 100 windows a call and keeps its queue row until it copies
   the rest, so a large owner's move finishes within the repair's statement bound. A project
   without a recorded clean graph keeps the meaning half it had before. The search
   shape gets the suffix +vectors when the arms ran. pg_prewarm is created where the login may

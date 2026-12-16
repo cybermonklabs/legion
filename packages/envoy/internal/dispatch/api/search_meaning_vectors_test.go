@@ -281,6 +281,35 @@ func answerIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, ar
 	return answer
 }
 
+// otherLoginSnapshot connects to database as a login of its own, which it makes and drops at the
+// test's end (a role that may only connect, as production's read-only login is to the dispatch
+// login), and answers a repeatable-read transaction of it that has taken its snapshot: VACUUM keeps
+// every row deleted after it until it ends, whoever deleted the row.
+func otherLoginSnapshot(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	role := "meaning_other_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	seedExec(t, database, "make another login", `create role `+role+` login password 'other'`)
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.User, config.Password = role, "other"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect as %s: %v", role, err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close(context.Background())
+		_, _ = database.Pool.Exec(context.Background(), `drop role if exists `+role)
+	})
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("take %s's snapshot: %v", role, err)
+	}
+	return tx
+}
+
 // TestAStaleGraphEntryTakesNoPlaceInTheWalk holds every write that hides an owner from the readers
 // of its project (an owner moved to another project, a comment soft-deleted, a document marked
 // deleted) to taking that project's graph out of search in its own transaction, so rows outside a
@@ -302,6 +331,11 @@ func answerIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, ar
 //     walk's answer is not the exact one (the control for the VACUUM). After the pass that cleans
 //     the partition, the walk answers exactly what a scan that reads no graph answers, and the
 //     search walks the partition again.
+//   - With a repeatable-read snapshot of another login open from before the write through the
+//     repair and the pass ("another login's snapshot"), VACUUM cannot remove the deleted copies, so
+//     the pass leaves the partition dirty and the search keeps the fallback's answer; once that
+//     snapshot ends, the next pass cleans it and the walk answers the exact answer. The control is
+//     that second pass, after the snapshot ends.
 //
 // The world holds a comment that shares the query's word, whose meaning the fallback reads through
 // its own windows and a walk through the graph: a walk the hidden copies end leaves it ranked by
@@ -312,14 +346,20 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 	           from generate_series(1, 1536) d)::vector`
 	for _, row := range []struct {
 		name, project, kind, table, trigger, hide string
+		held                                      bool
 	}{
-		{"moved", "VSMV", "comment", "issues", "meaning_vectors_issue_hidden", `update issues set project_key = 'VSDS', number = 1000 where key = $1`},
-		{"deleted comment", "VSDL", "comment", "comments", "meaning_vectors_comment_hidden", `update comments set deleted_at = now() where issue_key = $1`},
+		{"moved", "VSMV", "comment", "issues", "meaning_vectors_issue_hidden", `update issues set project_key = 'VSDS', number = 1000 where key = $1`, false},
+		{"deleted comment", "VSDL", "comment", "comments", "meaning_vectors_comment_hidden", `update comments set deleted_at = now() where issue_key = $1`, false},
 		{"deleted document", "VSDD", "document", "artifact_deletions", "meaning_vectors_document_marked",
 			`insert into artifact_deletions (artifact_id, deleted_at, deleted_by)
-			select a.id, now(), '{"kind":"user","id":"alice"}' from artifacts a where a.issue_key = $1 and a.slug = 'stale'`},
+			select a.id, now(), '{"kind":"user","id":"alice"}' from artifacts a where a.issue_key = $1 and a.slug = 'stale'`, false},
+		{"deleted comment, another login's snapshot", "VSOL", "comment", "comments", "meaning_vectors_comment_hidden",
+			`update comments set deleted_at = now() where issue_key = $1`, true},
 	} {
 		for _, control := range []bool{false, true} {
+			if row.held && control {
+				continue
+			}
 			name := row.name
 			if control {
 				name += ", control: " + row.trigger + " disabled"
@@ -408,6 +448,11 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				if !walkable(old) {
 					t.Fatalf("before the write a search's read finds %s's graph not walkable", project)
 				}
+				var held pgx.Tx
+				if row.held {
+					held = otherLoginSnapshot(t, w.database)
+					defer held.Rollback(ctx)
+				}
 				if control {
 					seedExec(t, w.database, "disable "+row.trigger, `alter table `+row.table+` disable trigger `+row.trigger)
 				}
@@ -475,6 +520,28 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				}
 				if dead := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); slices.Equal(dead.rows, truth.rows) {
 					t.Errorf("control: with the copies' dead entries in the graph the walk answered the exact answer %v, so this cannot tell the VACUUM", truth.items)
+				}
+				if row.held {
+					w.residency.Prewarm(ctx, w.database, time.Minute)
+					if slices.Contains(w.residency.Warm(), project) {
+						t.Errorf("with another login's snapshot open the pass published %s warm", project)
+					}
+					fresh, err := w.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if walkable(fresh) {
+						t.Errorf("with another login's snapshot open a search finds %s's graph walkable after the pass", project)
+					}
+					_ = fresh.Rollback(ctx)
+					answered, record := publishedAnswer(t, w.handler, target)
+					if fallen, _ := publishedAnswer(t, fallback, target); strings.HasSuffix(shape(record), searchShapeVectors) || answered != fallen {
+						t.Errorf("with another login's snapshot open, after the pass the search ran the shape %q and answered\n%s\nwhere the fallback answered\n%s",
+							shape(record), answered, fallen)
+					}
+					if err := held.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
 				}
 				w.prewarm(t, warm...)
 				if cleaned := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); !slices.Equal(cleaned.rows, truth.rows) {
