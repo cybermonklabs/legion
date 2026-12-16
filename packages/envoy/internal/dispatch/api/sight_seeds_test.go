@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -158,3 +159,44 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 // may set a value of HIDDEN's for a route's wildcard or a query key (walkValues) and markers an
 // answer can name (walkMarkers). seedHiddenReads runs them last, before HIDDEN turns private.
 var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
+
+// sightSnippetRepository is the repository HIDDEN names as its default (seedHiddenSnippet), and
+// sightSnippetCommit and sightSnippetPath the commit and the file of it the walk reads.
+const (
+	sightSnippetRepository = "example-org/hidden-snippets"
+	sightSnippetCommit     = "0123456789abcdef0123456789abcdef01234567"
+	sightSnippetPath       = "notes.md"
+)
+
+func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
+
+// seedHiddenSnippet makes the snippet read (GET /api/v1|v2/repositories/{owner}/{repo}/snippet)
+// answer lines at HIDDEN's values, and only to a viewer that sees HIDDEN: HIDDEN names
+// sightSnippetRepository as its default repository, which the read holds a repository to
+// (projectsNameRepositoryQuery), GitHub's decision that the repository is PUBLIC stands as current,
+// and the file the walk asks for is kept in the shared cache, so the read asks GitHub nothing. The
+// file's one line names HIDDEN, so an answer of it to a viewer that does not see HIDDEN is a leak
+// the walk reports, and the control's answer of it is what the walk reads as the row reading
+// HIDDEN: at another project's values the path names a repository no project names, which answers
+// no snippet. The query the walk sends at every project's values is rowQueries'.
+func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	seedExec(t, tour.database, "name the snippet's repository as HIDDEN's default",
+		`update projects set default_repo = $1 where key = $2`, sightSnippetRepository, sightHidden)
+	seedExec(t, tour.database, "record GitHub's decision that the snippet's repository is PUBLIC", `
+		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
+		values ($1, 4242, 'PUBLIC', 0, now())`, sightSnippetRepository)
+	content := "Notes of " + sightHidden + ".\n"
+	seedExec(t, tour.database, "keep the snippet's file in the shared cache", `
+		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
+		values ($1, $2, $3, $4, $5, false, $6)`,
+		store.GitHubCacheKey(sightSnippetRepository, sightSnippetCommit, sightSnippetPath), sightSnippetRepository,
+		sightSnippetCommit, sightSnippetPath, content,
+		len(sightSnippetRepository)+len(sightSnippetCommit)+len(sightSnippetPath)+len(content)+store.GitHubSnippetEntryBytes)
+	owner, repo, _ := strings.Cut(sightSnippetRepository, "/")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		route := http.MethodGet + " " + version + "/repositories/{owner}/{repo}/snippet"
+		f.walkValues[route+" {owner}"] = owner
+		f.walkValues[route+" {repo}"] = repo
+	}
+}

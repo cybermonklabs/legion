@@ -242,6 +242,10 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		// A /api/v1 search row declares no query keys, and reads its words from q: the project's
 		// name, which its issues' titles hold, as the /api/v2 rows are sent it (sightQueryValue).
 		return []string{url.Values{"q": {f.lookup(`select name from projects where key = $1`, of.key)}}.Encode()}
+	case strings.HasSuffix(pattern, "/repositories/{owner}/{repo}/snippet"):
+		// The file seedHiddenSnippet keeps, at every project's values, so the call at HIDDEN's
+		// pairs with the same call at EMPTY's, whose path names a repository no project names.
+		return []string{url.Values{"blob": {sightSnippetCommit + "/" + sightSnippetPath}, "from": {"1"}}.Encode()}
 	}
 	return nil
 }
