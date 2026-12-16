@@ -177,11 +177,6 @@ type bootConfig struct {
 	// for process proofs under DISPATCH_TEST_HOOKS. Zero keeps the production policy.
 	HNSWFreezeThreshold int64
 	HNSWFreezeInterval  time.Duration
-	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
-	// boot round, zero for the document service's own minute (docs.Deps.TaskProgressMaintenance);
-	// only DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, under the test hooks, sets it, so a
-	// process-level test reaches the round of the maintenance tick without a minute's wait.
-	TaskProgressMaintenance time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow

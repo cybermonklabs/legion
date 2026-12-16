@@ -72,7 +72,8 @@ CI by being a Bazel test target, and by nothing else.
    measured tests its job selected (or of the whole table's, or at 60 s), and the `targets` job names it in
    a notice ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
    `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
-   artifacts.
+   artifacts and its `ci-targets` manifest, both downloaded into one directory per run
+   (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`).
 
 ## Listing the slow tests at a head
 
