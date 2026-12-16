@@ -1,6 +1,6 @@
-# Legion CI's remote cache in AWS
+# Legion CI's former S3 remote cache
 
-`Pulumi.yaml` holds the AWS side of the Bazel remote cache that `ci.yaml`'s jobs read and write, and the Actions secrets that name it:
+`Pulumi.yaml` holds an S3 Bazel remote cache that no CI job uses: `ci.yaml`'s cache is Cloudflare R2 (`deploy/cloudflare/ci-cache`), and this stack writes no Actions secret, so no workflow can name the bucket or a role. It holds:
 
 - the cache bucket in `us-east-1`: all four Block Public Access settings on, Object Ownership `BucketOwnerEnforced`, SSE-S3, versioning off, no bucket policy;
 - its lifecycle rules: those of `ac/` (30 days), `cas/` (31), `cas.v2/` (31) and `scratch/` (7) delete every object under their prefix, whatever its tags, and that of `index/` (45) only a row the retired upload job tagged `legion-expire=yes`; bazel-remote writes CAS blobs under `cas/` in its uncompressed storage mode and under `cas.v2/` in its zstd mode;
@@ -8,10 +8,9 @@
 - the cache bucket's server access logging into the logs bucket, under a prefix of the cache bucket's name, partitioned by the day of each request;
 - the tag `legion-ci-cache=cache` on both buckets, activated as a cost allocation tag, so the bill and Cost Explorer show the cache's charges apart;
 - the IAM OIDC provider for `https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`;
-- the writer role, the one role of this repository's CI cache: the jobs of `ci.yaml` and of the called workflows `docs-site.yaml`, `dispatch-browser.yaml` and `worker-image.yaml`, on every event and ref of this repository, may assume it, to read, list and write; of those, only `ci.yaml`'s test jobs pass setup-bazel the cache inputs; its trust also lists the retired `.github/workflows/cache-upload.yaml` at `refs/heads/main`;
-- the reader role: no workflow reads its secret, so no job assumes it; its trust admits the jobs of `ci.yaml` and of those called workflows on this repository's pull requests, merge groups, `main`, `scratch/` branches and the merge bot's `automation/merge-bot/` branches, to read and list, until a later change removes it and its secret;
-- the check role: Legion's check pods assume it with a Google ID token, to read the buckets, their settings, the access logs, the three roles, the GitHub Actions OIDC provider and the bill, and to delete cache objects until 2027-01-31;
-- the Actions secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION`, `LEGION_CACHE_READER_ROLE` and `LEGION_CACHE_WRITER_ROLE`.
+- the writer role: the jobs of `ci.yaml` and of the called workflows `docs-site.yaml`, `dispatch-browser.yaml` and `worker-image.yaml`, on every event and ref of this repository, may assume it, to read, list and write, but no workflow holds its ARN; its trust also lists `.github/workflows/cache-upload.yaml` at `refs/heads/main`;
+- the reader role: no workflow holds its ARN, so no job assumes it; its trust admits the jobs of `ci.yaml` and of those called workflows on this repository's pull requests, merge groups, `main`, `scratch/` branches and the merge bot's `automation/merge-bot/` branches, to read and list;
+- the check role: Legion's check pods assume it with a Google ID token, to read the buckets, their settings, the access logs, the three roles, the GitHub Actions OIDC provider and the bill, and to delete cache objects until 2027-01-31.
 
 The writer role, the reader role and the check role each allow a credential that lasts at most 3600 seconds.
 That maximum is the longest duration that a job or pod may request when it assumes the role.
@@ -23,7 +22,7 @@ AWS refuses to activate a cost allocation tag until its billing data has seen th
 
 ## Running it
 
-It runs from the owner's machine, with the AWS CLI profile `personal` signed in to the account that holds the cache, and a GitHub token that can write cybermonklabs/legion's Actions secrets:
+It runs from the owner's machine, with the AWS CLI profile `personal` signed in to the account that holds the cache:
 
 ```sh
 cd deploy/aws/ci-cache
@@ -35,7 +34,7 @@ done)
 export PULUMI_BACKEND_URL="s3://$state_bucket?region=us-east-1&awssdk=v2&profile=personal"
 pulumi stack select prod
 pulumi preview --diff
-GITHUB_TOKEN=$(gh auth token) pulumi up
+pulumi up
 pulumi stack output --show-secrets   # the buckets, the region and the three role ARNs
 ```
 
