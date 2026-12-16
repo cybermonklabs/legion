@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"context"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -36,9 +37,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const wToBCompatibilityListV1Version = "w-to-b-compatibility-list-md@v1"
@@ -9499,13 +9503,16 @@ type identifierMemSources struct {
 	children   func() (count int, rss uint64, err error)
 	sandbox    func() (uint64, error)
 	pgdata     func() (uint64, error)
+	pgdataDB   func() (uint64, error)
 }
 
 // identifierMemLive reads the test process's runtime, its own VmRSS and its descendants', which are
 // the Dispatch, listener and API-host processes it starts, its cgroup's memory as the remote test
 // launcher's sampler reads it (the deployment repository's legion/remote-test/legion-remote-test.sh),
-// which under gVisor is the whole sandbox's, PostgreSQL's and NATS's included, and the size of
-// PostgreSQL's memory-backed data directory, which that launcher mounts read-only at /pgdata.
+// which under gVisor is the whole sandbox's, PostgreSQL's and NATS's included, the size of
+// PostgreSQL's memory-backed data directory, which that launcher mounts read-only at /pgdata, and
+// what the test server reports its databases and write-ahead log hold. The last needs no read of
+// /pgdata, whose PostgreSQL-owned directories the test user may not be able to list.
 // PostgreSQL runs in another container, outside this process's /proc.
 var identifierMemLive = identifierMemSources{
 	goMetric:   identifierGoMetric,
@@ -9514,11 +9521,12 @@ var identifierMemLive = identifierMemSources{
 	children:   func() (int, uint64, error) { return identifierProcChildren("/proc", os.Getpid()) },
 	sandbox:    func() (uint64, error) { return identifierCgroupMemory("/sys/fs/cgroup") },
 	pgdata:     func() (uint64, error) { return identifierTreeBytes("/pgdata") },
+	pgdataDB:   func() (uint64, error) { return identifierPGDatabaseBytes(os.Getenv(storetest.DatabaseURLEnv)) },
 }
 
 // identifierMemLine is one mem line: mem: at=<case-end|tick> case=<case> phase=<phase>
 // go_heap=<B> go_goal=<B> go_total=<B> goroutines=<n> rss=<B> children=<n> children_rss=<B>
-// sandbox=<B> pgdata=<B>, each value as src reads it, and unread where its read fails.
+// sandbox=<B> pgdata=<B> pgdata_db=<B>, each value as src reads it, and unread where its read fails.
 func identifierMemLine(at, caseID, phase string, src identifierMemSources) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "mem: at=%s case=%s phase=%s", at, caseID, phase)
@@ -9547,6 +9555,8 @@ func identifierMemLine(at, caseID, phase string, src identifierMemSources) strin
 	value("sandbox", sandbox, err)
 	pgdata, err := src.pgdata()
 	value("pgdata", pgdata, err)
+	pgdataDB, err := src.pgdataDB()
+	value("pgdata_db", pgdataDB, err)
 	return b.String()
 }
 
@@ -9679,6 +9689,48 @@ func identifierTreeBytes(root string) (uint64, error) {
 		return nil
 	})
 	return total, err
+}
+
+// identifierPGDatabaseBytes is what the test server at dsn reports holding: each database's size and
+// its write-ahead log's. A database dropped between the list and its read is no longer held, so it
+// counts nothing.
+func identifierPGDatabaseBytes(dsn string) (uint64, error) {
+	if dsn == "" {
+		return 0, errors.New("no test database URL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close(context.Background())
+	var wal int64
+	if err := conn.QueryRow(ctx, `SELECT coalesce(sum(size), 0)::bigint FROM pg_ls_waldir()`).Scan(&wal); err != nil {
+		return 0, fmt.Errorf("read the write-ahead log's size: %w", err)
+	}
+	rows, err := conn.Query(ctx, `SELECT oid FROM pg_database`)
+	if err != nil {
+		return 0, fmt.Errorf("list the databases: %w", err)
+	}
+	oids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		return 0, fmt.Errorf("list the databases: %w", err)
+	}
+	total := uint64(wal)
+	for _, oid := range oids {
+		var size int64
+		err := conn.QueryRow(ctx, `SELECT pg_database_size($1::oid)`, oid).Scan(&size)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "3D000" {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("read the size of database %d: %w", oid, err)
+		}
+		total += uint64(size)
+	}
+	return total, nil
 }
 
 // identifierInventoryNoWToB records that t's case makes no W-to-B comparison by design.
@@ -19804,15 +19856,17 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 		children:   func() (int, uint64, error) { return 3, 12288, nil },
 		sandbox:    func() (uint64, error) { return 0, unreadable },
 		pgdata:     func() (uint64, error) { return 2048, nil },
+		pgdataDB:   func() (uint64, error) { return 8192, nil },
 	}
 	if got, want := identifierMemLine("tick", "TestIdentifierRefusalsLive/r4/a", "compare", src),
-		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=compare go_heap=100 go_goal=200 go_total=300 goroutines=7 rss=4096 children=3 children_rss=12288 sandbox=unread pgdata=2048"; got != want {
+		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=compare go_heap=100 go_goal=200 go_total=300 goroutines=7 rss=4096 children=3 children_rss=12288 sandbox=unread pgdata=2048 pgdata_db=8192"; got != want {
 		t.Fatalf("mem line:\n got %s\nwant %s", got, want)
 	}
 	src.goMetric = func(string) (uint64, error) { return 0, unreadable }
 	src.children = func() (int, uint64, error) { return 0, 0, unreadable }
+	src.pgdataDB = func() (uint64, error) { return 0, unreadable }
 	if got, want := identifierMemLine("case-end", "TestIdentifierRefusalsLive/r4/a", "", src),
-		"mem: at=case-end case=TestIdentifierRefusalsLive/r4/a phase= go_heap=unread go_goal=unread go_total=unread goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
+		"mem: at=case-end case=TestIdentifierRefusalsLive/r4/a phase= go_heap=unread go_goal=unread go_total=unread goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048 pgdata_db=unread"; got != want {
 		t.Fatalf("mem line with unreadable values:\n got %s\nwant %s", got, want)
 	}
 	for _, name := range []string{"/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes", "/memory/classes/total:bytes"} {
@@ -19889,5 +19943,13 @@ func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
 	}
 	if _, err := identifierTreeBytes(filepath.Join(dir, "absent")); err == nil {
 		t.Error("a tree that does not stand must read as unread")
+	}
+	if _, err := identifierPGDatabaseBytes(""); err == nil {
+		t.Error("no test database URL must read as unread")
+	}
+	if dsn := os.Getenv(storetest.DatabaseURLEnv); dsn != "" {
+		if got, err := identifierPGDatabaseBytes(dsn); err != nil || got == 0 {
+			t.Errorf("the test server's databases and write-ahead log read as %d (%v), want a size", got, err)
+		}
 	}
 }
