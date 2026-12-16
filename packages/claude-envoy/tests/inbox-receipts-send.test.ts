@@ -1776,14 +1776,24 @@ test("a person's Send the bridge answers not taken with a hook's drop at two off
 })
 
 /** Writes the session's turn file as one that handled the Send's attempt and holds no reservation
- *  of it, as an earlier release's file, or a frame whose accept Dispatch refused for good, leaves
- *  it: each frame of the attempt is then its card. */
-async function handledWithNoReservation(directory: string): Promise<void> {
+ *  of it: each frame of the attempt is then its card. `release` is who wrote it: this release,
+ *  as a frame whose accept Dispatch refused for good leaves it, or a release before write
+ *  receipts, which saves no `handled_before_receipts`. */
+async function handledWithNoReservation(
+  directory: string,
+  release: "this" | "before receipts" = "this",
+): Promise<void> {
   const file = userTurnStateFile(directory, SESSION)
   await mkdir(dirname(file), { recursive: true })
   await writeFile(
     file,
-    JSON.stringify({ handled: [KEY], receipt_states: [], commands: [], rows: [] }),
+    JSON.stringify({
+      handled: [KEY],
+      ...(release === "this" ? { handled_before_receipts: [] } : {}),
+      receipt_states: [],
+      commands: [],
+      rows: [],
+    }),
   )
 }
 
@@ -2195,7 +2205,7 @@ for (const transcript of ["holds the Send's row", "holds no row of the Send"] as
 // finds. The card's notice is the Send's frame's, and names the Send without its words.
 test("the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session", async () => {
   const directory = scratch()
-  await handledWithNoReservation(directory)
+  await handledWithNoReservation(directory, "before receipts")
   const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
   const session = await pane(directory, new Set<string>())
   try {
