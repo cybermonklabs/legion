@@ -7,8 +7,9 @@ body: |-
   is refused so without Dispatch reading the message or the attempt. A repeat of that accept by the
   same session answers 200 and changes nothing. An accept without write_receipt reserves no receipt
   and has no deadline. A plugin reads its own acceptance back at POST
-  /api/v2/messages/{id}/deliveries/{attempt}/recover, which stores nothing, so an older server cannot
-  take it for a fresh accept. Recovery answers 409 RECOVER_NO_ACCEPTANCE where this session has no
+  /api/v2/messages/{id}/deliveries/{attempt}/recover, which stores nothing; a server that predates
+  the route answers it 404 NO_ROUTE, so it never takes a recovery for a fresh accept. Recovery
+  answers 409 RECOVER_NO_ACCEPTANCE where this session has no
   acceptance of the attempt, 409 ACCEPT_ALREADY_ACCEPTED where another attempt of the message was
   accepted, and a server error, never 404 MESSAGE_NOT_FOUND, where the database read fails. The accept
   and recover answers say answered=true for an attempt that a stored reply, host refusal or Stop

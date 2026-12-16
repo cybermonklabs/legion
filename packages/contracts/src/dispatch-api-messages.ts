@@ -18,9 +18,9 @@ import {
  * broadcast that groups many sends into one, and the payloads of every `message.*` event.
  */
 
-/** Why an attempt is held. `awaiting_take` is an attempt that waited behind an input whose take
- *  is now durable: it waits behind that input's running turn in the bridge's own queue, shows only
- *  the waiting line, and is no session's held reason. */
+/** Why an attempt is held. `awaiting_take` is an attempt that waits behind no undecided input and
+ *  no unsaved record, only for its own take or the save of its row, such as one queued behind its
+ *  session's running turn: it shows only the waiting line, and is no session's held reason. */
 export const DeliveryHeldReasonSchema = z.enum([
   "record_unsaved",
   "behind_undecided",

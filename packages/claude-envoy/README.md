@@ -494,7 +494,7 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
-  A Send's fallback card keeps the same native Dispatch marker, so recovery recognises its native row rather than writing a second Send.
+  A Send's fallback card carries no native Dispatch marker, so its row is never taken as the Send's native row and never posts the Send's write receipt.
   The synchronous `UserPromptSubmit` admission hook (`hooks/codex-admission-hook.ts`) claims each
   Send's stable Dispatch marker for the native host's PID and process start before a user row or
   model call; `PostToolUse` uses that same claim.
