@@ -1,0 +1,79 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { RecordTextError, recordFacts, sha256Hex } from "../graph/frontmatter.ts";
+
+const RECORD = `---
+type: question
+title: "Does Ada Lovelace merge acme/app#4?"
+status: open
+owner: unassigned
+waiting_on:
+  - Ada Lovelace
+tracked_by:
+  - "https://dispatch.example/issues/ACME-7"
+quotes:
+  - quote: "Can you review this?"
+    source: github:acme/app#4
+    tier: 1
+  - quote: "Ping on the review."
+    source: github:acme/app#4/comment/99
+    tier: 1
+  - quote: "The renewal is due."
+    source: gmail:1a19c9e8eaf9ba67
+    tier: 1
+---
+
+# The review of acme/app#4
+
+See dispatch://ACME-12/spec and https://dispatch.example/issues/ACME-9, and the
+Dispatch key ACME-15 in prose; UTF-8 and SHA-256 are not keys of any project.
+Related: [[questions/other]].
+`;
+
+test("sha256Hex is the hex SHA-256 of the UTF-8 text", () => {
+  expect(sha256Hex("é\n")).toBe(createHash("sha256").update("é\n", "utf8").digest("hex"));
+});
+
+test("recordFacts reads the frontmatter, its pointers, its GitHub items and its Dispatch keys", () => {
+  const facts = recordFacts(RECORD);
+  expect(facts.front).toMatchObject({
+    type: "question",
+    status: "open",
+    waiting_on: ["Ada Lovelace"],
+  });
+  expect(facts.pointers).toEqual([
+    "github:acme/app#4",
+    "github:acme/app#4/comment/99",
+    "gmail:1a19c9e8eaf9ba67",
+  ]);
+  expect(facts.github).toEqual(["acme/app#4"]);
+  expect(facts.dispatch).toEqual(["ACME-7", "ACME-12", "ACME-9", "ACME-15", "UTF-8", "SHA-256"]);
+});
+
+test("a single source claim with no quotes is a pointer too", () => {
+  const facts = recordFacts(
+    '---\ntype: commitment\nstatus: open\nsource: slack:C1/2\nquote: "x"\ntier: 2\n---\nbody\n'
+  );
+  expect(facts.pointers).toEqual(["slack:C1/2"]);
+});
+
+test("a GitHub URL source names its item", () => {
+  const facts = recordFacts(
+    "---\ntype: commitment\nstatus: open\nsource: https://github.com/acme/app/pull/12\n---\nbody\n"
+  );
+  expect(facts.github).toEqual(["acme/app#12"]);
+  expect(facts.pointers).toEqual([]);
+});
+
+test("a text with no frontmatter is refused", () => {
+  expect(() => recordFacts("no frontmatter here\n")).toThrow(RecordTextError);
+});
+
+test("CRLF line ends are read", () => {
+  expect(
+    recordFacts("---\r\ntype: question\r\nstatus: open\r\n---\r\nbody\r\n").front
+  ).toMatchObject({
+    type: "question",
+    status: "open",
+  });
+});

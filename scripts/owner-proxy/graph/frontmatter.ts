@@ -1,0 +1,60 @@
+import { createHash } from "node:crypto";
+import { asObject, field, listField } from "./json.ts";
+
+export class RecordTextError extends Error {}
+
+/** The lowercase hex SHA-256 of the text's UTF-8 bytes, which ctx gives as a record's `sha256`. */
+export function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+export interface RecordFacts {
+  front: Record<string, unknown>;
+  /** Each cited source that is a ctx pointer (`gmail:…`, `slack:…`, `github:…`), not a URL. */
+  pointers: string[];
+  /** Each GitHub issue or pull request the record cites, as `owner/repo#n`. */
+  github: string[];
+  /** Each Dispatch key the text names, in a link or alone; a key of no project is the reader's to drop. */
+  dispatch: string[];
+}
+
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
+const GITHUB_POINTER = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/;
+const GITHUB_URL =
+  /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/(\d+)/;
+const DISPATCH_KEY = /\b[A-Z][A-Z0-9]{1,9}-\d+\b/g;
+
+function unique(values: string[]): string[] {
+  return [...new Set(values)];
+}
+
+/** What a judge reads first of a record: its frontmatter and what it cites. */
+export function recordFacts(text: string): RecordFacts {
+  const match = FRONTMATTER.exec(text);
+  if (match === null) throw new RecordTextError("the record has no frontmatter between --- lines");
+  let parsed: unknown;
+  try {
+    parsed = Bun.YAML.parse(match[1] as string);
+  } catch (error) {
+    throw new RecordTextError(`the record's frontmatter is not YAML: ${(error as Error).message}`);
+  }
+  const front = asObject(parsed);
+  if (front === null) throw new RecordTextError("the record's frontmatter is not a mapping");
+
+  const claims = [
+    field(front, "source"),
+    ...listField(front, "quotes").map((q) => field(q, "source")),
+  ].filter((s): s is string => typeof s === "string");
+  const github: string[] = [];
+  for (const source of [...claims, ...listField(front, "tracked_by")]) {
+    const m =
+      typeof source === "string" ? (GITHUB_POINTER.exec(source) ?? GITHUB_URL.exec(source)) : null;
+    if (m !== null) github.push(`${m[1]}#${m[2]}`);
+  }
+  return {
+    front,
+    pointers: unique(claims.filter((s) => !/^https?:\/\//.test(s))),
+    github: unique(github),
+    dispatch: unique(text.match(DISPATCH_KEY) ?? []),
+  };
+}
