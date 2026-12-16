@@ -1360,10 +1360,10 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 
 // getArtifactTextByID answers GET /api/v1/artifacts/{id}/text. A document Dispatch does not hold is
 // 404 ARTIFACT_TEXT_NOT_FOUND here (textNotFound, and the route's NotFoundMessage for an id the
-// prefix layer finds no document for and for a document of a project the caller does not read,
-// which the document check answers as one Dispatch does not hold), where every other read of a
-// document by its id answers ARTIFACT_NOT_FOUND: a page of the release before the delete mark
-// deletes every edit its browser saved of a document whose by-id text read answers
+// prefix layer finds no document for), a document of a project the caller does not read among
+// them, whose read by id answers as one Dispatch does not hold (loadArtifactRowByID), where every
+// other read of a document by its id answers ARTIFACT_NOT_FOUND: a page of the release before the
+// delete mark deletes every edit its browser saved of a document whose by-id text read answers
 // ARTIFACT_NOT_FOUND, and those edits can be the only copy of what a person typed, so this read
 // never answers that code.
 func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
@@ -2513,9 +2513,16 @@ func validateArtifactRequestRef(r *http.Request) error {
 func parseArtifactID(id string) (string, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
-		return "", errorf(apicode.ArtifactNotFound, "artifact not found")
+		return "", artifactNotFound()
 	}
 	return parsed.String(), nil
+}
+
+// artifactNotFound is the 404 every read of an artifact by its id answers for an id no artifact
+// has: one that is no uuid (parseArtifactID), one no row holds (scanArtifactOrNotFound), and one
+// of a document its request's caller does not read (loadArtifactRowByID).
+func artifactNotFound() error {
+	return errorf(apicode.ArtifactNotFound, "artifact not found")
 }
 
 // loadArtifactForRequest reads the artifact the request's path names: an agent conversation's file
@@ -2840,7 +2847,7 @@ func (s *server) loadArtifactRow(ctx context.Context, q queryer, row pgx.Row) (m
 func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 	artifact, err := docs.ScanArtifact(row)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Artifact{}, errorf(apicode.ArtifactNotFound, "artifact not found")
+		return model.Artifact{}, artifactNotFound()
 	}
 	if err != nil {
 		return model.Artifact{}, err
@@ -2853,11 +2860,17 @@ func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 // under it (beginArtifactWrite), so each of its two reads costs one round trip rather than two.
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
-// there for anything that is no uuid.
+// there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
+// ctx marks as one its request's caller does not read (hidesDocument): every read of a document by
+// the id a route's path names starts here (withinSeenDocument), so the handler answers such a
+// document exactly as an id no document has, and so does every refusal it makes before this read.
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err
+	}
+	if hidesDocument(ctx, parsed) {
+		return model.Artifact{}, artifactNotFound()
 	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`

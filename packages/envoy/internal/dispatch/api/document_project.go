@@ -36,41 +36,80 @@ func holdsSegments(pattern, part string) bool {
 	return strings.Contains(pattern+"/", part+"/")
 }
 
+// withinSeenDocument holds the document a route's path names to the projects its caller reads
+// (readsDocumentProjectOf). A route whose handler reads the document by the id its path names
+// (readsDocumentByID) reaches its handler for a document of a project the caller does not read
+// too, marked with that document's id (markDocumentHidden), and the handler's read of the document
+// by its id answers the marked id as an id no document has (loadArtifactRowByID): so every refusal
+// the handler makes before that read, of the credential, the body or the input, is the one a
+// missing id gets, and the 404 is the missing id's own. Every other route is refused here as
+// documents that do not exist are answered (missingDocumentAnswer): a path that names the
+// document by its issue's or its project's key, which the handlers read through the issue's or
+// the project's loaders and no read by id, and a test hook's live room, which its handler reads in
+// this process's memory and not as a stored document.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)
 	if !named {
 		return handler
 	}
-	refuse := s.missingDocumentAnswer(route, of)
+	var hidden http.HandlerFunc
+	if readsDocumentByID(route, of) {
+		hidden = func(w http.ResponseWriter, r *http.Request) { handler(w, markDocumentHidden(r)) }
+	} else {
+		hidden = s.missingDocumentAnswer(route, of)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r, ok := s.readsDocumentProjectOf(w, r, resolve, refuse); ok {
+		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
 			handler(w, r)
 		}
 	}
 }
 
+// readsDocumentByID is whether route's handler reads the document its path names, of, by the id
+// the path names it by (loadArtifactRowByID): a route under /artifacts/{id} whose {id} is a stored
+// artifact's (idRoute.Kind), and the mark of a document, which its handler holds to exist by its
+// id (requireMarkTarget). A test hook's {id} that names a live room rather than a stored document
+// (idRoute.Reason) is read by no such read.
+func readsDocumentByID(route apiRoute, of projectPath) bool {
+	return of == projectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
+}
+
+// hiddenDocumentKey is the request-context key of the document a request's path names by its id
+// whose project the request's caller does not read (withinSeenDocument), in canonical form.
+type hiddenDocumentKey struct{}
+
+// markDocumentHidden is r marked with the document its path's {id} names, which resolved to a
+// project its caller does not read, so it is read in canonical form (postgresUUID), as the
+// handler's read by id parses it.
+func markDocumentHidden(r *http.Request) *http.Request {
+	id, _ := postgresUUID(r.PathValue("id"))
+	return r.WithContext(context.WithValue(r.Context(), hiddenDocumentKey{}, id))
+}
+
+// hidesDocument answers whether ctx carries the mark markDocumentHidden puts on id, a document id
+// in canonical form: whether the request it belongs to names that document and its caller does not
+// read the document's project.
+func hidesDocument(ctx context.Context, id string) bool {
+	hidden, marked := ctx.Value(hiddenDocumentKey{}).(string)
+	return marked && hidden == id
+}
+
 // missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
-// own spelling of the path: a document named by its id, the 404 the route gives an id that names
-// none (idRoute.NotFound, else ARTIFACT_NOT_FOUND), in the route's own words where it declares
-// them (idRoute.NotFoundMessage); a document named by its slug, the refusal of a slug its issue or
-// its project holds no document under (documentReferenceError), but for the pre-mortem conversion,
-// which refuses an issue no row holds in its own words (ConvertPremortem); the documents of an
-// issue or of a project, the 404 of an issue or a project that does not exist, but for the /api/v1
-// list of an issue's documents, which answers an issue that does not exist an empty list. The
-// answer is chosen from the route's facts at mount, so the closure holds no apiRoute.
+// own spelling of the path, for a route whose handler reads no document by the id its path names
+// (readsDocumentByID): a test hook's live room named by a document's id, the 404 of an id no
+// artifact has (artifactNotFound); a document named by its slug, the refusal of a slug its issue
+// or its project holds no document under (documentReferenceError), but for the pre-mortem
+// conversion, which refuses an issue no row holds in its own words (ConvertPremortem); the
+// documents of an issue or of a project, the 404 of an issue or a project that does not exist, but
+// for the /api/v1 list of an issue's documents, which answers an issue that does not exist an
+// empty list. The answer is chosen from the route's facts at mount, so the closure holds no
+// apiRoute.
 func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
 	var missing func(*http.Request) error
 	switch {
-	case of == projectPathArtifact, of == projectPathMarkedDocument:
-		code, message := apicode.ArtifactNotFound, "artifact not found"
-		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
-			code = route.IDs.NotFound
-		}
-		if route.IDs != nil && route.IDs.NotFoundMessage != "" {
-			message = route.IDs.NotFoundMessage
-		}
-		missing = func(*http.Request) error { return errorf(code, "%s", message) }
+	case of == projectPathArtifact:
+		missing = func(*http.Request) error { return artifactNotFound() }
 	case route.Method+" "+route.Pattern == premortemConvertRoute:
 		missing = func(r *http.Request) error {
 			return errorf(apicode.ArtifactNotFound, "no issue %s holds a document %q", r.PathValue("key"), r.PathValue("slug"))

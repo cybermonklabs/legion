@@ -863,8 +863,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 
 // hiddenMarkedDocuments is the documents writes mark whose project the request's credential does
 // not read now (documentsHiddenFrom), for PATCH /api/v2/me/marks, whose body names each mark's
-// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, holds its
-// document before the handler (withinSeenDocument), so this reads nothing for it, nor for writes
+// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, reads its
+// document by its id (requireMarkTarget), which answers a document of a project the caller does not
+// read as one that does not exist (withinSeenDocument), so this reads nothing for it, nor for writes
 // that mark no document whose id is a whole uuid.
 func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map[string]bool, error) {
 	if r.PathValue("kind") != "" {
