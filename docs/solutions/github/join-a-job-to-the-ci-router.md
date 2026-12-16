@@ -48,8 +48,9 @@ CI by being a Bazel test target, and by nothing else.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
      dispatches, whatever its measured time: work that ran only in the merge group before the
      graph chose CI's work and keeps that place, such as the full browser shards, the
-     dispatch-two-builds tests and the worker image's build. A test carries it or `slow`, never
-     both.
+     dispatch-two-builds tests and the worker image's build, and the release notices check, whose
+     cross-built release binaries pull requests would write to the shared cache and no later run
+     reads. A test carries it or `slow`, never both.
    - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
      `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
      tests to Bazel takes the tag off with the job.

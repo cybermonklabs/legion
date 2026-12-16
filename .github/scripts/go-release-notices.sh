@@ -14,7 +14,7 @@
 # command (release-envoy-infra.yaml), over .github/envoy-infra-targets.json. Each notices file is
 # written with that release build's own GOOS and GOARCH, and its CGO_ENABLED wherever the release
 # sets one, so the notices are the ones the release ships, and a module whose license cannot be
-# determined fails the pull request before a release does. The listener's release build sets none,
+# determined holds the merge before a release does. The listener's release build sets none,
 # so its notices here are written with the default of the runner this script runs on, which on
 # ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
 #
@@ -22,12 +22,13 @@
 # compiles for every release target are compiled too, by Bazel before the test starts: `legion` for
 # each of its targets, linked with the release's -X list, the darwin agent-secrets client, and every
 # command of packages/envoy/infra/cmd for each envoy-infra target, each with cgo off, as their release
-# builds set CGO_ENABLED=0. A compile error on one platform, or an -X the linker refuses, fails the
-# pull request rather than the release after the merge. This script fails when a target list names a
-# binary that was not built, or a binary was built that no list names, and when the go command that
-# release-build-legion.sh's link mode runs is not the one legion was built as: CGO_ENABLED=0, the
-# target's GOOS and GOARCH, and the -X list LEGION_RELEASE_LDFLAGS holds, which the target sets from
-# the x_defs it links legion with.
+# builds set CGO_ENABLED=0. The target runs in the merge group, not on a pull request
+# (merge-group-placement in families/release.bzl), so a compile error on one platform, or an -X the
+# linker refuses, holds the merge rather than the release after it. This script fails when a target
+# list names a binary that was not built, or a binary was built that no list names, and when the go
+# command that release-build-legion.sh's link mode runs is not the one legion was built as:
+# CGO_ENABLED=0, the target's GOOS and GOARCH, and the -X list LEGION_RELEASE_LDFLAGS holds, which
+# the target sets from the x_defs it links legion with.
 #
 # Run from anywhere:
 #   LEGION_RELEASE_LDFLAGS=<-X list> .github/scripts/go-release-notices.sh <notices directory> <record>...

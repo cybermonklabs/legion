@@ -108,7 +108,9 @@ A suite leaves pull requests only when it runs longer than ten minutes, so the t
 The table never places a test: the selector reads the tags alone, and the check only holds the tag to the table.
 The check also refuses a target tagged both `slow` and `merge-group-placement`.
 
-The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
+The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, the real-cluster sandbox rigs that need a head-built image, and the release notices check (`//.github/scripts:go_release_notices`) on the merge group and daily run rather than on pull requests.
+The release notices check has the tag for what it writes, not for its time: on a pull request it linked again each of its 14 release binaries whose packages the change touched, about 94 MB written to the shared remote cache per run that reached it (an estimated 92 GB a day, from 101 of the 156 sampled pull-request runs of 2026-12-16 whose selection could be read), and no later run downloads those binaries, since the check reads only their SHA-256.
+In the merge group a release binary that fails to link still holds the merge.
 The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.

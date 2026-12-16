@@ -249,6 +249,11 @@ def release_targets():
     # loads every release binary's packages, fetching the modules the job's module cache lacks:
     # no-sandbox, requires-network. Its data are the files the notices read, so a change to a Go
     # package a release command links, a module file, a target list or the scripts reaches it.
+    # merge-group-placement: a merge group, the daily run and a dispatch of main run it, and a pull
+    # request does not, so a link that fails for any release target still holds the merge. On pull
+    # requests, each run that reached it linked again every release binary whose packages its change
+    # touched: about 94 MB written to the shared cache per such run, by estimate 92 GB a day, which
+    # no later run downloads, since the test reads only each binary's SHA-256.
     harness_test(
         name = "go_release_notices",
         timeout = "long",
@@ -274,6 +279,7 @@ def release_targets():
         ],
         env = {"LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()])},
         tags = [
+            "merge-group-placement",
             "no-sandbox",
             "requires-network",
         ],

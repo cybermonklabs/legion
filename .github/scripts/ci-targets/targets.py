@@ -41,9 +41,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
      moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
-     merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
-     in the merge group before the graph chose CI's work, and the worker image, the image job of
-     the suite whose tests need an image built at the head); group, and full when a
+     merge-group-placement (a placement that rests on no reading of its time: the work the two
+     dispatch-two-builds jobs ran in the merge group before the graph chose CI's work, the worker
+     image, the image job of the suite whose tests need an image built at the head, and the release
+     notices check, whose cross-built release binaries a pull request would write to the shared
+     cache for no later run to read); group, and full when a
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named

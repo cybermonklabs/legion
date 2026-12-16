@@ -79,7 +79,7 @@ and nothing this workflow publishes compiles it in.
 ## What the targets job reads and derives, and why it is a build job
 
 The targets job reads the architectures the archives are built for: .github/go-release-targets.json,
-the list the pull request's notices check reads too. A whole-tree checkout to read one tracked file
+the list the merge group's notices check reads too. A whole-tree checkout to read one tracked file
 is more than the targets job needs, but it's what every other job of this workflow that reads the
 tree (and the wider CI config) does regardless of how much of the tree it touches; a sparse checkout
 in targets alone would be the inconsistency.

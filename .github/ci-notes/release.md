@@ -229,8 +229,8 @@ count and every entry's number and slug against the stamp. An unstamped archive 
 ## What the legion build writes and why it is static
 
 CGO_ENABLED=0: a static binary, as the worker image builds it, so a linux archive runs on any
-distribution. One archive per target .github/go-release-targets.json lists (the pull
-request's notices check reads the same list), each holding one top-level directory,
+distribution. One archive per target .github/go-release-targets.json lists (the merge
+group's notices check reads the same list), each holding one top-level directory,
 `legion-<os>-<arch>`, with `legion` and THIRD_PARTY_NOTICES in it: mise's github backend
 strips that one directory, leaving the binary. THIRD_PARTY_NOTICES is the license of every
 Go module that target's binary compiles in (scripts/go-third-party-notices.sh, run with the
