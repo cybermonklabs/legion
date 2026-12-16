@@ -755,10 +755,13 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // do, and the closed run's retro ends there, as the task of an open production check's look does
 // (RetireOpenLook). The start of a next change (record.RetroEndNextChange, StartNextChange) takes
 // the issue into its next generation, which takes no task of the retro beside the merge that went
-// on while the issue verified (record.RetroTaskHolds), and that retro ends there. Its step row
-// ends stopped at the fact's settle. The end then takes the path every end of a retro of no phase
-// takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at
-// either cause: those are the new run's.
+// on while the issue verified (record.RetroTaskHolds), and that retro ends there. That change
+// starts only once no run of the issue is open (startChangeIfDue, INFRA-3570 R22), and a retro
+// this release opens keeps its step's run open while it is open, so the next change's end serves
+// one case alone: a run_retros row open with no open run of its step. Where the step's run is
+// open, as at a todo, it ends stopped at the fact's settle. The end then takes the path every end
+// of a retro of no phase takes (finishRetroAfterClose), which stops no claim of the issue and takes
+// no pod of it at either cause: those are the new run's.
 //
 // What the tree the ended row names kept for its retros is decided there by that tree's own state,
 // whatever issue's record says now (stopTreeAfterRetro). A child of a tree that lingers or is past

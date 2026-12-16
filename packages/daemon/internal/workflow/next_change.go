@@ -42,7 +42,7 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // StartNextChange is the one transition of new work on an issue whose work merged (D7): the next
 // generation of that issue, at admitted with its gate kept, carrying reasons. Its one caller is
 // the judge of the close (startChangeIfDue), for a reason found after the merge, which starts the
-// change where the issue stands (ChangeInPlace).
+// change where the issue stands (ChangeInPlace) once no run of the issue is open.
 //
 // In order: an open production check of the issue is closed as not run, with no claim retirement
 // and no IssueSuspend, since the change's own roles work in that pod; the reasons are marked as
@@ -64,7 +64,10 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // record.RetroEndNextChange), as a todo that takes the issue into a new run ends it (with the
 // cause record.RetroEndTodo), before the clear: the change is new work of a new generation, whose
 // issue takes no task of that retro (record.RetroTaskHolds), so it does not stay open beside the
-// change until its bound.
+// change until its bound. That end serves one case alone: a run_retros row open with no open run
+// of its step. A retro this release opens starts its step's run as it opens (openRetroOn), the
+// settle ends no retro's run while that retro is open, and the change starts only once no run of
+// the issue is open (startChangeIfDue, INFRA-3570 R22), so such a retro has ended before the start.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -428,8 +431,14 @@ func checkFailedText(failed record.CheckWait) string {
 // merged_at, or the entry into verifying where the snapshot holds none (an older listener's
 // merge fact), which is the moment the daemon took the merge (mergedEntry): counted from the
 // zero time, the bound would have passed already. It answers the moment the fallback comes due
-// where the completion is what holds the change, so the judge reads the checks again then.
+// where the completion is what holds the change, so the judge reads the checks again then. The
+// read and the merger's completion are terms of a merge: an issue that does not stand in verifying
+// has none to wait for, and its change is due at once (INFRA-3570 R22, the change starts in any
+// phase once no run of the issue is open).
 func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool) {
+	if issue.Phase != phase.Verifying {
+		return time.Time{}, true
+	}
 	if view.wait.Unread {
 		return time.Time{}, false
 	}
@@ -644,17 +653,26 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 
 // startChangeIfDue is the judge's start of a next change of issue, which waits in verifying with
 // view, its close's reading, holding something: each check Dispatch now computes as a fail is
-// recorded as a reason (recordCheckReasons), and where a reason waits that no change carries and
-// the change's moment has come (changeDue), the change starts in place (StartNextChange). Where
-// the merger's completion is what holds the change, the checks are read again when the hour after
-// the merge falls due, so the change starts then with no other event. In a tree that lingers the
-// reason is recorded and no change starts: it waits until the tree runs again (D10). An issue
-// whose change is already open is refused by StartNextChange's one guard, which this function
-// does not repeat: a rule written twice has no control that can fail. It answers whether a
-// change started.
+// recorded as a reason (recordCheckReasons), and where a reason waits that no change carries, the
+// change's moment has come (changeDue) and no run of the issue is open, the change starts in place
+// (StartNextChange). Where the merger's completion is what holds the change, the checks are read
+// again when the hour after the merge falls due, so the change starts then with no other event.
+//
+// The change starts exactly when no run of the issue is open, and only then (INFRA-3570 R22): every
+// run the record holds open, of any generation (record.Store.OpenRuns), the run of an earlier
+// generation whose task the plan in force no longer holds among them, as the workflow core reads
+// them. No task holds the change: a task that waits on its inputs, or on a declared wait, and a
+// cancelled task have no open run. The fact's settle asks this function again when it ends a run
+// of an issue in verifying (changeAfterRunEnds), so the change starts at the end of the last open
+// run with no other event.
+//
+// In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs
+// again (D10). An issue whose change is already open is refused by StartNextChange's one guard,
+// which this function does not repeat: a rule written twice has no control that can fail. It
+// answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying {
+	if err != nil || issue == nil || record.OutOfWorkflow(issue.Status) {
 		return false, err
 	}
 	view, err := e.closeWait(ctx, tx, *issue)
@@ -676,6 +694,15 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 		if !at.IsZero() {
 			return false, e.askCloseReadAt(ctx, tx, *issue, at)
 		}
+		return false, nil
+	}
+	open, err := e.store.OpenRuns(ctx, tx, []string{key})
+	if err != nil {
+		return false, err
+	}
+	if len(open) > 0 {
+		e.logOnCommit(ctx, "workflow: the next change of an issue waits for its open runs", "issue", key,
+			"generation", issue.Generation, "runs", len(open))
 		return false, nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {

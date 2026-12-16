@@ -59,15 +59,17 @@ type runAt struct {
 // each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
 // ancestor's tree. handOffs are the busy starts the fact's settle hands the workflow core
 // (handOff). settled says the fact's runs are settled already: an engine and the admission that
-// holds it share one fact.
+// holds it share one fact. endedVerifying is each issue in verifying a run of which the workflow
+// core's settle ended (EndRun), whose next change the settle judges again (changeAfterRunEnds).
 type factRuns struct {
-	ends          map[runAt]StepEnd
-	closed        map[string]bool
-	unrested      []string
-	handOffs      []handOff
-	settled       bool
-	owesSlot      bool
-	parentChanged bool
+	ends           map[runAt]StepEnd
+	closed         map[string]bool
+	unrested       []string
+	handOffs       []handOff
+	settled        bool
+	owesSlot       bool
+	parentChanged  bool
+	endedVerifying map[string]bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -101,7 +103,7 @@ func (runs *factRuns) endOf(run runAt) StepEnd {
 func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok {
 		ctx = pods.WithClaimRoles(ctx, e.claimRoles)
-		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}})
+		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}, endedVerifying: map[string]bool{}})
 	}
 	return record.WithIssueWrites(ctx)
 }
@@ -124,10 +126,13 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // their agents (CoreEvents.AwaitAgent), and the core settles the issue (CoreEvents.Settle): its
 // waits for an agent the core does not hold yet, its attestations, its own runs that are over, of
 // every generation and the boot's uncounted ones among them, its own retro held for its children,
-// its own join waits a re-admission carried, and the agents the fact freed. What the engine settles
-// of the issues around them, before the core settles them, is the tree's part, which no core
-// decides yet (settleBeside). An issue a settle writes is settled in turn, and so is each issue a
-// busy start of a later turn is of. A second settle of one fact settles nothing.
+// its own join waits a re-admission carried, and the agents the fact freed. Where that settle ended
+// a run of an issue in verifying, the start of its next change is judged again then
+// (changeAfterRunEnds), since a next change waits for no run of its issue to be open
+// (startChangeIfDue). What the engine settles of the issues around them, before the core settles
+// them, is the tree's part, which no core decides yet (settleBeside). An issue a settle writes is
+// settled in turn, and so is each issue a busy start of a later turn is of. A second settle of one
+// fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -155,6 +160,9 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 			if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
+				return err
+			}
+			if err := e.changeAfterRunEnds(ctx, tx, runs, key); err != nil {
 				return err
 			}
 		}
@@ -467,7 +475,8 @@ func (e *Engine) planOfRun(ctx context.Context, tx pgx.Tx, plans map[runGenerati
 // EndRun ends row, an open run of issue the workflow core's settle found over (the core's
 // endOverRuns), with the end the fact named for it (nameEnd: a move of the table's, a stop's) and
 // stopped where it named none (endOpenRun): the core decides that the run is over, and the engine
-// writes its end as it writes every end of a run.
+// writes its end as it writes every end of a run. In any phase of issue, the settle judges the
+// start of its next change again once the core has settled it (changeAfterRunEnds, INFRA-3570 R22).
 func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.Run) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -477,7 +486,28 @@ func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row 
 	if err != nil {
 		return err
 	}
-	return e.endOpenRun(ctx, tx, runs, row, &issue, ranPlan)
+	if err := e.endOpenRun(ctx, tx, runs, row, &issue, ranPlan); err != nil {
+		return err
+	}
+	runs.endedVerifying[issue.Key] = true
+	return nil
+}
+
+// changeAfterRunEnds judges again whether key's next change starts (startChangeIfDue) where the
+// workflow core's settle of key, just over, ended a run of it while it stood in verifying (EndRun):
+// the next change of a reason that waits starts only once no run of the issue is open, of any
+// generation (INFRA-3570 R22), so the end of its last open run is the event that starts it. It
+// asks startChangeIfDue alone and not the whole judge of the close (judgeClose): the end of a run
+// changes no term of the close, and a second write of the stored wait in the fact would drop what
+// a version says once, the end of a change (record.StoredWait.Ended) among it. startChangeIfDue
+// reads the issue as the settle left it, and starts nothing where it no longer verifies.
+func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRuns, key string) error {
+	if !runs.endedVerifying[key] {
+		return nil
+	}
+	delete(runs.endedVerifying, key)
+	_, err := e.startChangeIfDue(ctx, tx, key)
+	return err
 }
 
 // endOpenRun ends row, an open run that is over, with the end the fact named for it or stopped
