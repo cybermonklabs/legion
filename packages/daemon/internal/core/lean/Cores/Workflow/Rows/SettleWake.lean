@@ -21,14 +21,16 @@ return, carrying the failing checks, is the one start.
 
 `Read` is what the wake reads and `wakeOver` is `wakeOnSettlement` over it. `compose` runs the core's `head_failed`,
 then a wake. "A claim the core owes a start for" is read in the core's own terms: each start the apply owes, and
-each claim the core's state still holds owed (`State.owed`, until the task is delivered) or held for its agent
-(`State.agentWaiters`). `wakeReleased` cannot stand in for that gate: `Pods.StartQueued` counts only a start that
-names no phase (store/wake_take.go:243-252), and the core's start names its phase.
+each claim the core's state still holds owed (`State.owed`, until the task is delivered). A start held for its
+agent (`State.agentWaiters`) is not one: it has no start row, and it is released only once no task runs at a
+step under its agent, so a wake of the running task cannot start it twice; skipping its claim would leave the
+running task's worker unwoken. `wakeReleased` cannot stand in for the gate: `Pods.StartQueued` counts only a start
+that names no phase (store/wake_take.go:243-252), and the core's start names its phase.
 
 `settle_wake_clauses` proves every clause of `SettleWakeRule` for `ruleWake` but `CarriesRule`, which the copy
 fails, since its `HeadFailed` names no check (`Types.lean:487`, `Words.lean:111-113`): `Faults/SettleWakeToday.lean`
-proves that on a reachable state, and refutes today's wake, the gate over today's read, and the gate over the
-apply's effects alone.
+proves that on a reachable state, and refutes today's wake, the gate over today's read, the gate over the apply's
+effects alone, and the gate that also skips held starts.
 -/
 
 namespace Workflow.Rows.SettleWake
@@ -193,8 +195,8 @@ def coreStart (e : Effect) : Bool := isStart e.owe.task e
 def owedClaims (effects : List Effect) : List String := (effects.filter coreStart).map (·.owe.claim)
 
 /-- The claims the core's state still owes a start: each task owed to a claim until its delivery
-(`State.owed`), and each start held for its agent (`State.agentWaiters`). -/
-def stateOwed (s' : State) : List String := s'.owed.map (·.claim) ++ s'.agentWaiters.map (·.claim)
+(`State.owed`). -/
+def stateOwed (s' : State) : List String := s'.owed.map (·.claim)
 
 /-- The claims the core owes a start for once it applied: each start the apply owes, and each the state holds. -/
 def owedBy (core : State × List Effect) : List String := owedClaims core.2 ++ stateOwed core.1
@@ -256,9 +258,10 @@ instance (s : State) (r : Read) : Decidable (CIFailure s r) := by unfold CIFailu
 
 /-- The record names the claim of the task's step as the core's state `s'` holds it: the worker the wake asks
 for the role of that step is the step's claim. After the apply's carriers ran, the start of that step has
-opened its run, which the carrier checks holds the entry and claim the core owes (`Core.raised`,
-carry.go:412-431), and `mergeForwardAskedWorker` takes the open run of the task and role first
-(merge_forward.go:852-869). -/
+opened its run, and `mergeForwardAskedWorker` takes the open run of the task and role first
+(merge_forward.go:852-869). That run's claim is the step's claim because the loader and the engine's start both
+take it by `StepRunClaim` at the task's place (record.go:1539-1548, workflowcore/line.go:167,
+workflow/steps.go:558-569); the carrier's check (`Core.raised`, carry.go:412-431) reads only the entry. -/
 def Agrees (r : Read) (s' : State) : Prop :=
   r.worker (stepAt (taskAfter s' r.prTask) (taskAfter s' r.prTask).«at»).1.role r.prTask =
     (stepAt (taskAfter s' r.prTask) (taskAfter s' r.prTask).«at»).1.claim
