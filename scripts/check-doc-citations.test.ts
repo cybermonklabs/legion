@@ -135,6 +135,10 @@ test("an anchor carries GitHub's suffix on a repeat and is read whole", () => {
       "[inputs](../packages/envoy/infra/README.md#inputs-1)",
       "[deploys](../packages/envoy/infra/README.md#gcpdispatch.)",
       "[elsewhere](../packages/envoy/infra/README.md#gcpdispatch,nowhere)",
+      "[angle](<../packages/envoy/infra/README.md#gcpdispatch.>)",
+      "[spaced]( ../packages/envoy/infra/README.md#gcpdispatch.)",
+      "[ref]: ../packages/envoy/infra/README.md#gcpdispatch.",
+      '[titled](../packages/envoy/infra/README.md#inputs-1 "The inputs of the component")',
       "",
     ].join("\n"),
   });
@@ -142,9 +146,12 @@ test("an anchor carries GitHub's suffix on a repeat and is read whole", () => {
   expect(lines).toEqual([
     `docs/guide.md:2: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
     `docs/guide.md:3: cites #gcpdispatch,nowhere of ${INFRA}, which holds no such section`,
+    `docs/guide.md:4: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
+    `docs/guide.md:5: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
+    `docs/guide.md:6: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
     `packages/envoy/infra/gcp/dispatch.go:4: cites #inputs-2 of ${INFRA}, which holds no such section`,
     `packages/envoy/infra/gcp/dispatch.go:7: cites #gcpdispatch.nowhere of ${INFRA}, which holds no such section`,
-    "doc-citations: 8 citations with a section of 1 documents, 4 stale",
+    "doc-citations: 12 citations with a section of 1 documents, 7 stale",
   ]);
   expect(status).toBe(1);
 });
