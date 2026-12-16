@@ -284,6 +284,11 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 			if err := engine.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, "the retro's end"); err != nil {
 				return err
 			}
+			// The merger's start is handed to the workflow core, which decides it at the fact's
+			// settle (INFRA-3570 S2): the move's fact settles before the sentinel rolls it back.
+			if err := engine.SettleFact(ctx, tx); err != nil {
+				return err
+			}
 			if err := tx.QueryRow(ctx, `select coalesce(bool_or((payload->>'afterSignOff')::boolean), false) from outbox
 				where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'merger'`).Scan(&marked); err != nil {
 				return err

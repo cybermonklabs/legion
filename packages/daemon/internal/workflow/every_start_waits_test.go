@@ -197,11 +197,11 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 				root := stepRoot(t, pool, phase.Implementing)
 				seedKeyed(t, pool, root.Key, root.Generation,
 					keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"s", "x", "y"}, state: record.TaskWaiting})
-				coreWait(t, pool, engine, root.Key, "x", claim.RoleImplementer)
-				coreWait(t, pool, engine, root.Key, "y", claim.RoleImplementer)
+				coreWait(t, pool, engine, root.Key, "x", stepPlace(1), claim.RoleImplementer)
+				coreWait(t, pool, engine, root.Key, "y", stepPlace(1), claim.RoleImplementer)
 				seedTaskPRs(t, pool, root.Key, "s")
 				taskMoves(t, pool, engine, root.Key, "s", TriggerImplementationReady, "")
 				return root

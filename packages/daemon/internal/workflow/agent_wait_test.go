@@ -106,16 +106,17 @@ func waitEngine() (*Engine, *bytes.Buffer) {
 	return engine, logged
 }
 
-// coreWait has the step of task of key, a running task whose agent does a step of another task,
-// wait for that agent on the workflow core's one wait, as every start of such a step does: the
-// engine's start of it (Engine.start, as role) hands it to the core at the fact's settle
-// (CoreEvents.Start), and the core, finding the agent busy, opens the wait and its start
-// obligation, and the wait's carrier writes the wait on the task's row. A test that seeds the wait
-// on the row alone gives the core a waiter it does not own, which its loader skips (INFRA-3570 S2).
-// The wait is of what the store held before the daemon booted, as such a seed was (factTx, no boot
-// pass), so the boot finds the step waiting and opens no run of it. Each wait coreWait opens begins
-// later than the one before it (waitEngine's clock).
-func coreWait(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, role claim.Role) {
+// coreWait has task of key come to its step at place, running, in a fact whose start of that step
+// finds its agent busy, as a move's start does: the engine's start of it (Engine.start, as role)
+// hands it to the workflow core at the fact's settle (CoreEvents.Start), and the core, finding the
+// agent busy, opens its one wait and the wait's start obligation, and the wait's carrier writes the
+// wait on the task's row. A test that seeds the wait on the row alone gives the core a waiter it
+// does not own, which its loader skips (INFRA-3570 S2). task is seeded waiting, not running, so no
+// fact before its own settles a running step of it that has no run, which would open a run of it
+// the start then ends. The fact is of what the store held before the daemon booted, as a seeded
+// wait was (factTx, no boot pass). Each wait coreWait opens begins later than the one before it
+// (waitEngine's clock).
+func coreWait(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, place record.TaskPlace, role claim.Role) {
 	t.Helper()
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, key)
@@ -125,14 +126,24 @@ func coreWait(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 		if issue == nil {
 			return fmt.Errorf("the store holds no %s", key)
 		}
+		stored, err := engine.store.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		row, ok := stored.TaskOf(task)
+		if !ok {
+			return fmt.Errorf("the plan of %s holds no task %s", key, task)
+		}
+		if err := engine.store.MoveTask(ctx, tx, row.ID, place, record.TaskRunning); err != nil {
+			return err
+		}
 		s, err := engine.scopeOf(ctx, tx, *issue, task)
 		if err != nil {
 			return err
 		}
 		return engine.start(ctx, tx, s, role, record.WaitedStart{}, taskPull{})
 	})
-	tasks := tasksOf(t, pool, engine, key)
-	assertWaits(t, tasks, task, tasks[task].Place, record.StepWaitAgent)
+	assertWaits(t, tasksOf(t, pool, engine, key), task, place, record.StepWaitAgent)
 	if kinds := obligationsOf(t, pool, key, task); !slices.Equal(kinds, []string{"start"}) {
 		t.Fatalf("task %s's open obligations once its start found its agent busy = %v, want the core's one wait", task, kinds)
 	}
@@ -406,14 +417,14 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 	engine, _ := waitEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "q", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "q", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "r", steps: []string{"implementer:k"}, needs: []string{"s"}, state: record.TaskWaiting},
 		keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"p", "q", "r"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "s")
-	coreWait(t, pool, engine, root.Key, "p", claim.RoleImplementer)
-	coreWait(t, pool, engine, root.Key, "q", claim.RoleImplementer)
+	coreWait(t, pool, engine, root.Key, "p", stepPlace(1), claim.RoleImplementer)
+	coreWait(t, pool, engine, root.Key, "q", stepPlace(1), claim.RoleImplementer)
 
 	taskMoves(t, pool, engine, root.Key, "s", TriggerImplementationReady, "")
 
@@ -569,9 +580,9 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "h", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"h", "p"}, state: record.TaskWaiting})
-	coreWait(t, pool, engine, root.Key, "p", claim.RoleImplementer)
+	coreWait(t, pool, engine, root.Key, "p", stepPlace(1), claim.RoleImplementer)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		stored, err := record.NewStore().Plan(t.Context(), tx, root.Key, root.Generation)
 		if err != nil {
@@ -783,7 +794,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
@@ -795,7 +806,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
 			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
 		root = storedIssue(t, pool, root.Key)
-		coreWait(t, pool, engine, root.Key, "c", claim.RoleImplementer)
+		coreWait(t, pool, engine, root.Key, "c", stepPlace(1), claim.RoleImplementer)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
@@ -817,7 +828,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "b", steps: []string{"implementer:k", "reviewer:k"}, agents: []claim.Agent{"k", "k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
@@ -829,7 +840,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
 			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
 		root = storedIssue(t, pool, root.Key)
-		coreWait(t, pool, engine, root.Key, "c", claim.RoleImplementer)
+		coreWait(t, pool, engine, root.Key, "c", stepPlace(1), claim.RoleImplementer)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
@@ -857,7 +868,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
@@ -869,7 +880,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
 			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
 		root = storedIssue(t, pool, root.Key)
-		coreWait(t, pool, engine, root.Key, "c", claim.RoleImplementer)
+		coreWait(t, pool, engine, root.Key, "c", stepPlace(1), claim.RoleImplementer)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")
@@ -898,7 +909,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer:k"}, agents: []claim.Agent{"tester", "k"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
@@ -910,7 +921,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			Claim: agentClaim(t, root.Key, "k"), PlanTask: "b", Branch: claim.TaskBranch(root.Key, "b"),
 			Generation: root.Generation, Phase: phase.Implementing, Task: "Continue b. Task: b.", NeedsSlot: true})
 		root = storedIssue(t, pool, root.Key)
-		coreWait(t, pool, engine, root.Key, "c", claim.RoleImplementer)
+		coreWait(t, pool, engine, root.Key, "c", stepPlace(1), claim.RoleImplementer)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "b")

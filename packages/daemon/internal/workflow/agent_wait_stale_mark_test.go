@@ -29,10 +29,10 @@ func TestACarriedPlanKeepsNoWaitForAnAgent(t *testing.T) {
 	engine, _ := waitEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"p", "s"}, state: record.TaskWaiting})
-	coreWait(t, pool, engine, root.Key, "p", claim.RoleImplementer)
+	coreWait(t, pool, engine, root.Key, "p", stepPlace(1), claim.RoleImplementer)
 
 	next := root.Generation + 1
 	seedRecord(t, pool, func(tx pgx.Tx) error {

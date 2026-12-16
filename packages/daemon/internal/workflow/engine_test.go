@@ -89,8 +89,10 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	// none (gateOpened, reviveArchitect), and the task-less starts admission brings back beside a
 	// phase worker are written in internal/admit, never here. The registration binds the spec step
 	// to its document, which moves the issue's step-to-document pairs, so it queues the publication
-	// of that set as well (record.PublishChangedGates).
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "supervise", "notice"})
+	// of that set as well (record.PublishChangedGates). The planner's start is written last: the
+	// engine hands it to the workflow core, which decides it at the fact's settle, after the move's
+	// own rows (INFRA-3570 S2).
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
 }
 
 // A child entering an open gate is recorded by its own fact and starts planning when the waiting
@@ -123,8 +125,9 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	// The first supervise row is the child's own architect's start, before its planner's
 	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
 	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
-	// nobody (noticeFor).
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
+	// nobody (noticeFor). The planner's start comes after that notice: the engine hands it to the
+	// workflow core, which decides it at the fact's settle (INFRA-3570 S2).
+	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	var branchIssue string
 	var generation int
 	if err := pool.QueryRow(ctx, "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&branchIssue, &generation); err != nil {
@@ -321,7 +324,9 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 
 // The third counted review round posts one Dispatch message and sends one pr-blocked notice to
 // the architect. It prompts the planner, implementer, tester and reviewer once each.
-// The fourth round posts no message and prompts nobody, but tells the architect again.
+// The fourth round posts no message and prompts nobody, but tells the architect again. The
+// implementer's start is the last row: the engine hands it to the workflow core, which decides it
+// at the fact's settle, after the move's own rows (INFRA-3570 S2).
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -353,13 +358,13 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 			}
 			messages, blocked := capPosts(t, pool)
 			if tc.rounds < 3 {
-				assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise", "notice"})
+				assertOutboxKinds(t, pool, []string{"dispatch_status", "notice", "supervise"})
 				if len(messages) != 0 || blocked != 0 {
 					t.Fatalf("below the cap the issue posted %q and %d pr-blocked notices, want neither", messages, blocked)
 				}
 				return
 			}
-			assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
+			assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "notice", "supervise"})
 			counts := capCounts(3, 3, 0)
 			if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
 				t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)

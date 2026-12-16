@@ -108,6 +108,11 @@ func TestNoCountGatesTheWork(t *testing.T) {
 			t.Fatalf("move %d, %s, wrote a start no lane may run: %+v. The issue holds its admission slot, so there is nothing left for its start to wait for",
 				move, kind, start)
 		}
+		// The start reaches its worker before the next move, which this proof makes by hand
+		// (standsIn), past the report that would close the start's obligation: the workflow core
+		// is told the delivery, so it owes no start whose run the hand-made move left
+		// (INFRA-3570 S2).
+		deliveredToCore(t, pool, engine, "LEGION-208")
 	}
 
 	// What the two counts did while the work went on: both were told, and neither stopped

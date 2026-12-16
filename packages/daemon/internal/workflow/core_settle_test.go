@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,6 +47,27 @@ func obligationsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []string 
 		t.Fatalf("read the open obligations of %s's task %s: %v", key, task, err)
 	}
 	return kinds
+}
+
+// deliveredToCore stands for the outbox delivering each queued start of key that carries the
+// workflow core's owed effect (record.SuperviseRequest.OwedEffect): it tells the core the task
+// reached its claim, as the daemon's owedTaskDelivered does, which closes the start's obligation.
+// A fixture that then moves the issue on by hand (standsIn, seedAt), past the report that would
+// close that obligation in production, leaves the core no owe of a start no claim is still owed.
+// The rows stay queued, so a later start of their task is written over them.
+func deliveredToCore(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	runner := workflowcore.Runner(pool, workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
+	for _, start := range superviseRowsOf(t, pool, key, "start") {
+		if start.OwedEffect == 0 {
+			continue
+		}
+		id := core.EffectID(start.OwedEffect)
+		if _, err := runner.Apply(t.Context(), key, workflowcore.DeliveredKey(id),
+			workflowcore.Event(key, coreworkflow.NewDelivered(workflowcore.TimeOf(engine.now()), id))); err != nil {
+			t.Fatalf("tell the workflow core that the start of %s's %s owing effect %d was delivered: %v", key, start.Role, id, err)
+		}
+	}
 }
 
 // recordedSettles is a door to the workflow core that settles nothing and keeps each issue the

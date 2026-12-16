@@ -4759,13 +4759,10 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 //
 // The check reads the record as the move's start leaves it. A start the fact hands the workflow core
 // (handOff) is made, or held on the core's wait for its agent, only at the fact's settle
-// (giveStarts), so where the fact holds a hand-off of issue the check waits for it (factRuns.news,
-// giveNews): read before the start, it would find the holder owed news its start carries.
+// (giveStarts), so where the fact holds a hand-off of issue the check waits for it (afterStarts):
+// read before the start, it would find the holder owed news its start carries.
 func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && runs.handsOff(issue.Key) {
-		if !slices.ContainsFunc(runs.news, func(waiting record.Issue) bool { return waiting.Key == issue.Key }) {
-			runs.news = append(runs.news, issue)
-		}
+	if afterStarts(ctx, issue.Key, func(ctx context.Context) error { return e.queueMovedNews(ctx, tx, issue) }) {
 		return nil
 	}
 	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)

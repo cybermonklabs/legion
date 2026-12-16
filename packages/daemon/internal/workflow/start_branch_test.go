@@ -175,7 +175,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			if kind == "hand-on" {
 				// b waits for the reviewer on the core's wait, and h's step leaves the reviewer with no
 				// fact of the issue to settle it.
-				coreWait(t, pool, engine, key, "b", role)
+				coreWait(t, pool, engine, key, "b", stepPlace(position), role)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "h"), stepPlace(1), record.TaskDone)
 				})

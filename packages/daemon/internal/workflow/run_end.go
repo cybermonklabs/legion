@@ -59,20 +59,41 @@ type runAt struct {
 // move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
 // each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
 // ancestor's tree. handOffs are the starts the fact's settle hands the workflow core (handOff), and
-// news each issue whose check of owed news waits for its handed start (queueMovedNews, giveNews).
-// settled says the fact's runs are settled already: an engine and the admission that holds it share
-// one fact. endedRuns is each issue a run of which the workflow core's settle ended (EndRun), whose
-// next change the settle judges again (changeAfterRunEnds).
+// after the parts of moves that read the start a move made, which wait for the issue's handed starts
+// (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
+// holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
+// (EndRun), whose next change the settle judges again (changeAfterRunEnds).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
 	unrested      []string
 	handOffs      []handOff
-	news          []record.Issue
+	after         []afterStart
 	settled       bool
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+}
+
+// afterStart is a part of a move of issue that reads the start the move made (afterStarts).
+type afterStart struct {
+	issue string
+	then  func(context.Context) error
+}
+
+// afterStarts holds then, a part of a move of issue that reads what the move's start wrote (the
+// check of owed news, queueMovedNews; the merge forward's hold of the started worker,
+// mergeForwardOnEntry), where ctx's fact holds a start of issue for the workflow core: that start is
+// made, or held on the core's wait for its agent, only at the fact's settle (giveStarts), which runs
+// then once it has given the core every start of issue it holds, in the order the fact held them.
+// It says whether it held then; where it did not, the caller goes on at once.
+func afterStarts(ctx context.Context, issue string, then func(context.Context) error) bool {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok || !runs.handsOff(issue) {
+		return false
+	}
+	runs.after = append(runs.after, afterStart{issue: issue, then: then})
+	return true
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -297,13 +318,23 @@ func (runs *factRuns) handsOff(issue string) bool {
 // entry, the fact already left, which would otherwise stand as the start's own live start. The
 // hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
 // that waits for its agent, and one the core made nothing of, which is no start any more, each log
-// a line naming the step and its agent. Then the check of owed news each issue's move left waiting
-// for its starts runs (giveNews).
+// a line naming the step and its agent. Once it holds no start of an issue, the parts of its moves
+// that read their starts run (afterStarts), in the order the fact held them, and a start one of them
+// makes is given in turn.
 func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
 	for {
 		i := slices.IndexFunc(runs.handOffs, func(h handOff) bool { return issue == "" || h.issue == issue })
 		if i < 0 {
-			return e.giveNews(ctx, tx, runs)
+			at := slices.IndexFunc(runs.after, func(a afterStart) bool { return !runs.handsOff(a.issue) })
+			if at < 0 {
+				return nil
+			}
+			then := runs.after[at].then
+			runs.after = slices.Delete(runs.after, at, at+1)
+			if err := then(ctx); err != nil {
+				return err
+			}
+			continue
 		}
 		h := runs.handOffs[i]
 		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
@@ -334,22 +365,6 @@ const handedStartRefusedLine = "workflow: the workflow core made nothing of a st
 
 // givenStartKey is the context key of the hand-off giveStarts gives the workflow core.
 type givenStartKey struct{}
-
-// giveNews runs the check of owed news (queueMovedNews) of each issue runs holds it waiting for whose
-// starts it no longer holds for the core: they are made, or held on the core's wait for their agent.
-func (e *Engine) giveNews(ctx context.Context, tx pgx.Tx, runs *factRuns) error {
-	for {
-		i := slices.IndexFunc(runs.news, func(issue record.Issue) bool { return !runs.handsOff(issue.Key) })
-		if i < 0 {
-			return nil
-		}
-		issue := runs.news[i]
-		runs.news = slices.Delete(runs.news, i, i+1)
-		if err := e.queueMovedNews(ctx, tx, issue); err != nil {
-			return err
-		}
-	}
-}
 
 // SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
 // the project's owed marks. Admission still reads the binding, which another move may have ended.

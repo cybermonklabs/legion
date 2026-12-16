@@ -289,7 +289,7 @@ func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s st
 }
 
 // keepAgentWait writes f, the await_agent of a busy start the engine handed the core
-// (Events.AwaitAgent), as the record keeps the core's wait for an agent: the task's step waits for
+// (Events.Start), as the record keeps the core's wait for an agent: the task's step waits for
 // its agent from the moment the core's wait names (record.Store.SetStepWait), and its row keeps
 // begun, the start whole, with the wait's mark, the await_agent's id (record.Store.KeepWaitedStart),
 // so the start after the wait is that start (Engine.StartWaitedStep).
