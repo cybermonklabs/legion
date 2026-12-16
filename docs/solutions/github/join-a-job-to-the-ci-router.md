@@ -50,14 +50,10 @@ CI by being a Bazel test target, and by nothing else.
      graph chose CI's work and keeps that place, such as the full browser shards, the
      dispatch-two-builds tests and the worker image's build. A test carries it or `slow`, never
      both.
-   - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
-     `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
-     tests to Bazel takes the tag off with the job.
    - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; ask-card uses this tag.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.
    - `release-comparison`: run on the release route, which a release dispatches.
-   - `daily-compare`: run a second time on the daily run with every cache read off, and compared.
    - `e2e-lane:<l>`, `e2e-shard:<n>` and `e2e-project:<p>`: a browser test's rows, which `ci-ok`'s
      row accounting reads.
 5. Its environment through Bazel: a test that reads history declares

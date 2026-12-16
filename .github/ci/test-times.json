@@ -346,14 +346,6 @@
       "uncached_seconds": 2.5,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:go_cpu_record_test": {
-      "uncached_seconds": 59.9,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:go_cpu_test": {
-      "uncached_seconds": 41.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:go_name_lists_test": {
       "uncached_seconds": 3.4,
       "uncached_runs": ["49384048764"]
@@ -1929,10 +1921,6 @@
     "//packages/envoy/scripts:daemon_release_gate_test": {
       "uncached_seconds": 135.5,
       "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy/scripts:database_skips_test": {
-      "uncached_seconds": 332.1,
-      "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/scripts:dev_airlock_test": {
       "uncached_seconds": 11.4,
