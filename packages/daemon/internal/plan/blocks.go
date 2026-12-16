@@ -479,42 +479,15 @@ func unpinned(reference string) string {
 // document metadata rather than task data Legion runs, is no change of the task at all
 // (ChangedTasks). The task's agent works on the steps, and the text says what each step must do: a
 // later text reaches the later starts of the task, and leaves the work of the running step as it is.
-//
-// defectHeld says that the task's attester reported a defect of the task and holds its verdict.
-// Such a task also takes needs it gains on tasks next adds (gainsOnlyAddedNeeds), beside its text
-// (Main's decision, INFRA-3570): it then waits for those tasks, and every other change of it stays
-// refused.
-func RunningChange(held, next Plan, task string, defectHeld bool) *Refusal {
+func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) &&
-		(sameBesideText(held.Tasks[at], next.Tasks[to]) || defectHeld && gainsOnlyAddedNeeds(held, held.Tasks[at], next.Tasks[to])) {
+	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
+		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
 		return nil
 	}
 	refusal := RunningTaskChanged(task)
 	return &refusal
-}
-
-// gainsOnlyAddedNeeds says whether is, a later version's block of the task was of held, keeps was
-// but for its text and for needs it gains: it keeps every need was named, and each need it adds
-// names a task held does not hold, a task the same version adds.
-func gainsOnlyAddedNeeds(held Plan, was, is Task) bool {
-	if len(is.Needs) <= len(was.Needs) {
-		return false
-	}
-	for _, need := range was.Needs {
-		if !slices.Contains(is.Needs, need) {
-			return false
-		}
-	}
-	for _, need := range is.Needs {
-		if !slices.Contains(was.Needs, need) && slices.ContainsFunc(held.Tasks, func(t Task) bool { return t.ID == need }) {
-			return false
-		}
-	}
-	gained := is
-	gained.Needs = was.Needs
-	return sameBesideText(was, gained)
 }
 
 // RunningTaskChanged is the reason a later version of the plan is refused when it removes task,

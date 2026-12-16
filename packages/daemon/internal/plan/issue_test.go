@@ -26,7 +26,7 @@ func TestQualifiedWorkflowBindingsAreReadButNeverExecuted(t *testing.T) {
 	if got := ChangedTasks(read, Plan{Tasks: []Task{after}}); !slices.Equal(got, []string{"child"}) {
 		t.Fatalf("changed = %v", got)
 	}
-	if RunningChange(read, Plan{Tasks: []Task{after}}, "child", false) == nil {
+	if RunningChange(read, Plan{Tasks: []Task{after}}, "child") == nil {
 		t.Fatal("changed a running task's workflow")
 	}
 

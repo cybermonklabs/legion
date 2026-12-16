@@ -336,7 +336,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id, false); refusal != nil {
+		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil {
 			running = append(running, *refusal)
 			continue
 		}

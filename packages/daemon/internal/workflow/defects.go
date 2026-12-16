@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -26,17 +25,13 @@ const maxOpenDefects = 20
 // (TREE_LINGERING), after the issue's close (DEFECT_ISSUE_CLOSED), before its task's last step
 // passed, which is everywhere but retro, merging and verifying, a hold from retro or merging and
 // the parent held before its retro for its children included (DEFECT_BEFORE_LAST_STEP), and for a
-// caller that may not report there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). One report before
-// the last step is taken (Main's choice of 2026-12-16, INFRA-3570): the attester of a task that
-// implements nothing, at its own attesting step (reportingTask), whose every input it would fail
-// may already be done; it reports instead of failing. A report whose
+// caller that may not report there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). A report whose
 // text, trimmed with its white space folded, is an open reported defect's of the issue is that
 // defect, and one naming a check whose reason still stands (checkReasonStands) joins that reason:
 // either answers that defect's id and records nothing. A reason that a change already answered
 // takes no report, which is then a defect of its own. Past those, a report on an issue that holds
 // maxOpenDefects open reported defects is refused DEFECT_LIMIT_REACHED. Otherwise it records the
-// defect at the issue's generation, naming the task of the reporting claim's open run where it has
-// one (record.Defect.ReportedTask), writes it into the stored wait that close-wait.md renders
+// defect at the issue's generation, writes it into the stored wait that close-wait.md renders
 // (waitNamesDefects), and tells the owning architect where another role reported it
 // (defect-reported).
 //
@@ -60,20 +55,14 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 		return refused("DEFECT_ISSUE_CLOSED", fmt.Sprintf(
 			"%s is closed, so no change of it carries a defect; report it as a finding outside the issue. This report recorded nothing.", issue.Key)), nil
 	}
-	reportedTask, attests, err := e.reportingTask(ctx, tx, issue, fact.By)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !attests && !record.StandsIn(issue, phase.Retro, phase.Merging, phase.Verifying) {
+	if !record.StandsIn(issue, phase.Retro, phase.Merging, phase.Verifying) {
 		return refused("DEFECT_BEFORE_LAST_STEP", fmt.Sprintf(
 			"%s stands in %s, and a step of its task is still to pass: a gap found now goes back by request_backward_move, or by the owner's return in accepting. This report recorded nothing.",
 			issue.Key, record.StandsAt(issue))), nil
 	}
-	allowed := attests
-	if !allowed {
-		if allowed, err = e.mayReportDefect(ctx, tx, issue, fact); err != nil {
-			return intake.Result{}, err
-		}
+	allowed, err := e.mayReportDefect(ctx, tx, issue, fact)
+	if err != nil {
+		return intake.Result{}, err
 	}
 	if !allowed {
 		return intake.Result{Refusal: &intake.Refusal{Status: http.StatusForbidden, Code: "DEFECT_CALLER_NOT_ALLOWED", Message: fmt.Sprintf(
@@ -117,7 +106,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 			issue.Key, reported)), nil
 	}
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
-		Text: strings.TrimSpace(fact.Text), Role: fact.Role, Head: fact.Head, Check: fact.Check, ReportedAt: e.now(), ReportedTask: reportedTask})
+		Text: strings.TrimSpace(fact.Text), Role: fact.Role, Head: fact.Head, Check: fact.Check, ReportedAt: e.now()})
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -134,37 +123,6 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	e.logOnCommit(ctx, "workflow: a defect of the change was reported", "issue", issue.Key, "defect", id, "role", fact.Role,
 		"phase", issue.Phase, "generation", issue.Generation)
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: id, State: intake.DefectRecorded, NextChange: issue.Generation + 1}}, nil
-}
-
-// reportingTask is the plan task of by's open run on issue at its generation, "" where by runs no
-// step of it, and whether that run is the attesting step of a task that implements nothing (Main's
-// choice of 2026-12-16, INFRA-3570): the task stands at the run's step, the step is of the type
-// testing or review, and no step of the task is of the type implementation. Two tasks whose steps
-// share a role are told apart by the claim, whose open run names its own task.
-func (e *Engine) reportingTask(ctx context.Context, tx pgx.Tx, issue record.Issue, by claim.Token) (string, bool, error) {
-	if by == "" {
-		return "", false, nil
-	}
-	open, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return "", false, err
-	}
-	for _, run := range open {
-		if run.Claim != by || run.Ref.Generation() != issue.Generation || run.Ref.Kind() != record.PlaceStep {
-			continue
-		}
-		at := run.Ref.Place()
-		s, err := e.scopeOf(ctx, tx, issue, at.Task)
-		if err != nil {
-			return "", false, err
-		}
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: at.Place}
-		step, ok := record.StepAt(s.walk.Steps, place)
-		attests := ok && s.walk.Place == place && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview) &&
-			s.walk.implementationStart() == (record.TaskPlace{})
-		return at.Task, attests, nil
-	}
-	return "", false, nil
 }
 
 // defectWithdrawal applies the owning architect's withdraw_defect (intake.DefectWithdrawal, D8).
