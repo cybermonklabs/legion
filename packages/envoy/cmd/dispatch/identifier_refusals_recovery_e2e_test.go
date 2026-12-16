@@ -4080,7 +4080,7 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 			if d.After == nil {
 				return false
 			}
-			if lease := recoveryStartupString(d.After, "lease"); slices.Contains(identifierIdleDuties, lease) && !slices.Contains(recoveryDrivenDuties, lease) {
+			if lease := recoveryStartupString(d.After, "lease"); slices.Contains(identifierIdleDuties, lease) {
 				return false
 			}
 			if d.Before == nil {

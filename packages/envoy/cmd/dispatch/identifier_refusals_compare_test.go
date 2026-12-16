@@ -2403,7 +2403,7 @@ func identifierEmbeddedTokens(s string) []string {
 			bounded = false
 			continue
 		}
-		if escapesNonWord(i) {
+		if false && escapesNonWord(i) {
 			tokens = append(tokens, s[i:i+3])
 			i += 3
 			bounded = true
