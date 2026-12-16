@@ -88,6 +88,44 @@ test("the newline key changes nothing where a lift leaves an item empty in open 
   expect(pressedNewline(text, 13)).toEqual({ caret: 13, text });
 });
 
+// Taking the marker of the inner empty item off a line of list markers alone leaves that line the
+// marker line of the outer item, which also holds the inner item's later siblings. The blank line
+// that a removal puts after the emptied line ends that outer item before them, so they would leave
+// it: the key changes nothing, wherever the caret stands after the inner marker.
+for (const [text, carets] of [
+  ["- a\n  - - \n    - b", [9, 10]],
+  ["- Alpha\n  - - \n    - Bravo", [13, 14]],
+  ["- - \n  - b", [3, 4]],
+] as const) {
+  for (const caret of carets) {
+    test(`the newline key changes nothing on an inner empty item whose outer item holds its later siblings: ${JSON.stringify(text)} at ${caret}`, () => {
+      expect(pressedNewline(text, caret)).toEqual({ caret, text });
+    });
+  }
+}
+
+test("the newline key changes nothing on such an inner empty item inside a quote", () => {
+  const text = "> - - \n>   - b";
+  expect(pressedNewline(text, 6)).toEqual({ caret: 6, text });
+});
+
+// Where a quote stands between the two markers, or the inner empty item is the last of its list, or
+// no other marker stands on its line, the key keeps its forms.
+for (const [text, caret, written] of [
+  ["- > - \n  > - b", 6, { caret: 4, text: "- > \n  > - b" }],
+  ["- a\n  - - ", 10, { caret: 13, text: "- a\n\n  -\n  - " }],
+  ["- a\n  - - \n  - c", 10, { caret: 13, text: "- a\n\n  -\n  - \n  - c" }],
+  [
+    "1. Parent\n   1. Before\n   2. \n   3. Tail",
+    29,
+    { caret: 27, text: "1. Parent\n   1. Before\n\n   \n\n   3. Tail" },
+  ],
+] as const) {
+  test(`the newline key keeps its form next to an inner empty item whose outer item holds its later siblings: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
 // Each plan below writes a result whose plain words the box reads as the split item's, but which
 // reads otherwise: a list that starts at another number, a task where the words held a literal
 // box, a mark or a link lost, a blank lost or an NBSP dropped away from the split. The contract

@@ -322,10 +322,7 @@ test("the newline key before an inner marker splits the outer item", () => {
 // On an empty inner item, whose marker follows another's on its line, the caret stands in the
 // inner item, and the newline key acts on it, as the editor's Enter does: the last item of its
 // list moves out one level, after the item it stood in, which is left empty, as Shift+Tab moves
-// it, and the caret ends at the end of its moved marker line. Any other inner item loses its
-// marker, and the line is the marker line of the item it stood in, which goes on holding the
-// rest of the list: the caret ends where that marker was, so the words typed there are that
-// item's.
+// it, and the caret ends at the end of its moved marker line.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- - ",
@@ -383,49 +380,23 @@ for (const [before, at, after, caret, items, typed] of [
       ["Zed", null, 1, null],
     ],
   ],
-  [
-    "- - \n  - B",
-    4,
-    "- \n  - B",
-    2,
-    [
-      ["", null, 1, null],
-      ["B", "", 2, null],
-    ],
-    [
-      ["Zed", null, 1, null],
-      ["B", "Zed", 2, null],
-    ],
-  ],
-  [
-    "- - - - * \n        * Bravo\n        * Charlie\n        * Delta",
-    9,
-    "- - \n    - \n      - \n        * Bravo\n        * Charlie\n        * Delta",
-    20,
-    [
-      ["", null, 1, null],
-      ["", "", 2, null],
-      ["", "", 3, null],
-      ["", "", 4, null],
-      ["Bravo", "", 5, null],
-      ["Charlie", "", 5, null],
-      ["Delta", "", 5, null],
-    ],
-    [
-      ["", null, 1, null],
-      ["", "", 2, null],
-      ["", "", 3, null],
-      ["Zed", "", 4, null],
-      ["Bravo", "Zed", 5, null],
-      ["Charlie", "Zed", 5, null],
-      ["Delta", "Zed", 5, null],
-    ],
-  ],
 ] as const) {
   test(`the newline key on an empty inner item acts on that item: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// Any other inner item on a line of list markers alone would lose its marker and leave the line
+// the marker line of the item it stood in, which holds the rest of its list; the blank line the
+// removal puts after that line would end that item before them, so the key changes nothing.
+for (const [before, at] of [
+  ["- - \n  - B", 4],
+  ["- - - - * \n        * Bravo\n        * Charlie\n        * Delta", 9],
+] as const) {
+  test(`the newline key changes nothing on an empty inner item with a later item in its list: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret: at, text: before });
   });
 }
 

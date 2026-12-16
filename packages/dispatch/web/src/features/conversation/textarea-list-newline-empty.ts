@@ -89,8 +89,12 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
  *  line is the other item's marker line, and the key removes the empty item's marker. Where the
  *  enclosing markers left would read as a thematic break, the innermost of them go on lines of
  *  their own until none does (`ownLineMarkers`). The caret ends where the removed marker was,
- *  and the words typed there are the other item's, or its quote's. The plan moves no later line:
- *  the one contract (`checkedNewline`) changes nothing where the text it writes would take a
+ *  and the words typed there are the other item's, or its quote's. Where only list markers stay
+ *  before it and an item comes after it in its list, the line is the marker line of the empty
+ *  outer item that holds that later item, and the blank line goes after it as after any removed
+ *  marker: it ends the outer item before that item, so the contract changes nothing there. The
+ *  plan moves no later line: the one contract (`checkedNewline`) changes nothing where the text
+ *  it writes would take a
  *  later block out of its place, as where a later item or block that the empty item kept apart
  *  would go on with the item before it. */
 export function emptyItemPlan(
@@ -115,7 +119,6 @@ export function emptyItemPlan(
     }
   }
   if (head.split !== undefined) {
-    const intent: NewlineIntent = { blankLines: [], item: head.at, kind: "remove" };
     const line = sourceLine(text, start);
     const previous = line.pieces
       .filter((piece) => piece.kind === "list" && piece.start < head.at)
@@ -132,6 +135,18 @@ export function emptyItemPlan(
       }
     }
     edits.push({ end: head.end, start: head.at, text: "" });
+    const markersAlone =
+      previous !== undefined &&
+      !line.pieces.some(
+        (piece) => piece.kind === "quote" && piece.start > previous.start && piece.start < head.at
+      );
+    const later = found.list.children.indexOf(found.item) < found.list.children.length - 1;
+    const next = text.indexOf("\n", head.end) + 1;
+    const blankLines = markersAlone && later && next > 0 ? [next] : [];
+    for (const at of blankLines) {
+      edits.push({ end: at, start: at, text: quotedBlankLine(text, start, head) });
+    }
+    const intent: NewlineIntent = { blankLines, item: head.at, kind: "remove" };
     return { caret: head.at + shift, edits, intent };
   }
   const from = start + head.prefixEnd;

@@ -831,20 +831,7 @@ test("the newline key at the start of an item escapes no marker of the later lin
   }
 });
 
-test("the newline key's run separator keeps a removed inner marker from underlining its parent", () => {
-  const result = pressedNewline("- Alpha\n  - Bravo\n    - - \n      - Charlie\n- Delta\n", 25);
-  expect(gfmItems(result.text)).toEqual([
-    ["Alpha", null, 1, null],
-    ["Bravo", "Alpha", 2, null],
-    ["", "Bravo", 3, null],
-    ["Charlie", "", 4, null],
-    ["Delta", null, 1, null],
-  ]);
-  expect(gfmItems(typeZed(result.text, result.caret))).toEqual([
-    ["Alpha", null, 1, null],
-    ["Bravo", "Alpha", 2, null],
-    ["Zed", "Bravo", 3, null],
-    ["Charlie", "Zed", 4, null],
-    ["Delta", null, 1, null],
-  ]);
+test("the newline key changes nothing on a removed inner marker whose parent holds a later item", () => {
+  const text = "- Alpha\n  - Bravo\n    - - \n      - Charlie\n- Delta\n";
+  expect(pressedNewline(text, 25)).toEqual({ caret: 25, text });
 });
