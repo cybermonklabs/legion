@@ -515,11 +515,13 @@ const readRole = "dispatch_reader"
 // reports it (`select max(version) from schema_migrations`). It runs after the run's migrations,
 // and not where prepareVersionTable makes the table: 20261216054103 takes every privilege the role
 // holds on the schema's tables away before it grants their columns, this one's too. It names the
-// table's columns as they stand, so a column the runner adds to it is granted at the next run. It
-// grants nothing where the role does not exist, which is a database migrated through a version
-// below 20261216054103 on a server where no other database made the role. It runs under the
-// migration key, in a pinned transaction of its own, and tries again after a lock timeout as the
-// version table's preparation does.
+// table's columns as they stand, so a column the runner adds to it is granted at the next run, and
+// only the columns the role cannot read yet: a GRANT that changes nothing still rewrites each
+// column's catalog row, a write on every boot and on every clone of a test template
+// (TestABootWithTheVersionTableGrantedWritesNoCatalogRow). It grants nothing where the role does
+// not exist, which is a database migrated through a version below 20261216054103 on a server where
+// no other database made the role. It runs under the migration key, in a pinned transaction of its
+// own, and tries again after a lock timeout as the version table's preparation does.
 func (s *Store) grantVersionTable(ctx context.Context, locking pgmigrate.Locking) error {
 	return locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -528,12 +530,18 @@ func (s *Store) grantVersionTable(ctx context.Context, locking pgmigrate.Locking
 			}
 			if _, err := tx.Exec(ctx, `
 				do $$
+				declare
+				  missing text;
 				begin
-				  if exists (select from pg_catalog.pg_roles where rolname = '`+readRole+`') then
-				    execute (select pg_catalog.format('grant select (%s) on `+versionTable+` to `+readRole+`',
-				                                      pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' order by a.attnum))
-				               from pg_catalog.pg_attribute a
-				              where a.attrelid = '`+versionTable+`'::pg_catalog.regclass and a.attnum > 0 and not a.attisdropped);
+				  if not exists (select from pg_catalog.pg_roles where rolname = '`+readRole+`') then
+				    return;
+				  end if;
+				  select pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' order by a.attnum) into missing
+				    from pg_catalog.pg_attribute a
+				   where a.attrelid = '`+versionTable+`'::pg_catalog.regclass and a.attnum > 0 and not a.attisdropped
+				     and not pg_catalog.has_column_privilege('`+readRole+`', a.attrelid, a.attnum, 'SELECT');
+				  if missing is not null then
+				    execute pg_catalog.format('grant select (%s) on `+versionTable+` to `+readRole+`', missing);
 				  end if;
 				end
 				$$

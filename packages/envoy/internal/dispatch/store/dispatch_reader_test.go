@@ -183,8 +183,8 @@ func TestTheReadRoleHoldsNoGrantThatReachesALaterColumn(t *testing.T) {
 	if faults := p.strings(readerGrantFaults); len(faults) > 0 {
 		t.Errorf("dispatch_reader holds privileges that reach later columns or write: %q", faults)
 	}
-	attributes := p.strings(`select format('login %s, superuser %s, create role %s, create database %s, bypass row security %s', rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls) from pg_roles where rolname = 'dispatch_reader'`)
-	if want := []string{"login f, superuser f, create role f, create database f, bypass row security f"}; !slices.Equal(attributes, want) {
+	attributes := p.strings(`select format('login %s, superuser %s, createrole %s, createdb %s, bypassrls %s', rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls) from pg_roles where rolname = 'dispatch_reader'`)
+	if want := []string{"login f, superuser f, createrole f, createdb f, bypassrls f"}; !slices.Equal(attributes, want) {
 		t.Errorf("dispatch_reader's attributes are %q, want %q", attributes, want)
 	}
 
@@ -391,5 +391,52 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	}
 	if faults := p.strings(readerGrantFaults); len(faults) > 0 {
 		t.Errorf("after the runner's grant, dispatch_reader holds privileges that reach later columns or write: %q", faults)
+	}
+}
+
+// TestABootWithTheVersionTableGrantedWritesNoCatalogRow: a migrate that finds dispatch_reader
+// granted every column of schema_migrations grants nothing again, so a boot with no migration to
+// apply writes no row of pg_attribute, as a boot before grantVersionTable wrote none. A GRANT that
+// changes nothing still rewrites each column's row, a write-ahead log write on each boot and on
+// each clone of a test template. The read is the xmin of the version table's column rows.
+//
+// Control, in the test: with one column's grant taken away, the next migrate writes its row again
+// and the role reads it.
+func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := openEmptyTestStore(t)
+	if err := st.migrate(ctx, migrationFiles); err != nil {
+		t.Fatalf("migrate an empty database: %v", err)
+	}
+	rows := func() string {
+		var got string
+		if err := st.Pool.QueryRow(ctx, `select string_agg(a.attname || '=' || a.xmin::text, ' ' order by a.attnum)
+			from pg_attribute a where a.attrelid = 'schema_migrations'::regclass and a.attnum > 0 and not a.attisdropped`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	before := rows()
+	if err := st.migrate(ctx, migrationFiles); err != nil {
+		t.Fatalf("migrate again: %v", err)
+	}
+	if after := rows(); after != before {
+		t.Errorf("a migrate with nothing to apply rewrote the version table's column rows: before %s, after %s", before, after)
+	}
+
+	if _, err := st.Pool.Exec(ctx, "revoke select (version) on schema_migrations from dispatch_reader"); err != nil {
+		t.Fatal(err)
+	}
+	revoked := rows()
+	if err := st.migrate(ctx, migrationFiles); err != nil {
+		t.Fatalf("migrate after the revoke: %v", err)
+	}
+	if again := rows(); again == revoked {
+		t.Errorf("control: with version's grant taken away, the next migrate wrote no column row (%s)", again)
+	}
+	var readable bool
+	if err := st.Pool.QueryRow(ctx, "select has_column_privilege('dispatch_reader', 'schema_migrations', 'version', 'SELECT')").Scan(&readable); err != nil || !readable {
+		t.Errorf("control: after the next migrate dispatch_reader reads version: %v (%v)", readable, err)
 	}
 }
