@@ -145,4 +145,150 @@ check 'a context that is a path exits 2' "$(is "$status" 2)"
 relock pins
 check 'pins without a context exits 2' "$(is "$status" 2)"
 
+# ------------------------------------------------- bun, npm, corepack, playwright (Part A Task 7)
+# The package-install verbs run proxy-record and proxy-replay in docker. Here stand-ins on PATH take
+# their place: `docker` logs each call, copies a fixture capture to each --out of a recording and
+# lists the files a recording's /w holds, and a replay (--network none) exits STUB_REPLAY_STATUS;
+# `go` builds nothing, and `curl` serves a fixture Node archive whose sha256 the Dockerfile's
+# NODE_SHA256 holds. So the cases check what relock.sh itself decides: the inputs it copies, the
+# order of recording and replay, the lock and the responses/ it writes, and its usage errors.
+stubs=$work/stubs
+captures=$work/captures
+mkdir -p "$stubs" "$captures/registry/responses" "$work/node/node-v0.0.1-linux-x64/bin"
+cat >"$stubs/docker" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_CALLS"
+network= out= work=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case ${args[i]} in
+    --network) network=${args[i + 1]} ;;
+    -v)
+      IFS=: read -r host mount _ <<<"${args[i + 1]}"
+      case $mount in /out) out=$host ;; /w) work=$host ;; esac
+      ;;
+  esac
+done
+if [ "$network" = none ]; then
+  if [ "${STUB_REPLAY_STATUS:-0}" != 0 ]; then
+    echo 'proxy-replay: unrecorded request GET /stale/-/stale-1.0.0.tgz' >&2
+    exit "$STUB_REPLAY_STATUS"
+  fi
+  exit 0
+fi
+if [ -n "$work" ]; then (cd "$work" && find . -type f | LC_ALL=C sort) >"$STUB_INPUTS"; fi
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [ "${args[i]}" = --out ]; then
+    capture=${args[i + 1]#/out/}
+    mkdir -p "$out/$capture"
+    cp -R "$STUB_CAPTURES/$capture/." "$out/$capture/"
+  fi
+done
+STUB
+printf '%s\n' '#!/bin/sh' 'exit 0' >"$stubs/go"
+# shellcheck disable=SC2016 # the stand-in's own script, whose $ the stand-in's shell expands
+printf '%s\n' '#!/bin/sh' 'while [ "$#" -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done' \
+  'cp "$STUB_NODE" "$out"' >"$stubs/curl"
+chmod +x "$stubs/docker" "$stubs/go" "$stubs/curl"
+printf '#!/bin/sh\n' >"$work/node/node-v0.0.1-linux-x64/bin/node"
+tar -cJf "$work/node.tar.xz" -C "$work/node" node-v0.0.1-linux-x64
+node_sha=$(sha256sum <"$work/node.tar.xz" | cut -d' ' -f1)
+printf 'test bundle\n' >"$work/ca.crt"
+
+# The fixture capture: one row at a version-fixed path, fetched again by the rule, and one metadata
+# answer whose body the record commits.
+printf '{"name":"pnpm"}\n' >"$captures/registry/responses/meta"
+meta=$(sha256sum <"$captures/registry/responses/meta" | cut -d' ' -f1)
+mv "$captures/registry/responses/meta" "$captures/registry/responses/$meta"
+tarball=$(printf 'tarball\n' | sha256sum | cut -d' ' -f1)
+printf '%s\n' '{' '  "responses": [' '    {' '      "content_type": "application/octet-stream",' \
+  '      "file": "",' '      "path": "/pnpm/-/pnpm-1.0.0.tgz",' "      \"sha256\": \"$tarball\"," \
+  '      "status": 200' '    },' '    {' '      "content_type": "application/json",' \
+  "      \"file\": \"responses/$meta\"," '      "path": "/pnpm/1.0.0",' "      \"sha256\": \"$meta\"," \
+  '      "status": 200' '    }' '  ],' '  "upstream": "https://registry.npmjs.org"' '}' \
+  >"$captures/registry/record.json"
+
+mkdir -p "$docker/codegraph" "$root/patches"
+printf '{}\n' >"$docker/codegraph/package.json"
+printf 'lock\n' >"$docker/codegraph/bun.lock"
+printf 'patch\n' >"$root/patches/a.patch"
+# js_dockerfile <NODE_SHA256>: the scratch tree's Dockerfile for these verbs. No verb reads the
+# COPYs of another stage, of another WORKDIR or after the install, nor the comment that names it.
+js_dockerfile() {
+  # shellcheck disable=SC2016,SC1003 # Dockerfile lines: a literal backquote and a continuation
+  printf '%s\n' 'ARG NODE_VERSION=0.0.1' "ARG NODE_SHA256=$1" \
+    "FROM ghcr.io/example/ci@sha256:$X AS bun" 'WORKDIR /opt/codegraph-cli' 'COPY patches bun-stage' \
+    'FROM bun AS plugin-deps' 'WORKDIR /repo' 'COPY patches other-workdir' 'WORKDIR /opt/codegraph-cli' \
+    '# a comment: `bun install --frozen-lockfile` here is no instruction' \
+    'COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./' \
+    'COPY patches patches' 'RUN --network=none \' '    bun install --frozen-lockfile --ignore-scripts' \
+    'COPY patches /elsewhere' "FROM ghcr.io/example/ci@sha256:$Y AS runtime-base" >"$docker/worker.Dockerfile"
+}
+js_dockerfile "$node_sha"
+
+# js_relock <argument>...: relock with the stand-ins, each call logged to $work/calls.
+js_relock() {
+  : >"$work/calls"
+  : >"$work/inputs"
+  PATH=$stubs:$PATH STUB_CALLS=$work/calls STUB_INPUTS=$work/inputs STUB_CAPTURES=$captures \
+    STUB_NODE=$work/node.tar.xz SSL_CERT_FILE=$work/ca.crt relock "$@"
+}
+
+echo 'case: relock_bun_codegraph_records_then_replays_and_writes_the_lock'
+js_relock bun codegraph
+check 'exits 0' "$(is "$status" 0)"
+check 'writes the record as packages/daemon/docker/bun/codegraph.lock.json' \
+  "$(is "$(cat "$docker/bun/codegraph.lock.json" 2>/dev/null)" "$(<"$captures/registry/record.json")")"
+check 'copies the committed body beside the lock' "$([ -f "$docker/bun/responses/$meta" ] && echo true || echo false)"
+check 'the install reads what the stage COPYs under its WORKDIR before the install, by COPY'"'"'s rules' \
+  "$(is "$(<"$work/inputs")" "$(printf '%s\n' ./bun.lock ./package.json ./patches/a.patch)")"
+check 'records in the bun stage'"'"'s base, from the registry alone' \
+  "$(is "$(sed -n 1p "$work/calls" | grep -c -- "--network bridge .*ghcr.io/example/ci@sha256:$X /b/proxy-record --upstream https://registry.npmjs.org --env BUN_CONFIG_REGISTRY --out /out/registry -- bun install --frozen-lockfile --ignore-scripts")" 1)"
+check 'then replays the record with no network' \
+  "$(is "$(sed -n 2p "$work/calls" | grep -c -- '--network none .*/b/proxy-replay --record /out/registry/record.json --bodies /out/registry/bodies --env BUN_CONFIG_REGISTRY -- bun install')" 1)"
+check 'prints what it wrote' "$(contains "$output" 'relock: wrote packages/daemon/docker/bun/codegraph.lock.json: 2 responses from https://registry.npmjs.org, 1 of them committed under responses/')"
+
+echo 'case: a replay that asks for an unrecorded path fails the relock and leaves the lock as it was'
+printf 'old lock\n' >"$docker/bun/codegraph.lock.json"
+STUB_REPLAY_STATUS=1 js_relock bun codegraph
+check 'exits non-zero' "$([ "$status" -ne 0 ] && echo true || echo false)"
+check 'names the unrecorded request' "$(contains "$output" 'unrecorded request GET /stale/-/stale-1.0.0.tgz')"
+check 'leaves the lock as it was' "$(is "$(<"$docker/bun/codegraph.lock.json")" 'old lock')"
+
+echo 'case: relock_corepack_keeps_only_the_bodies_a_lock_of_its_directory_names'
+mkdir -p "$docker/corepack/responses"
+printf 'stale\n' >"$docker/corepack/responses/0000"
+printf 'kept\n' >"$docker/corepack/responses/1111"
+printf '%s\n' '{' '  "responses": [' '    {' '      "file": "responses/1111",' '    }' '  ]' '}' >"$docker/corepack/other.lock.json"
+js_relock corepack
+check 'exits 0' "$(is "$status" 0)"
+check 'writes packages/daemon/docker/corepack/proxy.lock.json' \
+  "$(is "$(cat "$docker/corepack/proxy.lock.json" 2>/dev/null)" "$(<"$captures/registry/record.json")")"
+check 'commits the body the record names' "$(is "$(cat "$docker/corepack/responses/$meta" 2>/dev/null)" '{"name":"pnpm"}')"
+check 'removes a body no lock names' "$([ -e "$docker/corepack/responses/0000" ] && echo false || echo true)"
+check 'keeps a body another lock of the directory names' "$([ -f "$docker/corepack/responses/1111" ] && echo true || echo false)"
+check 'records and replays in the runtime-base stage'"'"'s base, through COREPACK_NPM_REGISTRY' \
+  "$(is "$(grep -c -- "ghcr.io/example/ci@sha256:$Y /b/proxy-re[a-z]* .*--env COREPACK_NPM_REGISTRY" "$work/calls")" 2)"
+check 'mounts the Node the Dockerfile pins, checked against NODE_SHA256' "$(is "$(grep -c -- '/node:/opt/node:ro' "$work/calls")" 2)"
+
+echo 'case: a Node archive that is not the pinned one fails before any recording'
+js_dockerfile "$X"
+js_relock corepack
+check 'exits non-zero' "$([ "$status" -ne 0 ] && echo true || echo false)"
+check 'runs no container' "$(is "$(wc -l <"$work/calls")" 0)"
+
+echo 'case: the package-install verbs refuse other names'
+relock bun nope
+check 'bun nope exits 2' "$(is "$status" 2)"
+check 'names the bun verb' "$(contains "$output" 'relock.sh bun <workspace|omp-plugins|codegraph>')"
+relock npm
+check 'npm without a name exits 2' "$(is "$status" 2)"
+relock npm workspace
+check 'npm workspace exits 2' "$(is "$status" 2)"
+relock corepack extra
+check 'corepack with a name exits 2' "$(is "$status" 2)"
+relock playwright extra
+check 'playwright with a name exits 2' "$(is "$status" 2)"
+
 summary 'relock.sh: the pins verb, its rewrite and its usage errors'
