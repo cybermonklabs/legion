@@ -363,10 +363,10 @@ class Routes(unittest.TestCase):
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", validator["run"]],
                                  cwd=REPO, env=env, capture_output=True, text=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
-        steps = {validator["id"]: {"outputs": outputs}}
-        # A leg's checks that the queue still holds its group succeed, as every step but the
+        # The run's checks that the queue still holds its group succeed, as every step but the
         # validator does here.
         held = {step: {"outcome": "success", "outputs": {}} for step in ("held", "held-test")}
+        steps = {validator["id"]: {"outputs": outputs}, "held": held["held"]}
         invocations = []
         for name, job in document["jobs"].items():
             if results[name] == "skipped":
@@ -434,7 +434,7 @@ class Routes(unittest.TestCase):
              [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}", f"${{{{ !cancelled() && {held} }}}}")],
              "pull request", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in range(1, MOST["test-arm64"] + 1)]),
             ("the targets gate is removed",
-             [("        if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || "
+             [("        if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || "
                "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
              "pull request", [arm], [targets, arm]),
             ("a second targets gate duplicates only release",

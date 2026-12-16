@@ -243,7 +243,7 @@ jobs:
       # test populations. No job condition reads this step output.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
+        if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # The pull request's text, then its quality report. The text check keeps its own admission: no

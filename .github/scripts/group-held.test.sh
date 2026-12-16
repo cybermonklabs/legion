@@ -274,6 +274,10 @@ before("pr-title", jobs["pr-title"]["steps"], held, lambda s: "pr-title-check.sh
 before("private-names", jobs["private-names"]["steps"], held, lambda s: "check-private-names.sh" in str(s.get("run", "")), "before its scan")
 for job in ("targets", "pr-title", "private-names"):
     stops(job, jobs[job]["steps"])
+# targets' own graph checks run under !cancelled(), which a failed check does not stop.
+for step in jobs["targets"]["steps"]:
+    if "graph-checks.sh" in str(step.get("run", "")) and "steps.held.outcome != 'failure'" not in str(step.get("if", "")):
+        faults.append(f"targets' step '{step.get('name')}' runs after group-held.sh stopped the job")
 for job in ("test-arm64", "test-x86_64", "test-browser"):
     steps = jobs[job]["steps"]
     stops(job, steps)
@@ -387,6 +391,13 @@ copy
 mutate ci.yaml 's = next(x for x in d["jobs"]["test-arm64"]["steps"] if "graph-checks.sh" in str(x.get("run", ""))); s["if"] = "${{ !cancelled() && matrix.leg == 1 }}"'
 run_wiring
 check "the fault names the step" "$(contains "$out" "^test-arm64's step 'Check the graph, its inputs, the image triggers and the Go test name lists' runs after group-held.sh stopped the leg$")"
+
+echo "case: workflow: targets' graph checks running after a stop are named (control)"
+copy
+# shellcheck disable=SC2016 # the ${{ }} is the workflow's expression, written into the copy as text
+mutate ci.yaml 's = next(x for x in d["jobs"]["targets"]["steps"] if "graph-checks.sh" in str(x.get("run", ""))); s["if"] = s["if"].replace("steps.held.outcome != '"'"'failure'"'"' && ", "")'
+run_wiring
+check "the fault names the step" "$(is "$out" "targets' step 'Check the graph, its inputs, the image triggers and the Go test name lists' runs after group-held.sh stopped the job")"
 
 echo "case: workflow: an envoy-go leg without its checks is named (control)"
 copy
