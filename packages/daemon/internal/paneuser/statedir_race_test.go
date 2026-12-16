@@ -108,6 +108,7 @@ func linesNaming(logs string, words ...string) []string {
 // Not parallel: a row moves the hook the boot calls (beforeMake), and a directory row the uid the
 // boot takes for its own (paneOwnsWhatThisTestMakes).
 func TestABootGoesOnWhenAPanePutsAnEntryBackBeforeItMakesItsStateDir(t *testing.T) {
+	// Not parallel: it sets beforeMake, a hook of the whole test binary; it sets daemonUID, a variable of the whole test binary.
 	for _, below := range paneWritableRows {
 		for _, kind := range paneEntryKinds {
 			t.Run(below+"/"+kind.name, func(t *testing.T) {
@@ -162,6 +163,7 @@ func TestABootGoesOnWhenAPanePutsAnEntryBackBeforeItMakesItsStateDir(t *testing.
 //
 // Not parallel: it moves the hook the boot calls (beforeMake).
 func TestABootGoesOnWithoutAStateDirAPaneTakesAtEveryAttempt(t *testing.T) {
+	// Not parallel: it sets beforeMake, a hook of the whole test binary.
 	for _, below := range paneWritableRows {
 		t.Run(below, func(t *testing.T) {
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
@@ -218,6 +220,7 @@ func TestABootGoesOnWithoutAStateDirAPaneTakesAtEveryAttempt(t *testing.T) {
 // Not parallel: a directory row moves the uid the boot takes for its own
 // (paneOwnsWhatThisTestMakes).
 func TestABootPassesEachEntryAPaneLeftWhereItMakesItsStateDir(t *testing.T) {
+	// Not parallel: it sets daemonUID, a variable of the whole test binary.
 	for _, below := range paneWritableRows {
 		for _, tc := range []struct {
 			name string
