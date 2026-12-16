@@ -278,12 +278,15 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		s.reason = o.Reason
 		if o.Failed.Input != "" {
 			// A return of the inputs carries the attesting step's report, which makes the
-			// reason; a head_failed's return carries none, and its own reason says why.
-			why := o.Reason
-			if o.Report != (workflow.Handoff{}) {
-				why = c.flow.AttestationReport(on.issue, s.handoff)
+			// reason. A head_failed's return carries none: its own reason names the failed
+			// task, the head, the kind and the checks, and the place may be the task's merge,
+			// which is no step.
+			if o.Report == (workflow.Handoff{}) {
+				s.reason = fmt.Sprintf("input %s of task %s at %s goes back: %s", o.Failed.Input, o.Failed.Task, o.Failed.Head, o.Reason)
+			} else {
+				s.reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
+					c.flow.AttestationReport(on.issue, s.handoff))
 			}
-			s.reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head, why)
 		}
 	}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
