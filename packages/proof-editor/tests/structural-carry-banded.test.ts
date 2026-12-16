@@ -326,4 +326,52 @@ describe("how long an element the band aligns within the cell limit of ALIGNMENT
       expect(alignTokensBanded(over.unit, over.target, REPLACER, ALIGNMENT_BOUND)).toBeUndefined();
     });
   }
+
+  test("a 1,000 by 1,000 pair that differs in every 50th character aligns in the band, as the whole table does", () => {
+    const unit: UnitToken[] = [];
+    const target: TargetToken[] = [];
+    for (let at = 0; at < 1_000; at++) {
+      const key = String.fromCharCode(97 + (at % 26));
+      unit.push(unitOf(key, at, false));
+      target.push({
+        client: REPLACER,
+        clock: at,
+        fresh: true,
+        key: at % 50 === 49 ? "Z" : key,
+        length: 1,
+        live: true,
+        offset: at,
+      });
+    }
+    expect(1_001 * 1_001).toBeGreaterThan(ALIGNMENT_BOUND);
+    const matches = alignTokensBanded(unit, target, REPLACER, ALIGNMENT_BOUND);
+    expect(matches === undefined ? undefined : Array.from(matches)).toEqual(
+      unit.map((_, at) => (at % 50 === 49 ? -1 : at))
+    );
+    expect(Array.from(matches ?? [])).toEqual(wholeTable(unit, target, REPLACER));
+  });
+
+  test("a skewed 9 by 199,999 pair takes the fallback with no cell computed", () => {
+    const unit = Array.from({ length: 9 }, (_, at) => unitOf("a", at, at % 2 === 0));
+    const tokens: TargetToken[] = Array.from({ length: 199_999 }, (_, at) => ({
+      client: REPLACER,
+      clock: at,
+      fresh: true,
+      key: "a",
+      length: 1,
+      live: true,
+      offset: at,
+    }));
+    // Every cell the band computes reads its target token, so a target that counts its reads
+    // shows whether any cell was computed: the first band is already past the cell limit.
+    let reads = 0;
+    const target = new Proxy(tokens, {
+      get(array, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+        return Reflect.get(array, key, receiver);
+      },
+    });
+    expect(alignTokensBanded(unit, target, REPLACER, ALIGNMENT_BOUND)).toBeUndefined();
+    expect(reads).toBe(0);
+  });
 });
