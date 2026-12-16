@@ -131,22 +131,28 @@ func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
 	return projectSeen(ctx)(node.Project)
 }
 
-// seenIssueKeys is keys, in their order, without each key ctx's viewer may not read: an issue the
-// database holds in a project the viewer does not see (access.IssueProjectClause), or, where no
-// issue holds the key, a project the database holds and the viewer does not see that the key's
-// prefix names (access.ProjectClause). Any other key no issue holds is kept. This is the rule E2b's
-// board holds the same daemon's blocker keys to (issueKeyHiddenSQL there). keys as they stand for a
-// viewer that sees every row.
+// issueKeyHiddenSQL is whether the issue key keyExpr names what the viewer bound at viewerParam
+// may not read: an issue the database holds in a project that viewer does not see
+// (access.IssueProjectClause), or, where no issue holds the key, a project the database holds and
+// that viewer does not see that the key's prefix names, the text before its last `-` as an issue
+// key reads it (access.ProjectClause), since the key names that project. Any other key no issue
+// holds, the empty key of a project's own observation among them, is hidden from no viewer.
+func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
+	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
+		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
+		else exists (select 1 from projects named
+			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
+}
+
+// seenIssueKeys is keys, in their order, without each key ctx's viewer may not read
+// (issueKeyHiddenSQL), and keys as they stand for a viewer that sees every row.
 func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
-		where case when exists (select 1 from issues held_issue where held_issue.key = k.key)
-			then `+access.IssueProjectClause("k.key", "$2")+`
-			else not exists (select 1 from projects named
-				where named.key = substring(k.key from '^(.*)-[^-]*$') and not `+access.ProjectClause("named.key", "$2")+`) end
+		where not `+issueKeyHiddenSQL("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
