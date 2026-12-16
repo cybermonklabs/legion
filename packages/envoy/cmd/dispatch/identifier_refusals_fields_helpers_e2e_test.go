@@ -1089,7 +1089,7 @@ func TestFieldRowAskScopeBindingRejectsOtherDocuments(t *testing.T) {
 	effects := func(win identifierTimeWindow, eventID, ask, scope string) *identifierRequestEffectDelta {
 		t.Helper()
 		payload := map[string]any{"ask_id": ask, "session_id": "idref-follower", "scope_artifact_id": scope}
-		data, err := json.Marshal(map[string]any{"type": "ask.follower_added", "payload": payload})
+		data, err := json.Marshal(map[string]any{"event_id": "dispatch-1", "type": "ask.follower_added", "payload": payload})
 		if err != nil {
 			t.Fatal(err)
 		}

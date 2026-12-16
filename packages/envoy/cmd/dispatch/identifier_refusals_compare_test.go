@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 )
 
 const wToBCompatibilityListV1Version = "w-to-b-compatibility-list-md@v1"
@@ -6564,7 +6565,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					Probes: map[string]int64{},
 					Calls: map[string][]map[string]any{"nats": {{
 						"subject": "notifications.dispatch.test", "headers": map[string]any{},
-						"data": identifierEffectPayload([]byte(fmt.Sprintf(`{"id":%q,"created_at":%q}`, id, created))),
+						"data": identifierEffectPayload([]byte(fmt.Sprintf(`{"event_id":"dispatch-1","id":%q,"created_at":%q}`, id, created))),
 					}}},
 				}
 			}
@@ -6604,7 +6605,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 						"payload": identifierEffectPayload([]byte(`{"text":"ordinary"}`)),
 					}},
 					"broker": {}, "broker-introspection": {}, "github": {}, "blob": {},
-					"nats": {{"subject": "notifications.dispatch.test", "headers": map[string]any{}, "data": identifierEffectPayload([]byte(`{"text":"ordinary"}`))}},
+					"nats": {{"subject": "notifications.dispatch.test", "headers": map[string]any{}, "data": identifierEffectPayload([]byte(`{"event_id":"dispatch-1","text":"ordinary"}`))}},
 				}
 			}
 			w := observe(calls())
@@ -6631,7 +6632,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					c["listener"][0]["payload"] = identifierEffectPayload([]byte(`{"text":"\u006frdinary"}`))
 				}},
 				{"notification-data", func(c map[string][]map[string]any) {
-					c["nats"][0]["data"] = identifierEffectPayload([]byte(`{"text":"changed"}`))
+					c["nats"][0]["data"] = identifierEffectPayload([]byte(`{"event_id":"dispatch-1","text":"changed"}`))
 				}},
 				{"notification-header", func(c map[string][]map[string]any) {
 					c["nats"][0]["headers"] = map[string]any{"Nats-Msg-Id": []any{"changed"}}
@@ -11484,9 +11485,14 @@ type identifierEffectContext struct {
 	// the pair verified (r4Copies).
 	call   identifierEffectCallPair
 	copied [][3]string
-	// publishes is each side's notification positions, left first (publishOrders), read the first
-	// time the stream positions of a pair of notifications differ.
+	// sources is each side's notifications' sources, left first (assignPublishes), and publishes their
+	// positions (publishOrders), read the first time the stream positions of a pair of notifications
+	// differ.
+	sources   [2][]string
 	publishes *[2]map[int64]identifierPublishPosition
+	// announced is, by the path of a pair of server.started notifications, the envelope of its own
+	// announcement row each side's window published (bindAnnouncement).
+	announced map[string]*identifierAnnouncementPair
 }
 
 // identifierEffectCallPair is one pair of compared calls: the log, the left call's index, and the
@@ -11525,6 +11531,10 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 	ls, lScalar := jsonScalarString(l)
 	rs, rScalar := jsonScalarString(r)
 	if lScalar && rScalar {
+		if binding, ok := c.announcedMember(path, member); ok {
+			times[path] = binding
+			return
+		}
 		if jsonEqualExact(l, r) {
 			return
 		}
@@ -13516,10 +13526,12 @@ func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, 
 // and signing secret; a notification's stream position against its place in its source's order
 // (publishOrders); its Content-Length against its own body; a blob call's SDK invocation id
 // (sdkInvocation); a listing of a workflow's runs' created range (bindRunsListing); and a
-// notification's envelope draws (bindEnvelopeDraws), bound before the values that carry them are.
+// notification's envelope draws (bindEnvelopeDraws) and a server.started notification's
+// announcement row (bindAnnouncement), bound before the values that carry them are.
 func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if log == "nats" {
 		c.bindEnvelopeDraws(l, r)
+		c.bindAnnouncement(at, l, r)
 	}
 	c.bind(at, "", "", l, r, nil, nil, identifierEffectSent, ids, times)
 	if lh, rh := l["host"], r["host"]; !jsonEqualExact(lh, rh) {
@@ -13597,16 +13609,24 @@ type identifierPublishPosition struct {
 	place  int
 }
 
+// identifierAnnouncementSubject is the subject of the server fleet's build announcement
+// (startup.Subject, internal/dispatch/startup/started.go:39; started.go is one blob at W 6cece6d2,
+// B b8d58194 and H).
+const identifierAnnouncementSubject = "notifications.dispatch.server.started"
+
 // identifierPublishSource is the source of a notification on a window's stream, named by the form
 // each build's code gives its envelope's event_id: dispatch-<events.id> is the outbox's
-// (outbox/publisher.go envelope, :1903 at W 6cece6d2, :1961 at B b8d58194, :1962 at H), and sixteen
+// (outbox/publisher.go envelope, :1903 at W 6cece6d2, :1961 at B b8d58194, :1962 at H); sixteen
 // bytes in lowercase hex (identifierEnvelopeDraw) the listener's, which its send and publish routes
 // draw (contracts.MessageEnvelope, internal/contracts/message_envelope.go:45 at W, B and H, from
 // cmd/listener/api.go:1068 and :1773 at W, :1113 and :1864 at B, :1114 and :1865 at H), its GitHub
 // webhook route draws (internal/webhook/github.go:203 at W, :229 at B and H), and its wake reports
 // draw or make of their key (cmd/listener/wake.go:225 and :269 at W; keyedEventID,
-// cmd/listener/role_keep.go:2011 at W, :2406 at B and H). Any other form is no source's: "".
-func identifierPublishSource(call map[string]any) string {
+// cmd/listener/role_keep.go:2011 at W, :2406 at B and H); and, on the announcement subject alone,
+// dispatch-server-started-<commit>-<seq> the announcer's (started.go Envelope, :337 at W, B and H),
+// only where its window published the row of server_build_announcements it names (announced,
+// identifierAnnouncementsPublished). Any other form is no source's: "".
+func identifierPublishSource(call map[string]any, announced map[string]identifierWindowAnnouncement) string {
 	data, _ := call["data"].(map[string]any)
 	envelope, _ := data["json"].(map[string]any)
 	event, _ := envelope["event_id"].(string)
@@ -13616,18 +13636,53 @@ func identifierPublishSource(call map[string]any) string {
 	if identifierEnvelopeDraw(event) {
 		return "listener"
 	}
+	if _, published := announced[event]; published && call["subject"] == any(identifierAnnouncementSubject) {
+		return "announcer"
+	}
 	return ""
 }
 
+// assignPublishes assigns every notification of each side's window to its source
+// (identifierPublishSource), whether or not a stream position of any pair needs binding, and
+// records on res each one of no source's form: a publish of a sender no rule names fails even where
+// the two sides' orders agree.
+func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResult) {
+	for i, side := range []struct {
+		name  string
+		calls map[string][]map[string]any
+		delta *identifierRequestEffectDelta
+	}{{"left", c.lCalls, c.left}, {"right", c.rCalls, c.right}} {
+		calls, observed := side.calls["nats"]
+		if !observed {
+			continue
+		}
+		announced := identifierAnnouncementsPublished(side.delta)
+		c.sources[i] = make([]string, len(calls))
+		for index, call := range calls {
+			if c.sources[i][index] = identifierPublishSource(call, announced); c.sources[i][index] != "" {
+				continue
+			}
+			at := fmt.Sprintf("effect:nats-calls-%s[%d]", side.name, index)
+			fact := identifierDifferenceFact{Kind: "stream-source", Location: at, Detail: "notification of no source's event id form", Left: identifierFactPresence(false, nil), Right: identifierFactPresence(false, nil)}
+			if i == 0 {
+				fact.Left = identifierFactOf(call)
+			} else {
+				fact.Right = identifierFactOf(call)
+			}
+			res.differ(at+" has an event id of no source's form: the outbox's dispatch-<events.id>, the listener's sixteen bytes in lowercase hex, or, on the announcement subject, the announcer's dispatch-server-started-<commit>-<seq> of a row its window published", fact)
+		}
+	}
+}
+
 // publishOrders is each side's notification positions by stream sequence, left first, through which
-// the stream positions of a pair of notifications bind where the two differ: the outbox and the
-// listener publish to one stream at once, so only each source's own order is the order its code
-// sent in, and the interleaving of the two is set aside. It reads them once and records on res
-// each fault that leaves a side with no such order: a notification of neither source's form, one
-// with no stream sequence or one outside its window's range, which runs from past its stream head
-// through as many messages as its counter took (as its log holds, where it keeps no counter), and a
-// sequence of that range that no notification, or more than one, holds. A side with a fault has no
-// positions, so no stream position of it binds.
+// the stream positions of a pair of notifications bind where the two differ: the outbox, the
+// listener and the announcer publish to one stream at once, so only each source's own order is the
+// order its code sent in, and the interleaving of the sources is set aside. It reads them once and
+// records on res each fault that leaves a side with no such order: a notification with no stream
+// sequence or one outside its window's range, which runs from past its stream head through as many
+// messages as its counter took (as its log holds, where it keeps no counter), and a sequence of that
+// range that no notification, or more than one, holds. A side with such a fault, or with a
+// notification of no source (assignPublishes), has no positions, so no stream position of it binds.
 func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult) [2]map[int64]identifierPublishPosition {
 	if c.publishes != nil {
 		return *c.publishes
@@ -13653,14 +13708,13 @@ func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult)
 		if taken, ok := side.delta.Probes["nats_stream_head"]; ok {
 			last = head + taken
 		}
+		sources := c.sources[i]
 		held := map[int64]int{}
-		whole := true
+		whole := len(sources) == len(side.calls) && !slices.Contains(sources, "")
 		for index, call := range side.calls {
 			number, _ := call["sequence"].(json.Number)
 			seq, err := number.Int64()
 			switch {
-			case identifierPublishSource(call) == "":
-				fault(fmt.Sprintf("%s[%d] has an event id of neither source's form, the outbox's dispatch-<events.id> or the listener's sixteen bytes in lowercase hex", at, index), "notification of neither source's event id form", call)
 			case err != nil:
 				fault(fmt.Sprintf("%s[%d] has no stream sequence", at, index), "notification with no stream sequence", call)
 			case seq <= head || seq > last:
@@ -13687,7 +13741,7 @@ func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult)
 		positions := make(map[int64]identifierPublishPosition, len(held))
 		places := map[string]int{}
 		for seq := head + 1; seq <= last; seq++ {
-			source := identifierPublishSource(side.calls[held[seq]])
+			source := sources[held[seq]]
 			places[source]++
 			positions[seq] = identifierPublishPosition{source: source, place: places[source]}
 		}
@@ -13695,6 +13749,138 @@ func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult)
 	}
 	c.publishes = &orders
 	return orders
+}
+
+// identifierWindowAnnouncement is a row of server_build_announcements a window published: its seq,
+// its commit and when the announcing process found every live process serving that commit.
+type identifierWindowAnnouncement struct {
+	seq         int64
+	commit      string
+	announcedAt time.Time
+}
+
+// identifierAnnouncementsPublished is, by the event id of its envelope, each row of
+// server_build_announcements d's window published: a row the window found with published_at null
+// and left with published_at set to a time inside the window, as a process's publish pass sets it
+// once the stream took the envelope (started.go publish, :311 at W, B and H), its seq, commit and
+// announced_at as the window found them, since the announcement was written before the window.
+func identifierAnnouncementsPublished(d *identifierRequestEffectDelta) map[string]identifierWindowAnnouncement {
+	out := map[string]identifierWindowAnnouncement{}
+	for _, row := range d.Tables["server_build_announcements"] {
+		before, _ := row.Columns["before"].(map[string]any)
+		after, _ := row.Columns["after"].(map[string]any)
+		if before == nil || after == nil || before["published_at"] != nil {
+			continue
+		}
+		found := true
+		for _, column := range []string{"seq", "commit", "announced_at"} {
+			found = found && after[column] != nil && jsonEqualExact(before[column], after[column])
+		}
+		number, _ := after["seq"].(json.Number)
+		seq, seqErr := number.Int64()
+		commit, _ := after["commit"].(string)
+		announcedText, _ := after["announced_at"].(string)
+		publishedText, _ := after["published_at"].(string)
+		announced, announcedErr := time.Parse(time.RFC3339Nano, announcedText)
+		published, publishedErr := time.Parse(time.RFC3339Nano, publishedText)
+		if !found || seqErr != nil || commit == "" || announcedErr != nil || publishedErr != nil || !d.Window.contains(published) {
+			continue
+		}
+		out[fmt.Sprintf("dispatch-server-started-%s-%d", commit, seq)] = identifierWindowAnnouncement{seq: seq, commit: commit, announcedAt: announced}
+	}
+	return out
+}
+
+// identifierAnnouncementEnvelope is the data of the envelope started.go's Envelope builds of a row
+// of server_build_announcements (internal/dispatch/startup/started.go:331-353, shortCommit
+// :356-361, at W 6cece6d2, B b8d58194 and H): event_id, source_event_id, dedupe_key and trace_id
+// dispatch-server-started-<commit>-<seq>, source dispatch, topic the announcement subject, issued_at
+// announced_at cut to the second in epoch milliseconds, payload_summary naming the commit's first
+// seven characters, and payload the JSON text of the commit and that second (started.go Payload,
+// :48-51).
+func identifierAnnouncementEnvelope(a identifierWindowAnnouncement) (map[string]any, error) {
+	at := a.announcedAt.UTC().Truncate(time.Second)
+	payload, err := json.Marshal(struct {
+		Commit    string    `json:"commit"`
+		StartedAt time.Time `json:"started_at"`
+	}{a.commit, at})
+	if err != nil {
+		return nil, err
+	}
+	short := a.commit
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	id := fmt.Sprintf("dispatch-server-started-%s-%d", a.commit, a.seq)
+	return map[string]any{
+		"event_id": id, "source": "dispatch", "source_event_id": id, "topic": identifierAnnouncementSubject, "dedupe_key": id,
+		"issued_at": json.Number(strconv.FormatInt(at.UnixMilli(), 10)), "payload_summary": "dispatch serves " + short + " on every server process",
+		"payload": string(payload), "trace_id": id,
+	}, nil
+}
+
+// identifierAnnouncementPair is the envelope data of each side's own announcement row, left first,
+// that a pair of server.started notifications carries (bindAnnouncement).
+type identifierAnnouncementPair [2]map[string]any
+
+// identifierAnnouncementMembers are the members of a server.started envelope whose value each
+// side's row gives it beyond its whole commit, which the binder holds as it holds any whole id:
+// the second it was announced, and the commit's first seven characters, in the summary and in the
+// payload beside that second.
+var identifierAnnouncementMembers = map[string]bool{"issued_at": true, "payload_summary": true, "payload": true}
+
+// bindAnnouncement holds a pair of server.started notifications at at, each a published copy of its
+// side's own stored row, to the envelope its side's own started.go builds of the row of
+// server_build_announcements its window published (identifierAnnouncementsPublished,
+// identifierAnnouncementEnvelope), where that row's commit is the build of the side's own process,
+// as the stack-build rule holds a build column (identifierEffectBuildColumns), and the side's data
+// is that envelope whole. Then the members the row alone gives each side bind to its own envelope,
+// in the data and in its raw bytes (announcedMember); any other pair keeps every value to the
+// comparison.
+func (c *identifierEffectContext) bindAnnouncement(at string, l, r map[string]any) {
+	var pair identifierAnnouncementPair
+	for i, side := range []struct {
+		call   map[string]any
+		delta  *identifierRequestEffectDelta
+		answer identifierObservedAnswer
+	}{{l, c.left, c.lAnswer}, {r, c.right, c.rAnswer}} {
+		data, _ := side.call["data"].(map[string]any)
+		envelope, _ := data["json"].(map[string]any)
+		event, _ := envelope["event_id"].(string)
+		row, published := identifierAnnouncementsPublished(side.delta)[event]
+		build := side.answer.BuildCommit
+		if side.call["subject"] != any(identifierAnnouncementSubject) || !published || build == "" || build != side.answer.BuiltCommit || row.commit != build {
+			return
+		}
+		want, err := identifierAnnouncementEnvelope(row)
+		if err != nil || !jsonEqualExact(envelope, want) {
+			return
+		}
+		pair[i] = want
+	}
+	if c.announced == nil {
+		c.announced = map[string]*identifierAnnouncementPair{}
+	}
+	c.announced[at] = &pair
+}
+
+// announcedMember is the binding bindAnnouncement gives member of a pair of server.started
+// notifications at path: the member in the data, or a token of the data's raw bytes under it. Each
+// side's value must be its own envelope's, whether or not the two values differ.
+func (c *identifierEffectContext) announcedMember(path, member string) (identifierTimestampBinding, bool) {
+	call, rest, _ := strings.Cut(path, ".")
+	pair := c.announced[call]
+	if pair == nil || !identifierAnnouncementMembers[member] || (rest != "data.json."+member && !strings.HasPrefix(rest, "data.raw.token[")) {
+		return identifierTimestampBinding{}, false
+	}
+	lWant, rWant := pair[0][member], pair[1][member]
+	return identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		if jsonEqualExact(left, lWant) && jsonEqualExact(right, rWant) {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "announcement", Source: "each side's own server.started envelope of the announcement row its window published"})
+			return
+		}
+		res.differ(path+" is not its side's own server.started envelope of the announcement row its window published", identifierGeneratedFact("announcement", path, "value is not its side's own server.started envelope of its published announcement row", left, right))
+	}}, true
 }
 
 // The spans the CI reconcile's listings of a workflow's runs take from their clock
@@ -15339,6 +15525,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		}
 	}
 	ctx.lCalls, ctx.rCalls = leftCalls, rightCalls
+	ctx.assignPublishes(res)
 	compareEffectCounters(leftProbes, rightProbes, res)
 	for _, name := range sortedMapKeys(leftCalls, rightCalls) {
 		l, lok := leftCalls[name]
@@ -16756,8 +16943,26 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if res := compare(b, window(rWin, 40, publish{41, copied, "dispatch-3"}, publish{42, created, "dispatch-3"}, publish{43, sent, draw})); !fails(res, "stream position differs from its place in its source's order") {
 			t.Fatalf("two publishes of one source out of their order must fail: %v", res.Differences)
 		}
-		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{43, sent, "dispatch-server-started-c-1"})); !fails(res, "effect:nats-calls-right[2] has an event id of neither source's form") {
-			t.Fatalf("a publish of neither source's form must fail, named: %v", res.Differences)
+		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{43, sent, "dispatch-server-started-c-1"})); !fails(res, "effect:nats-calls-right[2] has an event id of no source's form") {
+			t.Fatalf("a publish of no source's form must fail, named: %v", res.Differences)
+		}
+		if res := compare(window(lWin, 0, publish{1, sent, "r4p-ci-wh-7401-200"}), window(rWin, 0, publish{1, sent, "r4p-ci-wh-7401-200"})); !fails(res, "effect:nats-calls-left[0] has an event id of no source's form") {
+			t.Fatalf("a publish of no source's form must fail though both sides hold it at one position: %v", res.Differences)
+		}
+		const commit = "b8d5819464c5977c9f4d0c0fa59c2c2935afe957"
+		started := "dispatch-server-started-" + commit + "-1"
+		announced := func(d *identifierRequestEffectDelta) *identifierRequestEffectDelta {
+			found := map[string]any{"seq": json.Number("1"), "commit": commit, "announced_at": d.Window.Start.Add(-time.Second).Format(time.RFC3339Nano), "published_at": nil}
+			published := maps.Clone(found)
+			published["published_at"] = d.Window.Start.Add(time.Second).Format(time.RFC3339Nano)
+			d.Tables["server_build_announcements"] = []r4TableRow{{Key: "seq=1", Columns: map[string]any{"operation": "changed", "before": found, "after": published}}}
+			return d
+		}
+		if res := compare(announced(window(lWin, 10, publish{11, identifierAnnouncementSubject, started}, publish{12, created, "dispatch-3"})), announced(window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, identifierAnnouncementSubject, started}))); !res.Equal {
+			t.Fatalf("the announcement of a row each window published is the announcer's, in its own order: %v", res.Differences)
+		}
+		if res := compare(window(lWin, 10, publish{11, identifierAnnouncementSubject, started}, publish{12, created, "dispatch-3"}), window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, identifierAnnouncementSubject, started})); !fails(res, "effect:nats-calls-right[1] has an event id of no source's form") {
+			t.Fatalf("a server.started publish whose window published no row must fail as no source's: %v", res.Differences)
 		}
 		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{44, sent, draw})); !fails(res, "sequence 43 of its window's range 41..43 holds no notification") {
 			t.Fatalf("a sequence of the window's range no publish holds must fail, named: %v", res.Differences)
@@ -16769,7 +16974,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	t.Run("epoch-milliseconds-bind-inside-each-window", func(t *testing.T) {
 		at := func(win identifierTimeWindow, at time.Time) *identifierRequestEffectDelta {
-			return delta(win, 0, nil, map[string][]map[string]any{"nats": {message(1, fmt.Sprintf(`{"issued_at":%d}`, at.UnixMilli()))}}, nil)
+			return delta(win, 0, nil, map[string][]map[string]any{"nats": {message(1, fmt.Sprintf(`{"event_id":"dispatch-1","issued_at":%d}`, at.UnixMilli()))}}, nil)
 		}
 		l := at(lWin, lWin.Start.Add(500*time.Millisecond))
 		if !equal(l, at(rWin, rWin.Start.Add(500*time.Millisecond)), identifierComparisonConfig{}) {
@@ -17222,7 +17427,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	t.Run("nested-json-binds-only-pairs-the-binder-holds", func(t *testing.T) {
 		const lID, rID = "0195d1a0-3242-7000-8000-0000000000a1", "0195d1a0-3242-7000-8000-0000000000a2"
 		text := func(id string) string {
-			raw, _ := json.Marshal(map[string]string{"payload": fmt.Sprintf(`{"ask_id":%q}`, id)})
+			raw, _ := json.Marshal(map[string]string{"event_id": "dispatch-1", "payload": fmt.Sprintf(`{"ask_id":%q}`, id)})
 			return string(raw)
 		}
 		check := func(pair [2]string) bool {
@@ -18437,7 +18642,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		places := map[string]func(win identifierTimeWindow, id int, src time.Time) *identifierRequestEffectDelta{
 			"notification-payload": func(win identifierTimeWindow, _ int, src time.Time) *identifierRequestEffectDelta {
 				nested, _ := json.Marshal(map[string]string{"created_at": at(src)})
-				data, _ := json.Marshal(map[string]string{"payload": string(nested)})
+				data, _ := json.Marshal(map[string]string{"event_id": "dispatch-1", "payload": string(nested)})
 				return delta(win, 0, nil, map[string][]map[string]any{"nats": {message(1, string(data))}}, nil)
 			},
 			"events-row": func(win identifierTimeWindow, id int, src time.Time) *identifierRequestEffectDelta {
@@ -19494,6 +19699,84 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestIdentifierAnnouncementBindsEachSidesOwnRow holds a pair of server.started notifications, each
+// what its side's process publishes (startup.Envelope, encoded as the bus encodes an envelope) of
+// the server_build_announcements row its window published, to that row (bindAnnouncement): the
+// second the row was announced and its build's short commit bind only where each side's
+// notification is its own row's envelope whole and the row's commit is its own process's build.
+func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
+	t.Parallel()
+	const bBuild, hBuild, third = "b8d5819464c5977c9f4d0c0fa59c2c2935afe957", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61", "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+	start := time.Date(2026, 12, 15, 23, 31, 18, 299_900_000, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(5 * time.Second), End: start.Add(7 * time.Second)}
+	// answer is a window of a process of build holding the envelope startup.Envelope builds of a row
+	// of commit announced 1.3 s before the window, as edit changes it, and, where published, that
+	// row as the window found it unpublished and left it published.
+	answer := func(win identifierTimeWindow, build, commit string, published bool, edit func(*contracts.Envelope)) identifierObservedAnswer {
+		t.Helper()
+		announced := win.Start.Add(-1300 * time.Millisecond)
+		envelope, err := startup.Envelope(commit, 1, announced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if edit != nil {
+			edit(&envelope)
+		}
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tables := map[string][]r4TableRow{}
+		if published {
+			found := map[string]any{"seq": json.Number("1"), "commit": commit, "announced_at": announced.Format(time.RFC3339Nano), "published_at": nil}
+			left := maps.Clone(found)
+			left["published_at"] = win.Start.Add(time.Second).Format(time.RFC3339Nano)
+			tables["server_build_announcements"] = []r4TableRow{{Key: "seq=1", Columns: map[string]any{"operation": "changed", "before": found, "after": left}}}
+		}
+		effects := &identifierRequestEffectDelta{Tables: tables, Probes: map[string]int64{}, Window: win, Calls: map[string][]map[string]any{"nats": {{
+			"stream": "S", "sequence": json.Number("1"), "subject": startup.Subject, "headers": map[string]any{}, "data": identifierEffectPayload(data),
+		}}}}
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: effects, BuildCommit: build, BuiltCommit: build}
+	}
+	compare := func(h identifierObservedAnswer) identifierComparisonResult {
+		binder := newIdentifierIDBinder()
+		if err := binder.BindPair(bBuild, hBuild, "text_tree_builds.build_commit"); err != nil {
+			t.Fatal(err)
+		}
+		return compareIdentifierAnswersUnrecorded(answer(lWin, bBuild, bBuild, true, nil), h, identifierComparisonConfig{Mode: compareBToH, IDBinder: binder})
+	}
+	announcement := func(res identifierComparisonResult, path string) bool {
+		return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+			return b.Kind == "announcement" && strings.HasPrefix(b.Path, path)
+		})
+	}
+	res := compare(answer(rWin, hBuild, hBuild, true, nil))
+	if !res.Equal {
+		t.Fatalf("each side's announcement of the row its window published, by its own build, must bind: %v", res.Differences)
+	}
+	for _, member := range []string{"data.json.issued_at", "data.json.payload_summary", "data.json.payload", "data.raw.token["} {
+		if !announcement(res, "effect:nats-calls[0]."+member) {
+			t.Errorf("%s must bind as each side's own announcement: %v", member, res.Bindings)
+		}
+	}
+	for name, h := range map[string]identifierObservedAnswer{
+		"a-summary-naming-another-build's-short-commit": answer(rWin, hBuild, hBuild, true, func(e *contracts.Envelope) {
+			e.PayloadSummary = "dispatch serves " + bBuild[:7] + " on every server process"
+		}),
+		"an-issued_at-a-second-off-its-own-row": answer(rWin, hBuild, hBuild, true, func(e *contracts.Envelope) { e.IssuedAt += 1000 }),
+		"a-payload-naming-a-third-build": answer(rWin, hBuild, hBuild, true, func(e *contracts.Envelope) {
+			e.Payload = strings.Replace(e.Payload, hBuild, third, 1)
+		}),
+		"a-window-that-published-no-row":      answer(rWin, hBuild, hBuild, false, nil),
+		"a-row-of-a-build-its-process-is-not": answer(rWin, hBuild, third, true, nil),
+	} {
+		if res := compare(h); res.Equal || announcement(res, "effect:nats-calls[0]") {
+			t.Errorf("%s: compared equal or bound as each side's own announcement: %v", name, res.Differences)
+		}
+	}
 }
 
 // TestIdentifierMemLineNamesEachReadingAndEachItCannotRead holds a mem line (identifierMemLine) to
