@@ -31,8 +31,9 @@
 #     therefore a small Python program (scripts/airlock/memscan.py) that starts
 #     `agent-secrets` itself and scans the descendant it started.
 #   - k15 needs no stack at all: it builds the Lean model, prints its theorem statements and
-#     their axioms, runs the comparison fuzz test for ten minutes, and runs the ten mutants it
-#     names through scripts/airlock-mutants.sh.
+#     their axioms, runs the comparison fuzz test for ten minutes with a worker for each CPU the
+#     process may use (fuzz_workers), and runs the ten mutants it names through
+#     scripts/airlock-mutants.sh.
 #
 # Where a check needs a secret the stack does not hold, this script extends the stack's own
 # memory store (the file AIRLOCK_MEMORY_SECRETS_FILE names) at run time and makes every
@@ -54,7 +55,9 @@
 # consumer files come from sjawhar/dotfiles), k6 and k7 need bun, wget, git, uv and the
 # clients scripts/airlock-clients.sh
 # installs (az, gcloud, pulumi and boto3), k9 needs git, k15 needs lake from the Lean toolchain
-# this environment names, and k47 builds two control brokers with go. DEV_BROKER_POSTGRES_URL is
+# this environment names and builds the models command (`go -C tools run ./models/cmd/models
+# cpus`, whose module dependencies go fetches), and k47 builds two control brokers with go.
+# DEV_BROKER_POSTGRES_URL is
 # passed to dev-airlock.sh as it is, so a pod with no container runtime names its test server
 # there.
 # k7 also requires four operator inputs, and refuses to start without them, naming each one
@@ -2576,6 +2579,23 @@ check_k9() {
 # k15
 ###############################################################################################
 
+# fuzz_workers prints the fuzz workers k15's comparison fuzz takes: one for every CPU this process
+# may use, as the models runner gives its own fuzz stage (`models cpus` prints the count). By
+# default Go starts a worker for every CPU it counts, and it counts a box's every CPU where a cgroup
+# above the process's own grants fewer: on a box whose cgroup root granted 8 of 288 CPUs, a
+# two-minute fuzz with no count, run in a scope capped at 24 GiB, started 288 workers and reached
+# that cap, where 8 workers peaked at 2.6 GB and used less than half the CPU time. When the command
+# fails or prints no count, fuzz_workers prints why and returns 1.
+fuzz_workers() {
+	local workers status=0
+	workers="$(go -C "$ENVOY_DIR/../../tools" run ./models/cmd/models cpus 2>"$WORK_DIR/cpus.log")" || status=$?
+	if [ "$status" != 0 ] || ! [[ "$workers" =~ ^[1-9][0-9]*$ ]]; then
+		printf 'models cpus exited %s and printed %q, so no fuzz ran: %s\n' "$status" "$workers" "$(tail -n 1 "$WORK_DIR/cpus.log" 2>/dev/null)"
+		return 1
+	fi
+	printf '%s\n' "$workers"
+}
+
 check_k15() {
 	# The theorems are the ones Axioms.lean names: it holds one `#print axioms` line for each,
 	# and this check reads that list rather than writing a second copy of it, so a theorem
@@ -2647,13 +2667,22 @@ check_k15() {
 	echo "airlock-check: fuzzing the Go airlock against the model for ten minutes..." >&2
 	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/seed-corpus.log" 2>&1
 	local seed_status=$?
-	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -fuzz FuzzAirlock -fuzztime=600s -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
-	local fuzz_status=$?
+	# GOMAXPROCS goes with the workers, since each is a Go process whose scheduler and garbage
+	# collector size themselves from it (fuzz_workers says why the count is given at all).
+	local workers fuzz_status=1 fuzzed
+	if workers="$(fuzz_workers)"; then
+		(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" GOMAXPROCS="$workers" go test -fuzz FuzzAirlock -fuzztime=600s -parallel "$workers" -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
+		fuzz_status=$?
+		fuzzed="-fuzztime=600s with $workers workers exited $fuzz_status"
+	else
+		fuzzed="$workers"
+		printf '%s\n' "$workers" >"$WORK_DIR/fuzz.log"
+	fi
 	observe "the seed corpus comparison exited $seed_status: $(tail -n 2 "$WORK_DIR/seed-corpus.log" | tr '\n' ' ')"
-	observe "ten minutes of fuzzing exited $fuzz_status: $(grep -E '^(ok|FAIL|--- FAIL|fuzz:)' "$WORK_DIR/fuzz.log" | tail -n 3 | tr '\n' ' ')"
+	observe "ten minutes of fuzzing: $fuzzed: $(grep -E '^(ok|FAIL|--- FAIL|fuzz:)' "$WORK_DIR/fuzz.log" | tail -n 3 | tr '\n' ' ')"
 	judge "$([ "$seed_status" = 0 ] && [ "$fuzz_status" = 0 ] && echo 0 || echo 1)" \
 		"the comparison fuzz test passes for ten minutes" \
-		"the seed corpus exited $seed_status and -fuzztime=600s exited $fuzz_status"
+		"the seed corpus exited $seed_status and $fuzzed"
 
 	echo "airlock-check: running the mutants..." >&2
 	# The ten this check names, and no other: verification k15's five Go mutants and two model

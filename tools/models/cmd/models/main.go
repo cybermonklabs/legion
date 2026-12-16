@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/modeltools"
+	"github.com/sjawhar/legion/tools/models/internal/runner"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
@@ -172,6 +173,10 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		return modeltools.Install(cmd.Context(), repo, java, stdout, stderr)
 	})
 	tools.Flags().BoolVar(&java, "java", false, "also install the pinned Java runtime and Apalache")
-	root.AddCommand(validate, list, reads, tools, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout), newBuildGo(dir, stdout, stderr))
+	cpus := &cobra.Command{Use: "cpus", Short: "Print the CPUs this process may use, run's fuzz workers and GOMAXPROCS", Args: usageArgs(cobra.NoArgs), RunE: func(*cobra.Command, []string) error {
+		_, err := fmt.Fprintln(stdout, runner.CPUs)
+		return err
+	}}
+	root.AddCommand(validate, list, reads, tools, cpus, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout), newBuildGo(dir, stdout, stderr))
 	return root
 }
