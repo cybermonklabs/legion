@@ -729,12 +729,17 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 // test leaves owes the settlement its hour-long settle delay kept from running, and Shutdown
 // settling a 400 KB document is seconds of work no render-reuse test reads, since the shadow has
 // closed before the service shuts down (watchRenders). Cut short, the settlement is left to
-// resume, as Shutdown leaves one its budget ends; the shutdown tests hold that path.
+// resume, as Shutdown leaves one its budget ends; the shutdown tests hold that path. That deadline
+// also ends Shutdown's wait for the room's appends, which a test may leave in flight (a published
+// update's persistence call), so a cleanup that runs before the shutdown waits for them first
+// (waitForLandedAppends), under the test's own deadline.
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
+	// Registered after newTestServiceTo's shutdown, so it runs before it.
+	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, renderReuseDocument())

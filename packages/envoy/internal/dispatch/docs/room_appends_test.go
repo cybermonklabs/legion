@@ -614,16 +614,17 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 // version (Ledger.flushThrough), the two typed before it among them, so the held append finds them
 // stored. Every update is stored once and the live write's never a second time, and the stored
 // history decodes with nothing left pending, on the room's first load and on the reload after it
-// is evicted. Each round's steps are gated, not timed, so a further round repeats them. Where a
-// batch's run stops - at a stored, handed or retired instance's update, or at none while a
-// suppression slot is queued - does not change what this scenario stores, so
-// TestABatchRunStopsWhereItsRulesSay holds those stops.
+// is evicted. The history starts past 2^32 (startHistoryPastInt32), so a version these paths hold
+// in a narrower integer fails in round 0. Where a batch's run stops - at a stored, handed or
+// retired instance's update, or at none while a suppression slot is queued - does not change what
+// this scenario stores, so TestABatchRunStopsWhereItsRulesSay holds those stops.
 func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	t.Parallel()
 	const rounds = 2
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	startHistoryPastInt32(t, database, artifactID)
 	appends := &burstStore{VersionedStore: NewPgVersioned(database), room: artifactID}
 	appends.armed.Store(true)
 	service := newShutdownTestService(t, database, appends)
