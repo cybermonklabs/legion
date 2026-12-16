@@ -204,8 +204,8 @@ func TestARestartNeverConfirmsAPhaseTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *
 // Every task of a next change carries the command that starts its role's own working copy at the
 // branch, at every send and on every claim of the issue: each agent session works in a copy of its
 // own, so a turn of the implementer's task that ran the start moved no copy of the tester's, and a
-// copy already at the branch is not moved again (workspace.StartAtBranch). A later send of the same
-// task, after Oh My Pi answered it busy, carries the command again.
+// copy already at the branch is not moved again (workspace.StartAtBranch). The tester's task, sent
+// after the implementer's turn ran to its result, carries the command as the implementer's did.
 func TestEveryTaskOfANextChangeCarriesTheStartOnEveryClaim(t *testing.T) {
 	implementer := newHarnessOf(t, queuedClaim())
 	implementer.restart()

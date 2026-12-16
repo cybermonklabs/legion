@@ -75,12 +75,8 @@ func TestAReadyWorkersPhaseTaskReachesItsAgentAtOnceWhateverTheIssuesOtherAgents
 // task's prompt, is the negotiation and the question of whether the agent is in a turn
 // (promptWithin refuses any other frame), whatever runtime and App identity the daemon is wired
 // with, while the tester is in a turn: a phase task of the implementer, and the first task of a
-// next change, whose start row names the start of the issue's working copy at its branch. The
-// turn of that task, which Oh My Pi starts once it acknowledged the prompt and ends with the
-// prompt's result, raises the issue's mark that a role read its generation's start at the branch
-// (record.Issue.BranchStartedGeneration), which shows the delivery carried the start. The shim's
-// frames race the send's own acknowledgement: the prompt's result raises the mark, or the
-// acknowledgement where the result came first (supervise's raiseBranchStart).
+// next change, whose start row names the start of the role's own working copy at the issue's
+// branch, which the prompt opens with.
 func TestATaskDeliverySendsTheAgentNothingButItsPrompt(t *testing.T) {
 	t.Parallel()
 	t.Run("a phase task while the tester is in a turn", func(t *testing.T) {
