@@ -1448,9 +1448,9 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 // that same credential again (documentSocketStillResolves).
 func (s *server) documentSocketHandler(serve http.HandlerFunc) http.Handler {
 	pattern := documentSocketRoute.Pattern
-	return accesslog.HandlerOn(pattern, s.whileCallerResolves(s.documentSocketStillResolves, s.decideBrokerToken(
+	return accesslog.HandlerOn(pattern, recordSocketCredential(s.whileCallerResolves(s.documentSocketStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(documentSocketRoute,
-			trackTransactions(s.refuseUnstorableParameters(pattern, s.admitDocumentSocketCaller(serve)))))), s.clock(), s.deps.Logger)
+			trackTransactions(s.refuseUnstorableParameters(pattern, s.admitDocumentSocketCaller(serve))))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check

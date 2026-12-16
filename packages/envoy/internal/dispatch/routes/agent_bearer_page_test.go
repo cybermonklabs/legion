@@ -163,8 +163,8 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 
 		request := rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)
 		request.AddCookie(rig.other)
-		if answer := whoamiOfBearer(t, rig.serve(request)); answer.Login != agentBearerOwner {
-			t.Fatalf("whoami under %s's cookie and %s's bearer answered %s, want the bearer's owner: the bearer decides", agentBearerOther, agentBearerOwner, answer.Login)
+		if response := rig.serve(request); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"login":"`+agentBearerOwner+`"`) {
+			t.Errorf("whoami under %s's cookie and %s's bearer answered %d %s, want the bearer's owner: the bearer decides", agentBearerOther, agentBearerOwner, response.Code, response.Body.String())
 		}
 		header := bearerHeader(token.Token)
 		header.Set("Cookie", rig.other.Name+"="+rig.other.Value)
@@ -216,8 +216,56 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		if whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)); whoami.Code != http.StatusUnauthorized {
 			t.Fatalf("whoami under a revoked bearer answered %d %s, want 401", whoami.Code, whoami.Body.String())
 		}
+		withCookie := rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)
+		withCookie.AddCookie(rig.owner)
+		if whoami := rig.serve(withCookie); whoami.Code != http.StatusUnauthorized {
+			t.Fatalf("whoami under a revoked bearer beside the owner's valid cookie answered %d %s, want 401: the bearer decides, and the cookie's person is never answered", whoami.Code, whoami.Body.String())
+		}
 		if read := rig.serve(rig.bearerRequest(http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", token.Token, nil)); read.Code != http.StatusUnauthorized {
 			t.Fatalf("a read under a revoked bearer answered %d %s, want 401", read.Code, read.Body.String())
+		}
+	})
+
+	t.Run("Narrowed token", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Now())
+		opened := fake.Now()
+		rig := newAgentBearerRig(t, fake)
+		token := rig.mint(t, "the agent's page", "person", "approve")
+		peer, scope := rig.openDocument(t, bearerHeader(token.Token))
+		if scope != "read-write" {
+			t.Fatalf("the document socket under the bearer answered %q, want read-write", scope)
+		}
+		// The third heartbeat armed proves the socket found its token as admitted at the first
+		// (the Revoke row says why).
+		first := opened.Add(agentBearerHeartbeat)
+		awaitArmed(t, fake, first, 1)
+		fake.Set(first)
+		awaitArmed(t, fake, first.Add(agentBearerHeartbeat), 1)
+		fake.Set(first.Add(agentBearerHeartbeat))
+		next := first.Add(2 * agentBearerHeartbeat)
+		awaitArmed(t, fake, next, 1)
+		select {
+		case <-peer.Ended:
+			t.Fatal("the document socket closed while its token held what admitted it")
+		default:
+		}
+
+		// The person narrows the token in place, as Settings does, to a set without person.
+		if narrowed := rig.cookieRequest(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID, map[string]any{"scopes": []string{"p0"}}); narrowed.Code != http.StatusOK {
+			t.Fatalf("narrow the token: %d %s", narrowed.Code, narrowed.Body.String())
+		}
+		// A heartbeat already under way may close it; else the heartbeat at next does. Moving
+		// through next and the heartbeat after it, the socket must have ended once the one after
+		// those is armed or the socket is gone.
+		for _, at := range []time.Time{next, next.Add(agentBearerHeartbeat)} {
+			if endedOrArmed(t, fake, peer.Ended, at) {
+				break
+			}
+			fake.Set(at)
+		}
+		if !endedOrArmed(t, fake, peer.Ended, next.Add(2*agentBearerHeartbeat)) {
+			t.Fatal("the document socket of a token narrowed to no person scope stayed open through the heartbeat after its narrowing, want it closed at the first heartbeat after it")
 		}
 	})
 
@@ -226,15 +274,39 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		rig := newAgentBearerRig(t, nil)
 		caller := ciphertokentest.NewCaller(t)
 		const token = "a-broker-token-acting-for-the-owner"
-		rig.broker.Says(token, ciphertoken.Introspection{
+		answer := ciphertoken.Introspection{
 			Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
 			ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
 			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
-		})
+		}
+		rig.broker.Says(token, answer)
+		// The page's identity read names the present (event_head), so it refuses what every read
+		// of the present refuses: an approve-only token, and a token narrowed to reading as of a
+		// cut, each of which acts for its person.
+		approveOnly, cut := answer, answer
+		approveOnly.Scope = ciphertoken.ScopeApprove
+		cut.ProjectScope, cut.Scope, cut.AsOf = "read-person", "read person", "2026-11-18T09:30:00.123456Z"
+		for _, limited := range []struct {
+			name, code string
+			answer     ciphertoken.Introspection
+		}{
+			{"an approve-only token", contracts.DispatchApproveOnlyToken, approveOnly},
+			{"a token that reads as of a cut", contracts.DispatchAsOfTokenNotServed, cut},
+		} {
+			rig.broker.Says(limited.name, limited.answer)
+			signed := caller.Signed(t, http.MethodGet, agentBearerOrigin+"/auth/whoami", limited.name)
+			request := httptest.NewRequest(http.MethodGet, agentBearerOrigin+"/auth/whoami", nil)
+			request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+			request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+			if refused := rig.serve(request); refused.Code != http.StatusForbidden || refusalCode(refused) != limited.code {
+				t.Fatalf("whoami under %s answered %d %s, want 403 %s", limited.name, refused.Code, refused.Body.String(), limited.code)
+			}
+		}
 		// A document no room holds, so a socket the credential admits is answered 404 rather than
 		// upgraded on a recorder.
 		absent := "/ws/doc/00000000-0000-0000-0000-000000000001"
-		for _, path := range []string{"/auth/whoami", absent} {
+		for _, presentation := range []struct{ path string }{{"/auth/whoami"}, {absent}} {
+			path := presentation.path
 			signed := caller.Signed(t, http.MethodGet, agentBearerOrigin+path, token)
 			presented := func() *httptest.ResponseRecorder {
 				request := httptest.NewRequest(http.MethodGet, agentBearerOrigin+path, nil)
@@ -242,8 +314,14 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 				request.Header.Set("DPoP", signed.Header.Get("DPoP"))
 				return rig.serve(request)
 			}
-			if first := presented(); first.Code == http.StatusUnauthorized {
-				t.Fatalf("GET %s under a broker token with a fresh proof answered %d %s, want it admitted", path, first.Code, first.Body.String())
+			// The fresh proof is admitted: whoami answers the owner, and the socket passes to the
+			// document service, which answers 404 for a document no room holds.
+			want := http.StatusOK
+			if path == absent {
+				want = http.StatusNotFound
+			}
+			if first := presented(); first.Code != want || (path != absent && !strings.Contains(first.Body.String(), `"login":"`+agentBearerOwner+`"`)) {
+				t.Fatalf("GET %s under a broker token with a fresh proof answered %d %s, want %d as its person", path, first.Code, first.Body.String(), want)
 			}
 			if spent := presented(); spent.Code != http.StatusUnauthorized {
 				t.Fatalf("GET %s under a broker token whose proof was already used answered %d %s, want 401", path, spent.Code, spent.Body.String())
@@ -628,14 +706,39 @@ func openBearerLiveSocket(t *testing.T, serverURL, token string) *bearerLiveSock
 // awaitBothArmed waits until both sockets of the revoke row have armed their heartbeat at at.
 func awaitBothArmed(t *testing.T, fake *clocktest.Fake, at time.Time) {
 	t.Helper()
-	testwait.Until(t, "both sockets to arm their heartbeat at "+at.Format(time.RFC3339Nano)+" (the deadlines armed)", func() ([]time.Time, bool) {
+	awaitArmed(t, fake, at, 2)
+}
+
+// awaitArmed waits until n timers of the server's clock are armed for at.
+func awaitArmed(t *testing.T, fake *clocktest.Fake, at time.Time, n int) {
+	t.Helper()
+	testwait.Until(t, strconv.Itoa(n)+" sockets to arm their heartbeat at "+at.Format(time.RFC3339Nano)+" (the deadlines armed)", func() ([]time.Time, bool) {
 		armed := fake.Armed()
-		count := 0
-		for _, deadline := range armed {
-			if deadline.Equal(at) {
-				count++
-			}
-		}
-		return armed, count >= 2
+		return armed, armedAt(armed, at) >= n
 	})
+}
+
+// endedOrArmed waits until ended closes or a timer of the server's clock is armed for at, and
+// answers whether ended closed.
+func endedOrArmed(t *testing.T, fake *clocktest.Fake, ended <-chan struct{}, at time.Time) bool {
+	t.Helper()
+	return testwait.Until(t, "the socket's end, or its heartbeat armed at "+at.Format(time.RFC3339Nano), func() (bool, bool) {
+		select {
+		case <-ended:
+			return true, true
+		default:
+			return false, armedAt(fake.Armed(), at) > 0
+		}
+	})
+}
+
+// armedAt counts the deadlines of armed at at.
+func armedAt(armed []time.Time, at time.Time) int {
+	count := 0
+	for _, deadline := range armed {
+		if deadline.Equal(at) {
+			count++
+		}
+	}
+	return count
 }
