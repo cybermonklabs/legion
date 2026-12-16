@@ -1,0 +1,3 @@
+# An external test that stays external at this head (#9806 converts it later): it runs in every job,
+# so a job tells a cache hit from a run.
+//packages/daemon/internal/testpg/pgplan:pgplan_test
