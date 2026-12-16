@@ -39,7 +39,7 @@ Uncovered host, browser-payload, Docker/kernel and test-owned service dependenci
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
 `LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
 The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
-Both ordinary and fresh execution use this same frozen configuration.
+`ordinary` refuses a runtime.bazelrc whose SHA-256 is not the one `service` recorded, and runs with that frozen configuration.
 
 ## Execution, evidence and verdict
 
@@ -47,13 +47,13 @@ Both ordinary and fresh execution use this same frozen configuration.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 
-`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
+`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json`, into the directory the leg uploads, since bazel-testlogs is outside it.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
 A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
-A leg that runs no `bazel test` writes no ledger, and the daily fresh run keeps its own under `fresh/go-test-events/`.
+A leg that runs no `bazel test` writes no ledger.
 The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
 A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
 If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
@@ -76,12 +76,3 @@ The largest actions now reserve what they were measured to use:
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests and the stale-bound session test make are not compiled from nothing.
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
-
-## Scheduled ordinary and fresh comparison
-
-Only scheduled main runs `daily`: an ordinary cached run followed by a fresh run of that leg's `daily-compare` tests with every cache read disabled.
-Before starting it, the leg verifies that runtime.bazelrc still has the SHA-256 frozen by `service`.
-It compares the ordinary and fresh BEPs with `bazel-cache daily` once.
-An empty daily set writes `leg/daily/empty` and invokes neither the fresh run nor the comparator.
-When a daily pair is owed, the leg requires a complete PASS from both BEPs and comparator status 0.
-The artifact holds `ordinary/`, `fresh/` and `daily/` together so the comparison can be read from the actual executions.

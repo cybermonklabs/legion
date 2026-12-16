@@ -7,9 +7,9 @@
 //	test-times table --pack-runs <ids> --artifacts <dir> [flags]
 //
 // Each run directory holds run.json, its bazel-bep-* artifacts and, for
-// --ordinary-runs or --pair-runs, jobs.json. Successful legs' job durations
-// determine the ordinary and pair limits at 1.5 times the longest, rounded up
-// to five minutes. Their longest setup duration supplies setup_minutes.
+// --ordinary-runs, jobs.json. Successful legs' job durations determine the
+// ordinary limit at 1.5 times the longest, rounded up to five minutes. Their
+// longest setup duration supplies setup_minutes.
 // A missing measurement leaves the corresponding limit pending.
 package main
 

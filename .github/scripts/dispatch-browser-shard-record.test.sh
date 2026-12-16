@@ -279,7 +279,7 @@ check "names the invalid lane" "$(contains "$out" 'invalid browser lane: referen
 # file URI is escaped; the declared output name and restored destination stay literal.
 native_output_fixture() {
   local dir live
-  dir=$(output_fixture "$1" 1 full "${2:-remote}")
+  dir=$(output_fixture "$1" 1 full "$2")
   live="$dir/live/testlogs/packages/dispatch/e2e_full_shard_1"
   printf '\211PNG\r\n\032\n\000attachment bytes\n' > "$dir/source/test-results/reading pane-rewriting.png"
   printf '\000percent, plus, hash and UTF-8\n' > "$dir/source/test-results/100%20+hash#café.png"
@@ -306,52 +306,6 @@ for file in "test-results/reading pane-rewriting.png" "test-results/100%20+hash#
   check "restores $file byte for byte" \
     "$(cmp -s "$dir/source/$file" "$dir/restored/$file" && echo true || echo false)"
 done
-
-# The shared action keeps the first invocation here before a daily fresh run overwrites
-# live Bazel testlogs. Its retained output, not that newer live file, belongs to this BEP.
-snapshot_fixture() {
-  local dir live snapshot
-  dir=$(native_output_fixture "$1")
-  live="$dir/live/testlogs/packages/dispatch/e2e_full_shard_1"
-  snapshot="$dir/testlogs/packages/dispatch/e2e_full_shard_1"
-  mkdir -p "$snapshot" "$dir/daily"
-  cp -R "$live/." "$snapshot/"
-  echo "fresh execution" > "$live/test.outputs/leg-report/blob-report/report-shard-1.zip"
-  echo "fresh attachment" > "$live/test.outputs/test-results/reading pane-rewriting.png"
-  echo "fresh escaped attachment" > "$live/test.outputs/test-results/100%20+hash#café.png"
-  echo "$dir"
-}
-
-echo "case: a daily comparison restores the first invocation's retained output"
-dir=$(snapshot_fixture retained-first)
-run_outputs "$dir" 1 full
-check "restores successfully" "$(is "$status" 0)"
-check "does not borrow the fresh invocation's live output" \
-  "$(is "$(cat "$dir/restored/leg-report/blob-report/report-shard-1.zip")" "full shard-1 blob")"
-check "restores the retained spaced attachment byte for byte" \
-  "$(cmp -s "$dir/source/test-results/reading pane-rewriting.png" \
-    "$dir/restored/test-results/reading pane-rewriting.png" && echo true || echo false)"
-check "restores the retained escaped attachment byte for byte" \
-  "$(cmp -s "$dir/source/test-results/100%20+hash#café.png" \
-    "$dir/restored/test-results/100%20+hash#café.png" && echo true || echo false)"
-
-echo "case: missing retained output cannot borrow an existing fresh output"
-dir=$(snapshot_fixture retained-missing)
-rm "$dir/testlogs/packages/dispatch/e2e_full_shard_1/test.outputs/leg-report/blob-report/report-shard-1.zip"
-run_outputs "$dir" 1 full
-check "fails" "$(is "$status" 1)"
-check "names the missing first-invocation output" \
-  "$(contains "$out" 'Bazel did not materialize test.outputs/leg-report/blob-report/report-shard-1.zip')"
-check "keeps the first invocation's available diagnostics" \
-  "$(is "$(cat "$dir/restored/dispatch-e2e-record/weed.log")" "full store log")"
-
-echo "case: a daily run with no first-invocation snapshot is refused"
-dir=$(output_fixture no-retained-first 1 full remote)
-mkdir "$dir/daily"
-run_outputs "$dir" 1 full
-check "fails" "$(is "$status" 1)"
-check "names the missing first-invocation snapshot" \
-  "$(contains "$out" 'daily comparison has no retained first-invocation test outputs')"
 
 # The existing native CI invocation of this harness also covers the target lifecycle.
 bash "$script_dir/dispatch-browser-shard-suite.test.sh"

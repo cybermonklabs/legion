@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Restore one browser shard target's cached test outputs for the existing artifact uploads.
 # The BEP names every file Bazel materialized, after execution or test-result reuse alike.
-# Prefer the shared action's retained first invocation when a daily run overwrites live testlogs.
-# Never borrow a previous lane's RUNNER_TEMP files or a fresh comparison's live output.
+# Never borrow a previous lane's RUNNER_TEMP files.
 #
 #   dispatch-browser-shard-outputs.sh <shard> <full|pull-request> <bep.json>
 #
@@ -29,26 +28,18 @@ if [ ! -s "$bep" ]; then
   echo "::error::$label (shard-$shard): no Bazel result file at $bep" >&2
   exit 1
 fi
-retained="$(dirname "$bep")/testlogs"
-if [ -d "$(dirname "$bep")/daily" ] && [ ! -d "$retained" ]; then
-  echo "::error::$label (shard-$shard): daily comparison has no retained first-invocation test outputs" >&2
-  exit 1
-fi
 if ! files=$(jq -ers --arg label "$label" '
   [.[] | select(.id.testResult.label == $label)] |
   if length != 1 then error("expected one test result for " + $label)
-  else .[0].testResult.testActionOutput as $outputs |
-    ([$outputs[]? | select(.name == "test.log")] |
-      if length > 1 then error("ambiguous test.log for " + $label) else .[0].uri // "" end) as $log |
-    $outputs[]? | select(.name | startswith("test.outputs/")) |
-    [.name, .uri, $log] | @tsv
+  else .[0].testResult.testActionOutput[]? | select(.name | startswith("test.outputs/")) |
+    [.name, .uri] | @tsv
   end' "$bep"); then
   echo "::error::$label (shard-$shard): could not read its cached test outputs from $bep" >&2
   exit 1
 fi
 
 failed=0
-while IFS=$'\t' read -r name uri log; do
+while IFS=$'\t' read -r name uri; do
   [ -n "$name" ] || continue
   relative=${name#test.outputs/}
   case "/$relative/" in
@@ -66,18 +57,6 @@ while IFS=$'\t' read -r name uri log; do
   # Bazel percent-encodes a file URI's path, such as a space in an attachment name.
   if [[ $source == *%* ]]; then
     source=$(python3 -c 'import sys, urllib.parse; sys.stdout.buffer.write(urllib.parse.unquote_to_bytes(sys.argv[1]))' "$source")
-  fi
-  if [ -d "$retained" ]; then
-    # The shared action snapshots this invocation before its daily fresh run can overwrite
-    # Bazel's live testlogs. Every output is relative to this result's own test.log directory.
-    if [[ $log != file://*/testlogs/*/test.log ]]; then
-      echo "::error::$label (shard-$shard): no retained testlogs mapping for $log" >&2
-      failed=1
-      continue
-    fi
-    testdir=${log#*/testlogs/}
-    testdir=${testdir%/test.log}
-    source="$retained/$testdir/$name"
   fi
   if [[ $uri != file:///* ]] || [ ! -f "$source" ]; then
     echo "::error::$label (shard-$shard): Bazel did not materialize $name at $source" >&2

@@ -11,12 +11,12 @@ Each test's `Elapsed` is its own logged duration, while the package terminal's `
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 A cache hit runs nothing, so a reused pass contributes no execution events to this run.
 A run recorded before every Go test ran in the test legs may also hold `go-test-events-<job id>` artifacts, which its standalone Go jobs uploaded: one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
-A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`, the ordinary and the fresh run alike.
+A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`.
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
 The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record actual job-service images and settings, including preparation's extra Postgres, in the frozen runtime rc file.
-Both the ordinary and fresh test invocation read its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
+The ordinary test invocation reads its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
 When CI supplies `LEGION_TEST_RUNTIME_ID`, it identifies `.github/ci-images.yaml`, `.github/ci-tools.yaml` and `.bazelrc` option lines, not its comments or blank lines.
 The caller's whole workflow file is not a runtime identity, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
 Prove consumed runtime values with the executed test spawn's compact log or the actual test's observed environment, not `bazel aquery`: an analysis query does not expose the executed test environment, and `test:ci` lines do not apply to it.

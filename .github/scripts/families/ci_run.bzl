@@ -12,7 +12,7 @@ def ci_run_targets():
     # edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), what prepare
     # readies from the part (the Go modules, the listener and held-port image
     # builds, gh_read_test's Runner.Worker case and the contract-order stamp), the frozen
-    # runtime.bazelrc, the ordinary run, the scheduled daily pair and the leg verdict. Stand-in
+    # runtime.bazelrc, the ordinary run, the scheduled run of main and the leg verdict. Stand-in
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.

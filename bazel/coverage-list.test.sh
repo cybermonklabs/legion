@@ -410,20 +410,6 @@ check "one query, of the seven targets the legs ran" \
   "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
 check "and of the inner tests in their data" "$(contains "$(cat "$work/stub.log")" 'labels(data, $ran)')"
 
-echo "case: a leg's fresh run is read beside its ordinary one"
-mkdir -p "$work/bep-fresh"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-fresh/"
-mkdir -p "$work/bep-fresh/bazel-bep-test-arm64-1/fresh"
-cp "$data/bep/bazel-bep-test-x86_64-1/ordinary/bep.json" "$work/bep-fresh/bazel-bep-test-arm64-1/fresh/bep.json"
-status=0
-list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-fresh.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-fresh" --root "$root" 2> "$work/err") || status=$?
-check "exits 0" "$(is "$status" 0)"
-check "the fresh run's target is the leg's, under the race flag its command line gave" \
-  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}test-arm64/arm64${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
-check "and the ordinary run's targets are still listed" \
-  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}test-arm64/arm64${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
-
 # The graph of the service owners bazel/go/defs.bzl and bazel/sh/defs.bzl write, as bazel query
 # --output=streamed_jsonproto prints it: a Go owner's public service_test holds its ci-inner Go test
 # in data and runs it through its manual runner, tagged ci-service-inner; a timed owner's public

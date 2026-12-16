@@ -96,11 +96,11 @@ output shapes of the CI before Bazel chose the jobs' work):
 
 --from-bep <dir>: the head's list from a run under Bazel, from what `gh run download -p
 'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<leg> artifact a test leg of ci.yaml uploads
-(.github/scripts/ci-leg.sh), its ordinary/bep.json and, where the leg ran the daily fresh pair,
-its fresh/bep.json, its job read against the units (a job id holds dashes) and its unit the job's
-one unit. Its testResult events are the targets the leg ran; its canonical command line, which
-holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`), says the
-tags and race those Go targets ran under, with each target's own gotags and race. The tests each
+(.github/scripts/ci-leg.sh), its ordinary/bep.json, its job read against the units (a job id holds
+dashes) and its unit the job's one unit. Its testResult events are the targets the leg ran; its
+canonical command line, which holds the build settings each --config expands to
+(`--@@rules_go+//go/config:race=true`), says the tags and race those Go targets ran under, with
+each target's own gotags and race. The tests each
 target holds are read from the head's graph, as --from-graph reads them (`bazel query` of those
 labels and of the inner tests in their data).
 
@@ -1367,10 +1367,10 @@ def from_graph(checkout, units_file):
 
 
 def bep_legs(directory, units):
-    """((job, unit, leg), bep.json) of each run each bazel-bep-<job>-<leg> artifact holds, which a
-    test leg of ci.yaml uploads (.github/scripts/ci-leg.sh): ordinary/bep.json, and fresh/bep.json
-    where the leg ran the daily fresh pair; a leg whose part was empty holds neither. The job is
-    read against the units, since a job's id holds dashes, and the unit is the job's one unit."""
+    """((job, unit, leg), bep.json) of each bazel-bep-<job>-<leg> artifact's ordinary/bep.json, which
+    a test leg of ci.yaml uploads (.github/scripts/ci-leg.sh); a leg whose part was empty holds none.
+    The job is read against the units, since a job's id holds dashes, and the unit is the job's one
+    unit."""
     prefixes = {f"bazel-bep-{job}-": job for job in units}
     for path in sorted(Path(directory).glob("bazel-bep-*")):
         if not path.is_dir():
@@ -1383,10 +1383,9 @@ def bep_legs(directory, units):
         if len(units[job]) != 1:
             raise Failed(f"{path.name}: the job {job} has {len(units[job])} units, and a leg's artifact names none of them")
         unit = next(iter(units[job]))
-        for run in ("ordinary", "fresh"):
-            bep = path / run / "bep.json"
-            if bep.is_file():
-                yield (job, unit, int(path.name[len(prefix):])), bep
+        bep = path / "ordinary" / "bep.json"
+        if bep.is_file():
+            yield (job, unit, int(path.name[len(prefix):])), bep
 
 
 def read_bep(path):

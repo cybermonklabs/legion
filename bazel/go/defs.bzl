@@ -246,8 +246,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
 
     A deadline, a check, a tag or tools gives it one public shell test and one ci-inner Go test.
     tools and cacheable belong to this target. The public test runs the inner with args, env and
-    env_inherit, and carries the class, execution and daily-compare tags. Every Go test binary
-    takes -test.paniconexit0 first, as go test passes it."""
+    env_inherit, and carries the class and execution tags. Every Go test binary takes
+    -test.paniconexit0 first, as go test passes it."""
     all_files()
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
@@ -412,7 +412,6 @@ def anchored(names):
 # part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags", "target_compatible_with"]
 _BUILD_INHERITS = ["env", "x_defs", "gc_goopts"]
-_OWN_TAGS = ["daily-compare"]
 
 def _of(name, of):
     """Return of's public test and its Go build rule, which differ only for a wrapper."""
@@ -439,14 +438,14 @@ def _service_inheritance(public):
     return _services_of(service), [tag[len(_JOB_SERVICE_TAG):] for tag in tags if tag.startswith(_JOB_SERVICE_TAG)]
 
 def _inherit(attrs, public, build, cacheable):
-    """Take only missing attributes. Pairing and opting out of external are each target's own."""
+    """Take only missing attributes. Opting out of external is each target's own."""
     for attr in _PART_INHERITS:
         service = _service_of(public)
         source = build if attr in _BUILD_INHERITS else (service if attr == "env_inherit" and service else public)
         if attr not in attrs and source.get(attr):
             value = source[attr]
             if attr == "tags":
-                value = [tag for tag in value if tag not in _OWN_TAGS and not (service and (tag == "block-network" or tag.startswith(_JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
+                value = [tag for tag in value if not (service and (tag == "block-network" or tag.startswith(_JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
 def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, **kwargs):
@@ -456,7 +455,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     attributes from its public test. A deadline is inherited unless this part gives its own;
     deadline = 0 gives it none, for a part that is no test run of its own (a rig's executable,
     which its runner calls with test flags, so it must be the Go test binary, not a wrapper).
-    Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
+    Tools and check are per target. cacheable drops an inherited external tag,
     never an explicitly supplied one, nor one a service owner's public test gives, which keeps no
     sandbox exit to show what the external stands for (service_test_tags). Explicit data replaces
     of's data plus all_files and pins."""

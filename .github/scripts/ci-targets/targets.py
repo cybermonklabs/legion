@@ -69,14 +69,13 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare. The leg's
-     preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
-     the labels, so a target gets a preparation by declaring it.
-  6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
-     pair limit on the scheduled run of main, which runs the daily pair), else its setup plus
-     LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the leg holds a
-     test whose own deadline (its tag deadline:<seconds>) plus the family's setup is longer, that.
-     GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
+     DISPATCH_BUILD_CACHE in env_inherit. The leg's preparation (.github/scripts/ci-leg.sh,
+     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
+     by declaring it.
+  6. Each leg's time limit, in minutes: its family's limit from the table where it names one, else
+     its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the
+     leg holds a test whose own deadline (its tag deadline:<seconds>) plus the family's setup is
+     longer, that. GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate); and browser-expected.json,
@@ -445,10 +444,10 @@ def data_reach(labels, rules):
     return reach
 
 
-def limit_minutes(table, job, pair):
+def limit_minutes(table, job):
     """The family's limit from the table (None where it names none) and its setup minutes."""
     limits = ((table or {}).get("limits") or {}).get(job) or {}
-    limit = limits.get("pair_minutes" if pair else "ordinary_minutes")
+    limit = limits.get("ordinary_minutes")
     setup = limits.get("setup_minutes")
     return (limit if isinstance(limit, int) and limit > 0 else None,
             setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
@@ -538,13 +537,12 @@ def select(args):
 
     selected = [label for labels in chosen.values() for label in labels]
     reach = data_reach(selected, tests)
-    pair = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts = {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job, pair)
+        limit, setup = limit_minutes(table, job)
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -569,7 +567,6 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
-                "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]

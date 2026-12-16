@@ -637,7 +637,7 @@ jobs:
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
       - &ordinary
         name: Run this leg's ordinary bazel test
-        env: &test-env
+        env:
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
@@ -645,12 +645,7 @@ jobs:
       - &evidence
         name: Keep the ordinary run's evidence
         if: always()
-        run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
-      - &daily
-        name: Run the daily fresh pair and compare it with the ordinary run
-        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
-        env: *test-env
-        run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
+        run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}"
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
@@ -893,7 +888,6 @@ jobs:
       - *service
       - *ordinary
       - *evidence
-      - *daily
       - *upload
       - *verdict
 
@@ -934,7 +928,6 @@ jobs:
       - *service
       - *ordinary
       - *evidence
-      - *daily
       - *upload
       - *verdict
 

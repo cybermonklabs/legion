@@ -2,8 +2,7 @@
   "head": "61b3bdad9f8fbb7a1b7ec275b0651d1fa9c52825",
   "runs": {
     "pack": ["49384048764", "49384059347", "49384068897", "49422519350"],
-    "ordinary": [],
-    "pair": ["49384048764", "49384059347", "49384068897"]
+    "ordinary": []
   },
   "supplemental_heads": {
     "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
@@ -2475,17 +2474,14 @@
   "limits": {
     "test-arm64": {
       "ordinary_minutes": null,
-      "pair_minutes": 180,
       "setup_minutes": null
     },
     "test-browser": {
       "ordinary_minutes": null,
-      "pair_minutes": 160,
       "setup_minutes": null
     },
     "test-x86_64": {
       "ordinary_minutes": null,
-      "pair_minutes": 145,
       "setup_minutes": null
     }
   }
