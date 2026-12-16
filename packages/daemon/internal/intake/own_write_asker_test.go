@@ -536,6 +536,7 @@ func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 // and held uncommitted, the write's record waits on it, and once it commits the write is sent under
 // that row, which this call did not record.
 func TestAWriteRecordsItsRowAtReadCommittedWhateverTheDatabasesDefault(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	base := migratedPool(t)
 	config := base.Config()
@@ -581,7 +582,8 @@ func TestAWriteRecordsItsRowAtReadCommittedWhateverTheDatabasesDefault(t *testin
 	}()
 	testwait.Eventually(t, "the second write's record to wait on the first's uncommitted row", func() bool {
 		var waiting bool
-		err := base.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting)
+		err := base.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`,
+			pid).Scan(&waiting)
 		return err == nil && waiting
 	})
 	if err := holder.Commit(ctx); err != nil {
