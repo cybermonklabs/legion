@@ -156,7 +156,8 @@ test("an inline full answered result gives its question, record and unread reply
     ).filter(
       (element) =>
         element.tagName === "SPAN" &&
-        !element.matches(`.block, .inline-block, .${WRAPPING_NAME_CLASS}`) &&
+        !element.matches(".block, .inline-block") &&
+        element.className !== WRAPPING_NAME_CLASS &&
         !element.parentElement?.matches(".flex, .inline-flex, .grid, .inline-grid")
     );
     expect(
