@@ -1,0 +1,16 @@
+# budget-304-charged: a 304 is counted as charged, so the revalidations that cost the budget
+# nothing read as spent requests and the saving the gateway exists for disappears from the counts.
+# must fail: TestA304IsNotCharged
+# Applied with patch -p1 from a copy.
+--- a/packages/github/gateway/budget/budget.go
++++ b/packages/github/gateway/budget/budget.go
+@@ -90,7 +90,8 @@
+ // Upstream records one request the gateway made to GitHub: its line, its count and its counter's
+ // window. A window whose reset passed more than a minute ago is dropped here, not by a timer.
+ func (b *Budget) Upstream(r Receipt) {
+-	r.Charged = r.Status != http.StatusNotModified && !r.JWT
++	// MUTANT: a 304 is charged as any other answer.
++	r.Charged = !r.JWT
+ 	b.log.Info("github gateway: a call to GitHub",
+ 		slog.Int64("installation", r.Installation), slog.String("resource", r.Resource), slog.Int64("reset", r.Reset),
+ 		slog.Int("used", r.Used), slog.Int("remaining", r.Remaining), slog.Int("limit", r.Limit),

@@ -1,0 +1,45 @@
+# budget-one-core-window: an installation's core requests are one window, at whichever reset was
+# read last, so the two core counters GitHub runs at once overwrite each other and neither shows
+# what it has left.
+# must fail: TestTwoCoreCountersAreTwoWindows
+# Applied with patch -p1 from a copy.
+--- a/packages/github/gateway/budget/budget.go
++++ b/packages/github/gateway/budget/budget.go
+@@ -113,21 +113,23 @@
+ 	defer b.mu.Unlock()
+ 	now := b.now().Unix()
+ 	changed := map[series]bool{}
+-	for key := range b.windows {
+-		if now-key.reset > dropAfter {
++	for key, window := range b.windows {
++		if now-window.Reset > dropAfter {
+ 			delete(b.windows, key)
+-			changed[key.series()] = true
++			changed[windowKey{key.installation, key.resource, window.Reset}.series()] = true
+ 		}
+ 	}
+ 	if known && !r.JWT && now-r.Reset <= dropAfter {
+-		key := windowKey{r.Installation, r.Resource, r.Reset}
++		// MUTANT: one window per installation and resource, at the reset last read.
++		key := windowKey{r.Installation, r.Resource, 0}
+ 		window, ok := b.windows[key]
+ 		if !ok {
+ 			window = &Window{Installation: r.Installation, Resource: r.Resource, Reset: r.Reset}
+ 			b.windows[key] = window
+ 		}
++		window.Reset = r.Reset
+ 		window.Used, window.Limit = max(window.Used, r.Used), r.Limit
+-		changed[key.series()] = true
++		changed[windowKey{r.Installation, r.Resource, r.Reset}.series()] = true
+ 	}
+ 	for s := range changed {
+ 		b.export(s)
+@@ -138,7 +140,7 @@
+ func (b *Budget) export(s series) {
+ 	var latest *Window
+ 	for key, window := range b.windows {
+-		if key.series() == s && (latest == nil || window.Reset > latest.Reset) {
++		if (windowKey{key.installation, key.resource, window.Reset}).series() == s && (latest == nil || window.Reset > latest.Reset) {
+ 			latest = window
+ 		}
+ 	}
