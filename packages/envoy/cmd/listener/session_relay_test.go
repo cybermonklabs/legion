@@ -940,6 +940,34 @@ func TestRelayRunWakeHeardLateForARegistrationItsRestartReadCostsNoRetryStep(t *
 	}
 }
 
+// A run that returns on its own reports no wake for a registration its last restart already read,
+// so the loop starts no run in its place for it, and still reports one for a registration that
+// restart did not read (relayRun.exit, relayRun.owes). Reported, the first restarted the
+// session's consumer for nothing new, and could do so while another listener deleted and created
+// that consumer again, as the retry wait's restart did before it dropped such a wake.
+func TestRelayRunExitReportsOnlyAWakeItsRestartDidNotRead(t *testing.T) {
+	t.Parallel()
+	rig, read := newRestartableRun(t, "ses_exit_wake_read_")
+	heard := rig.relays.delivery.mark()
+	rig.restartRun(t, read)
+	if !read.wake(heard) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	if got, woken := read.exit(); woken {
+		t.Fatalf("the run's exit reported the wake of mark %d, of a registration its restart (mark %d) read", got, read.restartedAt.Load())
+	}
+
+	unread := &relayRun{sessionID: read.sessionID, resume: make(chan uint64, 1)}
+	rig.restartRun(t, unread)
+	after := rig.relays.delivery.mark()
+	if !unread.wake(after) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	if got, woken := unread.exit(); !woken || got != after {
+		t.Fatalf("the run's exit reported a wake %t of mark %d, want the wake of mark %d, of a registration after its restart (mark %d)", woken, got, after, unread.restartedAt.Load())
+	}
+}
+
 // A paused run waits its whole pause backoff out when the wake sent before the pause began is for
 // a registration heard before the frame it paused on went out (relayRun.waitPause takes that wake
 // and drops it), so such a registration costs the session no step of its backoff, and only one
