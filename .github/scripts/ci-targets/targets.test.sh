@@ -13,7 +13,9 @@
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, and on pull_request an empty answer: an impacted file naming no target of this
-# repository, and a change whose impacted targets hold no test, where an empty change passes), the
+# repository, and a change whose impacted targets hold no test, where an empty change passes; a
+# failed bazel query, which names Bazel's lines for each missing label and the rule naming it, or
+# where Bazel names none, the one impacted label whose query alone fails), the
 # legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
 # never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
 # one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags and
@@ -88,6 +90,20 @@ FAKE_BAZEL = textwrap.dedent(r'''
             sys.exit(f"fake bazel: a query loaded an external label: {text}")
     else:
         sys.exit(f"fake bazel: unexpected query {text!r}")
+    # A rule whose data names labels the graph does not hold fails the query as Bazel does, naming
+    # each missing label and the rule; a rule marked silent fails it naming neither.
+    answered = [label for label in labels if label in graph]
+    missing = [(label, gone) for label in answered for gone in graph[label].get("missing_data", [])]
+    silent = [label for label in answered if graph[label].get("silent_failure")]
+    if missing or silent:
+        sys.stderr.write("Loading: 0 packages loaded\n")
+        for label, gone in missing:
+            package, name = gone[2:].split(":")
+            sys.stderr.write(f"ERROR: /work/{label[2:].split(':')[0]}/BUILD.bazel:10:8: no such target '{gone}': target "
+                             f"'{name}' not declared in package '{package}' defined by /work/{package}/BUILD.bazel "
+                             f"and referenced by '{label}'\n")
+        sys.stderr.write("ERROR: Evaluation of query failed: errors were encountered while computing transitive closure\n")
+        sys.exit(7)
     print('<?xml version="1.1" encoding="UTF-8" standalone="no"?>')
     print('<query version="2">')
     for label in sorted(set(labels)):
@@ -626,6 +642,46 @@ class Routes(unittest.TestCase):
         self.assertIn("pass --impacted", graph.stderr)
         self.assertEqual(graph.select("train").returncode, 1)
         self.assertIn("route 'train' is none of", graph.stderr)
+
+
+class QueryFailures(unittest.TestCase):
+    """A failed bazel query refuses with what broke it, not only its exit status."""
+
+    def error_line(self, graph):
+        return next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
+
+    def test_a_deleted_data_label_is_named_with_the_rule_that_names_it(self):
+        # delivery_test's data names two labels a change deleted: Bazel's own lines name each and
+        # the rule, and the refusal carries them.
+        fixture = dict(GRAPH)
+        fixture["//p:delivery_test"] = {"kind": "go_test", "missing_data": ["//gone:fixture_a", "//gone:fixture_b"]}
+        graph = Graph(fixture)
+        result = graph.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"])
+        self.assertEqual(result.returncode, 1, graph.stderr)
+        line = self.error_line(graph)
+        self.assertIn("bazel query exited 7 on", line)
+        for gone in ("//gone:fixture_a", "//gone:fixture_b"):
+            self.assertIn(f"no such target '{gone}'", line)
+        self.assertIn("referenced by '//p:delivery_test'", line)
+        # The control: the same test without the deleted labels selects.
+        fixture["//p:delivery_test"] = {"kind": "go_test"}
+        control = Graph(fixture)
+        self.assertEqual(control.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"]).returncode, 0,
+                         control.stderr)
+
+    def test_a_failure_that_names_no_label_is_found_by_halving_the_set(self):
+        # Bazel's stderr names no label: the query is run again over halves of the impacted set
+        # until the one label whose query alone fails is left.
+        fixture = dict(GRAPH)
+        fixture["//p:broken_test"] = {"kind": "go_test", "silent_failure": True}
+        graph = Graph(fixture)
+        impacted = ["//a:arm_test", "//b:wrapped_test", "//p:broken_test", "//x:x86_test", "//a:api_test"]
+        self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 1, graph.stderr)
+        self.assertIn("the query fails on //p:broken_test alone", self.error_line(graph))
+        # Over //..., with no set to halve, the refusal says that Bazel named nothing.
+        whole = Graph(fixture)
+        self.assertEqual(whole.select("group", event="merge_group").returncode, 1, whole.stderr)
+        self.assertIn("Bazel's stderr names no missing label", self.error_line(whole))
 
 
 class Browser(unittest.TestCase):

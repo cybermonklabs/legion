@@ -185,20 +185,59 @@ def quoted_set(labels):
     return "set(" + " ".join(f'"{label}"' for label in sorted(labels)) + ")"
 
 
-def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
-    The expression goes through --query_file, since an impacted set can hold thousands of labels."""
+def run_query(expression):
+    """`bazel query --output=xml` over expression, through --query_file, since an impacted set can
+    hold thousands of labels. Returns the finished process."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
         path = handle.name
     try:
-        result = subprocess.run([bazel(), "query", "--output=xml", "--noxml:default_values", f"--query_file={path}"],
-                                capture_output=True, text=True)
+        return subprocess.run([bazel(), "query", "--output=xml", "--noxml:default_values", f"--query_file={path}"],
+                              capture_output=True, text=True)
     finally:
         os.unlink(path)
+
+
+# A line of Bazel's stderr that names what broke the query: a label the graph does not hold, and the
+# rule whose attribute names it ("no such target '//x:gone': ... and referenced by '//x:test'").
+QUERY_FAULT = re.compile(r"no such (target|package)|referenced by '")
+
+
+def query_faults(stderr):
+    """The ERROR lines of Bazel's stderr that name a missing label or the rule that names it."""
+    return [line.strip() for line in stderr.splitlines() if line.startswith("ERROR:") and QUERY_FAULT.search(line)]
+
+
+def failing_label(expression, labels):
+    """The one label of labels, the set the expression names, whose query alone still fails, with
+    that query's process: halves of the set are queried until one label is left. None where no single
+    label fails alone."""
+    whole, group = quoted_set(labels), sorted(labels)
+    while len(group) > 1:
+        half = group[:len(group) // 2]
+        group = half if run_query(expression.replace(whole, quoted_set(half))).returncode != 0 else group[len(half):]
+    result = run_query(expression.replace(whole, quoted_set(group)))
+    return (group[0], result) if result.returncode != 0 else (None, None)
+
+
+def query_xml(expression, labels=()):
+    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    labels are the labels of the set the expression names, if it names one. A failed query refuses
+    with the lines of Bazel's stderr that name the missing label and the rule that names it, and
+    where none does, with the one label of labels whose query alone fails, found by halving the set."""
+    result = run_query(expression)
     if result.returncode != 0:
         sys.stderr.write(result.stderr)
-        raise Refusal(f"bazel query exited {result.returncode} on {one_line(expression)}")
+        faults = query_faults(result.stderr)
+        where = ""
+        if not faults and len(labels) > 1:
+            label, alone = failing_label(expression, labels)
+            if label is not None:
+                faults = query_faults(alone.stderr)
+                where = f"; the query fails on {label} alone"
+        named = ": " + "; ".join(faults) if faults else (
+            "; Bazel's stderr names no missing label" if not where else "")
+        raise Refusal(f"bazel query exited {result.returncode} on {one_line(expression)}{named}{where}")
     rules = {}
     for element in ET.fromstring(result.stdout):
         if element.tag != "rule":
@@ -227,7 +266,7 @@ def population(universe):
     pattern = "//..." if universe is None else quoted_set(universe)
     return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t) '
                      'except attr(tags, "\\bci-service-inner\\b", $t) '
-                     'except labels(binaries, kind("^rig_binaries rule$", //...))')
+                     'except labels(binaries, kind("^rig_binaries rule$", //...))', universe or ())
 
 
 def main_repository_label(label):
@@ -432,7 +471,7 @@ def data_reach(labels, rules):
         load = {label for label in (main_repository_label(item) for item in frontier) if label} - set(known)
         if not load:
             break
-        loaded = query_xml(quoted_set(load))
+        loaded = query_xml(quoted_set(load), load)
         known.update(loaded)
         for label in load - set(loaded):
             known[label] = {"kind": "file", "tags": [], "data": []}
