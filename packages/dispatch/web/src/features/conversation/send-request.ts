@@ -201,6 +201,18 @@ export interface SentRequest {
   readonly trimsBody?: true;
 }
 
+/** The trim rule of every edit this build makes (`SentRequest.trimsBody`): an edit goes trimmed,
+ *  its blocks measured in the trimmed text, as the build before this one sends it, since that
+ *  build makes a save this page kept again from its record after a reload in the same tab - a
+ *  rollback, or a page of it served during the roll - trimmed, with the ids the record keeps. An
+ *  ask goes as written: that build sends an ask that went out again as the request it went out
+ *  as. A release may send edits as written again once its rollback target resumes a held edit
+ *  marked as written without trimming it, as this build does (`HeldSends`, `asWritten`): so a
+ *  release whose rollback target is this build may. Read by the composer's request
+ *  (`composeRequest`) and by the kept drafts that weigh an edit's text against the comment
+ *  (`useKeptDrafts`). */
+export const EDIT_TRIMS_BODY = true;
+
 /** The mentions the issue page's box wrote for the reply `request` answers (`SentRequest.seeds`),
  *  which a box over that held send takes out when the reply ends or moves; none where it holds no
  *  send. One the box let go of answers no reply and holds none, its mentions taken out of the

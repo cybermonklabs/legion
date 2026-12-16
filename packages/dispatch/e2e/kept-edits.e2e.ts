@@ -437,7 +437,8 @@ test("a row that names no login shows on a live document only once the reader's 
 
 // A removal frees the document's name, and a new document of that name is a document of its own:
 // the rows the browser kept of the one that is gone belong to it, by its artifact id, and the new
-// document shows none of them. A page of the new document sends and keeps its own.
+// document shows none of them. The new document's page types nothing: it keeps no row of its own,
+// offers no line to kept edits, and leaves the removed document's rows stored and in its panel.
 // SLOW(>=2s): a tab typing offline, a document made at the freed name, its page admitted and
 // watched for the store's window, and the Inbox's list read.
 test("the edits kept of a removed document show on it alone, and not on a new document of the same name", async ({

@@ -337,7 +337,7 @@ test("a save carries the ids followed from the read its If-Match names, and none
   expect({
     anotherRead: editBlocks('"5"', followed, twoBlocks),
     noneFollowed: editBlocks('"4"', undefined, twoBlocks),
-    thatRead: editBlocks('"4"', followed, `${twoBlocks}\n`),
+    thatRead: editBlocks('"4"', followed, twoBlocks),
   }).toEqual({
     anotherRead: undefined,
     noneFollowed: undefined,
@@ -360,7 +360,7 @@ test("a save carries ids at offsets into the edit trimmed, the whitespace before
     "insertFromPaste"
   );
   expect(pasted.value).toBe("\n    code\n1) b  \n\nAlpha\n\nBeta");
-  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value)).toEqual([
+  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value.trim())).toEqual([
     { from: 13, id: "b1" },
     { from: 20, id: "b2" },
   ]);

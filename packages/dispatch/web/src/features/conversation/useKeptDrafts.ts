@@ -32,6 +32,7 @@ import { type HeldSend, heldText } from "./held-sends";
 import {
   type Address,
   addressWords,
+  EDIT_TRIMS_BODY,
   heldSeeds,
   movedSendNote,
   offeredBesideComment,
@@ -218,10 +219,10 @@ export function mountDraft({
     };
   }
   if (kept !== undefined) {
-    // A draft this editor kept goes, once saved, as this build saves an edit: trimmed.
+    // A draft this editor kept goes, once saved, by this build's trim rule for edits.
     if (
       edit !== undefined &&
-      changedUnder({ draft: kept.draft, trimsBody: true }, kept.base, edit.body)
+      changedUnder({ draft: kept.draft, trimsBody: EDIT_TRIMS_BODY }, kept.base, edit.body)
     ) {
       return { ...fresh, changed: kept.draft };
     }
@@ -711,11 +712,11 @@ export function useKeptDrafts({
       !(holdsSend && heldRefusal === undefined) &&
       body !== writtenOver &&
       // The reader's text is read by the trim rule of the save it goes in: a held refusal's own,
-      // else that of this build's next save of it, which trims an edit (`composeRequest`).
+      // else this build's for an edit (`EDIT_TRIMS_BODY`), which its next save of it goes by.
       changedUnder(
         {
           draft: written,
-          trimsBody: heldRefusal === undefined ? true : heldRefusal.request.trimsBody,
+          trimsBody: heldRefusal === undefined ? EDIT_TRIMS_BODY : heldRefusal.request.trimsBody,
         },
         writtenOver,
         editBody
