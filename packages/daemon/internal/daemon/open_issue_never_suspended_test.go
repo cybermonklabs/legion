@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -355,16 +356,12 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 				}
 				v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
 				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-					State: record.TaskWaiting}
+					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
 				steps := []record.PlanStep{
 					{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 					{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 				}
-				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-					return err
-				}
-				return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
-					record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+				return recordtest.PutPlan(ctx, tx, records, v, []record.PlanTask{task}, steps)
 			}); err != nil {
 				t.Fatal(err)
 			}

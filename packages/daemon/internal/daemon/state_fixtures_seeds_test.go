@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -264,7 +265,7 @@ func seedTaskState(s *seeding) composition {
 			ArtifactID: "plan-tasks", Source: record.PlanSourceOwner,
 			GivenBy: s.token(cfg.Project, key, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
 		tasks := []record.PlanTask{
-			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true},
+			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
 			{Task: "b"}, {Task: "c"}, {Task: "d"}, {Task: "e"},
 		}
 		steps := make([]record.PlanStep, 0, len(tasks)+1)
@@ -281,10 +282,7 @@ func seedTaskState(s *seeding) composition {
 		}
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "b",
 			Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"})
-		if err := s.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		if err := s.records.PutReturnCounts(ctx, tx, key, generation, "a", record.ReturnCounts{Pass: 3, Rounds: 2}); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, s.records, version, tasks, steps); err != nil {
 			return err
 		}
 		var issueBranch, reviewBranch string
