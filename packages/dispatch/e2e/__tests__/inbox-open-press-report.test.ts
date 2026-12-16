@@ -1729,25 +1729,69 @@ test("a base repeated press that finds nothing in view put in for its open gets 
   });
 });
 
-test("a probe's press with no demanded element in view at its decision gets no figure, and names nothing_in_view as its reason", () => {
+test("a probe's press with no demanded element in view at its decision is a missing observation of unknown time that names nothing_in_view, never one with no figure", () => {
+  // The probe tagged nothing: the press's visible words are ones the shared list misses.
   const judgement = judge(
     replace(
       probedCase("desktop", "agent"),
-      probedOpen("desktop", "agent", "first", 6, 180, [
-        { offscreen: true, paints: [{ at: 90, shown: false }] },
-      ])
+      probedOpen("desktop", "agent", "repeated", 6, 180, [], {})
     ),
     { probe: "insertion" }
   );
 
-  const press = pressOf(judgement, "desktop", "agent", "first", 6);
+  const press = pressOf(judgement, "desktop", "agent", "repeated", 6);
   expect(press).toMatchObject({
     byLowerBound: false,
     ms: null,
-    probe: { noFigure: true, taggedNothing: false },
+    probe: { ms: null, noFigure: false, taggedNothing: true },
   });
   expect(press.probe?.cause).toContain("nothing_in_view");
-  expect(sequenceOf(judgement, "desktop", "first").counts.noFigure).toBe(1);
+  expect(sequenceOf(judgement, "desktop", "repeated")).toMatchObject({
+    counts: { noFigure: 0, taggedNothing: 1 },
+    n: REQUIRED_PRESSES,
+    p90Range: [117, 118],
+  });
+});
+
+test("a first press with nothing in view put in for its open stays among its sequence's opens of unknown time", () => {
+  const judgement = judge(
+    replace(
+      probedCase("desktop", "agent"),
+      probedOpen("desktop", "agent", "first", 0, 180, []),
+      probedOpen("desktop", "agent", "first", 1, 180, [
+        { offscreen: true, paints: [{ at: 90, shown: false }] },
+      ]),
+      // The application's only generation in view, on an element put in before the press.
+      probedOpen(
+        "desktop",
+        "agent",
+        "first",
+        2,
+        180,
+        [{ identifier: "inbox-open:3:thread-1:«r1»", inserted: null }],
+        {}
+      )
+    ),
+    { probe: "insertion" }
+  );
+
+  for (const index of [0, 1, 2]) {
+    expect(pressOf(judgement, "desktop", "agent", "first", index), `first-${index}`).toMatchObject({
+      ms: null,
+      probe: { ms: null, noFigure: false },
+    });
+  }
+  expect(pressOf(judgement, "desktop", "agent", "first", 1).probe?.cause).toContain(
+    "nothing_in_view"
+  );
+  expect(pressOf(judgement, "desktop", "agent", "first", 2).probe?.cause).toContain(
+    "other_selection"
+  );
+  expect(sequenceOf(judgement, "desktop", "first")).toMatchObject({
+    counts: { noFigure: 0 },
+    n: REQUIRED_PRESSES,
+    p90Range: [117, Number.POSITIVE_INFINITY],
+  });
 });
 
 test("a candidate's missing observation whose page saw no demanded element in view names nothing_in_view and keeps unknown time", () => {

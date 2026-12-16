@@ -1,6 +1,24 @@
 import { expect, test } from "bun:test";
 import { type Element as PageElement, Window } from "happy-dom";
-import { INBOX_OPEN_HOLDER_KINDS, inboxOpenDemanded } from "../../web/src/lib/inbox-open-end";
+import {
+  AGENT_SPAN_CLASS,
+  BYLINE_LINK_GROUP,
+  BYLINE_TAIL_ATTRIBUTE,
+  CUT_LINE_HOST,
+  CUT_LINE_INK_MUTED,
+  CUT_LINE_INK_MUTED_STRONG,
+  CUT_LINE_WORDS,
+  INLINE_LINK_CLASS,
+  LINK_CLASS,
+  LINK_WORDS_CLASS,
+  MARK_CLASS,
+  NAME_BOX_CLASS,
+} from "../../web/src/features/refs/byline-classes";
+import {
+  INBOX_OPEN_HOLDER_KINDS,
+  INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
+  inboxOpenDemanded,
+} from "../../web/src/lib/inbox-open-end";
 import {
   INSERTION_PROBE_SCRIPT,
   type InsertionProbeRecord,
@@ -332,13 +350,20 @@ const MAIN_BYLINE_HOSTS: Readonly<Record<string, string>> = {
   "a reply quote": `<span class="flex min-w-0 max-w-full items-center gap-1"><span class="min-w-0 truncate" id="host" style="display: block">Replying to <span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span> </span><span class="min-w-0 flex-1">The quoted words</span></span>`,
 };
 
-/** The same hosts as the candidate draws them with the application's `elementtiming` removed, as
- *  the eligibility control does: the name in the owner's inline-block box inside its link, and the
- *  "Asked by" and reply-quote hosts cutting their own line (`CUT_LINE_HOST`). */
+/** A byline as `SessionName` draws it inside an Inbox result with the application's
+ *  `elementtiming` removed, as the eligibility control draws it: its state mark, and its inline
+ *  link holding the owner's name box (`NAME_BOX_CLASS`) around the name's words. */
+const CONTROL_BYLINE = `<span class="${AGENT_SPAN_CLASS}" data-agent-name="planner" data-agent-state="running"><span class="${MARK_CLASS}" role="img"></span><a class="${LINK_CLASS} ${INLINE_LINK_CLASS} ${BYLINE_LINK_GROUP}" href="/agents/planner"><span class="${NAME_BOX_CLASS}" ${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}=""><span class="${LINK_WORDS_CLASS} underline">Planner</span></span></a></span>`;
+
+/** The same hosts as the candidate draws them, as the eligibility control does: the turn head
+ *  (`ThreadBody`) as `main` draws it around the byline, and AskHeader's "Asked by" (in its
+ *  `TruncatedText`) and the reply quote (`ReplyQuote`, inside its flex quote) each cutting its own
+ *  line (`CUT_LINE_HOST`), with the words before the name kept whole (`CUT_LINE_WORDS`) and the
+ *  reply quote's words after it in its tail (`BYLINE_TAIL_ATTRIBUTE`). */
 const CONTROL_BYLINE_HOSTS: Readonly<Record<string, string>> = {
-  "a turn head": `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap"><span id="host"><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a class="group/byline" href="/agents/planner"><span class="inline-block max-w-full" data-inbox-open-text=""><span class="text-link">Planner</span></span></a></span> · <time>5m</time></span></p></div>`,
-  "AskHeader's Asked by": `<span class="flex min-w-0 items-baseline gap-x-2" data-dispatch-ask-asked=""><span class="truncate min-w-0 flex items-baseline" id="host" title="Planner"><span class="shrink-0 whitespace-pre">Asked by </span><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a class="group/byline" href="/agents/planner"><span class="inline-block max-w-full" data-inbox-open-text=""><span class="text-link">Planner</span></span></a></span></span><span class="shrink-0">5m</span></span>`,
-  "a reply quote": `<span class="flex min-w-0 max-w-full items-center gap-1"><span class="min-w-0 truncate flex items-baseline" id="host"><span class="shrink-0 whitespace-pre">Replying to </span><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a class="group/byline" href="/agents/planner"><span class="inline-block max-w-full" data-inbox-open-text=""><span class="text-link">Planner</span></span></a></span><span data-byline-tail=""></span> </span><span class="min-w-0 flex-1">The quoted words</span></span>`,
+  "a turn head": `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap items-center gap-x-2 text-xs"><span id="host">${CONTROL_BYLINE} · <time>5m</time></span></p></div>`,
+  "AskHeader's Asked by": `<span class="flex min-w-0 items-baseline gap-x-2" data-dispatch-ask-asked=""><span class="truncate min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}" id="host" title="Planner"><span class="${CUT_LINE_WORDS}">Asked by </span>${CONTROL_BYLINE}</span><span class="shrink-0">5m</span></span>`,
+  "a reply quote": `<span class="flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs gap-1"><span class="min-w-0 truncate ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED}" id="host"><span class="${CUT_LINE_WORDS}">Replying to </span>${CONTROL_BYLINE}<span ${BYLINE_TAIL_ATTRIBUTE}=""></span> </span><span class="min-w-0 flex-1">— The quoted words</span></span>`,
 };
 
 /** The page after `html` is put into the result with the probe armed, with its record. */
@@ -370,16 +395,24 @@ test("on the base's markup the probe tags each byline's host, the nearest block 
 });
 
 test("on the eligibility control's markup the probe leaves each byline's host untagged and tags the owner's name box alone", async () => {
+  // Each host's tagged elements, host first, as `host` or `name box` or the tag of what else was
+  // tagged, so a failure names every host at once.
+  const tagged: Record<string, string[]> = {};
   for (const [host, html] of Object.entries(CONTROL_BYLINE_HOSTS)) {
     await probedHost(html, (get) => {
       const box = get("#host");
-      expect(box.hasAttribute("elementtiming"), host).toBe(false);
-      expect(
-        [...box.querySelectorAll(`[elementtiming^="${PREFIX}"]`)].map((tagged) =>
-          tagged.hasAttribute("data-inbox-open-text")
-        ),
-        host
-      ).toEqual([true]);
+      tagged[host] = [box, ...box.querySelectorAll("*")]
+        .filter((element) => element.getAttribute("elementtiming")?.startsWith(PREFIX) === true)
+        .map((element) =>
+          element === box
+            ? "host"
+            : element.hasAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE)
+              ? "name box"
+              : element.localName
+        );
     });
   }
+  expect(tagged).toEqual(
+    Object.fromEntries(Object.keys(CONTROL_BYLINE_HOSTS).map((host) => [host, ["name box"]]))
+  );
 });

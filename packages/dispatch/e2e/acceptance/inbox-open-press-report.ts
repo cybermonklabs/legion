@@ -55,9 +55,11 @@
  * takes each press's time from the probe's record through the shared end rule
  * (`insertionProbeEnd`), with the same lower-bound rule; its own mark gives only the moment the
  * rule reads the view at, and a frame estimate there is not compared. The base records no holds,
- * so a missing observation there has no evidenced bound and keeps unknown time; a press whose
- * view held nothing built for its open (a card the base keeps mounted through a repeated press)
- * has no figure. Such a run's percentiles are figures, never a verdict.
+ * so a missing observation there has no evidenced bound and keeps unknown time. Only a repeated
+ * press whose view held nothing put in for its open (a card the base keeps mounted) has no
+ * figure; every other press with no valid entry in view, one with no demanded element in view
+ * (`nothing_in_view`) included, is a missing observation of unknown time and stays counted. Such a
+ * run's percentiles are figures, never a verdict.
  *
  * <dist>, the web build the stack served with its source maps in `source-maps/`, adds the
  * attribution of each press that kept its CPU profile and trace (profile mode), from its input to
@@ -180,7 +182,7 @@ export interface ProbeJudgement {
   /** The press to the page's own mark, the moment the end rule reads the view at: all that the
    *  base's mark, a frame estimate, gives. */
   readonly decisionMs: number | null;
-  /** Nothing in view at the decision was put in for this open, so the press has no figure. */
+  /** A repeated press found nothing in view put in for this open, so it has no figure. */
   readonly noFigure: boolean;
   /** The probe tagged nothing anywhere in the press: on the base, a sign that the shared list's
    *  entries miss `main`'s markup. It decides nothing. */
@@ -467,10 +469,10 @@ function membershipOf(
 const ONE_SIDED =
   "the build recorded no hold, so its lower bound is one-sided and evidences nothing: its time is unknown";
 
-/** Why a press of a probe run has no figure, by the reason the probe's end gives. */
-const NO_FIGURE = {
+/** Why the probe found nothing in view put in for a press's open, by the reason its end gives. */
+const NOTHING_FRESH = {
   [INBOX_OPEN_MISSING.nothingInView]:
-    "no demanded element carrying an identifier was in view at the decision",
+    "no demanded element carrying an identifier was in view at the decision, as where the shared list misses the words in view",
   [INBOX_OPEN_MISSING.otherSelection]:
     "each element in view at the decision carried another press's or selection's identifier, or was put in before the press",
 } as const;
@@ -500,9 +502,13 @@ function probeJudgementOf(press: PressRecord, mark: Mark | undefined): ProbeJudg
       taggedNothing,
     };
   }
-  if ("noFreshElement" in end) {
+  const nothingFresh = (why: keyof typeof NOTHING_FRESH) =>
+    `nothing in view was put in for this open (${why}): ${NOTHING_FRESH[why]}`;
+  // Only a repeated press can find its result kept from an earlier press, which gives no figure;
+  // every other open with no native entry is a missing observation of unknown time.
+  if ("noFreshElement" in end && press.sequence === "repeated") {
     return {
-      cause: `no figure, nothing in view was put in for this open (${end.noFreshElement}): ${NO_FIGURE[end.noFreshElement]}`,
+      cause: `no figure, ${nothingFresh(INBOX_OPEN_MISSING.otherSelection)}`,
       decisionMs,
       ms: null,
       noFigure: true,
@@ -519,10 +525,15 @@ function probeJudgementOf(press: PressRecord, mark: Mark | undefined): ProbeJudg
       taggedNothing,
     };
   }
-  const unpainted = `${end.missing.length} in view at the decision with no valid entry: ${end.missing
-    .slice(0, 5)
-    .map(({ name, reason }) => `${name} (${reason})`)
-    .join("; ")}`;
+  const unpainted =
+    "noFreshElement" in end
+      ? nothingFresh(INBOX_OPEN_MISSING.otherSelection)
+      : "reason" in end
+        ? nothingFresh(end.reason)
+        : `${end.missing.length} in view at the decision with no valid entry: ${end.missing
+            .slice(0, 5)
+            .map(({ name, reason }) => `${name} (${reason})`)
+            .join("; ")}`;
   const bound = mark?.missedPaint?.lower_bound;
   const evidence =
     bound === undefined
@@ -1625,7 +1636,7 @@ function probeLines(stored: StoredRun, judgement: Judgement): string[] {
   const lines = [
     "## Insertion probe",
     "",
-    "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown. A press with nothing in view at its mark that was put in for its open has no figure. A press in which the probe tagged nothing decides nothing by that alone: on the base, it says an entry of the shared list misses `main`'s markup.",
+    "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown. Only a repeated press with nothing in view at its mark put in for its open, as a result the base keeps mounted, has no figure; every other press with no valid entry in view, one with nothing demanded in view included, is a missing observation of unknown time. A press in which the probe tagged nothing decides nothing by that alone: on the base, it says an entry of the shared list misses `main`'s markup.",
     "",
     `| Layout | Kind | Sequence | ${parts.join(" | ")} | no figure | probe tagged nothing |`,
     `| --- | --- | --- | ${parts.map(() => "---").join(" | ")} | --- | --- |`,

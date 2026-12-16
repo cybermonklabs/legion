@@ -26,7 +26,7 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 import {
   INBOX_OPEN_HOLDER_KINDS,
-  INBOX_OPEN_MISSING,
+  type INBOX_OPEN_MISSING,
   type InboxOpenElementMissing,
   type InboxOpenHolderKind,
   inboxOpenDemanded,
@@ -629,10 +629,11 @@ export function installInsertionProbe(
 export const INSERTION_PROBE_SCRIPT = `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()});`;
 
 /** A press's end by its insertion probe's record: the end the shared end rule gives (page clock),
- *  or the elements in view at the decision with no valid entry and why, or that nothing in view
- *  then was put in for this open, so the press has no figure: `nothing_in_view` where no demanded
- *  element in view carried an identifier at all, `other_selection` where each that did carried
- *  another press's or selection's identifier, or was put in before the press. */
+ *  or why there is none: the elements in view at the decision with no valid entry and why, the
+ *  shared rule's `nothing_in_view` where no demanded element in view carried an identifier (the
+ *  probe's in-view set holds only tagged elements, so words the shared list misses give this
+ *  too), or `noFreshElement` where each element in view carried another press's or selection's
+ *  identifier, or was put in before the press, as when a repeated press finds its result kept. */
 export type InsertionProbeEnd =
   | { readonly end: number }
   | {
@@ -641,11 +642,8 @@ export type InsertionProbeEnd =
         readonly reason: InboxOpenElementMissing;
       }[];
     }
-  | {
-      readonly noFreshElement:
-        | typeof INBOX_OPEN_MISSING.nothingInView
-        | typeof INBOX_OPEN_MISSING.otherSelection;
-    };
+  | { readonly missing: readonly []; readonly reason: typeof INBOX_OPEN_MISSING.nothingInView }
+  | { readonly noFreshElement: true };
 
 /** The end rule over the elements in view at the press's decision that carry this open's
  *  application identifier or the press's probe identifier, on either build; null where the page
@@ -690,9 +688,7 @@ export function insertionProbeEnd({
     ({ element, identifier }) =>
       ours(identifier) && latestInsertion(element, decision.moment) !== undefined
   );
-  if (inView.length > 0 && !fresh) {
-    return { noFreshElement: INBOX_OPEN_MISSING.otherSelection };
-  }
+  if (inView.length > 0 && !fresh) return { noFreshElement: true };
   // The end rule takes one prefix: each identifier of this open is read under one of its own.
   const open = "open:";
   const result = inboxOpenEnd<number>({
@@ -705,8 +701,7 @@ export function insertionProbeEnd({
     moment: decision.moment,
     prefix: open,
   });
-  if ("end" in result) return result;
-  if ("reason" in result) return { noFreshElement: result.reason };
+  if ("end" in result || "reason" in result) return result;
   const names = new Map(inView.map(({ element, name }) => [element, name]));
   return {
     missing: result.missing.map(({ element, reason }) => ({
