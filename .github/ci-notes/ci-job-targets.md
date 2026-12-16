@@ -26,11 +26,12 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 | --- | --- | --- |
 | `pull_request` | Ready pull request | Impacted tests, except `slow` and `merge-group-placement` |
 | `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
-| `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
+| `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded`, and the schedule alone keeps `native-envoy-go` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
 
-Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
+Every route but the daily run excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
+The daily run keeps them and runs them under Bazel beside the native legs, the one run that builds them, so a defect only Bazel sees fails a run ([why the native legs remain](ci-job-envoy-go.md#why-the-native-legs-remain)).
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
 Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.

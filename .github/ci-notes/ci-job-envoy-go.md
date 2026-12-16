@@ -12,7 +12,9 @@ Every admitted call runs all five; the display name stays `envoy-go`, so existin
 A dispatch names the caller by its id, `envoy-go-legs`.
 
 Bazel targets whose every test these legs or the retained race-docs legs already run carry `native-envoy-go`.
-No route selects those targets.
+Only the daily run selects those targets; every other run leaves their tests to the native callers, where its conditions in `ci.yaml` start them (a named dispatch of a test job or a release comparison starts neither, and a pull request starts all five envoy-go legs and only leg 3 of envoy-go-race-docs).
+The daily run runs them under Bazel as well, beside the native legs. No other run builds those targets, and `go test` in a native leg reads the checkout directly, so without the daily run a read a target does not declare in `data`, or a dependency it does not name, fails no run.
+`//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` failed under Bazel that way after #8471, which left a fixture directory out of its `data`, and no CI run selected the target to see it.
 A target that also runs tests skipped by the native command, or runs a different build such as race or `-l`, is not excluded; overlapping tests can run twice until the port finishes.
 The change removing a native caller removes the matching targets' tag at the same time.
 

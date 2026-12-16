@@ -6,8 +6,9 @@
 # select: each route's population (a merge group or the train selects every required test, whatever
 # the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
 # .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
-# native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
-# exactly one class population; pull_request leaves out
+# graph-audit, and every route but the scheduled full run native-envoy-go; the scheduled full run
+# places every other test but the inners, the native-envoy-go ones among them, in exactly one class
+# population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
@@ -107,6 +108,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
 ''').lstrip()
 
 E2E_DATA = "//packages/dispatch:e2e_data"
+NATIVE = "//packages/envoy/internal/cistore:cistore_test"
 GRAPH = {
     "//a:lib": {"kind": "go_library"},
     "//a:arm_test": {"kind": "go_test"},
@@ -143,8 +145,8 @@ GRAPH = {
     "//packages/dispatch:e2e_chromium_bus": {"kind": "sh_test",
                                             "tags": ["browser", "e2e-project:chromium-bus", "exclusive"],
                                             "data": [E2E_DATA]},
-    # A test whose tests a retained native leg job runs: no route selects it.
-    "//packages/envoy/internal/cistore:cistore_test": {"kind": "go_test", "tags": ["native-envoy-go"]},
+    # A test whose tests a retained native leg job runs: only the daily run selects it.
+    NATIVE: {"kind": "go_test", "tags": ["native-envoy-go"]},
     # A graph audit, which .github/scripts/graph-checks.sh runs itself: no route selects it.
     "//a:graph_audit_test": {"kind": "sh_test", "tags": ["graph-audit"]},
     # The tests that read the listener image through env_inherit: one the image itself, one the
@@ -440,7 +442,7 @@ class Routes(unittest.TestCase):
     def test_full_and_impacted_whole_graph_select_every_test(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
+        self.assertSelected(graph, ARM + ["//a:slow_test", NATIVE], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
         self.assertIn("tests(//...)", graph.queries()[0])
         # impacted.sh's //... (the two commits could not be compared) is the whole graph too.
         whole = Graph()
@@ -470,18 +472,42 @@ class Routes(unittest.TestCase):
                 "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
             self.assertEqual(placed, want, route)
 
-    def test_native_envoy_go_is_left_out_of_every_route(self):
-        native = "//packages/envoy/internal/cistore:cistore_test"
-        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
-                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
-                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
-                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
-                              ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"})):
-            graph = Graph()
-            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
-            self.assertNotIn(native, [label for job in JOBS for label in graph.labels(job)], route)
-            if route != "named":
-                self.assertIn("//a:arm_test", graph.labels("test-arm64"), route)
+    def test_native_envoy_go_is_selected_on_the_daily_run_alone(self):
+        # Only the daily run's selection holds the target, in its class's legs: every other route
+        # leaves its tests to the native callers. This checks the selection, not which route starts
+        # a native caller.
+        for route, kwargs, daily in (
+                ("pull_request", {"impacted": EVERYTHING}, False),
+                ("group", {"impacted": EVERYTHING, "event": "merge_group",
+                           "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}, False),
+                ("group", {"event": "workflow_dispatch", "ref": "refs/heads/force-march/train"}, False),
+                ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}, False),
+                ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"}, False),
+                ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"}, False),
+                # A schedule of another ref than main runs no daily run.
+                ("full", {"event": "schedule", "ref": "refs/heads/feature"}, False),
+                ("full", {"event": "schedule", "ref": "refs/heads/main"}, True)):
+            with self.subTest(route=route, kwargs=kwargs):
+                graph = Graph()
+                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+                selected = [label for job in JOBS for label in graph.labels(job)]
+                self.assertEqual(NATIVE in selected, daily)
+                if daily:
+                    self.assertIn(NATIVE, graph.labels("test-arm64"))
+                if route not in ("named", "release"):
+                    self.assertIn("//a:arm_test", graph.labels("test-arm64"))
+
+    def test_release_leaves_out_a_native_target_it_would_otherwise_take(self):
+        # A native-envoy-go target that the release route's own rules take (x86_64 and
+        # release-comparison) is still left out: the native tag, not the release filter, does it.
+        native = "//x:native_release_test"
+        fixture = dict(GRAPH)
+        fixture[native] = {"kind": "go_test", "tags": ["native-envoy-go", "x86_64", "release-comparison"]}
+        graph = Graph(graph=fixture)
+        self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0,
+                         graph.stderr)
+        self.assertNotIn(native, graph.labels("test-x86_64"))
+        self.assertIn("//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test", graph.labels("test-x86_64"))
 
     def test_a_graph_audit_is_left_out_of_every_route(self):
         audit = "//a:graph_audit_test"
@@ -521,12 +547,11 @@ class Routes(unittest.TestCase):
 
     def test_every_test_is_in_exactly_one_class_population(self):
         # Every test that is neither ci-inner nor graph-audit is in exactly one class population,
-        # never two or none: the scheduled full run keeps every placement. A native-envoy-go test is
-        # the retained native legs' until those jobs move to Bazel, so it is in none either.
+        # never two or none: the scheduled full run keeps every placement, native-envoy-go too.
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         placed = [label for job in JOBS for label in graph.labels(job)]
-        left_out = {"ci-inner", "graph-audit", "native-envoy-go"}
+        left_out = {"ci-inner", "graph-audit"}
         tests = sorted(label for label, rule in GRAPH.items() if rule["kind"].endswith("_test")
                        and not left_out & set(rule.get("tags", [])))
         self.assertEqual(sorted(placed), tests)
@@ -683,12 +708,12 @@ class Partition(unittest.TestCase):
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
-        # 1,300 s of work over LEG_SECONDS: three legs, the longest test first onto the least-loaded.
+        # 1,310 s of work over LEG_SECONDS: three legs, the longest test first onto the least-loaded.
         self.assertEqual(sorted(legs, key=int), ["1", "2", "3"])
         self.assertEqual([legs[str(n)]["labels"] for n in range(1, 4)],
-                         [["//a:api_test"], ["//.github/scripts:disk_watch_test", "//a:arm2_test"],
+                         [["//a:api_test"], ["//.github/scripts:disk_watch_test", "//a:arm2_test", NATIVE],
                           ["//a:arm_test", "//a:slow_test", "//b:wrapped_test"]])
-        self.assertEqual([legs[str(n)]["predicted_test_seconds"] for n in range(1, 4)], [500, 390, 410])
+        self.assertEqual([legs[str(n)]["predicted_test_seconds"] for n in range(1, 4)], [500, 400, 410])
         self.assertIn("packed by", graph.stderr)
 
     def test_packing_places_excess_work_on_the_least_loaded_leg(self):
@@ -715,9 +740,9 @@ class Partition(unittest.TestCase):
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
-        # p90 of 500, 250, 100, 90, 60 is 500; both 500 s tests get separate legs.
+        # p90 of 500, 250, 100, 90, 60, 10 is 500; both 500 s tests get separate legs.
         self.assertEqual([legs[str(n)]["labels"] for n in range(1, 4)],
-                         [["//a:api_test"], ["//a:arm2_test"],
+                         [["//a:api_test", NATIVE], ["//a:arm2_test"],
                           ["//.github/scripts:disk_watch_test", "//a:arm_test", "//a:slow_test", "//b:wrapped_test"]])
         self.assertIn("::notice::test-arm64: 1 test has no row in .github/ci/test-times.json and is packed at "
                       "500 s, the 90th percentile of the job's rows this run: //a:arm2_test", graph.stderr)

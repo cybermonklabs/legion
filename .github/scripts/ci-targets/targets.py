@@ -37,9 +37,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
      test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh).
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4), and native-envoy-go, whose tests
-     the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
-     moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
+     image targets the image leg's preparation builds (step 4); every route but the daily run (the
+     scheduled run of main) leaves out native-envoy-go, whose tests the retained native
+     envoy-go-legs or envoy-go-race-docs job runs with go test, so no test runs twice in a run (the
+     change that moves such a job's tests to Bazel takes the tag off with the job), and the daily
+     run, the one run that builds those targets, keeps them under Bazel too, so a data file or a
+     dependency one does not declare fails a run; pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
      merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
      in the merge group before the graph chose CI's work, and the worker image, the image job of
@@ -137,7 +140,7 @@ SLOW_SECONDS = 600
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
-# The tag of the tests a retained native leg job runs: no route selects them.
+# The tag of the tests a retained native leg job runs: only the daily run selects them.
 NATIVE_TAG = "native-envoy-go"
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
@@ -505,6 +508,9 @@ def select(args):
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
                       f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
     table = read_table()
+    # The daily run, the scheduled run of main: its legs take the table's pair limit (step 6), and it
+    # alone keeps the native-envoy-go targets, under Bazel beside the native legs' go test (step 3).
+    daily = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
 
     chosen = {job: [] for job in JOBS}
     readers = []
@@ -519,7 +525,7 @@ def select(args):
                           f"{' or '.join(LEG_PREPARE_JOBS)} leg makes a leg-prepare preparation "
                           f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
                           f"browser, or take the tag off")
-        if NATIVE_TAG in tags or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
+        if (NATIVE_TAG in tags and not daily) or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
             continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue
@@ -547,13 +553,12 @@ def select(args):
 
     selected = [label for labels in chosen.values() for label in labels]
     reach = data_reach(selected, tests)
-    pair = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts = {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job, pair)
+        limit, setup = limit_minutes(table, job, daily)
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}

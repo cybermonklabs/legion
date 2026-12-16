@@ -9,7 +9,7 @@
 # every job's `if:` with .github/scripts/workflow_expressions.py.
 #
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py), every one
-# without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
+# but the schedule without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
 #   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref that
@@ -24,8 +24,8 @@
 #                 not touch (root R6). Every job starts. A merge group's or the bot's re-run attempt
 #                 starts them too, and ci-ok fails it: such a run is tested once.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
-#                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
-#                 Every job starts.
+#                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test,
+#                 and on the schedule the native-envoy-go targets too. Every job starts.
 #   release       a workflow_dispatch off main naming two-builds-previous and no job (the dispatch
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.

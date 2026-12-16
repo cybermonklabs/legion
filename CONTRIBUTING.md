@@ -13,7 +13,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test.
   A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
-  No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
+  Only the scheduled full run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` also runs with `go test`: no other run builds those targets under Bazel, so the daily run is where a defect only Bazel sees, such as an undeclared data file, fails.
   Labels do not change what runs.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
