@@ -551,12 +551,15 @@ func TestEachListAnswersAHiddenViewerWithoutTheHiddenRows(t *testing.T) {
 		t.Fatalf("read the database's present time: %v", err)
 	}
 	// Each read that takes the moment of its window or its answer from the clock is sent one, so a
-	// held read and the same read once no project is private ask the same window.
+	// held read and the same read once no project is private ask the same window. The open asks'
+	// cut is the database's present as read, to the microsecond (asof.ParseCut keeps that much): a
+	// cut rounded down to the second falls before every ask the fixture wrote in the same second,
+	// and the read then answers no ask to anyone.
 	window := now.Add(-time.Hour).UTC().Format(time.RFC3339)
 	clockPins := map[string]string{
 		"GET /api/v1/agents/{session_id}/answers": url.Values{"since": {window}}.Encode(),
 		"GET /api/v2/agents/{session_id}/answers": url.Values{"from": {window}}.Encode(),
-		"GET /api/v1/asks/open":                   url.Values{"as_of": {now.UTC().Truncate(time.Second).Format(time.RFC3339)}}.Encode(),
+		"GET /api/v1/asks/open":                   url.Values{"as_of": {now.UTC().Format(time.RFC3339Nano)}}.Encode(),
 	}
 	markers, seenMarkers := f.hiddenMarkers(), f.seenMarkers()
 	waiting := f.seen
