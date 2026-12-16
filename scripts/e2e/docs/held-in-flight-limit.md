@@ -1,0 +1,113 @@
+# held-in-flight-limit.sh
+
+- `held-in-flight-limit.sh`
+
+  a person's Send behind a session's full in-flight limit of agent frames that the bridge holds because its journal cannot be opened, on a real Claude Code tmux pane under the real `legion start` daemon:
+  Dispatch's live view says within 30 s that earlier messages are held, says it again after a reload, and clears once storage returns and the frames are handed over;
+  the Send arrives once and after every frame;
+  and the session consumer's MaxAckPending, read back from JetStream at start and after each listener and plugin restart, is the listener's own.
+  Manual, never CI: it builds the whole stack, fetches Claude Code and drives Chromium, so it runs in a build Job.
+
+```sh
+HELD_LIMIT_PIN=2.1.311 HELD_LIMIT_PLUGIN=current \
+  LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
+  bash scripts/e2e/held-in-flight-limit.sh     # → "held in-flight limit: PASS, plugin …", exit 0
+HELD_LIMIT_PIN=2.1.310 HELD_LIMIT_PLUGIN=release HELD_LIMIT_RELEASE_TGZ=<sjawhar-claude-envoy-10.0.6.tgz> \
+  HELD_LIMIT_TMUX_SRC=<tmux sources> LEGION_TEST_PG_DSN=… bash scripts/e2e/held-in-flight-limit.sh
+```
+
+## What it asserts
+
+`held-in-flight-limit.ts read` judges six assertions from the evidence and writes each with the values it was judged on to `report.md` and `report.json`:
+
+| assertion | judged on |
+| :--- | :--- |
+| the held line within 30 s of the wait start | the wait starts when Dispatch stores the Send; the live view logs the text of `data-testid="session-held"` each time it changes, and the seconds are from the wait start to the first line that shows, 0 where the line already showed |
+| the same line after a reload | the first line the reloaded page shows, within 30 s, is the text the hold showed |
+| the line clears after storage returns | the seconds from the journal directory's restore to the page showing no line, which then does not show again |
+| the Send arrives once, after the frames | one transcript user row (or `queued_command` attachment) holds the Send's token, one model request carries it in its newest user text, no request's context holds it twice, every frame reached the transcript, and the Send's row and first request come after every frame's |
+| the consumer setting read back | each reading at `start`, `after-listener-restart`, `after-plugin-restart` (or `after-plugin-kill`) and `after-bridge-restart` has the session consumer's `max_ack_pending` equal to the listener's own, `bus.SessionConsumerMaxAckPending` as `packages/envoy/internal/bus/session_consumers.go` declares it |
+| the frames outstanding and the Send waiting | when the Send is published, the consumer's `num_ack_pending` is the frame count, that many frames are delivered above its ack floor, and the Send's message waits after its delivered sequence |
+
+## The rig
+
+Everything is built from the checkout: `legion`, the Envoy listener, Dispatch with its web app (`bun run build:web`), natsd, fixturebuckets and dev-oidc-issuer, and claude-envoy with `packages/claude-envoy/scripts/build.ts --out`.
+`HELD_LIMIT_PLUGIN=release` takes claude-envoy 10.0.6 from `HELD_LIMIT_RELEASE_TGZ` in its place, held to the published asset's sha256, and refuses a release whose `legion.daemonApiVersion` is not the contract `scripts/daemon-contract.sh` prints for the checkout.
+10.0.6 is the newest claude-envoy release with no `take_receipts` mark that this head's daemon accepts.
+
+Claude Code is the native `@anthropic-ai/claude-code-linux-x64` build of `HELD_LIMIT_PIN` from the npm registry, held to the registry's integrity and to the binary's sha256.
+Every pane calls a Messages stand-in of the helper's own (`provider`) as its `ANTHROPIC_BASE_URL`, which answers each request at once and logs its newest user text and the run's tokens in it.
+
+The daemon runs `legion start` under `runtime: tmux` with `worker_backends: {implementer: claude}`.
+The root architect is [`lib/pane-stub.py`](./lib/pane-stub.md#libpane-stubpy); the implementer is real Claude Code under `legion worker-shim` and `legion claude-bridge`.
+The pane reaches Dispatch through `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` given as `provider_keys`, so the bridge posts the session's held count to Dispatch.
+A `dispatch_url` in `legion.yaml` would open the daemon's workflow, which logs in as GitHub Apps.
+
+There is one plain Envoy listener, on a port a keeper holds ([`lib/held-port.py`](./lib/held-port.md#libheld-portpy)), so the listener restarts on the same port.
+Dispatch serves its web app and trusts `X-Dispatch-User` (`DISPATCH_IDENTITY=header:X-Dispatch-User`), which Chromium sends on every request.
+Chromium is Playwright's own, from `PLAYWRIGHT_BROWSERS_PATH`, unless `HELD_LIMIT_CHROMIUM` names another.
+
+A `/proc` monitor (`monitor`) records each process of the pane: the bridge, Claude Code with its sha256, and the plugin with the manifest of the directory it runs from.
+`tmux pipe-pane` and `capture-pane` keep each generation's screen, where the bridge logs.
+
+## The steps
+
+1. An anchor: a person's Send through Dispatch, answered.
+
+2. The bridge's journal directory, `<CLAUDE_CONFIG_DIR>/legion-bridge`, is made read-only, and the pane's Claude Code is killed.
+   The daemon resumes the claim on the same session, and the new bridge cannot open its journal: it opens with a rewrite in that directory.
+
+3. `start`: the session consumer read back.
+
+4. `HELD_LIMIT_FRAMES` agent frames, by default the listener's own window, each a `POST /v1/messages/send` through the listener with a token of its own, eight at a time.
+   The run waits until the consumer holds them unacknowledged.
+
+5. A person's Send through Dispatch, behind them; the consumer read back, and every message above its ack floor listed.
+
+6. The live view's session line, a screenshot, a reload, the line again and a screenshot.
+
+7. The listener stopped and started on its port, then the consumer read back.
+
+8. The pane's plugin killed; where Claude Code starts it again, the consumer is read back once it registers.
+
+9. The pane's Claude Code killed again, so the daemon resumes the claim on a bridge whose journal still cannot open; the consumer read back; the line again and a screenshot.
+
+10. The journal directory made writable again; the line read until it clears, and a screenshot.
+
+11. The Send waited for until the stand-in answered it and no model request came for 30 s; the consumer read back.
+
+A wait after step 4 that runs out is a finding the report judges, not the end of the run: the run goes on to the report.
+The waits after the restore last while the pane still makes model requests, and end after 300 s with none.
+
+## Inputs
+
+| input | default | meaning |
+| :--- | :--- | :--- |
+| `HELD_LIMIT_PIN` | required | Claude Code `2.1.310` or `2.1.311` |
+| `HELD_LIMIT_PLUGIN` | required | `current`, claude-envoy built from the checkout, or `release`, claude-envoy 10.0.6 |
+| `HELD_LIMIT_RELEASE_TGZ` | required for `release` | the published `sjawhar-claude-envoy-10.0.6.tgz` |
+| `HELD_LIMIT_FRAMES` | the listener's own window | how many frames to send; a smaller count leaves room in the window, so the Send does not wait |
+| `HELD_LIMIT_EVIDENCE` | a fresh directory under `TMPDIR` | where the evidence is kept |
+| `HELD_LIMIT_TMUX_SRC` | unset | tmux sources for `lib/build-tmux.sh`, read only where no tmux is on `PATH` |
+| `HELD_LIMIT_CHROMIUM` | Playwright's own | a Chromium to launch |
+| `LEGION_TEST_PG_DSN` | required | a loopback PostgreSQL with pgvector, where the run creates and drops a database for Dispatch and one for the daemon |
+
+## In a build Job
+
+A Legion pod runs none of it.
+`--browser` gives the Job the browser image, which has Chromium, PostgreSQL, `jq`, `python3` and a C toolchain but no tmux, so the tmux sources go in as a staged input:
+
+```sh
+legion-remote-test.sh --ref <commit> --namespace builds-linux --browser --cpus 4 --mem 8Gi --deadline 7200 \
+  --input tmuxsrc.tgz=<object>#<generation>@<sha256> --input release.tgz=<object>#<generation>@<sha256> \
+  --artifacts /work/held-limit --out <log> \
+  --sh 'HELD_LIMIT_PIN=2.1.311 HELD_LIMIT_PLUGIN=release HELD_LIMIT_RELEASE_TGZ="$RT_INPUTS/release.tgz" HELD_LIMIT_TMUX_SRC="$RT_INPUTS/tmuxsrc.tgz" HELD_LIMIT_EVIDENCE=/work/held-limit/evidence bash scripts/e2e/held-in-flight-limit.sh'
+```
+
+The drain after the restore hands every frame to Claude Code, one turn or more each, so a run of the full window takes most of an hour after the builds.
+
+## Evidence
+
+`HELD_LIMIT_EVIDENCE` holds `report.md` and `report.json`; `run.json` (the head, the pin, the plugin's manifest, Claude Code's version and sha256, the listener's window and the frame count); `marks.jsonl`, the time of each step; `consumer.jsonl`, each reading of the session's consumers by its label; `outstanding.jsonl`, the messages above the ack floor when the Send was published; `frames.jsonl` and `sends/`; `provider.jsonl`; `processes.jsonl`; `claim-*.json`, the claim at each generation; `transcript.jsonl`; `dispatch-thread.json`; `bridge-journal/` and `plugin-data/`; `pane-*.log` and `pane-*-history.txt`; `browser/live.jsonl` and the screenshots `browser/held.png`, `browser/reloaded.png`, `browser/before-restore.png` and `browser/cleared.png`; and `logs/`.
+
+Exit status: 0 when every assertion passes, 1 when one fails or a step before the frames fails (`FAIL <step>: …`).

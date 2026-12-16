@@ -45,6 +45,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Real Claude browser checks](docs/dispatch-live-stop.md#real-claude-browser-checks)
 
+## [held-in-flight-limit.sh](docs/held-in-flight-limit.md)
+
 ## [envoy-session-states.sh](docs/envoy-session-states.md)
 
 ## [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)
