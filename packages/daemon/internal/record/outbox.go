@@ -216,11 +216,13 @@ const (
 // finishRefused), and the rows after it run.
 //
 // The worker lane (LaneWorker) runs the worker events (worker_event): each launch, prompt, prompt
-// result and end of a worker session, and each release of its pod. Like the state lane it is a
-// project's lane, not an issue's: every worker row carries the bare Dispatch project key in its
-// issue column (internal/daemon's queueWorkerEvent), and a worker row waits while an older worker
-// row of its project is in the outbox (store.go's outboxInOrder), so a project's worker lane
-// publishes its rows one at a time, in id order among committed rows.
+// result and end of a worker session, and each release of its pod. It publishes them to a topic of
+// their own (notify.WorkerTopic), separate from the state lane, so the state lane's readers read
+// its messages unchanged; no consumer of the daemon subscribes to the worker lane. Like the state
+// lane it is a project's lane, not an issue's: every worker row carries the bare Dispatch project
+// key in its issue column (internal/daemon's queueWorkerEvent), and a worker row waits while an
+// older worker row of its project is in the outbox (store.go's outboxInOrder), so a project's
+// worker lane publishes its rows one at a time, in id order among committed rows.
 type OutboxLane string
 
 const (

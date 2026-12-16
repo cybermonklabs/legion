@@ -104,6 +104,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
+  Worker launches, prompts, releases and ends go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
@@ -123,8 +124,6 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
-
-- Worker launches, prompts, releases and ends go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane, so the state lane's readers read it unchanged; no consumer of the daemon subscribes to the worker lane.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
