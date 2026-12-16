@@ -1,0 +1,17 @@
+# proxy-gateway-foreign-app: a read of a name minted from a source the gateway does not serve goes
+# to the gateway too.
+# must fail: TestAnotherAppsCallKeepsTheDirectPath
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/github_gateway.go
++++ b/packages/envoy/internal/cipher/proxy/github_gateway.go
+@@ -82,8 +82,7 @@
+ 		return nil
+ 	case secret.GitHubValue != githubname.ValueInstallations || secret.GitHubDelegation == nil:
+ 		return nil
+-	case !slices.Contains(g.sources, secret.GitHubDelegation.Source):
+-		return nil
++	// MUTANT: a name of any App's source goes to the gateway.
+ 	}
+ 	return g
+ }

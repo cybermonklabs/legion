@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // MintMessage is logged, at INFO, once for each credential the broker mints for a grant: each
@@ -333,6 +334,27 @@ func gitHubValueOf(served policy.Secret) string {
 		return ""
 	}
 	return served.Profile.GitHub.Value
+}
+
+// gitHubDelegation is the scope the GitHub gateway is told a released name's tokens were minted
+// for (AirlockSecret.GitHubDelegation): for a github-app name whose value is one installation
+// token per account, the stored secret its profile is cut from, the repositories the mint asked
+// for, in lower case, sorted and each once, nil where it asked for every repository, and the
+// permissions it asked for, the profile's before the cut; nil for every other name.
+func (r releasedName) gitHubDelegation(served policy.Secret) *GitHubDelegation {
+	if r.secretType != policy.TypeGitHubApp || r.gitHubValue != githubname.ValueInstallations {
+		return nil
+	}
+	var repositories []string
+	if r.from.repositories != nil {
+		repositories = make([]string, 0, len(r.from.repositories))
+		for _, repository := range r.from.repositories {
+			repositories = append(repositories, fold.ASCII(repository))
+		}
+		slices.Sort(repositories)
+		repositories = slices.Compact(repositories)
+	}
+	return &GitHubDelegation{Source: mintSource(r.name, served), Repositories: repositories, Permissions: maps.Clone(r.from.permissions)}
 }
 
 // giveBack hands each value in read that a type's minter made back to that type's upstream

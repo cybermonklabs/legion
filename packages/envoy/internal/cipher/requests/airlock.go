@@ -977,6 +977,7 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		if profile := served.Profile; profile != nil && profile.GitHub != nil {
 			value.GitHubOperations = profile.GitHub.Operations
 		}
+		value.GitHubDelegation = released.gitHubDelegation(served)
 		if served.ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels

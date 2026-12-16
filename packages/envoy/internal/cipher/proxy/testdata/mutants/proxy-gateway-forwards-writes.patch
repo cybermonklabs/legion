@@ -1,0 +1,17 @@
+# proxy-gateway-forwards-writes: a POST of a name the gateway serves goes to the gateway, with no
+# token of its grant, in place of GitHub.
+# must fail: TestAWriteKeepsTheDirectPath
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/github_gateway.go
++++ b/packages/envoy/internal/cipher/proxy/github_gateway.go
+@@ -78,8 +78,7 @@
+ 	switch {
+ 	case g == nil, !holdsPlaceholder, host != s.gitHubAPIHost:
+ 		return nil
+-	case r.Method != http.MethodGet && r.Method != http.MethodHead:
+-		return nil
++	// MUTANT: a write goes to the gateway too.
+ 	case secret.GitHubValue != githubname.ValueInstallations || secret.GitHubDelegation == nil:
+ 		return nil
+ 	case !slices.Contains(g.sources, secret.GitHubDelegation.Source):

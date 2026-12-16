@@ -1,0 +1,16 @@
+# proxy-gateway-wider-scope: a delegation whose scope names none of the account's repositories
+# states null, every repository, for that account, in place of an empty list.
+# must fail: TestTheDelegationNamesTheTargetsRepositories
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/github_gateway.go
++++ b/packages/envoy/internal/cipher/proxy/github_gateway.go
+@@ -167,7 +167,7 @@
+ 	if scope == nil {
+ 		return nil
+ 	}
+-	of := []string{}
++	var of []string // MUTANT: a scope of none of the account's repositories reads as every repository.
+ 	for _, repository := range scope {
+ 		if owner, _, _ := strings.Cut(repository, "/"); owner == account {
+ 			of = append(of, repository)

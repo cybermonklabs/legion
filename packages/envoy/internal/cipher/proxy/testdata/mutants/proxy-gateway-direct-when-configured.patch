@@ -1,0 +1,18 @@
+# proxy-gateway-direct-when-configured: the gateway's settings never reach the proxy, so a served
+# App's read goes to GitHub with the minted token.
+# must fail: TestAServedAppsCallGoesThroughTheGateway
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -481,8 +481,8 @@
+ 	}
+ 	// Each private destination's own transport, for a proxy given any (setPrivateUpstreams).
+ 	s.setPrivateUpstreams(o.PrivateUpstreams)
+-	// The GitHub gateway's own transport, for a proxy given one (setGitHubGateway).
+-	s.setGitHubGateway(o.GitHubGateway)
++	// MUTANT: the gateway's settings are read and never given to the proxy, so every read goes
++	// to GitHub.
+ 	// net/http writes a line of its own through ErrorLog: for example for a connection that fails
+ 	// before a handler sees it, for a handler's panic it recovers, or for an accept that failed;
+ 	// routing it through the broker's logger keeps it out of a bare stderr write.

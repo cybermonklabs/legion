@@ -1,0 +1,21 @@
+# proxy-gateway-falls-back-direct: a read whose gateway does not answer a dial goes to GitHub with
+# the minted token, in place of failing closed.
+# must fail: TestAGatewayThatIsDownFailsClosed
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/github_gateway.go
++++ b/packages/envoy/internal/cipher/proxy/github_gateway.go
+@@ -85,6 +85,13 @@
+ 	case !slices.Contains(g.sources, secret.GitHubDelegation.Source):
+ 		return nil
+ 	}
++	// MUTANT: a gateway that does not answer a dial now is passed over, and the read goes to
++	// GitHub with the minted token.
++	conn, err := s.dialUpstream(r.Context(), g.destination, "tcp")
++	if err != nil {
++		return nil
++	}
++	conn.Close()
+ 	return g
+ }
+ 

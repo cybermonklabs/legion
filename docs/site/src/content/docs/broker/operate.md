@@ -3085,15 +3085,13 @@ line.
 Each forwarded call also records `upstream_status`, the status that the service answered.
 A transport failure has no upstream status.
 The existing `status` field remains the status given to the caller.
-Each GET to `api.github.com` also records `cache`:
-
-- `stored`: no entry matched, and the proxy stored the answer.
-- `revalidated`: the proxy sent its stored validator, and GitHub answered `304`.
-- `changed`: the proxy sent its stored validator, and GitHub answered another status.
-- `none`: the request bypassed the cache, its answer could not be stored, or its transport failed, even after sending a stored validator.
-
-POSTs and calls to other hosts have no `cache` field.
-To count charged GitHub GETs, count calls where `upstream_status` exists and is not `304`, excluding `/rate_limit`.
+A call the proxy sent to the GitHub gateway ([The GitHub gateway](#the-github-gateway)) also
+records `gateway_source`, the source its answer names in `Legion-Source` (`store`, `immutable`,
+`revalidated` or `github`), and empty where the gateway named none or did not answer. A call the
+proxy sent anywhere else has no `gateway_source` field.
+To count the charged GitHub calls the proxy sends itself, count calls with no `gateway_source` to
+`api.github.com` where `upstream_status` exists and is not `304`, excluding `/rate_limit`; a call
+whose `gateway_source` is `github` is one the gateway sent to GitHub for it.
 A transport failure counts nothing.
 
 Each credential the broker mints for a grant writes `broker: a token was minted for a call` at
@@ -3262,47 +3260,35 @@ On the API port and the edge, an answer that no refusal line records names its i
 the `broker: mint failed` line instead ([Health and logs](#health-and-logs)). It names the secret
 as `name` and holds no answer id, so find it by that name and the time of the answer.
 
-### GitHub conditional cache
+### The GitHub gateway
 
-The proxy checks each cached answer with GitHub before it uses that answer.
-It sends `If-None-Match` with the stored `ETag`.
-When no `ETag` exists, it sends `If-Modified-Since` with the stored `Last-Modified`.
-On a `304`, the caller gets the stored `200` and body, with the headers updated from the `304`.
-Thus a revalidated call records `status=200` and `upstream_status=304`.
-A caller's own conditional headers pass through unchanged and bypass cache reads and writes.
+`BROKER_GITHUB_GATEWAY_URL`, `BROKER_GITHUB_GATEWAY_SOURCES` and `BROKER_GITHUB_GATEWAY_TOKEN_FILE`
+are set together or not at all. With them set, the proxy sends a request to the GitHub gateway in
+place of GitHub when all of these hold:
 
-A `Cache-Control: no-store` request still revalidates a matching entry.
-On a `304`, it receives the updated headers, but the stored entry stays unchanged.
-If that request gets another status, the proxy removes the old entry and stores no replacement.
+- its method is `GET` or `HEAD`, and its host is `api.github.com`;
+- it carries the placeholder of a name whose `github.value` is `installations`;
+- that name is minted from a stored secret `BROKER_GITHUB_GATEWAY_SOURCES` lists.
 
-Entries match the exact token after the credential swap, path, query, and representation headers.
-The representation headers include `Accept`, `Accept-Encoding`, `X-GitHub-Api-Version`, and each header that the answer's `Vary` names.
-The cache retains request data only as SHA-256 hashes, never plaintext credentials.
-A newly minted token cannot match the old token's entries.
+The proxy decides and swaps such a request first, as it does every request. Then it removes every
+header whose name starts with `Legion-Gateway-` and every header the swap put the minted token in,
+sets `Authorization: Bearer` with the token `BROKER_GITHUB_GATEWAY_TOKEN_FILE` holds, read at each
+call, and adds `Legion-Gateway-Delegation`. The delegation states the grant: its id, enrollment,
+issue, session and runtime, the name, the source, the profile's permissions, the account of the
+token the call was handled for, and that account's repositories of the minted scope (none when the
+scope names none of that account's, every repository when it names no repository at all). The
+gateway decides what the grant may read. The request keeps `Host: api.github.com`.
 
-Each broker process keeps its own in-memory cache, with no shared or persistent state.
-One 64 MiB budget covers stored entries, unfinished response buffers, pinned snapshots, and temporary gzip inspection memory.
-Charges include body capacity, stored headers, request and `Vary` digests, both ordering indices, and fixed entry overhead.
-The cache removes the least recently used stored entry first when it needs room.
-When in-flight allocations alone fill the budget, the response streams without being stored.
+Every other request goes to GitHub with the minted token, as with the settings unset: a write, a
+request to another host, and a request of a name minted from another source. The proxy keeps no
+GitHub answer of its own.
 
-An entry expires 60 minutes after storage, even if later requests revalidate it.
-Expiry follows storage order, independently of the access order used for eviction.
-Only complete `200` answers with an `ETag` or `Last-Modified` and bodies of at most 2 MiB can be stored.
-Answers with `Set-Cookie` or `Vary: *` are not stored.
-Answers whose headers or as-received body bytes contain the current request's credential bytes are also not stored.
-For gzip, the proxy checks both the received bytes and the decoded bytes for the current request's credentials.
-The proxy does not decode application encodings such as base64 to search for credentials.
-A `304` that changes the body's encoding requires the same inspection before the cache keeps the updated headers.
-Decoded gzip content must also be at most 2 MiB.
-Decode failures, unsupported encodings, and multiple content encodings prevent storage.
-Inspection uses a bounded decoded window over the retained compressed bytes, not a second complete body.
-The caller's status, headers, and streamed bytes do not change, even when inspection fails.
-Explicit gzip stays compressed, including on a `304` replay.
-The transport still decodes gzip automatically when it requested compression on the caller's behalf.
-Requests and answers with `Cache-Control: no-store`, and requests to `/rate_limit`, bypass storage.
-Larger answers stream without being retained whole.
-A changed answer that cannot be stored removes the old entry.
+The gateway's answer reaches the command as the gateway sent it. A refusal of the gateway's is
+GitHub's error shape, with its code in `Legion-Gateway-Refusal`. A call the gateway does not answer
+gets `502 UPSTREAM_UNREACHABLE`, naming `BROKER_GITHUB_GATEWAY_URL` and not the gateway's address,
+and is not sent to GitHub. A call whose token file cannot be read gets
+`503 GITHUB_GATEWAY_UNAVAILABLE` and is sent nowhere; the line
+`airlock proxy: a call the GitHub gateway was not sent` holds the error.
 
 ### The value read
 

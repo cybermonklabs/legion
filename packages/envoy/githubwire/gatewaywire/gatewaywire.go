@@ -3,15 +3,17 @@
 // an agent's grant, and the gateway's own refusals.
 package gatewaywire
 
-import "errors"
-
-// Encode is not built yet.
-func Encode(Delegation) (string, error) { return "", errors.New("gatewaywire: Encode is not built") }
-
-// Decode is not built yet.
-func Decode(string) (Delegation, error) {
-	return Delegation{}, errors.New("gatewaywire: Decode is not built")
-}
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+)
 
 const (
 	DelegationHeader  = "Legion-Gateway-Delegation" // base64url, no padding, of a Delegation's JSON
@@ -20,8 +22,10 @@ const (
 	RefusalHeader     = "Legion-Gateway-Refusal"  // the gateway's own refusal code
 	DegradedHeader    = "Legion-Gateway-Degraded" // "database" while the gateway's database is unreachable
 	IdempotencyHeader = "Legion-Idempotency"      // "replayed", "resolved" or "outcome-unknown"
+	HopHeader         = "Legion-Gateway-Hop"      // a peer's forward to a key's owner; the owner serves it and never forwards it again
 	// HeaderPrefix begins each header above that a command's request must not carry: the delegation
-	// and the account are the airlock's to state, the refusal and degraded headers the gateway's.
+	// and the account are the airlock's to state, the refusal and degraded headers the gateway's,
+	// and the hop a gateway peer's.
 	HeaderPrefix = "Legion-Gateway-"
 )
 
@@ -48,6 +52,78 @@ type Delegation struct {
 	Account      string            `json:"account"`      // lowercase login of the installation the call is for
 	Repositories []string          `json:"repositories"` // lowercase "owner/name" of Account, sorted; null is every repository
 	Permissions  map[string]string `json:"permissions"`  // the profile's, before the broker cuts them to the installation's
+}
+
+// maxRepositories is the most repositories a delegation names. The broker holds a GitHub profile
+// to at most 100 (githubname.MaxNarrowedRepositories), so a longer list is no delegation the
+// airlock states.
+const maxRepositories = 500
+
+// Encode is the value of DelegationHeader for d: its JSON, in base64url with no padding. It
+// refuses a delegation Decode refuses, so the airlock never states one the gateway turns away.
+func Encode(d Delegation) (string, error) {
+	if err := check(d); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return "", fmt.Errorf("gatewaywire: encode the delegation: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// Decode reads a value of DelegationHeader: base64url with no padding of one JSON object of
+// Delegation's fields and no other. It refuses an empty grant, profile, source or account, a
+// permission at a level other than read, write or admin, a repository that is not "account/name"
+// of Account (compared without regard to case, as GitHub compares a login), and more than
+// 500 repositories, each refusal naming the field. Repositories null stays nil, every
+// repository; an empty list stays empty, none.
+func Decode(s string) (Delegation, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return Delegation{}, fmt.Errorf("gatewaywire: the delegation is not base64url with no padding: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var d Delegation
+	if err := decoder.Decode(&d); err != nil {
+		return Delegation{}, fmt.Errorf("gatewaywire: the delegation is no JSON object of a delegation's fields: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return Delegation{}, errors.New("gatewaywire: the delegation holds more than one JSON value")
+	}
+	if err := check(d); err != nil {
+		return Delegation{}, err
+	}
+	return d, nil
+}
+
+// check is the one rule Encode and Decode hold a delegation to.
+func check(d Delegation) error {
+	for _, field := range []struct{ name, value string }{
+		{"grant", d.Grant}, {"profile", d.Profile}, {"source", d.Source}, {"account", d.Account},
+	} {
+		if field.value == "" {
+			return fmt.Errorf("gatewaywire: the delegation's %s is empty", field.name)
+		}
+	}
+	for _, permission := range slices.Sorted(maps.Keys(d.Permissions)) {
+		switch level := d.Permissions[permission]; level {
+		case "read", "write", "admin":
+		default:
+			return fmt.Errorf("gatewaywire: the delegation's permissions hold %s at %q, and a level is read, write or admin", permission, level)
+		}
+	}
+	if len(d.Repositories) > MaxRepositories {
+		return fmt.Errorf("gatewaywire: the delegation's repositories name %d, more than %d", len(d.Repositories), MaxRepositories)
+	}
+	for _, repository := range d.Repositories {
+		account, name, ok := strings.Cut(repository, "/")
+		if !ok || !strings.EqualFold(account, d.Account) || name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("gatewaywire: the delegation's repositories hold %q, which is no account/name of %s", repository, d.Account)
+		}
+	}
+	return nil
 }
 
 // Refusal is the JSON body of every answer the gateway makes itself, in GitHub's error shape so gh

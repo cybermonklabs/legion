@@ -1,0 +1,23 @@
+# requests-github-delegation-profile-scope: the delegation AirlockValues answers for a github-app
+# installations name states the profile's repositories, not the scope the mint asked for, so a
+# grant narrowed to a target is stated to the gateway as the whole profile.
+# must fail: TestAirlockValuesCarryTheMintedScope
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/requests/release.go
++++ b/packages/envoy/internal/cipher/requests/release.go
+@@ -345,10 +345,11 @@
+ 	if r.secretType != policy.TypeGitHubApp || r.gitHubValue != githubname.ValueInstallations {
+ 		return nil
+ 	}
++	// MUTANT: the delegation states the profile's repositories, not the target's the mint asked for.
+ 	var repositories []string
+-	if r.from.repositories != nil {
+-		repositories = make([]string, 0, len(r.from.repositories))
+-		for _, repository := range r.from.repositories {
++	if served.Profile.GitHub.Repositories != nil {
++		repositories = make([]string, 0, len(served.Profile.GitHub.Repositories))
++		for _, repository := range served.Profile.GitHub.Repositories {
+ 			repositories = append(repositories, fold.ASCII(repository))
+ 		}
+ 		slices.Sort(repositories)

@@ -840,6 +840,9 @@ func main() {
 			// rule refuses every other request; the start above has checked the dpop blocks that
 			// bind them.
 			PrivateUpstreams: proxyDestinations(cfg.ProxyPrivateUpstreams),
+			// The GitHub gateway a served App's reads go to in place of GitHub
+			// (BROKER_GITHUB_GATEWAY_URL), held to the same address rule as those destinations.
+			GitHubGateway: proxyGitHubGateway(cfg),
 			// The local stack's settings for the proxy, every one of them refused on a
 			// production start (refuseAirlockTestSettingsInProduction): where a name is, the
 			// addresses it may dial anyway, the roots it trusts upstream, the two negative
@@ -1437,6 +1440,15 @@ func proxyDestinations(upstreams []config.PrivateUpstream) []proxy.PrivateUpstre
 		destinations[i] = proxy.PrivateUpstream{Host: upstream.Host, URL: upstream.URL}
 	}
 	return destinations
+}
+
+// proxyGitHubGateway is the three BROKER_GITHUB_GATEWAY_ settings as the proxy takes them: nil
+// where they are unset, which config.Load answers only for all three together.
+func proxyGitHubGateway(cfg config.Config) *proxy.GitHubGateway {
+	if cfg.GitHubGatewayURL == nil {
+		return nil
+	}
+	return &proxy.GitHubGateway{URL: cfg.GitHubGatewayURL, Sources: cfg.GitHubGatewaySources, TokenFile: cfg.GitHubGatewayTokenFile}
 }
 
 // proxyTestDial is the port half of BROKER_AIRLOCK_TEST_RESOLVE as the proxy's Dial: a dial to

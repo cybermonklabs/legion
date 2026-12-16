@@ -39,41 +39,54 @@ type PrivateUpstream struct {
 	URL *url.URL
 }
 
-// destination is one private destination as the proxy holds it: the setting's entry, and the
-// transport every request to its bound host goes out on and nothing else does.
+// destination is one private destination as the proxy holds it: the setting's entry, the
+// transport every request to its bound host goes out on and nothing else does, and how what a
+// command is told of it names it: the setting that names it and the words for it.
 type destination struct {
 	upstream  PrivateUpstream
 	transport *http.Transport
+	setting   string
+	name      string
 }
+
+// privateUpstreamSetting is BROKER_PROXY_PRIVATE_UPSTREAM, which what a command is told of a
+// private destination names.
+const privateUpstreamSetting = "BROKER_PROXY_PRIVATE_UPSTREAM"
 
 // setPrivateUpstreams gives the proxy each private destination's own transport, keyed by the bound
 // host: every request to that host goes out on its destination's transport and on nothing else
-// (serveBound), and nothing else goes out on it. Each transport's dial resolves and checks its own
-// destination's host (dialUpstream, upstreamAddresses) and dials those addresses, so one host's
-// requests never reach another host's destination. Each request it carries is sent to the URL's
-// scheme and host, so it speaks TLS exactly when the URL is https, then verified against the roots
-// upstream trusts and the URL's host name; it keeps idle connections as upstream does. An entry
-// with no host or no URL is no destination. New calls it once the upstream transport is built.
+// (serveBound), and nothing else goes out on it. An entry with no host or no URL is no
+// destination. New calls it once the upstream transport is built.
 func (s *Server) setPrivateUpstreams(upstreams []PrivateUpstream) {
 	for _, upstream := range upstreams {
 		if upstream.Host == "" || upstream.URL == nil {
 			continue
 		}
-		d := &destination{upstream: upstream}
-		d.transport = &http.Transport{
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return s.dialUpstream(ctx, d, network)
-			},
-			TLSClientConfig:     s.upstream.TLSClientConfig.Clone(),
-			ForceAttemptHTTP2:   true,
-			MaxIdleConnsPerHost: upstreamIdleConns,
-			IdleConnTimeout:     upstreamIdleTimeout,
-		}
 		if s.destinations == nil {
 			s.destinations = map[string]*destination{}
 		}
-		s.destinations[upstream.Host] = d
+		s.destinations[upstream.Host] = s.newDestination(upstream, privateUpstreamSetting, "the private destination")
 	}
+}
+
+// newDestination is the destination of upstream, which setting names and name words, with a
+// transport of its own: its dial resolves and checks upstream's host (dialUpstream,
+// upstreamAddresses) and dials those addresses, so one destination's requests never reach
+// another's. Each request it carries is sent to the URL's scheme and host, so it speaks TLS exactly
+// when the URL is https, then verified against the roots upstream trusts and the URL's host name;
+// it keeps idle connections as upstream does.
+func (s *Server) newDestination(upstream PrivateUpstream, setting, name string) *destination {
+	d := &destination{upstream: upstream, setting: setting, name: name}
+	d.transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return s.dialUpstream(ctx, d, network)
+		},
+		TLSClientConfig:     s.upstream.TLSClientConfig.Clone(),
+		ForceAttemptHTTP2:   true,
+		MaxIdleConnsPerHost: upstreamIdleConns,
+		IdleConnTimeout:     upstreamIdleTimeout,
+	}
+	return d
 }
 
 // destinationOf is the private destination whose bound host host is (Options.PrivateUpstreams),
@@ -107,7 +120,7 @@ func (d *destination) hostPort() (host, port string) {
 // The refusal is written twice. The broker's line of a dial that did not happen (logDialFailure)
 // names the destination's host and the address; the error answered, which reaches the command
 // that asked (a CONNECT's 403, a request's 502) and so a CI step's public log, names the rule and
-// neither the destination's in-cluster name nor its address (destinationRefused).
+// neither the destination's in-cluster name nor its address (refused).
 //
 // An address Options.DialAllow names with the destination's port is dialled as it is, which is
 // how a local stack reaches a stand-in of Dispatch on loopback.
@@ -115,12 +128,12 @@ func (s *Server) upstreamAddresses(ctx context.Context, d *destination) ([]netip
 	host, port := d.hostPort()
 	addrs, err := s.resolve(ctx, host)
 	if err != nil {
-		s.logDialFailure(ctx, host, port, "", 0, failedClass(ctx, err, dialUnresolved), fmt.Sprintf("cannot resolve the private upstream %s: %v", host, err))
-		return nil, destinationRefused("the airlock cannot resolve the private destination")
+		s.logDialFailure(ctx, host, port, "", 0, failedClass(ctx, err, dialUnresolved), fmt.Sprintf("cannot resolve %s %s: %v", d.name, host, err))
+		return nil, d.refused("the airlock cannot resolve " + d.name)
 	}
 	if len(addrs) == 0 {
-		s.logDialFailure(ctx, host, port, "", 0, dialUnresolved, fmt.Sprintf("the private upstream %s resolves to no address", host))
-		return nil, destinationRefused("the private destination resolves to no address")
+		s.logDialFailure(ctx, host, port, "", 0, dialUnresolved, fmt.Sprintf("%s %s resolves to no address", d.name, host))
+		return nil, d.refused(d.name + " resolves to no address")
 	}
 	canonical := make([]netip.Addr, len(addrs))
 	for i, addr := range addrs {
@@ -133,19 +146,19 @@ func (s *Server) upstreamAddresses(ctx context.Context, d *destination) ([]netip
 	for _, addr := range addrs {
 		if why := netaddr.DestinationRefusal(addr, s.clusterRanges); why != "" {
 			s.logDialFailure(ctx, host, port, net.JoinHostPort(addr.String(), port), len(addrs), dialRefused,
-				fmt.Sprintf("the private upstream %s resolves to %s, %s", host, addr, why))
-			return nil, destinationRefused("the private destination resolves to " + why)
+				fmt.Sprintf("%s %s resolves to %s, %s", d.name, host, addr, why))
+			return nil, d.refused(d.name + " resolves to " + why)
 		}
 	}
 	return addrs, nil
 }
 
-// destinationRefused is the error of a private destination the proxy will not dial, as the
-// command is told it (upstreamAddresses): its text names the rule that refused, and never the
+// refused is the error of a destination the proxy will not dial, as the command is told it
+// (upstreamAddresses): its text names the rule that refused and the setting, and never the
 // destination's in-cluster name or address, which the broker's own line holds. It says where the
 // detail is, so an operator who reads a CI step's log knows to read the broker's.
-func destinationRefused(rule string) error {
-	return errors.New(rule + " (BROKER_PROXY_PRIVATE_UPSTREAM); the broker's log names the destination and its address")
+func (d *destination) refused(rule string) error {
+	return errors.New(rule + " (" + d.setting + "); the broker's log names the destination and its address")
 }
 
 // dialUpstream is the DialContext of destination d's transport (setPrivateUpstreams): d's
@@ -168,14 +181,14 @@ func (s *Server) dialUpstream(ctx context.Context, d *destination, network strin
 	return conn, nil
 }
 
-// destinationUnreachable is badGateway for a call to a private destination's bound host
-// (serveBound): the same line, with the transport's error whole, and the same 502, whose words
-// say the destination could not be reached and leave the error out. A transport error names the
-// address it dialled or read from, which is the destination's in-cluster address; the command's
-// answer reaches a CI step's public log, and the broker's line keeps the detail.
-func (s *Server) destinationUnreachable(host, path string) func(http.ResponseWriter, *http.Request, error) {
+// destinationUnreachable is badGateway for a call to destination d (serveBound): the same line,
+// with the transport's error whole, and the same 502, whose words say the destination could not be
+// reached and leave the error out. A transport error names the address it dialled or read from,
+// which is the destination's in-cluster address; the command's answer reaches a CI step's public
+// log, and the broker's line keeps the detail.
+func (s *Server) destinationUnreachable(d *destination, host, path string) func(http.ResponseWriter, *http.Request, error) {
 	return func(w http.ResponseWriter, _ *http.Request, err error) {
 		s.log.Warn(upstreamMessage, answer.ClipFields([]any{"host", host, "path", path, "error", upstreamReason(err)})...)
-		fail(w, http.StatusBadGateway, codeUpstream, host+": the private destination did not answer (BROKER_PROXY_PRIVATE_UPSTREAM); the broker's log names the destination and the error")
+		fail(w, http.StatusBadGateway, codeUpstream, host+": "+d.name+" did not answer ("+d.setting+"); the broker's log names the destination and the error")
 	}
 }

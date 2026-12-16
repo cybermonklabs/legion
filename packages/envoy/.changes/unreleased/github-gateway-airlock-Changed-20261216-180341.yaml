@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The broker's airlock can send GitHub reads to the GitHub gateway in place of GitHub. With
+  `BROKER_GITHUB_GATEWAY_URL`, `BROKER_GITHUB_GATEWAY_SOURCES` and
+  `BROKER_GITHUB_GATEWAY_TOKEN_FILE` set (all three or none), a `GET` or `HEAD` to
+  `api.github.com` that carries the placeholder of an installations name minted from a listed
+  source goes to the gateway: the airlock removes the minted token and every `Legion-Gateway-`
+  header the command sent, presents the broker's own projected token, and states the grant in
+  `Legion-Gateway-Delegation`. The gateway's answer, its refusals included, reaches the command as
+  sent; a gateway that does not answer gets `502 UPSTREAM_UNREACHABLE` and nothing goes to
+  GitHub. The call line names `gateway_source`. Every other request goes to GitHub as before.
+  The airlock's own in-memory cache of GitHub answers is removed, and the call line's `cache`
+  field with it. `githubwire/gatewaywire` gains `Encode` and `Decode`, and `githubwire/callerid`
+  gains the verifier of a projected ServiceAccount token.
+time: 2026-12-16T18:03:41Z
+custom:
+    Issue: github-gateway-airlock

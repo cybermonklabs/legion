@@ -99,7 +99,9 @@ const (
 	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
 	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
 	codeAppTokenRefused = "APP_TOKEN_REFUSED"
-	// Not built yet.
+	// serveBound's 503: a read bound for the GitHub gateway that the airlock cannot state to it,
+	// its credential for the gateway unreadable among the causes (toGitHubGateway); it is sent
+	// nowhere.
 	codeGitHubGateway = "GITHUB_GATEWAY_UNAVAILABLE"
 )
 

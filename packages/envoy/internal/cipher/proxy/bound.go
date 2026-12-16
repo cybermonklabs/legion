@@ -247,12 +247,12 @@ func (s *Server) DropName(name string) {
 	s.dropAccess(name)
 }
 
-// boundResult belongs to one forwarded call. The transport records the service's status
-// before a conditional response can replace it. The body reader finishes the cache result
-// before serveBound writes the call's line.
+// boundResult belongs to one forwarded call: the status the service answered, and the source the
+// GitHub gateway's answer names (gatewaySource), each recorded by its transport before serveBound
+// writes the call's line.
 type boundResult struct {
 	upstreamStatus int
-	cache          string
+	gatewaySource  string
 }
 
 type boundStatusTransport struct {
@@ -675,6 +675,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A read of a name the GitHub gateway serves goes to the gateway in place of GitHub, with the
+	// grant it is made for stated and no token of the grant (github_gateway.go).
+	gateway, stated := s.toGitHubGateway(w, r, info, chosen, secret, holdsPlaceholder, rules, header)
+	if !stated {
+		return
+	}
+
 	id := answerOf(w).ID()
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
 	// this connection is held to it when it starts. A call can run for as long as its service
@@ -717,15 +724,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// Where the request goes: the CONNECT target over TLS on the proxy's own transport, which
 	// checks and dials the target's addresses (dialChecked); or, for a private destination's
 	// bound host, that destination URL's scheme and host on that destination's own transport,
-	// which checks and dials its addresses (dialUpstream). Every other host keeps the proxy's own
-	// transport, so each destination takes the requests of its one host and no other.
+	// which checks and dials its addresses (dialUpstream); or, for a read the GitHub gateway takes
+	// (toGitHubGateway), the gateway's URL on its own transport, checked and dialled the same way.
+	// Every other request keeps the proxy's own transport, so each destination takes the requests
+	// it is set for and no other.
 	var transport http.RoundTripper = s.upstream
 	scheme, upstreamHost := "https", info.target
 	if d := s.destinationOf(info.host); d != nil {
 		transport, scheme, upstreamHost = d.transport, d.upstream.URL.Scheme, d.upstream.URL.Host
 		// A call the destination did not answer is answered without the transport's error,
 		// which names the destination's in-cluster address (destinationUnreachable).
-		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)
+		upstreamFailed = s.destinationUnreachable(d, info.host, r.URL.Path)
 	}
 	if way == proxyrules.WayDPoP {
 		// The swap put the grant's token in; mintedTransport signs its proof with the pod's key,
@@ -734,11 +743,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
 	result := &boundResult{}
-	transport = &boundStatusTransport{base: transport, result: result}
-	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
-		result.cache = "none"
-		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
+	if gateway != nil {
+		// The gateway's own transport, and its own 502 when it does not answer: the call fails
+		// closed, and is never sent to GitHub, since it no longer carries the minted token.
+		transport, scheme, upstreamHost = &gatewaySource{base: gateway.destination.transport, result: result}, gateway.destination.upstream.URL.Scheme, gateway.destination.upstream.URL.Host
+		upstreamFailed = s.destinationUnreachable(gateway.destination, info.host, r.URL.Path)
 	}
+	transport = &boundStatusTransport{base: transport, result: result}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -
@@ -784,9 +795,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		},
-		// Answers stream to the command. The GitHub transport alone retains a bounded
-		// candidate while it streams, or replaces our 304 with the validated cached body.
-		// These headers distinguish the service's answer from the proxy's own refusal.
+		// Answers stream to the command. These headers distinguish the service's answer from the
+		// proxy's own refusal.
 		ModifyResponse: func(answer *http.Response) error {
 			if !toCommand.start() {
 				// The watcher ended the call between the service's answer and here, so
@@ -828,8 +838,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if result.upstreamStatus != 0 {
 		fields = append(fields, "upstream_status", result.upstreamStatus)
 	}
-	if result.cache != "" {
-		fields = append(fields, "cache", result.cache)
+	if gateway != nil {
+		fields = append(fields, "gateway_source", result.gatewaySource)
 	}
 	s.log.Info(callMessage, fields...)
 }

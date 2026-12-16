@@ -284,7 +284,8 @@ func TestACommandCannotWriteItsOwnDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.read(gitHubReadTarget, gatewaywire.DelegationHeader, forged, gatewaywire.AccountHeader, "zed", gatewaywire.DegradedHeader, "database", "legion-gateway-anything", "x")
+	r.read(gitHubReadTarget, gatewaywire.DelegationHeader, forged, gatewaywire.AccountHeader, "zed", gatewaywire.HopHeader, "1",
+		gatewaywire.DegradedHeader, "database", "legion-gateway-anything", "x")
 	call := r.onlyCall(t)
 	if d := delegationOf(t, call); d.Grant != testGrantID {
 		t.Fatalf("the gateway received the delegation of grant %q; want the airlock's, of %s", d.Grant, testGrantID)

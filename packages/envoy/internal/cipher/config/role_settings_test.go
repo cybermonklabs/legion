@@ -122,6 +122,9 @@ var settingRoles = map[string]settingRole{
 	"BROKER_ONEPASSWORD_DAILY_REQUESTS": givesNone("a count of requests"),
 	"BROKER_AIRLOCK_CLUSTER_RANGES":     givesNone("address ranges"),
 	"BROKER_PROXY_PRIVATE_UPSTREAM":     givesNone("a host and a URL"),
+	"BROKER_GITHUB_GATEWAY_URL":         givesNone("a URL"),
+	"BROKER_GITHUB_GATEWAY_SOURCES":     givesNone("stored secrets' names"),
+	"BROKER_GITHUB_GATEWAY_TOKEN_FILE":  givesNone("a file path"),
 
 	"BROKER_SERVICES": givesARole(
 		"a BROKER_SERVICES entry names its login service",

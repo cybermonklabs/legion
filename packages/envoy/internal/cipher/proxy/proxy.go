@@ -236,16 +236,21 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
-	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching
-	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
-	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	// GitHubAPIHost is the lower-case host name, with no port, of the GitHub API: the host the
+	// App's JSON Web Token goes to, and whose served App's reads go to the GitHub gateway. An
+	// empty value uses api.github.com. A local stack can name its stand-in with
+	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
 	// in this process alone, and the key every token this pod mints for a minted capability's
 	// grant is bound to. Nil refuses every request to such a host, since no proof can be made.
 	DPoPKey *ecdsa.PrivateKey
-	// GitHubGateway is not built yet.
+	// GitHubGateway is BROKER_GITHUB_GATEWAY_URL, BROKER_GITHUB_GATEWAY_SOURCES and
+	// BROKER_GITHUB_GATEWAY_TOKEN_FILE: where a GET or a HEAD to GitHubAPIHost that carries the
+	// placeholder of a name minted, one token per installation, from a source it names goes in
+	// place of GitHub, on a transport of its own (github_gateway.go). Nil sends every request to
+	// GitHub.
 	GitHubGateway *GitHubGateway
 }
 
@@ -308,8 +313,8 @@ type Server struct {
 	// forwards, a socket of its own for each (New).
 	upstream *http.Transport
 	forward  *http.Transport
-	// githubCache is shared by every connection and stream, after the credential swap.
-	githubCache githubConditionalCache
+	// gitHubGateway is Options.GitHubGateway as the proxy holds it, nil for a proxy given none.
+	gitHubGateway *gitHubGateway
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
@@ -476,6 +481,8 @@ func New(o Options) *Server {
 	}
 	// Each private destination's own transport, for a proxy given any (setPrivateUpstreams).
 	s.setPrivateUpstreams(o.PrivateUpstreams)
+	// The GitHub gateway's own transport, for a proxy given one (setGitHubGateway).
+	s.setGitHubGateway(o.GitHubGateway)
 	// net/http writes a line of its own through ErrorLog: for example for a connection that fails
 	// before a handler sees it, for a handler's panic it recovers, or for an accept that failed;
 	// routing it through the broker's logger keeps it out of a bare stderr write.

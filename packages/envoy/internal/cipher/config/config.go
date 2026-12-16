@@ -442,8 +442,8 @@ type Config struct {
 	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
 	// store, is refused naming it.
 	AirlockTestGitHubAPIBase string
-	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host for conditional GET caching and calls
-	// that carry the App's JSON Web Token, in place of api.github.com. It is a lower-case
+	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host of calls that carry the App's JSON Web Token
+	// and of the reads the GitHub gateway takes, in place of api.github.com. It is a lower-case
 	// host name with no wildcard or port. For the broker's local stack alone: a production
 	// start refuses this setting.
 	AirlockTestGitHubAPIHost string
@@ -2331,26 +2331,43 @@ func parsePrivateUpstream(entry string) (PrivateUpstream, error) {
 	if strings.HasPrefix(host, "*.") || strings.ToLower(host) != host {
 		return PrivateUpstream{}, fmt.Errorf("%s must name its host in lower case, with no \"*.\", since the proxy compares it as written with one lower-cased host, got %q", setting, host)
 	}
+	destination, err := parseDestinationURL(setting, privateUpstreamURL, raw)
+	if err != nil {
+		return PrivateUpstream{}, err
+	}
+	return PrivateUpstream{Host: host, URL: destination}, nil
+}
+
+// privateUpstreamURL is how a refusal names the URL of a BROKER_PROXY_PRIVATE_UPSTREAM entry.
+const privateUpstreamURL = "the URL after its ="
+
+// parseDestinationURL reads raw, the URL of a destination inside the broker's own cluster that
+// setting names (BROKER_PROXY_PRIVATE_UPSTREAM's entries, BROKER_GITHUB_GATEWAY_URL), and subject
+// names in each refusal: a URL that parses, carries no user, is http or https, names a host and a
+// port from 1 to 65535 or none, and has no path but /, no query and no fragment, since the proxy
+// sends each request's own path and query to the URL's scheme, host and port alone. No refusal
+// quotes the part of the URL a credential can sit in.
+func parseDestinationURL(setting, subject, raw string) (*url.URL, error) {
 	destination, err := url.Parse(raw)
 	switch {
 	case err != nil:
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = does not parse", setting)
+		return nil, fmt.Errorf("%s: %s does not parse", setting, subject)
 	case destination.User != nil:
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = carries a user, which the proxy would never send; write the URL as a scheme and a host alone", setting)
+		return nil, fmt.Errorf("%s: %s carries a user, which the proxy would never send; write the URL as a scheme and a host alone", setting, subject)
 	case destination.Scheme != "http" && destination.Scheme != "https":
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = has the scheme %q, and it must be http or https", setting, destination.Scheme)
+		return nil, fmt.Errorf("%s: %s has the scheme %q, and it must be http or https", setting, subject, destination.Scheme)
 	case destination.Hostname() == "":
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = names no host", setting)
+		return nil, fmt.Errorf("%s: %s names no host", setting, subject)
 	case destination.Port() != "" && !portInRange(destination.Port()):
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = names a port outside 1 to 65535, which no dial reaches", setting)
+		return nil, fmt.Errorf("%s: %s names a port outside 1 to 65535, which no dial reaches", setting, subject)
 	case destination.Path != "" && destination.Path != "/":
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = has a path; the proxy sends each request's own path, so the URL names none but /", setting)
+		return nil, fmt.Errorf("%s: %s has a path; the proxy sends each request's own path, so the URL names none but /", setting, subject)
 	case destination.RawQuery != "" || destination.ForceQuery:
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = has a query; the proxy sends each request's own query, so the URL names none", setting)
+		return nil, fmt.Errorf("%s: %s has a query; the proxy sends each request's own query, so the URL names none", setting, subject)
 	case destination.Fragment != "" || strings.Contains(raw, "#"):
-		return PrivateUpstream{}, fmt.Errorf("%s: the URL after its = has a fragment, which no request carries; write the URL as a scheme and a host alone", setting)
+		return nil, fmt.Errorf("%s: %s has a fragment, which no request carries; write the URL as a scheme and a host alone", setting, subject)
 	}
-	return PrivateUpstream{Host: host, URL: destination}, nil
+	return destination, nil
 }
 
 // portInRange reports whether port, a URL's port as url.URL.Port answers it (decimal digits),
@@ -2375,25 +2392,32 @@ func portInRange(port string) bool {
 // the broker's dial allow and cluster ranges, and `profiles check --private-upstream` through
 // it directly with the ranges it is given, or PrivateUpstreamRefusedOnEveryBroker without them.
 func PrivateUpstreamDialable(upstream PrivateUpstream, dialAllow []string, clusterRanges []netip.Prefix) error {
-	if upstream.URL == nil {
+	return destinationDialable(privateUpstreamSetting, privateUpstreamURL, upstream.URL, dialAllow, clusterRanges)
+}
+
+// destinationDialable is PrivateUpstreamDialable's rule for u, the URL of a destination setting
+// names, which subject names in its refusal: BROKER_PROXY_PRIVATE_UPSTREAM's entries and
+// BROKER_GITHUB_GATEWAY_URL, whose requests the proxy dials alike (proxy.Server.upstreamAddresses).
+func destinationDialable(setting, subject string, u *url.URL, dialAllow []string, clusterRanges []netip.Prefix) error {
+	if u == nil {
 		return nil
 	}
-	host, port := upstream.URL.Hostname(), upstream.URL.Port()
+	host, port := u.Hostname(), u.Port()
 	if port == "" {
 		port = "80"
-		if upstream.URL.Scheme == "https" {
+		if u.Scheme == "https" {
 			port = "443"
 		}
 	}
 	if slices.Contains(dialAllow, net.JoinHostPort(host, port)) {
 		return nil
 	}
-	addr, err := privateUpstreamAddress(upstream)
+	addr, err := destinationAddress(setting, subject, u)
 	if err != nil || !addr.IsValid() {
 		return err
 	}
 	if why := netaddr.DestinationRefusal(addr, clusterRanges); why != "" {
-		return fmt.Errorf("%s: the URL after its = names %s, %s", privateUpstreamSetting, addr, why)
+		return fmt.Errorf("%s: %s names %s, %s", setting, subject, addr, why)
 	}
 	return nil
 }
@@ -2409,12 +2433,12 @@ func PrivateUpstreamDialable(upstream PrivateUpstream, dialAllow []string, clust
 // no error, for the caller to say it did not judge the ranges. A host that is a name is the dial's
 // to check at each dial, as at the start, and answers nothing.
 func PrivateUpstreamRefusedOnEveryBroker(upstream PrivateUpstream) (unjudged netip.Addr, err error) {
-	addr, err := privateUpstreamAddress(upstream)
+	addr, err := destinationAddress(privateUpstreamSetting, privateUpstreamURL, upstream.URL)
 	if err != nil || !addr.IsValid() {
 		return netip.Addr{}, err
 	}
 	if why := netaddr.DestinationNever(addr); why != "" {
-		return netip.Addr{}, fmt.Errorf("%s: the URL after its = names %s, %s", privateUpstreamSetting, addr, why)
+		return netip.Addr{}, fmt.Errorf("%s: %s names %s, %s", privateUpstreamSetting, privateUpstreamURL, addr, why)
 	}
 	if !netaddr.DestinationPrivate(addr) {
 		return addr, nil
@@ -2422,23 +2446,72 @@ func PrivateUpstreamRefusedOnEveryBroker(upstream PrivateUpstream) (unjudged net
 	return netip.Addr{}, nil
 }
 
-// privateUpstreamAddress is the part of the start's check of a destination's host that reads no
-// setting: the refusal of localhost and of a name under .localhost, with or without the root's
-// trailing dot, which resolve to loopback alone (RFC 6761, section 6.3); and the address of a URL
-// whose host is an address, as netaddr.Canonical reads it, or the zero address for no destination
-// and for a host that is a name, which is the dial's to check.
-func privateUpstreamAddress(upstream PrivateUpstream) (netip.Addr, error) {
-	if upstream.URL == nil {
+// destinationAddress is the part of the start's check of a destination's host that reads no
+// other setting: the refusal of localhost and of a name under .localhost, with or without the
+// root's trailing dot, which resolve to loopback alone (RFC 6761, section 6.3), naming setting and
+// subject as destinationDialable does; and the address of a URL whose host is an address, as
+// netaddr.Canonical reads it, or the zero address for no destination and for a host that is a
+// name, which is the dial's to check.
+func destinationAddress(setting, subject string, u *url.URL) (netip.Addr, error) {
+	if u == nil {
 		return netip.Addr{}, nil
 	}
-	host := upstream.URL.Hostname()
+	host := u.Hostname()
 	if name := strings.ToLower(strings.TrimSuffix(host, ".")); name == "localhost" || strings.HasSuffix(name, ".localhost") {
-		return netip.Addr{}, fmt.Errorf("%s: the URL after its = names the host %s, which resolves to loopback, an address the airlock never dials", privateUpstreamSetting, host)
+		return netip.Addr{}, fmt.Errorf("%s: %s names the host %s, which resolves to loopback, an address the airlock never dials", setting, subject, host)
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return netaddr.Canonical(addr), nil
 	}
 	return netip.Addr{}, nil
+}
+
+// The settings of the GitHub gateway the airlock sends a served App's reads to.
+const (
+	gitHubGatewayURLSetting     = "BROKER_GITHUB_GATEWAY_URL"
+	gitHubGatewaySourcesSetting = "BROKER_GITHUB_GATEWAY_SOURCES"
+	gitHubGatewayTokenSetting   = "BROKER_GITHUB_GATEWAY_TOKEN_FILE"
+)
+
+// loadGitHubGateway reads the three GitHub gateway settings, which are set together or not at
+// all: none set, or each blank, answers nothing; one or two set is refused, naming the three. The
+// URL is held to the private destination's rule (parseDestinationURL, destinationDialable, with
+// the broker's dial allow and cluster ranges); each source is an agent-secret name
+// (policy.NameToSlug), named once, kept in the order written.
+func loadGitHubGateway(getenv func(string) string, dialAllow []string, clusterRanges []netip.Prefix) (*url.URL, []string, string, error) {
+	raw := strings.TrimSpace(getenv(gitHubGatewayURLSetting))
+	sources := strings.Fields(getenv(gitHubGatewaySourcesSetting))
+	tokenFile := strings.TrimSpace(getenv(gitHubGatewayTokenSetting))
+	set := 0
+	for _, given := range []bool{raw != "", len(sources) > 0, tokenFile != ""} {
+		if given {
+			set++
+		}
+	}
+	switch set {
+	case 0:
+		return nil, nil, "", nil
+	case 3:
+	default:
+		return nil, nil, "", fmt.Errorf("%s, %s and %s are set together or not at all: the airlock sends a call to the gateway only with its address, the sources it serves and the token it presents there, and %d of the three are set",
+			gitHubGatewayURLSetting, gitHubGatewaySourcesSetting, gitHubGatewayTokenSetting, set)
+	}
+	gateway, err := parseDestinationURL(gitHubGatewayURLSetting, "the URL", raw)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if err := destinationDialable(gitHubGatewayURLSetting, "the URL", gateway, dialAllow, clusterRanges); err != nil {
+		return nil, nil, "", err
+	}
+	for i, source := range sources {
+		if _, err := policy.NameToSlug(source); err != nil {
+			return nil, nil, "", fmt.Errorf("%s names the source %q, which is %w: write the stored github-app secret's name, such as LEGION_IMPLEMENT_APP", gitHubGatewaySourcesSetting, source, err)
+		}
+		if slices.Contains(sources[:i], source) {
+			return nil, nil, "", fmt.Errorf("%s names the source %s twice; name each once", gitHubGatewaySourcesSetting, source)
+		}
+	}
+	return gateway, sources, tokenFile, nil
 }
 
 // profilesFileSetting is BROKER_PROFILES_FILE, which the dpop block checks name as the file the
@@ -2990,6 +3063,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if len(cfg.ProxyPrivateUpstreams) > 0 && cfg.ProfilesFile == "" {
 		return Config{}, fmt.Errorf("%s needs BROKER_PROFILES_FILE: a private destination takes the allowed requests of the dpop blocks that bind its host, and with no profiles file no proxy block binds it", privateUpstreamSetting)
+	}
+	if cfg.GitHubGatewayURL, cfg.GitHubGatewaySources, cfg.GitHubGatewayTokenFile, err = loadGitHubGateway(getenv, cfg.AirlockTestDialAllow, cfg.AirlockClusterRanges); err != nil {
+		return Config{}, err
 	}
 	// Whether the proxy's settings are required is up to the profiles file's contents, which Load
 	// does not read: RequireAirlock is that check, which the boot makes once it has read the file.

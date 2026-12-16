@@ -1,0 +1,18 @@
+# proxy-gateway-forwards-token: a read sent to the GitHub gateway keeps the headers the swap put
+# the grant's minted token in, so the token reaches the gateway beside the broker's own.
+# must fail: TestAForwardedGitHubCallCarriesNoTokenOfTheGrant
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/github_gateway.go
++++ b/packages/envoy/internal/cipher/proxy/github_gateway.go
+@@ -152,9 +152,7 @@
+ 			delete(header, name)
+ 		}
+ 	}
+-	for _, name := range credentialHeaders {
+-		header.Del(name)
+-	}
++	// MUTANT: the headers the swap put the minted token in go to the gateway with it.
+ 	header.Set("Authorization", "Bearer "+credential)
+ 	header.Set(gatewaywire.DelegationHeader, encoded)
+ 	return nil

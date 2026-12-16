@@ -1,0 +1,20 @@
+# proxy-gateway-keeps-client-delegation: a header the command sent whose name begins
+# Legion-Gateway- reaches the gateway, so a command can name an account or a hop of its own.
+# must fail: TestACommandCannotWriteItsOwnDelegation
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/github_gateway.go
++++ b/packages/envoy/internal/cipher/proxy/github_gateway.go
+@@ -147,11 +147,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	for name := range header {
+-		if len(name) >= len(gatewaywire.HeaderPrefix) && strings.EqualFold(name[:len(gatewaywire.HeaderPrefix)], gatewaywire.HeaderPrefix) {
+-			delete(header, name)
+-		}
+-	}
++	// MUTANT: the command's own Legion-Gateway- headers go to the gateway.
+ 	for _, name := range credentialHeaders {
+ 		header.Del(name)
+ 	}
