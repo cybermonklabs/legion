@@ -584,7 +584,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
 	b.claudeVersion = b.probeClaudeVersion(ctx)
-	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
+	captureEnv, claudeArgv, stopCapture := b.startCapture(ctx, opened.journal)
 	defer stopCapture()
 	// The journal closes before the capture stops, whose stop waits for every request it serves:
 	// the journal's Close ends the store call a request's append waits on.
@@ -607,7 +607,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	})
 	defer closeInbox()
 
-	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
+	cmd := exec.Command(claudeArgv[0], claudeArgv[1:]...)
 	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path,
 		InboxAttemptRowsVariable+"="+inbox.path, InboxReceiptsVariable+"="+inbox.path)
 	cmd.Env = append(cmd.Env, captureEnv...)

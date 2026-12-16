@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,20 +28,26 @@ const anthropicDefault = "https://api.anthropic.com"
 // that answer finds its stdout read at least as far.
 const recordingBacklogLimit = captureHoldDefault
 
-// startCapture starts the capture (capture.go) on journal, open already, and answers what Claude
-// Code's environment gains for it and how to stop it. Where it cannot start, Claude Code calls
-// its model directly and the hand-overs name no capture, so no restart replays one
-// (recoverAttempt): the bridge runs, and recovery stays closed.
-func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env []string, stop func()) {
+// startCapture starts the capture (capture.go) on journal, open already, and answers Claude
+// Code's command line, what its environment gains for the capture, and how to stop it. Where it
+// cannot start, Claude Code runs with the bridge's own command line and calls its model directly,
+// and the hand-overs name no capture, so no restart replays one (recoverAttempt): the bridge runs,
+// and recovery stays closed.
+func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env, argv []string, stop func()) {
+	argv = b.cfg.Argv
 	if journal == nil {
 		b.log.Printf("Claude Code calls its model directly: the journal a capture records in is not open")
-		return nil, func() {}
+		return nil, argv, func() {}
 	}
 	if why := b.cfg.captureBypass(); why != "" {
 		b.log.Printf("Claude Code calls its model directly, and no capture starts: %s, so not every model call would go through it", why)
-		return nil, func() {}
+		return nil, argv, func() {}
 	}
-	upstream, err := url.Parse(captureUpstream(b.cfg.Env))
+	route, err := b.cfg.captureRoute()
+	var upstream *url.URL
+	if err == nil {
+		upstream, err = url.Parse(route.upstream)
+	}
 	if err == nil {
 		id, gate, holds := newCaptureID(), &CaptureGate{}, newCaptureHolds()
 		version, setting := b.captureCoverage()
@@ -49,20 +57,153 @@ func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env []stri
 			Upstream: upstream, Log: b.log, Clock: b.cfg.clock(), ClaudeVersion: version, UncoveredSetting: setting, holds: holds})
 		if err == nil {
 			b.captureID, b.captureGate, b.captureHolds = id, gate, holds
-			b.log.Printf("capture %s forwards Claude Code's model calls to %s", id, upstream.Redacted())
-			return captureEnv(b.cfg.Env, base), func() { _ = stopped() }
+			b.log.Printf("capture %s forwards Claude Code's model calls to %s, the ANTHROPIC_BASE_URL of %s", id, upstream.Redacted(), route.from)
+			return captureEnv(b.cfg.Env, base), route.argv(base), func() { _ = stopped() }
 		}
 	}
 	b.log.Printf("Claude Code calls its model directly: the capture cannot start: %v", err)
-	return nil, func() {}
+	return nil, argv, func() {}
 }
 
-// captureUpstream is the provider Claude Code would call without the capture.
-func captureUpstream(env []string) string {
-	if upstream := envValue(env, "ANTHROPIC_BASE_URL"); upstream != "" {
-		return upstream
+// captureRoute is how Claude Code's model calls reach their provider through the capture.
+type captureRoute struct {
+	// upstream is the provider Claude Code would call without the capture, and from is the
+	// source of its ANTHROPIC_BASE_URL.
+	upstream, from string
+	// settings are the flag settings of the bridge's own command line, {} where it passes none,
+	// and rest is that command line without its --settings arguments.
+	settings map[string]any
+	rest     []string
+}
+
+// chainedTiers are the settings sources the capture chains behind, in Claude Code's order, each
+// later one winning: Claude Code 2.1.310 and 2.1.311 apply the env of each in this order, after
+// the global config's and before managed settings' (Oe.applyConfigEnvironmentVariables), and
+// again when a settings file changes while they run.
+var chainedTiers = []settingsTier{userSettings, projectSettings, localSettings, flagSettings}
+
+// captureRoute is where the capture forwards Claude Code's model calls: the ANTHROPIC_BASE_URL of
+// the last of chainedTiers whose env sets one, else the bridge's environment's, else Claude Code's
+// default. A tier read from both the working directory and its repository's root chains only
+// where every one of its files sets the same URL, since the capture forwards only to the one URL
+// Claude Code would call.
+func (cfg Config) captureRoute() (captureRoute, error) {
+	route := captureRoute{upstream: envValue(cfg.Env, "ANTHROPIC_BASE_URL"), from: "the bridge's environment", settings: map[string]any{}}
+	sources, why := cfg.settingsSources()
+	if why != "" {
+		return route, errors.New(why)
 	}
-	return anthropicDefault
+	for _, tier := range chainedTiers {
+		var named settingsSource
+		value, files, set := "", 0, 0
+		for _, source := range sources {
+			if source.tier != tier {
+				continue
+			}
+			files++
+			data, exists, why := source.read()
+			if why != "" {
+				return route, errors.New(why)
+			}
+			if !exists {
+				continue
+			}
+			found, ok, err := settingsBaseURL(source.name(), data)
+			switch {
+			case err != nil:
+				return route, err
+			case !ok:
+				continue
+			case set > 0 && found != value:
+				return route, fmt.Errorf("%s and %s set different ANTHROPIC_BASE_URLs, and which one Claude Code applies cannot be told", named.name(), source.name())
+			}
+			named, value, set = source, found, set+1
+		}
+		switch {
+		case set == 0:
+		case set < files:
+			return route, fmt.Errorf("%s sets ANTHROPIC_BASE_URL where another file Claude Code may read in its place does not, so which one Claude Code applies cannot be told", named.name())
+		default:
+			route.upstream, route.from = value, named.name()
+		}
+	}
+	if route.upstream == "" {
+		route.upstream, route.from = anthropicDefault, "Claude Code's default"
+	}
+	route.rest = []string{cfg.Argv[0]}
+	for i := 1; i < len(cfg.Argv); i++ {
+		switch arg := cfg.Argv[i]; {
+		case strings.HasPrefix(arg, "--settings="):
+		case arg == "--settings" && i+1 < len(cfg.Argv):
+			i++
+		default:
+			route.rest = append(route.rest, arg)
+		}
+	}
+	flag, ok := settingsFlag(cfg.Argv)
+	if !ok {
+		return route, nil
+	}
+	text := []byte(flag)
+	if !strings.HasPrefix(strings.TrimSpace(flag), "{") {
+		var err error
+		if text, err = os.ReadFile(flag); err != nil {
+			return route, err
+		}
+	}
+	// Numbers stay as written: a float64 would round a large one.
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.UseNumber()
+	if err := decoder.Decode(&route.settings); err != nil || route.settings == nil {
+		return route, fmt.Errorf("the --settings argument %q holds no JSON object: %v", flag, err)
+	}
+	if env, ok := route.settings["env"]; ok {
+		if _, isObject := env.(map[string]any); !isObject {
+			return route, fmt.Errorf("the env of the --settings argument %q is no JSON object", flag)
+		}
+	}
+	return route, nil
+}
+
+// argv is Claude Code's command line with one --settings argument, which points its model calls
+// at base, the capture's, and turns every provider switch off: flag settings win over user,
+// project and local settings, also when one of them changes while Claude Code runs, so none of
+// them can send a model call past the capture. It holds the bridge's own flag settings too, since
+// Claude Code reads one --settings.
+func (r captureRoute) argv(base string) []string {
+	env := map[string]any{}
+	if own, ok := r.settings["env"].(map[string]any); ok {
+		maps.Copy(env, own)
+	}
+	env["ANTHROPIC_BASE_URL"] = base
+	for _, name := range providerSwitches {
+		env[name] = "0"
+	}
+	settings := maps.Clone(r.settings)
+	settings["env"] = env
+	flag, _ := json.Marshal(settings) // decoded JSON and strings always encode
+	return append([]string{r.rest[0], "--settings", string(flag)}, r.rest[1:]...)
+}
+
+// settingsBaseURL is the ANTHROPIC_BASE_URL that the env of settings, the text of source, sets,
+// and whether it sets one. Claude Code on Linux keeps the case of each name, so only that name
+// sets it.
+func settingsBaseURL(source string, settings []byte) (string, bool, error) {
+	var parsed struct {
+		Env map[string]any `json:"env"`
+	}
+	if err := json.Unmarshal(settings, &parsed); err != nil {
+		return "", false, fmt.Errorf("%s cannot be parsed: %w", source, err)
+	}
+	value, ok := parsed.Env["ANTHROPIC_BASE_URL"]
+	if !ok {
+		return "", false, nil
+	}
+	base, isString := value.(string)
+	if !isString {
+		return "", false, fmt.Errorf("%s sets ANTHROPIC_BASE_URL to %v, which is no URL", source, value)
+	}
+	return base, true, nil
 }
 
 // providerSwitches are the variables with which Claude Code sends its model calls somewhere
@@ -83,21 +224,23 @@ func switchOn(value string) bool {
 	return false
 }
 
-// managedSettingsDir is where Claude Code on Linux reads managed settings.
-const managedSettingsDir = "/etc/claude-code"
+// managedSettingsDir is where Claude Code on Linux reads managed settings; a test points it at a
+// directory of its own.
+var managedSettingsDir = "/etc/claude-code"
 
 // captureBypass is why some model call of Claude Code's may not go through the capture, or "":
 // a provider switch in the environment, or a settings source Claude Code applies to its own
-// environment (settingsSources) whose env sets ANTHROPIC_BASE_URL or a switch, or a gateway login
-// the configuration directory stores. A source that exists and cannot be read or parsed counts as
-// one that sets them: the capture is a witness only where it sees every call.
+// environment (settingsSources) whose env turns a switch on or, outside chainedTiers, sets
+// ANTHROPIC_BASE_URL (envBypass), or a gateway login the configuration directory stores. A source
+// that exists and cannot be read or parsed counts as one that sets them: the capture is a witness
+// only where it sees every call.
 func (cfg Config) captureBypass() string {
 	for _, name := range providerSwitches {
 		if switchOn(envValue(cfg.Env, name)) {
 			return name + " in the bridge's environment"
 		}
 	}
-	if why := cfg.eachSettingsSource(envBypass); why != "" {
+	if why := cfg.eachSettingsFile(envBypass); why != "" {
 		return why
 	}
 	config, err := claudeConfigDir(cfg.Env)
@@ -119,78 +262,131 @@ func (cfg Config) foreignPromptHook() string {
 // eachSettingsSource is the first reason check gives for a settings source Claude Code reads
 // (settingsSources), or why a source that exists cannot be read, or "".
 func (cfg Config) eachSettingsSource(check func(source string, settings []byte) string) string {
-	paths, inline, why := cfg.settingsSources()
+	return cfg.eachSettingsFile(func(source settingsSource, settings []byte) string { return check(source.name(), settings) })
+}
+
+// eachSettingsFile is eachSettingsSource with each source's tier.
+func (cfg Config) eachSettingsFile(check func(source settingsSource, settings []byte) string) string {
+	sources, why := cfg.settingsSources()
 	if why != "" {
 		return why
 	}
-	if inline != "" {
-		if why := check("--settings", []byte(inline)); why != "" {
+	for _, source := range sources {
+		data, exists, why := source.read()
+		if why != "" {
 			return why
 		}
-	}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
+		if !exists {
 			continue
 		}
-		if err != nil {
-			return path + " cannot be read: " + err.Error()
-		}
-		if why := check(path, data); why != "" {
+		if why := check(source, data); why != "" {
 			return why
 		}
 	}
 	return ""
 }
 
+// settingsTier is the kind of a settings source: Claude Code's userSettings, projectSettings,
+// localSettings, flagSettings and policySettings, managed settings, and the global config.
+type settingsTier int
+
+const (
+	globalConfig settingsTier = iota
+	userSettings
+	projectSettings
+	localSettings
+	flagSettings
+	managedSettings
+)
+
+// settingsSource is a file Claude Code reads settings from, or the --settings argument's JSON,
+// inline, where path is "".
+type settingsSource struct {
+	tier         settingsTier
+	path, inline string
+}
+
+func (s settingsSource) name() string {
+	if s.path == "" {
+		return "--settings"
+	}
+	return s.path
+}
+
+// read is the source's text, whether it exists, and why it cannot be read, or "".
+func (s settingsSource) read() (settings []byte, exists bool, why string) {
+	if s.path == "" {
+		return []byte(s.inline), true, ""
+	}
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, ""
+	}
+	if err != nil {
+		return nil, false, s.path + " cannot be read: " + err.Error()
+	}
+	return data, true, ""
+}
+
 // settingsSources is where Claude Code reads its settings: userSettings, the global config,
 // policySettings and its drop-ins, projectSettings and localSettings of each project directory,
 // and flagSettings, a file or, where the --settings argument is JSON, inline. why is why they
 // cannot all be named, or "".
-func (cfg Config) settingsSources() (paths []string, inline, why string) {
+func (cfg Config) settingsSources() (sources []settingsSource, why string) {
 	config, err := claudeConfigDir(cfg.Env)
 	if err != nil {
-		return nil, "", "the Claude configuration directory is unknown: " + err.Error()
+		return nil, "the Claude configuration directory is unknown: " + err.Error()
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return nil, "", "the working directory Claude Code reads project settings from is unknown: " + err.Error()
+		return nil, "the working directory Claude Code reads project settings from is unknown: " + err.Error()
 	}
 	global := filepath.Join(config, ".claude.json")
 	if envValue(cfg.Env, "CLAUDE_CONFIG_DIR") == "" {
 		global = filepath.Join(filepath.Dir(config), ".claude.json")
 	}
-	paths = []string{filepath.Join(config, "settings.json"), global, filepath.Join(managedSettingsDir, "managed-settings.json")}
+	sources = []settingsSource{{tier: userSettings, path: filepath.Join(config, "settings.json")}, {tier: globalConfig, path: global},
+		{tier: managedSettings, path: filepath.Join(managedSettingsDir, "managed-settings.json")}}
 	dropIns, err := filepath.Glob(filepath.Join(managedSettingsDir, "managed-settings.d", "*.json"))
 	if err != nil {
-		return nil, "", "the managed settings cannot be listed: " + err.Error()
+		return nil, "the managed settings cannot be listed: " + err.Error()
 	}
-	paths = append(paths, dropIns...)
+	for _, path := range dropIns {
+		sources = append(sources, settingsSource{tier: managedSettings, path: path})
+	}
 	for _, dir := range projectDirs(cwd) {
-		paths = append(paths, filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, ".claude", "settings.local.json"))
+		sources = append(sources, settingsSource{tier: projectSettings, path: filepath.Join(dir, ".claude", "settings.json")},
+			settingsSource{tier: localSettings, path: filepath.Join(dir, ".claude", "settings.local.json")})
 	}
 	if flag, ok := settingsFlag(cfg.Argv); ok {
 		if strings.HasPrefix(strings.TrimSpace(flag), "{") {
-			inline = flag
+			sources = append(sources, settingsSource{tier: flagSettings, inline: flag})
 		} else {
-			paths = append(paths, flag)
+			sources = append(sources, settingsSource{tier: flagSettings, path: flag})
 		}
 	}
-	return paths, inline, ""
+	return sources, ""
 }
 
-// envBypass is why settings, the text of source, set Claude Code's model calls elsewhere, or "".
-func envBypass(source string, settings []byte) string {
+// envBypass is why settings, the text of source, set Claude Code's model calls elsewhere, or "":
+// a provider switch it turns on, or an ANTHROPIC_BASE_URL outside chainedTiers. Managed settings
+// win over the --settings the capture passes (captureRoute.argv), and the capture chains only
+// behind the sources whose order against that --settings the coverage run drives, which the
+// global config is not among.
+func envBypass(source settingsSource, settings []byte) string {
 	var parsed struct {
 		Env map[string]any `json:"env"`
 	}
 	if err := json.Unmarshal(settings, &parsed); err != nil {
-		return source + " cannot be parsed: " + err.Error()
+		return source.name() + " cannot be parsed: " + err.Error()
 	}
 	for name, value := range parsed.Env {
 		name = strings.ToUpper(name)
-		if name == "ANTHROPIC_BASE_URL" || slices.Contains(providerSwitches, name) && switchOn(fmt.Sprint(value)) {
-			return source + " sets " + name
+		switch {
+		case slices.Contains(providerSwitches, name) && switchOn(fmt.Sprint(value)):
+			return source.name() + " sets " + name
+		case name == "ANTHROPIC_BASE_URL" && !slices.Contains(chainedTiers, source.tier):
+			return source.name() + " sets " + name
 		}
 	}
 	return ""

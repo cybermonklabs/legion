@@ -14,7 +14,7 @@ The scan finds new calls but cannot judge them, so a changed count means reading
 
 It then runs one case per known model caller.
 Each case has its own bridge, run in the test process with Legion's launch command (`claudelaunch.Argv`) and environment (`claudelaunch.Environment`).
-Each case also has its own Claude Code configuration, a stand-in Messages provider at `ANTHROPIC_BASE_URL`, and an egress witness at `HTTPS_PROXY`.
+Each case also has its own Claude Code configuration and working directory, which the bridge shares, a stand-in Messages provider at `ANTHROPIC_BASE_URL`, a decoy, and an egress witness at `HTTPS_PROXY`.
 The witness reads the request line of each HTTPS request through a fixture-only certificate authority that Claude Code trusts through `NODE_EXTRA_CA_CERTS`, and refuses the request.
 The cases:
 
@@ -28,14 +28,16 @@ The cases:
 - reactive compaction after a "prompt is too long" refusal;
 - the non-streaming fallback, after a stream that goes silent after `message_start`, which Claude Code waits 300 seconds for;
 - a listed setting (`CLAUDE_CODE_ENTRYPOINT=remote`), which the capture's start must name, so recovery stays closed;
-- a provider switch (`CLAUDE_CODE_USE_BEDROCK=1`), with which no capture starts.
+- a provider switch (`CLAUDE_CODE_USE_BEDROCK=1`), with which no capture starts;
+- user settings, project settings, local settings, and the launch's own `--settings` file, each naming the provider's URL as `ANTHROPIC_BASE_URL` while the bridge's environment and each settings file before it in Claude Code's order name the decoy, so the capture must chain in front of the provider and the `--settings` the bridge passes must win over each of them;
+- user settings naming the provider, then user, project and local settings changed while Claude Code runs to name the decoy, turn `CLAUDE_CODE_USE_BEDROCK` on and add a header, with Sends until a request carries that header, so Claude Code has applied the change.
 
 For each case, the test asserts:
 
 - the capture started and names the release;
 - the provider received each of the case's calls, each with the launch's own credential;
 - the journal holds a response of the capture for each request the provider answered;
-- no model call reached the egress witness;
+- no model call reached the egress witness, and no call reached the decoy;
 - neither the journal nor the bridge's log holds the credential or the system prompt that every request body carries.
 
 In the first case it also asserts that, when the Bash tool started, the journal already held the bytes of the response that carried its `tool_use`.

@@ -2,6 +2,7 @@ package claudebridge
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -407,10 +408,17 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 
 // The capture is a witness only where every model call of Claude Code's goes through it. Claude
 // Code sends them elsewhere when a provider switch is on, in its environment or in the env of any
-// settings source it applies to itself, or when such a source sets ANTHROPIC_BASE_URL. Then no
-// capture starts: Claude Code's environment keeps its own ANTHROPIC_BASE_URL, and the hand-over
-// names no capture, so no restart replays it. A source that cannot be read counts as one that
-// sets them; a switch Claude Code reads as off does not.
+// settings source it applies to itself, or when managed settings or the global config set
+// ANTHROPIC_BASE_URL. Then no capture starts: Claude Code's environment and command line stay the
+// bridge's own, and the hand-over names no capture, so no restart replays it. A source that cannot
+// be read counts as one that sets them; a switch Claude Code reads as off does not.
+//
+// User, project, local and flag settings that set ANTHROPIC_BASE_URL chain the capture in front of
+// it: the capture forwards to the URL of the last of them in Claude Code's order, user, project,
+// local, flag, and Claude Code gets one --settings, the bridge's own merged into it, whose env
+// names the capture and turns every provider switch off, so the model call reaches that URL
+// through the capture. No capture starts where the working directory's and its repository root's
+// files of one tier name different URLs, or where the URL carries a credential.
 func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 	write := func(t *testing.T, path, text string) {
 		t.Helper()
@@ -421,75 +429,228 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	setURL := func(t *testing.T, path, url string) {
+		t.Helper()
+		write(t, path, `{"env":{"ANTHROPIC_BASE_URL":"`+url+`"}}`)
+	}
+	var mu sync.Mutex
+	var paths []string
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		paths = append(paths, req.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer provider.Close()
+	// Each URL a row names is a path of the one provider, so the path a call reached tells which.
+	envURL, named := provider.URL+"/env", provider.URL+"/named"
+	lower := func(tier string) string { return provider.URL + "/lower-" + tier }
+	type layout struct{ config, project string }
+	user := func(at layout) string { return filepath.Join(at.config, "settings.json") }
+	project := func(at layout) string { return filepath.Join(at.project, ".claude", "settings.json") }
+	local := func(at layout) string { return filepath.Join(at.project, ".claude", "settings.local.json") }
 	for _, row := range []struct {
 		name    string
 		extra   []string
-		args    []string
-		prepare func(t *testing.T, config, project string) []string
-		capture bool
-		why     string
+		prepare func(t *testing.T, at layout) []string
+		// via is the URL the model call reaches through the capture, "" where no capture starts.
+		via string
+		// keeps is text of the bridge's own --settings that the one Claude Code gets holds too.
+		keeps []string
+		why   string
 	}{
 		{name: "a switch in the environment", extra: []string{"CLAUDE_CODE_USE_FOUNDRY=1"}, why: "CLAUDE_CODE_USE_FOUNDRY"},
-		{name: "a switch read as off", extra: []string{"CLAUDE_CODE_USE_BEDROCK=0", "CLAUDE_CODE_USE_VERTEX=false"}, capture: true},
-		{name: "project settings set the base URL", why: "sets ANTHROPIC_BASE_URL",
-			prepare: func(t *testing.T, config, project string) []string {
-				write(t, filepath.Join(project, ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://elsewhere.example"}}`)
+		{name: "a switch read as off", extra: []string{"CLAUDE_CODE_USE_BEDROCK=0", "CLAUDE_CODE_USE_VERTEX=false"}, via: envURL},
+		{name: "user settings set the base URL", via: named,
+			prepare: func(t *testing.T, at layout) []string { setURL(t, user(at), named); return nil }},
+		{name: "project settings set the base URL", via: named,
+			prepare: func(t *testing.T, at layout) []string { setURL(t, project(at), named); return nil }},
+		{name: "local settings set the base URL", via: named,
+			prepare: func(t *testing.T, at layout) []string { setURL(t, local(at), named); return nil }},
+		{name: "a --settings file sets the base URL", via: named,
+			keeps: []string{`"cleanupPeriodDays":12345678901234567890`, `"model":"claude-opus-test"`, `"LEGION_TEST_KEPT":"kept"`},
+			prepare: func(t *testing.T, at layout) []string {
+				path := filepath.Join(at.config, "flag-settings.json")
+				write(t, path, `{"model":"claude-opus-test","cleanupPeriodDays":12345678901234567890,"env":{"ANTHROPIC_BASE_URL":"`+named+`","LEGION_TEST_KEPT":"kept"}}`)
+				return []string{"--settings", path}
+			}},
+		{name: "--settings JSON sets the base URL", via: named, keeps: []string{`"model":"claude-opus-test"`},
+			prepare: func(t *testing.T, at layout) []string {
+				return []string{`--settings={"model":"claude-opus-test","env":{"ANTHROPIC_BASE_URL":"` + named + `"}}`}
+			}},
+		{name: "local settings win over project and user settings", via: named,
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, user(at), lower("user"))
+				setURL(t, project(at), lower("project"))
+				setURL(t, local(at), named)
+				return nil
+			}},
+		{name: "project settings win over user settings", via: named,
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, user(at), lower("user"))
+				setURL(t, project(at), named)
+				return nil
+			}},
+		{name: "flag settings win over local, project and user settings", via: named,
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, user(at), lower("user"))
+				setURL(t, project(at), lower("project"))
+				setURL(t, local(at), lower("local"))
+				path := filepath.Join(at.config, "flag-settings.json")
+				setURL(t, path, named)
+				return []string{"--settings", path}
+			}},
+		{name: "managed settings set the base URL", why: "managed-settings.json sets ANTHROPIC_BASE_URL",
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, user(at), named)
+				setURL(t, filepath.Join(managedSettingsDir, "managed-settings.json"), lower("managed"))
+				return nil
+			}},
+		{name: "a managed drop-in sets the base URL", why: "10-base.json sets ANTHROPIC_BASE_URL",
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, filepath.Join(managedSettingsDir, "managed-settings.d", "10-base.json"), lower("managed"))
+				return nil
+			}},
+		{name: "the global config sets the base URL", why: ".claude.json sets ANTHROPIC_BASE_URL",
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, filepath.Join(at.config, ".claude.json"), lower("global"))
 				return nil
 			}},
 		{name: "user settings turn a switch on", why: "sets CLAUDE_CODE_USE_VERTEX",
-			prepare: func(t *testing.T, config, project string) []string {
-				write(t, filepath.Join(config, "settings.json"), `{"env":{"CLAUDE_CODE_USE_VERTEX":"true"}}`)
+			prepare: func(t *testing.T, at layout) []string {
+				write(t, user(at), `{"env":{"CLAUDE_CODE_USE_VERTEX":"true"}}`)
 				return nil
 			}},
 		{name: "a --settings file turns a switch on", why: "sets CLAUDE_CODE_USE_BEDROCK",
-			prepare: func(t *testing.T, config, project string) []string {
-				path := filepath.Join(config, "flag-settings.json")
+			prepare: func(t *testing.T, at layout) []string {
+				path := filepath.Join(at.config, "flag-settings.json")
 				write(t, path, `{"env":{"CLAUDE_CODE_USE_BEDROCK":true}}`)
 				return []string{"--settings", path}
 			}},
 		{name: "an unreadable settings file", why: "cannot be read",
-			prepare: func(t *testing.T, config, project string) []string {
+			prepare: func(t *testing.T, at layout) []string {
 				// A directory where the file goes fails every read of it.
-				if err := os.MkdirAll(filepath.Join(config, "settings.json"), 0o700); err != nil {
+				if err := os.MkdirAll(user(at), 0o700); err != nil {
 					t.Fatal(err)
 				}
 				return nil
 			}},
+		{name: "the directory's and its repository root's local settings name different URLs", why: "set different ANTHROPIC_BASE_URLs",
+			prepare: func(t *testing.T, at layout) []string {
+				root := t.TempDir()
+				if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				dir := filepath.Join(root, "sub")
+				setURL(t, local(layout{project: root}), lower("root"))
+				setURL(t, local(layout{project: dir}), named)
+				t.Chdir(dir)
+				return nil
+			}},
+		{name: "a settings URL that carries a credential", why: "may carry none",
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, user(at), strings.Replace(named, "http://", "http://someone:secret@", 1))
+				return nil
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			project := t.TempDir()
-			t.Chdir(project)
-			upstream := "https://provider.example/base"
-			r := startRigWith(t, append(append([]string{"ANTHROPIC_BASE_URL=" + upstream}, row.extra...), readAhead...), nil,
+			dir := t.TempDir()
+			t.Chdir(dir)
+			managed := managedSettingsDir
+			managedSettingsDir = t.TempDir()
+			t.Cleanup(func() { managedSettingsDir = managed })
+			mu.Lock()
+			paths = nil
+			mu.Unlock()
+			script := sendScript
+			if row.via != "" {
+				script = "script queued,started,init,model,echo,assistant,completed,result:self:1"
+			}
+			var argv []string
+			r := startRigWith(t, append(append([]string{"ANTHROPIC_BASE_URL=" + envURL}, row.extra...), readAhead...), nil,
 				func(cfg *Config) {
 					cfg.journalFile = (&journalFiles{}).open
 					if row.prepare != nil {
-						cfg.Argv = append(cfg.Argv, row.prepare(t, envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), project)...)
+						cfg.Argv = append(cfg.Argv, row.prepare(t, layout{config: envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), project: dir})...)
 					}
+					argv = cfg.Argv
 				}, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			base := r.recordedEnv("ANTHROPIC_BASE_URL")
-			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			inbox.writeLine(marked("send", dispatchUUID, script))
 			r.takenOnceSynced(inbox, "send")
 			handover := r.journalHolds(JournalHandover, dispatchUUID)
 			if handover == nil {
 				t.Fatal("no hand-over recorded")
 			}
-			if row.capture {
-				if base == upstream || handover.CaptureID == "" {
-					t.Fatalf("no capture ran: ANTHROPIC_BASE_URL %q, hand-over capture %q", base, handover.CaptureID)
+			if row.via == "" {
+				if base != envURL || handover.CaptureID != "" || r.journalHolds(JournalCaptureStart, "") != nil {
+					t.Fatalf("a capture ran though a call could bypass it: ANTHROPIC_BASE_URL %q, hand-over capture %q", base, handover.CaptureID)
+				}
+				if own := "argv " + strings.Join(argv[1:], " ") + "\n"; !strings.Contains(r.recorded(), own) {
+					t.Fatalf("Claude Code's command line is not the bridge's own %q:\n%s", own, r.recorded())
+				}
+				r.logged("Claude Code calls its model directly")
+				if !strings.Contains(r.log.String(), row.why) {
+					t.Fatalf("the bridge's log does not name %q:\n%s", row.why, r.log)
 				}
 				return
 			}
-			if base != upstream || handover.CaptureID != "" || r.journalHolds(JournalCaptureStart, "") != nil {
-				t.Fatalf("a capture ran though a call could bypass it: ANTHROPIC_BASE_URL %q, hand-over capture %q", base, handover.CaptureID)
+			if base == envURL || handover.CaptureID == "" {
+				t.Fatalf("no capture ran: ANTHROPIC_BASE_URL %q, hand-over capture %q; the bridge logged:\n%s", base, handover.CaptureID, r.log)
 			}
-			r.logged("no capture starts")
-			if !strings.Contains(r.log.String(), row.why) {
-				t.Fatalf("the bridge's log does not name %q:\n%s", row.why, r.log)
+			settings, raw := passedSettings(t, r.recorded())
+			if got := settings.Env["ANTHROPIC_BASE_URL"]; got != base {
+				t.Errorf("the --settings Claude Code got names ANTHROPIC_BASE_URL %q, want the capture's %q: %s", got, base, raw)
+			}
+			for _, name := range providerSwitches {
+				if got, ok := settings.Env[name]; !ok || switchOn(fmt.Sprint(got)) {
+					t.Errorf("the --settings Claude Code got leaves %s at %v, want it off: %s", name, got, raw)
+				}
+			}
+			for _, kept := range row.keeps {
+				if !strings.Contains(raw, kept) {
+					t.Errorf("the --settings Claude Code got lacks the bridge's own %s: %s", kept, raw)
+				}
+			}
+			if !strings.Contains(r.recorded(), `model 200 {"ok":true}`) {
+				t.Fatalf("Claude Code's model call did not reach the provider through the capture:\n%s", r.recorded())
+			}
+			mu.Lock()
+			got := slices.Clone(paths)
+			mu.Unlock()
+			if want := strings.TrimPrefix(row.via, provider.URL) + "/v1/messages"; len(got) != 1 || got[0] != want {
+				t.Fatalf("the provider saw %v, want one call to %s", got, want)
 			}
 		})
 	}
+}
+
+// passedSettings is the --settings JSON the fake Claude Code recorded on its command line, decoded
+// and as it came, failing t unless that line holds exactly one --settings argument.
+func passedSettings(t *testing.T, recorded string) (settings struct{ Env map[string]any }, raw string) {
+	t.Helper()
+	for _, line := range strings.Split(recorded, "\n") {
+		args, ok := strings.CutPrefix(line, "argv ")
+		if !ok {
+			continue
+		}
+		if n := strings.Count(args, "--settings"); n != 1 {
+			t.Fatalf("Claude Code got %d --settings arguments, want one: %s", n, args)
+		}
+		_, flag, _ := strings.Cut(args, "--settings ")
+		var text json.RawMessage
+		if err := json.NewDecoder(strings.NewReader(flag)).Decode(&text); err != nil {
+			t.Fatalf("Claude Code's --settings is no JSON: %v: %s", err, args)
+		}
+		if err := json.Unmarshal(text, &settings); err != nil {
+			t.Fatalf("Claude Code's --settings %s: %v", text, err)
+		}
+		return settings, string(text)
+	}
+	t.Fatalf("Claude Code recorded no command line:\n%s", recorded)
+	return settings, ""
 }
 
 // Each UserPromptSubmit hook a settings source of Claude Code's names is one Legion does not own,
