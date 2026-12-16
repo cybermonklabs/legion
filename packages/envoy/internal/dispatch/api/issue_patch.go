@@ -1332,15 +1332,19 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 }
 
 // writeReopenedAbove moves each closed issue that the reopen's walk found above the issue
-// (reopenAbove), in the reopen's own transaction, right after the issue's own update. It is the
-// PATCH's write core that runs it, as it runs every other write of an issue's status: the walk's
-// statement is parent_status_rule.go's writeRowsStatement, and no file of the module but this one
-// writes a status, a label or a parent (statusLabelsOrParentWriters).
+// (reopenAbove), in the reopen's own transaction, right after the issue's own update: status
+// in_progress, no closed_at, updated_at the statement's own moment (issueUpdatedNow). It is the
+// PATCH's write core that runs it, as it runs every other write of an issue's status, and its
+// statement is declared here, since the census of those writers places a statement by the file
+// that declares it and names this file alone (statusLabelsOrParentWriters).
 func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error {
 	if len(above.moves) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, writeRowsStatement, above.keys()); err != nil {
+	if _, err := tx.Exec(ctx, `
+		update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
+		where key = any($1)
+	`, above.keys()); err != nil {
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil

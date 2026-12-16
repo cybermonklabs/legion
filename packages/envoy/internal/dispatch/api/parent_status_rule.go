@@ -821,16 +821,6 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 	return restored
 }
 
-// writeRowsStatement moves each issue of the walk: status in_progress, no closed_at, updated_at
-// the statement's own moment (issueUpdatedNow). The judged writer runs it (writeReopenedAbove,
-// issue_patch.go), in the reopen's write phase after the reopened issue's own update, as it runs
-// every other write of an issue's status, so the census of those writers names one file
-// (statusLabelsOrParentWriters).
-const writeRowsStatement = `
-	update issues set status = 'in_progress', closed_at = null, updated_at = ` + issueUpdatedNow + `
-	where key = any($1)
-`
-
 // queueEvents queues, after the reopened issue's own events, what each move writes beside its row:
 // its issue.updated, which names the logins of its open asks as a reopen's does, the child.status
 // on its parent, and the comment of Dispatch's system actor. It answers each issue it moved, as
