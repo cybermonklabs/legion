@@ -38,7 +38,7 @@ import {
 } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import { type Block, type Item, type List, lineEndAt, lineStart } from "./textarea-list-reading";
-import { containingItems, endingParagraph, fits, itemLines } from "./textarea-list-tree";
+import { endingParagraph, fits, itemLines } from "./textarea-list-tree";
 
 /**
  * Tab and Shift+Tab planning: the edit either key makes for the caret's item (`listTabEdit`) or
@@ -92,17 +92,18 @@ export function listTabEdit(
   const continued = continuedLine(text, start, blocks, true) ?? laterParagraph(text, start, blocks);
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, blocks);
-    return own === undefined ? undefined : itemTabEdit(text, own.start, own.found, outdent);
+    if (own === undefined) return undefined;
+    const edit = itemTabEdit(text, own.start, own.found, outdent);
+    return edit === undefined || changesNothing(edit) ? edit : spaceRewrittenLines(text, edit);
   }
   if (candidate === undefined) return undefined;
   const item = caretLineItem(text, start, caret, blocks);
   if (item === undefined) return undefined;
   const itemEdit = itemTabEdit(text, start, item.found, outdent);
   if (itemEdit === undefined || changesNothing(itemEdit)) return itemEdit;
+  const moved = spaceRewrittenLines(text, itemEdit);
   const words = wordsPlace(text, item.head, caret, item.found.item);
-  const edit = needsSpaceAt(text, item.head, words)
-    ? spaceAfterMarker(text, itemEdit, words)
-    : itemEdit;
+  const edit = needsSpaceAt(text, item.head, words) ? spaceAfterMarker(text, moved, words) : moved;
   if (words === caret) return edit;
   const placed = afterOpeners(text, item.nodes, words);
   return { ...edit, map: (position) => edit.map(position === caret ? placed : position) };
@@ -134,6 +135,29 @@ function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabE
     replacement,
     start,
   };
+}
+
+/** `edit`, a key's edit of `text`, with one space after each bare marker or task's box alone that
+ *  ends a line it rewrites (`needsSpaceAt`, `spaceAfterMarker`): the empty item of a line the key
+ *  moves takes the space a caret at its one place gives it, as a box reads as part of an empty
+ *  task's marker. A line the key leaves as it was keeps its bytes. */
+function spaceRewrittenLines(text: string, edit: ListTabEdit): ListTabEdit {
+  const written = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  let spaced = edit;
+  for (let at = lineStart(text, edit.start); at <= edit.end; ) {
+    const end = lineEndAt(text, at);
+    const head = markerLine(text, at);
+    if (head !== undefined && needsSpaceAt(text, head, end)) {
+      const moved = edit.map(end);
+      if (written.slice(lineStart(written, moved), moved) !== text.slice(at, end)) {
+        spaced = spaceAfterMarker(text, spaced, end);
+      }
+    }
+    const next = text.indexOf("\n", at);
+    if (next === -1) break;
+    at = next + 1;
+  }
+  return spaced;
 }
 
 /** The marker of the line that holds `offset`, where `items` holds that line as one an item starts
@@ -383,8 +407,7 @@ function selectionTabEdit(
   const items = itemLines(tree);
   const from = toItemWords(text, givenFrom, items, tree);
   const to = toItemWords(text, givenTo, items, tree);
-  const placed = (edit: ListTabEdit, spaces: readonly number[]): ListTabEdit => {
-    const spaced = spaces.reduce((moved, at) => spaceAfterMarker(text, moved, at), edit);
+  const placed = (spaced: ListTabEdit): ListTabEdit => {
     if (from === givenFrom && to === givenTo) return spaced;
     const fromPlace = from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from);
     const toPlace = to === givenTo ? to : afterOpeners(text, wordsAt(tree, to), to);
@@ -397,7 +420,7 @@ function selectionTabEdit(
   if (from === to) {
     const edit = listTabEdit(text, from, outdent, tree);
     // `listTabEdit` writes the space for the caret the ends become.
-    return edit === undefined || changesNothing(edit) ? edit : placed(edit, []);
+    return edit === undefined || changesNothing(edit) ? edit : placed(edit);
   }
   const edits: SourceEdit[] = [];
   // Each block the moves put in another place, with where it then stands (`readsBack`).
@@ -499,15 +522,6 @@ function selectionTabEdit(
   // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
   edits.sort((a, b) => a.start - b.start);
   if (edits.length === 0 || !readsBack(text, edits, moved)) return still;
-  // An end gets its space only where its item moves, by itself or in an item that holds it: a
-  // line the key does not move keeps its bytes.
-  const movedAt = new Set(moved.map((block) => block.at));
-  const holders = containingItems(tree);
-  const moves = (at: number | undefined): boolean =>
-    at !== undefined && (movedAt.has(at) || moves(holders.get(at)));
-  const spaces = [from, to].filter((end) => {
-    const head = itemLineHead(text, end, items);
-    return head !== undefined && needsSpaceAt(text, head, end) && moves(head.at);
-  });
-  return placed(joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits), spaces);
+  const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+  return placed(spaceRewrittenLines(text, joined));
 }

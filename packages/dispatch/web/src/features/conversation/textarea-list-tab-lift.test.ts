@@ -826,3 +826,94 @@ for (const [before, after, items, blocks] of [
     });
   }
 }
+
+// A task's box alone on a moved marker line is the empty task's marker, so the key writes one
+// space after it, as after a bare marker: in a descendant the item carries, in an item a
+// selection moves, and in a descendant of an item Shift+Tab lifts. A box with blanks after it
+// keeps them.
+for (const [path, before, from, to, outdent, after] of [
+  [
+    "descendant",
+    "- [ ] Alpha\n- [ ] Bravo\n  - [x]",
+    "- [ ] Alpha\n- [ ] Br".length,
+    "- [ ] Alpha\n- [ ] Br".length,
+    false,
+    "- [ ] Alpha\n  - [ ] Bravo\n    - [x] ",
+  ],
+  [
+    "descendant with blanks after its box",
+    "- [ ] Alpha\n- [ ] Bravo\n  - [x]\t",
+    "- [ ] Alpha\n- [ ] Br".length,
+    "- [ ] Alpha\n- [ ] Br".length,
+    false,
+    "- [ ] Alpha\n  - [ ] Bravo\n    - [x]\t",
+  ],
+  [
+    "selection",
+    "- [ ] Alpha\n- [x]\n- [ ] Bravo\n\n  <pre>\n  literal\n  </pre>",
+    0,
+    "- [ ] Alpha\n- [x]\n".length,
+    false,
+    "- [ ] Alpha\n  - [x] \n- [ ] Bravo\n\n  <pre>\n  literal\n  </pre>",
+  ],
+  [
+    "selection lift",
+    "- [ ] Zero\n  - [x]\n\n    more\n- [ ] Bravo",
+    0,
+    "- [ ] Zero\n  - [x]\n\n    more\n- [ ] Bravo".length,
+    true,
+    "- [ ] Zero\n- [x] \n\n  more\n- [ ] Bravo",
+  ],
+  [
+    "lifted descendant",
+    "- [ ] Alpha\n  - [x] Bravo\n    - [ ] Charlie\n    - [x]\n- [ ] Delta",
+    "- [ ] Alpha\n  - [x] Br".length,
+    "- [ ] Alpha\n  - [x] Br".length,
+    true,
+    "- [ ] Alpha\n- [x] Bravo\n  - [ ] Charlie\n  - [x] \n- [ ] Delta",
+  ],
+] as const) {
+  test(`a key writes one space after a moved bare box: ${path}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+  });
+}
+
+// The items Shift+Tab's lifted item takes in join the list of their kind it already ends with,
+// whatever its bullet or delimiter, as the editor joins them: one list, numbered on. A list of the
+// other kind stays a list of its own.
+for (const [before, after] of [
+  ["- a0\n  - b0\n    + c0\n  - d0", "- a0\n- b0\n  + c0\n  + d0"],
+  ["1. a0\n   1. b0\n      1) c0\n   2. d0", "1. a0\n2. b0\n   1) c0\n   2) d0"],
+  ["- a0\n  * b0\n    + c0\n  * d0\n  * e0", "- a0\n- b0\n  + c0\n  + d0\n  + e0"],
+  ["- a0\n  - b0\n    1. c0\n  - d0", "- a0\n- b0\n  1. c0\n  - d0"],
+  ["1. a0\n   1. b0\n      - c0\n   2. d0", "1. a0\n2. b0\n   - c0\n   1. d0"],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab joins the items it takes in to the lifted item's list of their kind: ${JSON.stringify(before)}`, () => {
+      const at = before.indexOf("b0");
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, at + 1, true)
+          : listSelectionTabEdit(before, at, at + 2, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      expect(applyEdit(before, edit)).toBe(after);
+    });
+  }
+}
+
+// The blocks after the list go into the lifted item; where they would start in the last item it
+// takes in, they go to the lifted item's content column instead, where the editor puts them.
+for (const [before, after] of [
+  ["- P0\n   - L0\n   - M0\n    + X0", "- P0\n- L0\n  - M0\n  + X0"],
+  ["- P0\n    - L0\n    - M0\n     + X0", "- P0\n- L0\n  - M0\n   + X0"],
+  ["1. P0\n    - L0\n    - M0\n     + X0", "1. P0\n2. L0\n   - M0\n   + X0"],
+  ["- P0\n   - L0\n   - M0\n   + X0", "- P0\n- L0\n  - M0\n   + X0"],
+] as const) {
+  test(`Shift+Tab keeps the blocks after the list out of the last item it takes in: ${JSON.stringify(before)}`, () => {
+    const edit = listTabEdit(before, before.indexOf("L0") + 1, true);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+  });
+}

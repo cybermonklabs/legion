@@ -18,6 +18,7 @@ import { holdsBoxOrNothing, openingWords } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
+  footnotePrefix,
   type Item,
   type List,
   lineEndAt,
@@ -55,25 +56,29 @@ export function itemDepth(text: string, head: ListMarker): number {
 }
 
 /** The whitespace piece at the container ordinal `depth`, or its insertion byte offset when
- *  that container has no whitespace piece. Quote-owned blanks are never the item's indent. */
+ *  that container has no whitespace piece. Quote-owned blanks and a footnote definition's prefix
+ *  (`footnotePrefix`) are never the item's indent. */
 function lineTarget(line: SourceLine, depth: number): PrefixPiece | number {
   const containers = line.pieces.filter(
     (piece) => piece.kind !== "space" || piece.role === "itemIndent"
   );
+  const indent = (piece: PrefixPiece | undefined) =>
+    piece?.kind === "space" && piece.role !== "quoteSpace" && !footnotePrefix(piece);
   const own = containers[depth];
   if (own?.role === "itemIndent") return own;
   if (own !== undefined) {
     const before = line.pieces[line.pieces.indexOf(own) - 1];
-    return before?.kind === "space" && before.role !== "quoteSpace" ? before : own.start;
+    return before !== undefined && indent(before) ? before : own.start;
   }
   const last = line.pieces.at(-1);
-  return last?.kind === "space" && last.role !== "quoteSpace" ? last : line.contentStart;
+  return last !== undefined && indent(last) ? last : line.contentStart;
 }
 
 /** Changes `target` by `shift` columns: a whitespace piece, or an insertion byte offset. A
- *  narrowing can consume preceding indentation too, but never a marker or quote-owned blank.
- *  `from` and `to` bound the original whitespace pieces to rewrite. An empty list marker gets
- *  one space; an empty quote's blanks keep their old columns, written as spaces.
+ *  narrowing can consume preceding indentation too, but never a marker, a quote-owned blank or a
+ *  footnote definition's prefix. `from` and `to` bound the original whitespace pieces to rewrite.
+ *  An empty list marker gets one space; an empty quote's blanks keep their old columns, written as
+ *  spaces, and a definition's label stays as written.
  *  Each piece gets its own edit so read-back still locates every marker. A tab cut by the content
  *  boundary leaves its remaining columns as spaces; bytes past that boundary stay untouched. */
 export function writeLine(
@@ -99,7 +104,8 @@ export function writeLine(
   if (remaining < 0) {
     for (let index = targetIndex - 1; index >= 0 && remaining < 0; index--) {
       const piece = line.pieces[index];
-      if (piece.kind !== "space" || piece.role === "quoteSpace" || piece.start < from) break;
+      if (piece.kind !== "space" || piece.role === "quoteSpace" || footnotePrefix(piece)) break;
+      if (piece.start < from) break;
       const width = Math.max(0, piece.columns + remaining);
       widths.set(piece, width);
       remaining -= width - piece.columns;
@@ -115,7 +121,8 @@ export function writeLine(
   const last = line.pieces[lastMarker];
   const emptyList = !line.verbatim && line.contentStart === line.end && last?.kind === "list";
   for (const [index, piece] of line.pieces.entries()) {
-    if (piece.kind !== "space" || piece.start < from || piece.end > to) continue;
+    if (piece.kind !== "space" || piece.role === "footnoteLabel") continue;
+    if (piece.start < from || piece.end > to) continue;
     let columns = widths.get(piece) ?? piece.columns;
     // CommonMark puts an empty item's content one column past its marker, whatever blanks follow.
     if (emptyList && index > lastMarker) columns = index === lastMarker + 1 ? 1 : 0;
@@ -444,15 +451,32 @@ function itemsUpTo(nodes: readonly Block[], at: number): readonly Item[] | undef
 /** Whether Dispatch's reading (`micromarkBlocks`) of `text`, as a lift leaves it up to the line of
  *  the lifted item whose marker `head` reads, holds an item of the list of the item whose marker
  *  `parent` reads at that item or before it. It holds none where that list's items stand on lines
- *  of only markers right under an item's words, which it reads as those words. */
+ *  of only markers right under an item's words, which it reads as those words. The lift leaves the
+ *  lines before the lifted item's as they were, and no later line makes an earlier line an item or
+ *  takes one away, so the reading of the whole text answers for them. Where the lifted item's
+ *  marker follows `parent`'s on their line, the lift leaves `parent`'s marker last there, an
+ *  empty item, which CommonMark lets start no list where a paragraph is open on the line above. */
 function dispatchHoldsList(text: string, parent: ListMarker, head: ListMarker): boolean {
   const earlier = itemsUpTo(boxBlocks(text), parent.at);
   if (earlier === undefined) return true;
-  const upTo = head.split?.start ?? lineStart(text, head.at);
-  const read = containingItems(micromarkBlocks(text.slice(0, upTo)));
+  const blocks = micromarkBlocks(text);
+  const read = containingItems(blocks);
+  const above = lineStart(text, parent.at) - 1;
+  const emptied = head.split !== undefined && above > 0 && paragraphAt(blocks, above);
   return earlier.some((item) => {
     const at = item.position?.start.offset;
-    return at !== undefined && read.has(at);
+    return at !== undefined && read.has(at) && !(emptied && at === parent.at);
+  });
+}
+
+/** Whether a paragraph of `nodes` goes on up to `end`, the line break that ends its line. */
+function paragraphAt(nodes: readonly Block[], end: number): boolean {
+  return nodes.some((node) => {
+    const start = node.position?.start.offset;
+    const stop = node.position?.end.offset;
+    if (start === undefined || stop === undefined || start >= end || stop < end) return false;
+    if (node.type === "paragraph") return true;
+    return "children" in node && paragraphAt(node.children as readonly Block[], end);
   });
 }
 
@@ -483,7 +507,8 @@ export function dispatchHoldsAny(
  *  markers before it, if any, and with nothing after it. The blocks `after`, which follow the list
  *  in `parent`'s item, go in the last lifted item, where the Proof editor puts them: each of their
  *  lines moves as far as that item's content column then stands from `parent`'s, so they stand as
- *  far into it as they stood in `parent`'s item. The lift adds no blank line: it writes the plain
+ *  far into it as they stood in `parent`'s item, but where they would then start in the last item
+ *  it takes in, they go to its content column. The lift adds no blank line: it writes the plain
  *  move, and the read-back decides with the box's reading, in which a line of bare markers under
  *  an item's words holds empty items (`emptyItemChain`). A lifted item that holds nothing, its
  *  marker on a line of its own or after `parent`'s, would end at a blank line after its marker
@@ -495,11 +520,13 @@ export function dispatchHoldsAny(
  *  lifts it: it takes that list's bullet, or its delimiter and the number after the item it comes
  *  right after (`nextMarker`), while the items after `parent` keep theirs. Where Dispatch's reading
  *  holds no item of that list before the first lifted item (`dispatchHoldsList`), that item opens
- *  the list there, numbered 1, the one number that can interrupt the words above it. Adds the
- *  changes to `edits` and each block it moves to `moved`, with where it then stands
- *  (`readsBack`): each lifted item beside `parent`, each item after it in the last lifted item
- *  before that item, and each block of `after`, each item of a list among them, in the last lifted
- *  item. Returns where the last line it changes ends. */
+ *  the list there, numbered 1, the one number that can interrupt the words above it. The items a
+ *  lifted item takes in join the list of their kind it ends with, whatever that list's bullet or
+ *  delimiter, as the editor joins them (`sinkToken`). Adds the changes to `edits` and each block
+ *  it moves to `moved`, with where it then stands (`readsBack`): each lifted item beside `parent`,
+ *  each item after it in the last lifted item before that item, and each block of `after`, each
+ *  item of a list among them, in the last lifted item. Returns where the last line it changes
+ *  ends. */
 export function liftItems(
   text: string,
   list: List,
@@ -523,6 +550,14 @@ export function liftItems(
   // The markers of the items the last lifted item has taken in so far, and the number of the last.
   const adopted: number[] = [];
   let adoptedNumber = 0;
+  // The list of the adopted items' kind that the last lifted item ends with, which they join: its
+  // last marker so far and where its items' markers start.
+  let joins: { readonly last: string; readonly items: readonly number[] } | undefined;
+  // The last item taken in: where its content then starts, after its quotes, whether it holds
+  // nothing, and where its marker line ends.
+  let takenIn:
+    | { readonly content: number; readonly empty: boolean; readonly end: number }
+    | undefined;
   for (let index = lifted[0]; index < list.children.length; index++) {
     const item = list.children[index];
     const head = selectionMarker(text, item, quotes);
@@ -533,18 +568,22 @@ export function liftItems(
     // again where Dispatch's reading holds none of its earlier items there.
     const opens =
       lifts && last === -1 && /^\d/.test(parent.token) && !dispatchHoldsList(text, parent, head);
-    if (!lifts && last !== -1 && list.ordered) {
+    let token: string;
+    if (opens) token = `1${parent.token.at(-1)}`;
+    else if (lifts) token = nextMarker(beside) ?? beside;
+    else if (last === -1) token = head.token;
+    else if (joins !== undefined) {
+      // The editor puts the items it takes in into that list whatever its bullet or delimiter.
+      const held = !list.ordered || dispatchHoldsAny(text, edits, head.at, joins.items);
+      token = sinkToken(head.token, joins.last, held);
+      joins = { items: [...joins.items, head.at], last: token };
+    } else if (!list.ordered) token = head.token;
+    else {
       const holds = adopted.length > 0 && dispatchHoldsAny(text, edits, head.at, adopted);
       adoptedNumber = holds ? adoptedNumber + 1 : 1;
       adopted.push(head.at);
+      token = `${adoptedNumber}${head.token.at(-1)}`;
     }
-    const token = opens
-      ? `1${parent.token.at(-1)}`
-      : lifts
-        ? (nextMarker(beside) ?? beside)
-        : last === -1 || !list.ordered
-          ? head.token
-          : `${adoptedNumber}${head.token.at(-1)}`;
     const indent = lifts
       ? parent.indent
       : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
@@ -572,8 +611,15 @@ export function liftItems(
       liftedHead = head;
       beside = token;
       adopted.length = 0;
+      takenIn = undefined;
+      const sublist = sublistOf(text, item, quotes);
+      joins =
+        sublist !== undefined && /^\d/.test(sublist.last) === Boolean(list.ordered)
+          ? sublist
+          : undefined;
     } else if (liftedHead !== undefined) {
       moved.push({ at: head.at, marker: token, to: { item: liftedHead.at, kind: "into" } });
+      takenIn = { content: placed.content, empty: item.children.length === 0, end: head.end };
     }
     end = placed.end;
   }
@@ -599,7 +645,15 @@ export function liftItems(
       : undefined;
   if (blanks !== undefined) edits.push(blanks);
   const oldContent = contentIndent(parent);
-  const shift = content - oldContent;
+  let shift = content - oldContent;
+  // Blocks that would start at or past the content column of the last item taken in would read
+  // in that item, unless it holds nothing and a blank line ends it before them; they go to the
+  // lifted item's content column, where the editor puts them.
+  const firstIndent = lineView(sourceLine(text, blocksStart), quotes).indent;
+  const ended = takenIn?.empty === true && /\n[ \t>]*\n/.test(text.slice(takenIn.end, blocksStart));
+  if (takenIn !== undefined && !ended && firstIndent + shift >= takenIn.content) {
+    shift = content - firstIndent;
+  }
   shiftLines(text, blocksStart, blocksEnd, shift, itemDepth(text, parent), edits);
   if (shift !== 0) return blocksEnd;
   return blanks !== undefined ? blocksStart : end;

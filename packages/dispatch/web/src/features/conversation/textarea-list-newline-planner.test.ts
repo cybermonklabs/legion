@@ -125,6 +125,30 @@ test("the newline key at the end of an item of a footnote's list continues that 
   });
 });
 
+// On a definition's first line its label, colon and blank stand before the list as a quote's `>`
+// does: a new line of the definition takes its later lines' four columns, never the label, which
+// would start another definition, as the editor's Enter writes them.
+for (const [before, at, after] of [
+  ["[^1]: - a", 9, "[^1]: - a\n    - |"],
+  ["[^1]: - a b", 9, "[^1]: - a\n    - | b"],
+  ["[^1]: - a\n    - b", 9, "[^1]: - a\n    - |\n    - b"],
+  ["[^1]: 1. a", 10, "[^1]: 1. a\n    2. |"],
+  ["> [^1]: - a", 11, "> [^1]: - a\n>     - |"],
+  ["[^1]: - a", 8, "[^1]: - \n    - |a"],
+  ["x\n\n[^1]: - [ ] a", 15, "x\n\n[^1]: - [ ] \n    - [ ] |a"],
+  ["[^1]: - \n    - b", 8, "[^1]: |\n\n    - b"],
+  ["[^2]: 1.", 8, "[^2]: |"],
+  ["[^2]: -", 7, "[^2]: |"],
+  ["[^1]: - a\n    - ", 16, "[^1]: - a\n\n    |"],
+] as const) {
+  test(`the newline key in a list on a footnote's first line keeps the label: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressedNewline(before, at)).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
 // Words typed into the outer item of a two-marker line under an item's words: where that outer
 // item is numbered other than 1, it cannot interrupt the words above once it holds words, so a
 // blank line, inside any quote, goes before its line as well as after the typed words. Numbered
@@ -185,4 +209,11 @@ function textsRead(text: string, caret: number): string[] {
 // without the word it types. The new marker's columns are read on its line alone.
 test("the newline key reads at most nine texts where the plain form moves later lines", () => {
   expect(textsRead("- b\n      ===\n    1.", 3).length).toBeLessThanOrEqual(9);
+});
+
+// A lift reads whether Dispatch holds an item of the parent's list from the text it already read.
+test("the newline key reads at most nine texts where it lifts an empty item after lines of markers", () => {
+  const chain = "  - - \n    1. 1.\n  b\n";
+  const text = `- a\n${chain.repeat(4)}- Last ${crypto.randomUUID()}`;
+  expect(textsRead(text, 40).length).toBeLessThanOrEqual(9);
 });

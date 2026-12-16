@@ -16,6 +16,15 @@ test("Tab moves an item of a list inside a footnote's definition, as the editor 
   expect(await editorTab(text, false, ["b", 0])).toBe("[^1]: Note\n\n    * a\n      * b\n");
 });
 
+// On a definition's first line its label stands before the list as a quote's `>` does, so its
+// items read at the same column there and on the later lines, and Tab moves the second.
+test("Tab moves an item of a list that opens on a footnote's first line, as the editor does", async () => {
+  const text = "[^1]: - a\n    - b";
+  const edit = listSelectionTabEdit(text, text.length, text.length, false);
+  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe("[^1]: - a\n      - b");
+  expect(await editorTab(text, false, ["b", 0])).toBe("[^1]: * a\n      * b\n");
+});
+
 test("Shift+Tab on the first item of a footnote's list changes nothing, as the editor does", async () => {
   const text = "- a\n[^1]: x\n    - b";
   const edit = listSelectionTabEdit(text, text.length, text.length, true);
