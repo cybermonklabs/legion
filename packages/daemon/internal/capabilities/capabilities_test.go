@@ -92,15 +92,17 @@ func TestEveryLiveRowHasACitation(t *testing.T) {
 	}
 }
 
-// A withheld row cites the Dispatch issue that withholds it, which CheckImage prints before its
-// summary (withheldDetail).
+// A withheld row cites the Dispatch issues that withhold it, which CheckImage prints before its
+// summary (withheldDetail); a row that cites more than one separates them with commas.
 func TestWithheldRowsCiteADispatchIssue(t *testing.T) {
 	for _, row := range Table {
 		if row.Site != SiteWithheld {
 			continue
 		}
-		if !strings.HasPrefix(row.Citation, "dispatch://") {
-			t.Errorf("withheld row %s cites %q, want a dispatch:// issue", row.Name, row.Citation)
+		for _, cited := range strings.Split(row.Citation, ",") {
+			if cited = strings.TrimSpace(cited); !strings.HasPrefix(cited, "dispatch://") {
+				t.Errorf("withheld row %s cites %q, want a dispatch:// issue", row.Name, cited)
+			}
 		}
 	}
 }
