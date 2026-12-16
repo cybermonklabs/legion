@@ -1302,9 +1302,12 @@ class TestTimes(unittest.TestCase):
             self.assertIn(label, selected, label)
         self.assertIn("13 row(s) of", graph.stderr)
         self.assertIn("hold no measurement this reads and are dropped", graph.stderr)
-        # The notice names the newline label escaped, so it writes no workflow command of its own.
+        # The notice names the newline label escaped, so it writes no workflow command of its own:
+        # every line of stderr that the runner would read as a command is one this script meant.
         self.assertIn(r'"//a:newline\n::set-env name=x::1"', graph.stderr)
-        self.assertNotIn("\n::set-env", graph.stderr)
+        for line in graph.stderr.splitlines():
+            if line.startswith("::"):
+                self.assertRegex(line, r"^::(notice|warning)::", line)
         self.assertEqual(graph.selection()["times_run"], "49999999999")
         self.assertEqual(json.loads((graph.out / "test-times-read.json").read_text()),
                          {"targets": {"//a:kept_test": {"uncached_seconds": 12.5}}})

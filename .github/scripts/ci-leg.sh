@@ -22,9 +22,11 @@
 #                          which the runner sets in every step, reaches the tests the same way.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
-# uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
-# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd,
-# fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
+# uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/test-times-leg/test-times.json,
+# the seconds the leg's passed tests ran, which the job uploads as test-times-<job>-<leg> and the
+# next selection reads; $RUNNER_TEMP/runtime.bazelrc, whose SHA-256 it keeps in
+# leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd, fixturebuckets and the
+# listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
 # is called from.
 #
 # The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
@@ -186,7 +188,10 @@
 #             passes leg/daily/empty, or else judges leg/fresh/bep.json the same way over the set
 #             and requires the comparator's status 0, so two equal FLAKY or FAILED results, which
 #             the comparator may call equal, never pass. Each judgment is kept as
-#             leg/<run>/verdict.json.
+#             leg/<run>/verdict.json. After the judgment, whatever it is, it writes the leg's test
+#             times from the ordinary run's verdict (test-times.sh leg) into
+#             $RUNNER_TEMP/test-times-leg/test-times.json, so the tests that passed in a failing
+#             leg are measured too; a validated empty part writes an empty summary there.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,

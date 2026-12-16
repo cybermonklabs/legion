@@ -60,10 +60,10 @@
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
-# $TMPDIR (mktemp -d honours it): ci-leg.sh and the three scripts it runs (leg-evidence.sh,
-# edited-migrations-base.sh and the fetch-depth-if-shallow.sh that one runs) beside a ci.yaml,
-# ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a packages/envoy directory;
-# gh-read.test.sh there is a stand-in too.
+# $TMPDIR (mktemp -d honours it): ci-leg.sh and the four scripts it runs (leg-evidence.sh,
+# test-times.sh, edited-migrations-base.sh and the fetch-depth-if-shallow.sh that one runs) beside
+# a ci.yaml, ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a
+# packages/envoy directory; gh-read.test.sh there is a stand-in too.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,

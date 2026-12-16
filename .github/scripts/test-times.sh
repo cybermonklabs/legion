@@ -11,11 +11,13 @@
 #       For the targets job: writes <dir>/test-times.json, the newest complete summary, and
 #       <dir>/run, its run's id. Where there is none, or none can be read, it writes neither and
 #       prints a notice saying why; targets.py then estimates each test. It exits 0.
-#   test-times.sh leg <verdict.json> <out-dir>
+#   test-times.sh leg <verdict.json> <out-dir> [--empty-part]
 #       For each test leg: writes <out-dir>/test-times.json, the seconds each test of the leg's
 #       verdict (bazel-cache verdict over its ordinary run) ran itself where it passed; a test the
-#       cache answered, or that did not pass, gives no row. No verdict, or one that cannot be read
-#       (an empty part, a leg that stopped before it), gives no rows.
+#       cache answered, or that did not pass, gives no row. A verdict that is missing or cannot be
+#       read gives no rows and a warning, since the leg kept none of what it ran; with
+#       --empty-part, the leg's part held no label, so an empty summary is its whole answer and
+#       nothing warns.
 #
 # A run's summary is the rows its selection read, each overlaid by a leg's measurement of the same
 # test, so a test the run did not measure keeps its row. fetch reads a run only where every leg its
@@ -91,7 +93,7 @@ fetch() {
     if summary "$run" "$dir" 2>> "$why"; then
       # Every newer run this passed over is named: a run whose summary is incomplete, or
       # unreadable, is a run whose measurements this selection does not have.
-      [ -s "$why" ] && notice "newer runs passed over: $(paste -sd ';' "$why")"
+      [ -s "$why" ] && notice "newer runs passed over: $(paste -sd ';' "$why" | sed 's/;/; /g')"
       printf '%s\n' "$run" > "$dir/run"
       rm -f "$why"
       return 0
@@ -99,7 +101,7 @@ fetch() {
   done
   rm -f "$dir/test-times.json"
   notice "no completed merge group or scheduled run of main kept every leg's test times$(
-    [ -s "$why" ] && printf ' (%s)' "$(paste -sd ';' "$why")"); each selected test runs at its estimate"
+    [ -s "$why" ] && printf ' (%s)' "$(paste -sd ';' "$why" | sed 's/;/; /g')"); each selected test runs at its estimate"
   rm -f "$why"
 }
 

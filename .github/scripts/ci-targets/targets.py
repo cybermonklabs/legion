@@ -164,9 +164,9 @@ SETUP_MINUTES = 15
 # never derived from a run's measurements, so no run's times ratchet the next run's limit.
 # PAIR is the scheduled run of main, whose legs also run the daily fresh pair: the pair limits
 # .github/ci/test-times.json held when it was deleted. ORDINARY is every other run, about twice
-# the longest leg of the 15 newest merge groups (test-x86_64 44 minutes, test-arm64 31,
-# test-browser 29) and far under MAX_MINUTES, so a leg that stalls is cut within about an hour and
-# a half rather than after six.
+# the longest leg of the 25 newest merge groups of 2026-12-15 and 16 (test-x86_64 44.4 minutes,
+# test-arm64 31.9, test-browser 29.0) and far under MAX_MINUTES, so a leg that stalls is cut
+# within about an hour and a half rather than after six.
 PAIR_MINUTES = {"test-arm64": 180, "test-x86_64": 145, "test-browser": 160}
 ORDINARY_MINUTES = {"test-arm64": 60, "test-x86_64": 90, "test-browser": 60}
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
