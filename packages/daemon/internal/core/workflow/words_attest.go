@@ -33,6 +33,9 @@ func inputHeadWords(input, issue, verdict, head, source, task string) string {
 // report names that a merge forward replaced, "" where it names none; the head that merge left, or
 // the newest that landed; and the instruction, to wait for the landed message, to make the merge
 // where the reporting agent also works the asked role's step (own), or else to work at head now.
+// review is whether the reporting step, the step the task stands at, is of the type review: the
+// reviewer, or a role of type review the deployment or the plan defines, is told the review
+// role's restart (as the Lean copy's `mergedForward.review`).
 type mergedForward struct {
 	issue    string
 	role     string
@@ -44,6 +47,7 @@ type mergedForward struct {
 	landed   string
 	wait     bool
 	own      string
+	review   bool
 }
 
 func (f mergedForward) words() string {
@@ -66,7 +70,7 @@ func (f mergedForward) words() string {
 	case f.own != "":
 		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this completion changed nothing",
 			f.number, f.head, f.base, f.head, f.own, f.base, again)
-	case f.role == Reviewer:
+	case f.role == Reviewer || f.review:
 		since := ""
 		if f.replaced != "" {
 			since = fmt.Sprintf(" and `git diff %s %s`", f.replaced, f.head)

@@ -3,6 +3,7 @@ package workflow
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -557,26 +558,66 @@ func attestSequences() []sequence {
 	}
 }
 
-// Rule 14a's fence of a custom role's completion at the step phase, the cases of main's engine
-// test of its fence (TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy) that the core
-// carries: for a role of type review and one of type testing alike, a completion at the head the
-// landed merge forward replaced is refused, naming the role, the phase, the replaced head, the
-// landed head and the pull request's head, with no wait for an open merge and no merge of its own;
-// a completion at the new head is not fenced. Main's case of the deployment's review policy (the
-// review role's restart instruction, Reviews) the core does not carry.
-func TestTheMergedForwardFenceOfACustomRoleAtTheStepPhase(t *testing.T) {
+// Rule 14a's fence takes the review policy from the type of the step the task stands at, so a
+// custom review role is told the review role's restart as the reviewer is (restated from main's
+// engine test TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy, whose engine function the
+// core replaces). A critic standing at a step of type review and a checker standing at a step of
+// type testing each complete at the head the landed merge forward replaced: both are refused,
+// naming the role, the phase, the replaced head, the landed head and the pull request's head, with
+// no wait for an open merge and no merge of their own; only the critic is told that the daemon
+// starts its process again at the new head, and the checker is told to work at that head now. A
+// completion at the new head is not fenced. Its control: the words choosing the review text by the
+// role Reviewer alone, under which the critic is told the checker's words.
+func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
 	t.Parallel()
-	s := State{Issue: issueKey, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2",
-		MergeForward: MergeForward{Head: "h1", Base: "main", Phase: StepPhase, Landed: "h2"}}}
-	for _, role := range []string{"critic", "checker"} {
-		words, fenced := mergedForwardRefusal(s, Task{ID: "a"}, Report{Role: role, Commit: "h1"}, StepPhase, true)
-		want := mergedForward{issue: issueKey, role: role, reported: StepPhase, number: 42, head: "h2", base: "main",
-			replaced: "h1", landed: "h2"}.words()
-		if !fenced || words != want {
-			t.Errorf("%s's completion at the replaced head = %q, fenced %t; want fenced with\n%q", role, words, fenced, want)
+	const restart = "the daemon starts your process again at head h2"
+	for _, tc := range []struct {
+		role, typ string
+		reviews   bool
+	}{
+		{role: "critic", typ: TypeReview, reviews: true},
+		{role: "checker", typ: TypeTesting},
+	} {
+		task := Task{ID: "a", Line: []LineStep{{Phase: StepPhase, Role: tc.role, Type: tc.typ}}, At: 1, State: TaskRunning}
+		s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
+			MergeForward: MergeForward{Head: "h1", Base: "main", Phase: StepPhase, Landed: "h2"}}}
+		words, fenced := mergedForwardRefusal(s, task, Report{Role: tc.role, Commit: "h1"}, StepPhase, true)
+		if !fenced || !strings.Contains(words, "is at head h1, and a merge of main forward replaced that head with head h2") ||
+			strings.Contains(words, "Wait for the daemon's message") || strings.Contains(words, "the merge is yours to make") {
+			t.Errorf("%s's completion at the replaced head = %q, fenced %t; want a refusal naming h1 replaced by h2, with no wait and no merge of its own",
+				tc.role, words, fenced)
 		}
-		if words, fenced := mergedForwardRefusal(s, Task{ID: "a"}, Report{Role: role, Commit: "h2"}, StepPhase, true); fenced || words != "" {
-			t.Errorf("%s's completion at the new head = %q, fenced %t; want no fence", role, words, fenced)
+		if got := strings.Contains(words, restart); got != tc.reviews {
+			t.Errorf("%s at a step of type %s is told the review restart (%q) = %t, want %t: %q", tc.role, tc.typ, restart, got, tc.reviews, words)
 		}
+		if words, fenced := mergedForwardRefusal(s, task, Report{Role: tc.role, Commit: "h2"}, StepPhase, true); fenced || words != "" {
+			t.Errorf("%s's completion at the new head = %q, fenced %t; want no fence", tc.role, words, fenced)
+		}
+	}
+}
+
+// Rule 14a's fence tells a planner held at its start to wait for the open merge (restated from
+// main's engine test TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge, whose engine
+// function the core replaces). A merge forward asked in reviewing landed, replacing h1 with h2, and
+// a second merge forward of h2 is asked and has not landed. The planner stands at its step, held by
+// that open ask (heldWorker), and completes planning at h1: it is refused, naming h1 replaced by
+// h2, and told to wait for the daemon's message that the open merge of main onto h2 landed, in
+// words of their own, not the words that tell a worker to work at h2 now. Its control: the fence
+// without its hold (wait never set), under which the planner is told to work at h2 now.
+func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
+	t.Parallel()
+	task := Task{ID: "a", Line: []LineStep{{Phase: Planning, Role: Planner, Type: TypePlanning}}, At: 1, State: TaskRunning}
+	s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
+		MergeForward: MergeForward{Head: "h2", Base: "main", Phase: Reviewing, Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}}}
+	words, fenced := mergedForwardRefusal(s, task, Report{Role: Planner, Commit: "h1"}, Planning, true)
+	held := mergedForward{issue: issueKey, role: Planner, reported: Planning, number: 42, head: "h2", base: "main",
+		replaced: "h1", landed: "h2", wait: true}
+	if !fenced || words != held.words() {
+		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, held.words())
+	}
+	work := held
+	work.wait = false
+	if work.words() == held.words() {
+		t.Errorf("the refusal tells waiting for the merge and working at once in the same words: %q", held.words())
 	}
 }

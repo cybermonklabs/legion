@@ -382,7 +382,9 @@ func mergedForwardRefusal(s State, t Task, r Report, reported Phase, current boo
 	if mf.Head == "" || r.Commit == pr.Head {
 		return "", false
 	}
-	f := mergedForward{issue: s.Issue, role: r.Role, reported: reported, number: pr.Number, head: pr.Head, base: mf.Base}
+	step, _ := stepAt(t, t.At)
+	f := mergedForward{issue: s.Issue, role: r.Role, reported: reported, number: pr.Number, head: pr.Head, base: mf.Base,
+		review: step.Type == TypeReview}
 	if r.Commit == "" {
 		f.landed = mf.Landed
 		if f.landed == "" && len(mf.Earlier) > 0 {
