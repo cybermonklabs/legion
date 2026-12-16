@@ -19,20 +19,24 @@ HELD_LIMIT_PIN=2.1.310 HELD_LIMIT_PLUGIN=release HELD_LIMIT_RELEASE_TGZ=<sjawhar
 ## What it asserts
 
 `held-in-flight-limit.ts read` judges eight assertions from the evidence and writes each with the values it was judged on to `report.md` and `report.json`.
-The Design's text is the session line its held texts give for `record_unsaved`, "N messages held: the session's record cannot be saved" ("1 message held: …" for one), with N the frame count.
+The Design's text is the session line its held texts give for the reason shown, with N the bridge's count: for `record_unsaved`, "N messages held: the session's record cannot be saved" ("1 message held: …" for one).
+The bridge's count is the session's `held_count` and `held_reason` that Dispatch stores from the bridge's report, which the live view's helper reads from Dispatch's agent list every second and logs as each changes.
+The page reads that list on its own poll, every 15 s, so a line read at a moment is held to the records Dispatch held in the 20 s before it.
+The frames in flight (`num_ack_pending`) are recorded and are not N: frames still in the plugin or the listener are not held by the bridge.
 
 | assertion | judged on |
 | :--- | :--- |
-| the Design's held line at its first sight, within 30 s of the wait start | the wait starts when Dispatch stores the Send; the live view logs the text of `data-testid="session-held"` each time it changes; the line in force at the wait start, or else the first that shows after it, is the Design's text exactly, and shows within 30 s (0 s where it already showed); every text logged in those 30 s is recorded |
-| the Design's held line after a reload | the first line the reloaded page shows, within 30 s, is the Design's text exactly |
-| the Design's held line after the bridge restart, before storage returns | the line the page shows at the `before-restore` screenshot is the Design's text exactly |
+| the Design's held line with the bridge's count at its first sight, within 30 s of the wait start | the wait starts when Dispatch stores the Send; the live view logs the text of `data-testid="session-held"` each time it changes; the line in force at the wait start, or else the first that shows after it, shows within 30 s (0 s where it already showed) and is the Design's text of a positive count and reason the bridge reported; every text logged in those 30 s is recorded |
+| the Design's held line with the bridge's count after a reload | the first line the reloaded page shows, within 30 s, is the same |
+| the Design's held line with the bridge's count after the bridge restart, before storage returns | the line the page shows at the `before-restore` screenshot is the same |
 | the Send's card shows no Retry and no Delivered while held | at the `held`, `reloaded` and `before-restore` screenshots, the page shows the Send's row (`AgentThread.tsx`'s user row: `agent-message-user`, `agent-message-other` or `agent-send-held`, holding the Send's token), with no control in it named Retry and no "Delivered" in its text; the row's text, its `agent-delivery-notice` lines and its controls are recorded at each |
-| the line clears after storage returns | the seconds from the journal file's restore to the page showing no line, which then does not show again |
+| the line clears within 30 s once storage returns | the page shows no line within 30 s of the journal file's restore, and the line does not show again; every line and every count the bridge reported after the restore are recorded |
 | the Send arrives once, after the frames | one transcript user row (or `queued_command` attachment) holds the Send's token, one model request carries it in its newest user text, no request's context holds it twice, every frame reached the transcript, and the Send's row and first request come after every frame's |
 | the consumer setting read back | each reading at `start`, `after-listener-restart`, `after-plugin-restart` (or `after-plugin-kill`) and `after-bridge-restart` has the session consumer's `max_ack_pending` equal to the listener's own, `bus.SessionConsumerMaxAckPending` as `packages/envoy/internal/bus/session_consumers.go` declares it |
 | the frames outstanding and the Send waiting | when the Send is published, the consumer's `num_ack_pending` is the frame count, that many frames are delivered above its ack floor, and the Send's message waits after its delivered sequence |
 
 The Send's row at the `cleared` screenshot (`not-cleared` where the line did not clear) is recorded as `cardAfterClear`, and not judged.
+So is the drain: how many frames reached the transcript in each minute after the restore, the time of the last one and of the Send.
 
 ## The rig
 
@@ -84,7 +88,8 @@ A `/proc` monitor (`monitor`) records each process of the pane: the bridge, Clau
 11. The Send waited for until the stand-in answered it and no model request came for 30 s; the consumer read back.
 
 A wait after step 4 that runs out is a finding the report judges, not the end of the run: the run goes on to the report.
-The waits after the restore last while the pane still makes model requests, and end after 300 s with none.
+The two waits after the restore, for the clear and for the Send, share one bound, `HELD_LIMIT_DRAIN_SECONDS` from the restore; each also ends after 300 s with no model request, and the log says which of the three ended it.
+Each change of the session line and of the bridge's count goes to the log as a `live` line as well as to `browser/live.jsonl`.
 
 ## Inputs
 
@@ -94,6 +99,7 @@ The waits after the restore last while the pane still makes model requests, and 
 | `HELD_LIMIT_PLUGIN` | required | `current`, claude-envoy built from the checkout, or `release`, claude-envoy 10.0.6 |
 | `HELD_LIMIT_RELEASE_TGZ` | required for `release` | the published `sjawhar-claude-envoy-10.0.6.tgz` |
 | `HELD_LIMIT_FRAMES` | the listener's own window | how many frames to send; a smaller count leaves room in the window, so the Send does not wait |
+| `HELD_LIMIT_DRAIN_SECONDS` | 600 + 8 per frame | the bound of the waits after the restore; a pane took about 5 s to take each frame |
 | `HELD_LIMIT_EVIDENCE` | a fresh directory under `TMPDIR` | where the evidence is kept |
 | `HELD_LIMIT_TMUX_SRC` | unset | tmux sources for `lib/build-tmux.sh`, read only where no tmux is on `PATH` |
 | `HELD_LIMIT_CHROMIUM` | Playwright's own | a Chromium to launch |
@@ -105,13 +111,14 @@ A Legion pod runs none of it.
 `--browser` gives the Job the browser image, which has Chromium, PostgreSQL, `jq`, `python3` and a C toolchain but no tmux, so the tmux sources go in as a staged input:
 
 ```sh
-legion-remote-test.sh --ref <commit> --namespace builds-linux --browser --cpus 4 --mem 8Gi --deadline 7200 \
+legion-remote-test.sh --ref <commit> --namespace builds-linux --browser --cpus 4 --mem 8Gi --deadline 11400 \
   --input tmuxsrc.tgz=<object>#<generation>@<sha256> --input release.tgz=<object>#<generation>@<sha256> \
   --artifacts /work/held-limit --out <log> \
   --sh 'HELD_LIMIT_PIN=2.1.311 HELD_LIMIT_PLUGIN=release HELD_LIMIT_RELEASE_TGZ="$RT_INPUTS/release.tgz" HELD_LIMIT_TMUX_SRC="$RT_INPUTS/tmuxsrc.tgz" HELD_LIMIT_EVIDENCE=/work/held-limit/evidence bash scripts/e2e/held-in-flight-limit.sh'
 ```
 
-The drain after the restore hands every frame to Claude Code, one turn or more each, so a run of the full window takes most of an hour after the builds.
+The drain after the restore hands every frame to Claude Code, one turn each, at about 5 s a frame, so the drain of the full window takes about 85 minutes.
+The default bound for 1024 frames is 8792 s; the builds and the steps before the restore take about 20 minutes, so `--deadline 11400` leaves the report and the store of the artifacts inside it.
 
 ## Evidence
 

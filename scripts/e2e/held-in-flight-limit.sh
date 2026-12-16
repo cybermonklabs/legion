@@ -5,12 +5,12 @@
 # journal cannot be opened, and the Send waits at the listener behind them.
 # What the run asserts (held-in-flight-limit.ts read):
 #   1. at its first sight, within 30 s of the Send's wait, Dispatch's live view shows the Design's
-#      session line exactly, "N messages held: the session's record cannot be saved" with N the
-#      frame count (data-testid session-held);
-#   2. the same text after the page is reloaded, and again after the bridge restart, before
-#      storage returns;
+#      session line exactly for the reason shown, with N the bridge's count as Dispatch stores it
+#      from the bridge's report (the agent's held_count; data-testid session-held);
+#   2. the same after the page is reloaded, and again after the bridge restart, before storage
+#      returns;
 #   3. the Send's own card shows no Retry control and no "Delivered" at each of those three;
-#   4. the line clears once storage returns and the frames are handed over;
+#   4. the line clears within 30 s once storage returns, and does not show again;
 #   5. the Send arrives once (one transcript user row, one model request whose newest user text
 #      carries it) and after every frame;
 #   6. the session consumer's MaxAckPending, read back from JetStream at start and after each
@@ -39,6 +39,9 @@
 #   HELD_LIMIT_PLUGIN      current (claude-envoy built from this checkout) or release (the pinned
 #                          claude-envoy release, from HELD_LIMIT_RELEASE_TGZ, held to its sha256)
 #   HELD_LIMIT_FRAMES      the frames to send; the listener's own window by default
+#   HELD_LIMIT_DRAIN_SECONDS  how long after the restore the run waits for the line to clear and the
+#                          Send to be answered: 600 + 8 per frame by default (a pane took about 5 s
+#                          a frame); a wait also ends after 300 s with no model request
 #   HELD_LIMIT_EVIDENCE    the evidence directory, kept (a fresh one under TMPDIR by default)
 #   HELD_LIMIT_TMUX_SRC    tmux sources for lib/build-tmux.sh, read only where no tmux is on PATH
 #   HELD_LIMIT_CHROMIUM    a Chromium to launch; Playwright's own browser by default
@@ -56,6 +59,7 @@ frames=${HELD_LIMIT_FRAMES:-}
 evidence=${HELD_LIMIT_EVIDENCE:-}
 tmux_src=${HELD_LIMIT_TMUX_SRC:-}
 chromium=${HELD_LIMIT_CHROMIUM:-}
+drain_seconds=${HELD_LIMIT_DRAIN_SECONDS:-}
 for variable in $(compgen -e); do
   case $variable in
     LEGION_E2E_SUBREAPER | LEGION_TEST_PG_DSN) ;;
@@ -143,6 +147,8 @@ listener_window=$(sed -n 's/^[[:space:]]*SessionConsumerMaxAckPending = \([0-9][
 [ -n "$listener_window" ] || fail "packages/envoy/internal/bus/session_consumers.go declares no SessionConsumerMaxAckPending"
 frames=${frames:-$listener_window}
 [[ $frames =~ ^[1-9][0-9]*$ ]] || fail "HELD_LIMIT_FRAMES is '$frames'; it is a positive number"
+drain_seconds=${drain_seconds:-$((600 + 8 * frames))}
+[[ $drain_seconds =~ ^[1-9][0-9]*$ ]] || fail "HELD_LIMIT_DRAIN_SECONDS is '$drain_seconds'; it is a positive number of seconds"
 if command -v tmux >/dev/null; then
   tmux_bin=$(command -v tmux)
 else
@@ -154,7 +160,7 @@ else
 fi
 head_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
 note "tmux $("$tmux_bin" -V) at $tmux_bin; work $work; evidence $evidence"
-note "head $head_commit, pin $pin, plugin $plugin, frames $frames, the listener's own window $listener_window"
+note "head $head_commit, pin $pin, plugin $plugin, frames $frames, the listener's own window $listener_window, drain bound ${drain_seconds}s"
 
 # ---- builds -------------------------------------------------------------------------------------
 begin build
@@ -218,8 +224,10 @@ note "Claude Code $claude_version, sha256 $claude_sha256; legion sha256 $legion_
 jq -n --arg head "$head_commit" --arg pin "$pin" --arg plugin "$plugin" --argjson manifest "$plugin_manifest" \
   --arg claudeVersion "$claude_version" --arg claudeSha256 "$claude_sha256" --arg legionSha256 "$legion_sha256" \
   --argjson listenerWindow "$listener_window" --argjson frames "$frames" --argjson headContract "$head_contract" \
+  --argjson drainSeconds "$drain_seconds" \
   '{head: $head, pin: $pin, plugin: $plugin, pluginManifest: $manifest, claudeVersion: $claudeVersion, claudeSha256: $claudeSha256,
-    legionSha256: $legionSha256, listenerWindow: $listenerWindow, frames: $frames, headContract: $headContract}' >"$evidence/run.json"
+    legionSha256: $legionSha256, listenerWindow: $listenerWindow, frames: $frames, headContract: $headContract,
+    drainSeconds: $drainSeconds}' >"$evidence/run.json"
 bun_bin=$(command -v bun)
 
 # ---- services -----------------------------------------------------------------------------------
@@ -504,6 +512,11 @@ live_args=(live --dispatch "$dispatch_url" --user "$person" --session "$session"
 [ -z "$chromium" ] || live_args+=(--chromium "$chromium")
 start_process live bun "$root/scripts/e2e/held-in-flight-limit.ts" "${live_args[@]}"
 await_start live "$live_pid" 120 "the live view to open" grep -q '"kind":"ready"' "$live_log"
+# Each change of the session line and of the bridge's count Dispatch stores goes to this log too,
+# so the log alone shows the count over the run. The pipeline carries the run's mark, so the
+# cleanup's sweep of the run's processes ends it.
+tail -n +1 -F "$live_log" 2>/dev/null | jq --unbuffered -r 'select(.kind == "line" or .kind == "held")
+  | "   live \((.at / 1000 | floor | todate) | sub("Z$"; "")).\(.at % 1000 | tostring | ("00" + .)[-3:])Z \(if .kind == "line" then "line: \(.text // "none")" else "bridge count: \(.count) \(.reason)" end)"' &
 # line_is shown|cleared [SINCE_MS]: the last session line the live view logged is a held line or
 # none, and was logged at or after SINCE_MS.
 line_is() {
@@ -614,17 +627,39 @@ begin restore
 chmod "$journal_mode" "$journal_file"
 mark restore
 restored_at=$(date +%s%3N)
-cleared_or_stalled() { line_is cleared "$restored_at" || stalled "$restored_at" 300; }
+drain_until=$((SECONDS + drain_seconds))
+# drain_wait DESCRIPTION COMMAND… waits for COMMAND until the drain's bound, ending early once the
+# pane has made no model request for 300 s since the restore or its last request, and notes which
+# of the three ended it.
+drain_wait() {
+  local what=$1
+  shift
+  note "waiting up to $((drain_until - SECONDS))s, the drain's bound, for $what"
+  while ((SECONDS < drain_until)); do
+    if "$@" >/dev/null 2>&1; then
+      note "$what: done"
+      return 0
+    fi
+    if stalled "$restored_at" 300; then
+      note "NOTE: $what did not happen, and the pane made no model request for 300 s"
+      mark drain-stalled "$what"
+      return 1
+    fi
+    sleep 1
+  done
+  note "NOTE: the drain's bound of ${drain_seconds}s ran out before $what, with the pane still making model requests"
+  mark drain-bound "$what"
+  return 1
+}
 if ! line_is shown; then
   note "NOTE: no session line showed when storage returned"
-elif soft_wait $((300 + 3 * frames)) "the session line to clear" cleared_or_stalled && line_is cleared "$restored_at"; then
+elif drain_wait "the session line to clear" line_is cleared "$restored_at"; then
   shoot cleared
 else
-  note "NOTE: the session line did not clear, and the pane made no model request for 300 s"
   shoot not-cleared
 fi
-settled_or_stalled() { { answered "$send_token" && quiet_since 30; } || stalled "$restored_at" 300; }
-soft_wait $((300 + 3 * frames)) "the Send to be answered and 30 s with no model request" settled_or_stalled || true
+send_settled() { answered "$send_token" && quiet_since 30; }
+drain_wait "the Send to be answered and 30 s with no model request" send_settled || true
 consumer_read end
 
 # ---- the report ---------------------------------------------------------------------------------
