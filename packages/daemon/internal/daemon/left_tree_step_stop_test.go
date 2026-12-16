@@ -135,7 +135,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("finish the root: %v", err)
 	}
 	apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: "child", Rank: "B", HandedOver: true})
+		Type: "issue.updated", Status: "todo", Title: "child", Rank: "B", HandedOver: true, PersonActor: "a-person"})
 	var carried *record.Issue
 	var stopped claim.Role
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

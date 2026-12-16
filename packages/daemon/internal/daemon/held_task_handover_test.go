@@ -504,7 +504,7 @@ func (r *heldTaskRig) orphan() {
 	seq := r.child.LastDispatchSeq + 1
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("orphan:%s:%d", heldTaskChild, seq),
 		intake.DispatchIssue{Key: heldTaskChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "todo", Title: r.child.Title, Rank: r.child.Rank, HandedOver: true},
+			Status: "todo", Title: r.child.Title, Rank: r.child.Rank, HandedOver: true, PersonActor: "a-person"},
 		r.engine, r.admission)
 	carried := readIssue(r.t, r.pool, heldTaskChild)
 	if carried == nil || carried.Tree != heldTaskChild {
