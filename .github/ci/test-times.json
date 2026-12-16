@@ -1124,10 +1124,6 @@
       "uncached_seconds": 5.8,
       "uncached_runs": ["49384048764"]
     },
-    "//packages/dispatch:census_names": {
-      "uncached_seconds": 10.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/dispatch:census_structure": {
       "uncached_seconds": 30,
       "uncached_runs": ["49384048764"]
@@ -1731,10 +1727,6 @@
     "//packages/envoy/internal/runnerlog:runnerlog_test": {
       "uncached_seconds": 0,
       "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy/internal/session:session_stale_bound_ten_runs_then_package_test": {
-      "uncached_seconds": 198.2,
-      "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/internal/session:session_test": {
       "uncached_seconds": 85.4,
