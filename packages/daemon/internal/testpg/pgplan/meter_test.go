@@ -650,6 +650,40 @@ func TestMeasureWithKeepsPlannerSettingsInItsTransaction(t *testing.T) {
 	}
 }
 
+// Under forced parallel plans (zero parallel costs and debug_parallel_query) the Meter's own
+// statements ask for no parallel worker: a statement PostgreSQL never runs in parallel (it calls
+// set_config, which is parallel unsafe) is measured, and the database's count of the workers its
+// executions asked for stays 0, where each read of the counters, of the relation's indexes, of a
+// value as its literal and of the transaction's own settings asks for some unless it runs
+// serially. PostgreSQL adds a backend's count to the database's when the backend next goes idle
+// after pg_stat_force_next_flush.
+func TestTheMetersOwnStatementsAskForNoParallelWorker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	meter := New(t, "claims")
+	pool := onePool(t, Copy(t, pointTemplate(t)), nil)
+	inTx(t, pool, meter, func(tx pgx.Tx) {
+		exec(t, tx, parallelSettings+"; "+workersAloneSettings+"; set local debug_parallel_query = on")
+		query(t, tx, "select token from claims where token = $1 and set_config('pgplan.probe', 'on', true) = 'on'", "t000042")
+	})
+	for _, measured := range onlyStatement(t, meter).Measured {
+		if measured.Workers != 0 || len(ParallelNodes(t, measured.Plan)) != 0 {
+			t.Fatalf("the %s plan of a statement PostgreSQL never runs in parallel launched %d workers:\n%s",
+				measured.Form, measured.Workers, Outline(t, measured.Plan))
+		}
+	}
+	if _, err := pool.Exec(ctx, "select pg_stat_force_next_flush()"); err != nil {
+		t.Fatal(err)
+	}
+	var asked, launched int64
+	if err := pool.QueryRow(ctx, "select parallel_workers_to_launch, parallel_workers_launched from pg_stat_database where datname = current_database()").Scan(&asked, &launched); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 0 || launched != 0 {
+		t.Errorf("the Meter's own statements asked for %d parallel workers and PostgreSQL launched %d, want none", asked, launched)
+	}
+}
+
 // A backend that connects once the first sample is read cannot read claims until the measurement
 // ends, so its read adds nothing to the counts; a backend that read claims before and is still
 // connected makes a parallel measurement fail, naming it.
