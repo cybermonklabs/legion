@@ -188,8 +188,9 @@ func outcomeOf(started bool) freshOutcome {
 // .RequestFreshSession, startFresh): the process, or the launch under way, is let go, the recorded
 // session left behind, and a new agent launched, a launch of the claim that waits in the wake
 // pacing keeping its place. A failed or retired claim, and a launch held for its failed launches,
-// takes the retry in a new session (retryStart, supervise.RequestAskedRetry.FreshSession), which
-// leaves the session behind as it starts the agent, through the issue's phase for a phase worker,
+// takes the retry in a new session (retryStart), which leaves the recorded session behind before
+// the restart is written (supervise.Machine.PrepareAskedRetry) and starts the agent, through the
+// issue's phase for a phase worker,
 // since that is what hands the relaunched role the phase's task. Either way the new session puts
 // the claim's run of provider-error turns back to zero, so a second notice can come for the same
 // claim.
@@ -228,14 +229,16 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 			return 0, "", freshStarted, false
 		}
 		return s.startFresh(w, r, m, token, c, by)
-	case agentRunning(c.State):
+	case agentRunning(c.State), c.State == supervise.StateQueued:
+		// A queued claim — one whose session the daemon ended — is started again in a new session
+		// at once, by the machine's own decision, as a claim with an agent is.
 		return s.startFresh(w, r, m, token, c, by)
 	case heldForItsFailedLaunches(c, view), supervise.RunsNothingState(c.State):
-		// A claim that runs nothing — queued or failed — and a launch held for its claim's failed
-		// launches, which waits launching with no process until a retry a person or the
-		// controller asks launches it before its hour ends (supervise's waitOutLaunchFailures),
-		// take the retry in a new session (supervise.RequestAskedRetry.FreshSession): through the
-		// issue's phase for a phase worker, and it starts the hour of failed launches over.
+		// A claim that failed or retired, and a launch held for its claim's failed launches,
+		// which waits launching with no process until a retry a person or the controller asks
+		// launches it before its hour ends (supervise's waitOutLaunchFailures), take the retry in
+		// a new session (retryStart): through the issue's phase for a phase worker, and it starts
+		// the hour of failed launches over.
 		status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, by)
 		return status, notRestarted, outcomeOf(started), ok
 	}
@@ -281,7 +284,7 @@ func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise
 	case errors.As(err, &refused) && refused.State == supervise.StateWorking:
 		s.refuseFreshSessionRefusedAsWorking(w, r, m, token, m.View())
 		return 0, "", freshStarted, false
-	case err != nil && leftBehind(before, m.View().Claim):
+	case err != nil && changedBefore(before, m.View().Claim):
 		return s.refusedAfterTheStop(w, r, m, token, by, err)
 	case err != nil:
 		s.operationFailure(w, r, by, "fresh session", token, err)
@@ -315,10 +318,10 @@ func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise
 	return status, notRestarted, freshStarted, true
 }
 
-// leftBehind is whether the fresh session's decision changed the claim before it failed: the
+// changedBefore is whether the fresh session's decision changed the claim before it failed: the
 // claim no longer records the session it recorded when the request found it (before), or stands
 // in another state. Such a failure is answered as what the request did (refusedAfterTheStop).
-func leftBehind(before, after supervise.Claim) bool {
+func changedBefore(before, after supervise.Claim) bool {
 	return after.Session != before.Session || after.State != before.State
 }
 
@@ -736,4 +739,5 @@ func (s *server) servedAsBefore(r *http.Request, at placement, token claim.Token
 const (
 	servedAClaimStartAsBefore = "api: answered a claim's start to the caller's plugin contract"
 	servedNoWait              = "no phaseNotRestarted for a start that waits for its issue's admission slot, as before claimStartContract"
+	servedTheRefusal          = "the refusal of a start after the fresh session's forget, as before claimStartContract, in place of the 200 with phaseNotRestarted"
 )

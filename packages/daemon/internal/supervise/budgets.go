@@ -606,33 +606,64 @@ func (m *Machine) endLaunchFailureHold() {
 	m.arm(TimerRelaunch, 0, "")
 }
 
-// ForgetLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes)
-// for a retry a person or the controller asks that reaches the machine as the workflow's own: the
-// API's retry of a failed or retired phase worker starts the issue's phase again (internal/api's
-// retryStart), and the start that restart writes reaches the claim as a RequestRetry, which leaves
-// the window, so without this the retry a person asked would wait out the hour of the claim's
-// failed launches. The caller runs it before the restart, so the
-// start finds the window empty whenever it comes. by is who asked, which the line names.
+// PrepareAskedRetry is what a retry a person or the controller asks does to the claim before it
+// reaches the machine as the workflow's own: the API's retry of a phase worker that runs nothing
+// starts the issue's phase again (internal/api's retryStart), and the start that restart writes
+// reaches the claim as a RequestRetry. It is one locked, persisted decision, run before the
+// restart is written, so the start finds both halves made whenever it comes:
 //
-// A claim that counts no failed launch is left as it stands and written nowhere. Where the
-// workflow's retry has held the claim's launch for the window since the caller read the claim
-// failed (waitOutLaunchFailures), the hold ends with the window (endLaunchFailureHold). It is a
-// locked section of its own and ends in unlock, as Retree is.
-func (m *Machine) ForgetLaunchFailures(ctx context.Context, by Asker) error {
+//   - it empties the claim's window of failed launches (Claim.LaunchFailureTimes), which the
+//     workflow's retry leaves, so without this the retry a person asked would wait out the hour of
+//     the claim's failed launches. Where the workflow's retry has held the claim's launch for the
+//     window since the caller read the claim (waitOutLaunchFailures), the hold ends with the window
+//     (endLaunchFailureHold);
+//   - where fresh asks a new session, it leaves the recorded session behind (forgetSession, the
+//     claim's abandoned record naming by), so no start of the claim — the restart's, or any other
+//     the lane the restart's fact wakes would run — finds that session still recorded and resumes
+//     it. It answers the session it left, "" where the claim recorded none. The claim must run
+//     nothing then (RunsNothingState, no process recorded): one that started between the caller's
+//     read and this lock is refused (RefusedError), with nothing changed.
+//
+// A claim with no failed launch counted and no session to leave is written nowhere. by is who
+// asked, which the lines and the abandoned record name. It is a locked section of its own and ends
+// in unlock, as Retree is.
+func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "ForgetLaunchFailures"
+	m.section = "PrepareAskedRetry"
 	if err := m.rereadWait(); err != nil {
-		return err
+		return "", err
 	}
-	if len(m.claim.LaunchFailureTimes) == 0 {
-		return nil
+	if fresh && (!RunsNothingState(m.claim.State) || m.claim.Locator != nil) {
+		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim runs a process now, so its session is not left behind before a retry"}
 	}
-	m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
-		"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
-	m.clearLaunchFailures()
-	m.endLaunchFailureHold()
-	return m.persist(ctx)
+	changed := false
+	if len(m.claim.LaunchFailureTimes) > 0 {
+		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+		m.clearLaunchFailures()
+		m.endLaunchFailureHold()
+		changed = true
+	}
+	if fresh && m.claim.Session != "" {
+		why, err := forgottenBy(by)
+		if err != nil {
+			return "", err
+		}
+		forgot = m.claim.Session
+		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
+			"by", string(by), "session", forgot, "state", m.claim.State)
+		m.forgetSession(why)
+		changed = true
+	}
+	if !changed {
+		return "", nil
+	}
+	if err := m.persist(ctx); err != nil {
+		return "", err
+	}
+	return forgot, nil
 }
 
 func (m *Machine) launchBudgetSpent() bool {
