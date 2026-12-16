@@ -6503,19 +6503,22 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
-with the auth callout, none of those entries configures a static user. List `operator` and
-`probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
-`jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
-`stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
-`ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one account of the
-OSS Verify find-index runner and of the Job that makes its consumer. List `topology/-/*=<account>`
-once for each account of the provisioning Job that runs `envoy-infra topology apply`; that account
-holds no other entry for the user `service`, so the Job runs under an account of its own. List at
-most one `proof-frontier` entry for the dedicated Kubernetes workload below. A client asks for a
-`stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
-`natscred.StepDown` presents) and for an entry of every other kind with the user `service`. The
-user selects one entry when an account has both a `stepdown` entry and one entry of another kind.
+`ossv-find-consumers`, `event-store`, `topology` and `proof-frontier` entries of
+`BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
+user. List `operator` and `probe` at most once each, as `operator/-/*=<account>` and
+`probe/-/*=<account>`. List `jsread/-/*=<account>` for each account the deployment's Legion pods
+run under, and `stepdown/-/*=<account>` for each account the operator's step-down command runs
+under. List `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one
+account of the OSS Verify find-index runner and of the Job that makes its consumer. List
+`event-store/-/*=<account>` once, for the account of the event store, which makes its own
+durable. List
+`topology/-/*=<account>` once for each account of the provisioning Job that runs `envoy-infra
+topology apply`; that account holds no other entry for the user `service`, so the Job runs under an
+account of its own. List at most one `proof-frontier` entry for the dedicated Kubernetes workload
+below. A client asks for a `stepdown` entry with the CONNECT user `stepdown`
+(`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every other kind
+with the user `service`. The user selects one entry when an account has both a `stepdown` entry and
+one entry of another kind.
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -6551,9 +6554,10 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
   captures the pull's reply subject, and OSSVFind can the same with a notification its durable
-  admits; Edge, which writes buckets but holds no direct get of them, can publish a notification
-  and have it stored elsewhere through its pull of any consumer, as Daemon can; OSSVFindConsumers,
-  while its durable is absent, can create it as a push consumer whose deliver subject it chooses,
+  admits; Edge, which writes buckets but holds no direct get of them, can
+  publish a notification and have it stored elsewhere through its pull of any consumer, as Daemon
+  can; OSSVFindConsumers, while its durable is absent, can create it as a
+  push consumer whose deliver subject it chooses,
   and Edge can create such consumers on a bucket's stream or the notification stream, so that while
   some client subscribes that subject any stream capturing it stores each message the consumer's
   filters admit (`EdgePermissions`, above, says what such a delivery reaches); every

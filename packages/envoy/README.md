@@ -105,7 +105,9 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse
+
+- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker, `agent-secrets` and event-store; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -174,6 +176,35 @@ Build tags hold the slow and live suites, which `go test ./...` does not build: 
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
 (`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
 the repository root show how CI runs each.
+
+The event-store command stores the notification stream in ClickHouse with `streamsink`, whose
+package comment is the design: a durable consumer, which the store makes itself, whose batches it
+inserts into one replica and acknowledges only after the inserts return, and a reconciler, on a
+goroutine of its own, that re-reads what the store has not accounted for and records in
+`events.gaps` what the stream no longer holds, as an observation that is never changed. A loss is
+never stored: at every reading the store computes it from those observations, the stored coverage
+and `events.gaps_accepted` (an operator's permanent waivers), counting the sequences of ranges
+found at least `EVENTSTORE_GAP_WINDOW` ago (1 hour by default) that it does not hold and nobody
+waived; a late write simply leaves the count (`cmd/event-store/lossread.go`). While a ClickHouse
+replica is down the store goes on storing in the other; only the reconciler's judgement of what
+the stream no longer holds waits, for the replica it reads to fetch every part
+(`SYSTEM SYNC REPLICA … LIGHTWEIGHT`). The stream keeps a message for 72 hours.
+It reads `NATS_URLS`, `CLICKHOUSE_URLS` (one address per replica, comma separated: each request
+starts at the replica that answered last), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`,
+`EVENTSTORE_GAP_WINDOW`, `EVENTSTORE_LOSS_READ_TIMEOUT` (one whole reading's bound, 5 minutes), and
+`EVENTSTORE_HISTORY_BEFORE`, an optional `<stream created, RFC 3339>/<first sequence>` taken from
+one `nats stream info` before the store's first read and never changed, below which the stream's
+missing history is recorded under a reason that does not page. It serves its metrics
+(`event_store_lag_messages`, `event_store_lag_seconds`, `event_store_lag_reported_timestamp_seconds`,
+`event_store_lost_sequences` by reason and `event_store_loss_reading_timestamp_milliseconds`, the
+last complete reading and when it completed, `event_store_history_setting_refused`) on
+`EVENTSTORE_METRICS_ADDR`, `:13390` by default.
+The ClickHouse user needs `SELECT, INSERT, SYSTEM SYNC REPLICA` on `events.bus`, `events.gaps` and
+`events.bus_accounted`, and `SELECT, SYSTEM SYNC REPLICA` on `events.gaps_accepted`; the schema
+must exist before it starts.
+
+Run `bash cmd/event-store/testdata/run-live.sh` for its live acceptance on two ClickHouse replicas;
+`-run '^TestLive$/^<case>$'` picks a case, and each run prints the directory of its logs.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

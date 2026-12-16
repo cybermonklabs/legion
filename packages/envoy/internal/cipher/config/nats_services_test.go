@@ -146,6 +146,18 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	require.Empty(t, none)
 }
 
+// The event store's entry takes every project and refuses -, since its grant reads every message
+// of the notification stream.
+func TestParseNATSServicesAdmitsTheEventStoreForAllProjects(t *testing.T) {
+	services, err := ParseNATSServices("event-store/-/*="+listenerAccount, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, NATSEventStore, services[0].Kind)
+	require.True(t, services[0].AllProjects)
+	_, err = ParseNATSServices("event-store/-/-="+listenerAccount, noIssuers)
+	require.ErrorContains(t, err, "which its grant cannot be held to")
+}
+
 // An edge listener's entry names its machine id and, in place of a scope, the projects it serves,
 // comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. The projects are read
 // sorted, each once. The plain listener's entry does not carry project keys.
@@ -307,7 +319,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, event-store, topology, operator or probe")
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {

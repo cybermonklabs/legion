@@ -1004,7 +1004,8 @@ type Config struct {
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown,
-	// ossv-find or ossv-find-consumers; webhook-listener is the listener that receives GitHub's
+	// ossv-find, ossv-find-consumers or event-store; webhook-listener is the
+	// listener that receives GitHub's
 	// webhook, the one listener whose grant publishes GitHub's lane; jsread is the JetStream
 	// reader, whose grant reads every stream's and consumer's names and infos and no message
 	// (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment lists one
@@ -1026,6 +1027,10 @@ type Config struct {
 	// a filter subject it names admits, and deliver each to a subject of its choosing,
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
+	// event-store, the event store, whose grant makes its one durable of ENVOY_NOTIFICATIONS,
+	// event-store, reads its info, pulls its messages and acknowledges them, reads the stream's
+	// info and its stored messages, of every subject, and subscribes its own inbox
+	// (natsgrant.EventStore); its entry takes no machine id and refuses -;
 	// topology, the provisioning Job that applies topology's public table, whose grant creates
 	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any

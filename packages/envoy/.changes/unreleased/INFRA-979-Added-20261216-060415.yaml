@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  The event-store service copies Legion, Dispatch and GitHub notifications from the durable NATS
+  stream into ClickHouse with `streamsink`, a package any sink can use. It makes its own durable
+  consumer, `event-store`, and makes it again when a stream restore or an operator removes it, and
+  it starts and waits while NATS is down. It acknowledges a batch only after its insert into one
+  replica returns, so a crash or a refused insert means the stream delivers the batch again, and
+  while a replica is down it goes on storing in the other. A reconciler, on a goroutine of its own,
+  compares the sequences the store has accounted for with those the stream holds, reading a
+  replica only after it has synced every part the others wrote. It stores again each message the
+  store lacks and the stream still holds, after a ClickHouse restore among others, and records in
+  `events.gaps` only the ranges the stream no longer holds, as observations never changed; below an
+  optional `EVENTSTORE_HISTORY_BEFORE` it records the stream's history before the store's first
+  read under a reason of its own. A loss is never stored: at every reading the store computes it
+  from those observations, the stored coverage and `events.gaps_accepted` (an operator's permanent
+  waivers), counting what the stream dropped at least `EVENTSTORE_GAP_WINDOW` ago (1 hour by
+  default) that the store does not hold, so a write that lands late leaves the count. One reading
+  is bounded by `EVENTSTORE_LOSS_READ_TIMEOUT` (5 minutes). The store serves
+  `event_store_lag_messages`, `event_store_lag_seconds`,
+  `event_store_lag_reported_timestamp_seconds`, `event_store_lost_sequences` and
+  `event_store_loss_reading_timestamp_milliseconds` (its last complete reading, and when), and
+  `event_store_history_setting_refused` on
+  `EVENTSTORE_METRICS_ADDR` (`:13390` by default). The broker admits it under the new `event-store`
+  kind of `BROKER_NATS_SERVICES`.
+time: 2026-12-16T06:04:15Z
+custom:
+    Issue: INFRA-979

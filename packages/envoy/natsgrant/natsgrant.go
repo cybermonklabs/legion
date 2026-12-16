@@ -1067,6 +1067,48 @@ func OSSVFind() Permissions {
 	}
 }
 
+// EventStoreInbox is the event store's inbox prefix (nats.CustomInboxPrefix), the one subscribe
+// of its grant (EventStore). It sits under ReplyRoot.
+const EventStoreInbox = ReplyRoot + "._event_store"
+
+// EventStoreDurable is the one durable consumer of the notification stream (bus.Stream) that the
+// event store makes and reads. EventStore names it alone, so its holder reaches no other consumer
+// of the stream.
+const EventStoreDurable = "event-store"
+
+// EventStore is the grant of the event store (cmd/event-store, which streamsink runs), a
+// BROKER_NATS_SERVICES entry of kind event-store. Publish, in order: its durable's create
+// ($JS.API.CONSUMER.CREATE.<stream>.<durable>, the subject with no filter token, which also updates
+// a durable that exists), info (CONSUMER.INFO), pull (CONSUMER.MSG.NEXT) and acknowledgements
+// ($JS.ACK.<stream>.<durable>.>), which streamsink.Run makes and reads the durable with; and the
+// stream's info and stored-message get, which streamsink.Reconcile reads the stream's first
+// sequence, deleted sequences and incarnation with, and re-reads what the store has not accounted
+// for. The store holds the create itself so that a stream restored from a snapshot with no
+// consumer, or a durable an operator deleted, is made again by the store with no step of anyone's.
+// A create carries any filter subject and a push consumer's deliver subject in its body, which
+// nats-server checks against no permission, so the store could make its durable a push consumer
+// that the server delivers the stream from to a subject of the store's choosing; the store reads
+// every message of the stream already, and, as every grant that holds a JetStream API request,
+// can have the server publish a JetStream answer, a pull's messages among them, on a reply subject
+// of its choosing (OSSVFind's comment), so the create adds no reach the pull lacks. It holds no
+// DIRECT.GET (Edge explains how a direct-get reply on nats-server 2.15.1 can reach the JetStream
+// API; streamsink's get is the API's STREAM.MSG.GET for that reason), no consumer delete, and
+// publishes nothing outside the JetStream API. Subscribe: its own inbox prefix alone, never
+// _INBOX.>. It has no deny list.
+func EventStore() Permissions {
+	return Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + EventStoreDurable,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + EventStoreDurable,
+			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + EventStoreDurable,
+			jsAck + bus.Stream + "." + EventStoreDurable + ".>",
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		},
+		Subscribe: []string{EventStoreInbox + ".>"},
+	}
+}
+
 // OSSVFindConsumers is the grant of the Job that creates or updates the OSS Verify find-index
 // runner's one durable of the notification stream (OSSVFindDurable), a BROKER_NATS_SERVICES entry
 // of kind ossv-find-consumers. Publish, in order: the durable's create

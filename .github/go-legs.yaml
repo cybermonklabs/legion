@@ -377,6 +377,11 @@ packages/envoy:
       # and it has no place here: envoy-go-race's forced-order targets compile it.
       - consumernames
       - consumernames/pgstore
+      # The event store: its live acceptance builds only under -tags eventstorelive (its
+      # BUILD.bazel's live target runs it); config_test.go builds untagged. streamsink, the package
+      # it runs, starts a nats-server per test, with no measured time yet.
+      - cmd/event-store
+      - streamsink
   # Original envoy race partition, retained for validation of the native plain partition.
   envoy-go-race:
     # The listener, in two legs, a group of its tests each (modelled 442 s a group):

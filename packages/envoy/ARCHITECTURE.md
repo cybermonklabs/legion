@@ -29,6 +29,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
+- `cmd/event-store` copies the retained Legion, Dispatch and GitHub notification messages to ClickHouse.
+  It runs `streamsink`: a durable consumer acknowledged only after an insert into one replica returns,
+  and a reconciler that re-reads what the store has not accounted for and records what the stream dropped.
+  A loss is never stored: the store computes it at every reading from those immutable records, the stored
+  coverage and operator waivers, so a write that lands late leaves the count without any record changing.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`).
