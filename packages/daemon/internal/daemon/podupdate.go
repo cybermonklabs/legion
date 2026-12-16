@@ -4099,7 +4099,7 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // against is dated from each start it gives a reason (waitBegan), so no round opens over a start
 // whose wait goes undated.
 func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStart, plans podPlanRoles) runtime.DriftReasons {
-	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, true, plans)
+	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Phase, plans)
 	var reasons runtime.DriftReasons
 	if lack.PodLack.Any() {
 		judged, _ := plans.judged(start.Slot, start.Role)

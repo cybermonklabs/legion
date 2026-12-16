@@ -41,12 +41,13 @@ func (r *workingCopyPodRuntime) PodLacksWorkingCopy(issue string) (string, bool)
 	return pod, true
 }
 
-// Every start's role runs `legion working-copy`, in a working copy of its session's own: each waits
-// on its row, with no claim, no spawn and no resume, while the issue's live pod records a maker
-// below the session-working-copies entry or none, and starts once that pod is replaced; where the
-// pod records the entry, the same row starts at once. Three starts: a step on the issue's own
-// branch, a step of a task on its own branch, and a next change's task that names a start at the
-// issue's branch.
+// Every phase task's role runs `legion working-copy`, in a working copy of its session's own: each
+// such start waits on its row, with no claim, no spawn and no resume, while the issue's live pod
+// records a maker below the session-working-copies entry or none, and starts once that pod is
+// replaced; where the pod records the entry, the same row starts at once. Three such starts: a
+// step on the issue's own branch, a step of a task on its own branch, and a next change's task
+// that names a start at the issue's branch. A start of no phase carries no `legion working-copy`
+// line (supervise's workingCopyLine), so it starts at once in any pod.
 func TestAStartThatRunsTheWorkingCopyCommandWaitsForAPodBelowItsEntry(t *testing.T) {
 	t.Parallel()
 	entry := api.DaemonAPISessionWorkingCopies()
@@ -54,11 +55,13 @@ func TestAStartThatRunsTheWorkingCopyCommandWaitsForAPodBelowItsEntry(t *testing
 		name    string
 		branch  string
 		startAt *record.StartAt
+		phase   phase.Phase
 	}{
-		{name: "a step on the issue's own branch"},
-		{name: "a step of a task on its own branch", branch: "legion/LEGION-208.b"},
-		{name: "a next change's task that names a start at the issue's branch",
+		{name: "a step on the issue's own branch", phase: phase.Implementing},
+		{name: "a step of a task on its own branch", branch: "legion/LEGION-208.b", phase: phase.Implementing},
+		{name: "a next change's task that names a start at the issue's branch", phase: phase.Implementing,
 			startAt: &record.StartAt{Bookmark: claim.IssueBranch(taskBranchIssue.Key), Base: "main", MergedHead: strings.Repeat("d", 40)}},
+		{name: "a start of no phase"},
 	} {
 		for _, tc := range []struct {
 			name  string
@@ -71,16 +74,17 @@ func TestAStartThatRunsTheWorkingCopyCommandWaitsForAPodBelowItsEntry(t *testing
 		} {
 			t.Run(start.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
-				startInPodMadeAt(t, tc.made, tc.waits, start.branch, start.startAt)
+				startInPodMadeAt(t, tc.made, tc.waits && start.phase != "", start.branch, start.startAt, start.phase)
 			})
 		}
 	}
 }
 
-// startInPodMadeAt runs the implementer's start, on branch ("" for the issue's own) and naming
-// startAt (nil for none), in a pod made at made, replacing the pod first when waits is true, and
-// checks that the started claim holds the task with its branch and its start at the branch.
-func startInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool, branch string, startAt *record.StartAt) {
+// startInPodMadeAt runs the implementer's start of startPhase ("" for none), on branch ("" for
+// the issue's own) and naming startAt (nil for none), in a pod made at made, replacing the pod
+// first when waits is true, and checks that the started claim holds the task with its branch and
+// its start at the branch.
+func startInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool, branch string, startAt *record.StartAt, startPhase phase.Phase) {
 	t.Helper()
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
@@ -98,7 +102,7 @@ func startInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool, branch
 		}},
 	}
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
-		Task: "Implement it.", Generation: issue.Generation, Phase: phase.Implementing, Branch: branch, StartAt: startAt}, time.Now())
+		Task: "Implement it.", Generation: issue.Generation, Phase: startPhase, Branch: branch, StartAt: startAt}, time.Now())
 	start.ID = 41
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {

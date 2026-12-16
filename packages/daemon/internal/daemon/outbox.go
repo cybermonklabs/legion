@@ -6715,9 +6715,10 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	return nil
 }
 
-// workingCopyWaitsForItsPod is roleWaitsForItsPod's fence for every start, whose role runs `legion
-// working-copy`, which the first line of its task names, in a working copy of its session's own. It
-// holds a start where the issue's live pod records a maker below the first contract whose pods tell
+// workingCopyWaitsForItsPod is roleWaitsForItsPod's fence for every start of a phase, whose role
+// runs `legion working-copy`, which the first line of its task names, in a working copy of its
+// session's own (supervise's workingCopyLine); a start of no phase carries no such line and never
+// waits here. It holds a start of a phase where the issue's live pod records a maker below the first contract whose pods tell
 // each role its agent session and whose `legion` makes that session's own copies
 // (api.DaemonAPISessionWorkingCopies), or records none (runtime.IssuePodWorkingCopy): that pod's
 // roles cannot run the line the start's task opens with. The image the pod runs decides nothing.
@@ -6730,7 +6731,7 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 // not hold (roundKeeps). A runtime with no pods answers nothing.
 func (r *outbox) workingCopyWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
 	copies, ok := r.supervisor.deps.Runtime.(runtime.IssuePodWorkingCopy)
-	if !ok {
+	if !ok || start.Phase == "" {
 		return nil
 	}
 	pod, lacks := copies.PodLacksWorkingCopy(issue.Key)
