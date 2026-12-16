@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -1777,15 +1776,15 @@ func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	dialer.stallAt(silentUpstream(t))
-	// The grace is the one a pod's launcher gets at the daemon's default worker_stop_timeout_seconds
-	// (shim.DefaultStopGrace), so each half is the budget the daemon's wait leaves a start in
+	// The grace is the one a pod's launcher gets at the daemon's default worker_stop_timeout_seconds,
+	// 10 s, so each half is the budget the daemon's wait leaves a start in
 	// production: the row holds the launcher to that budget, not to a tighter one of the row's own.
 	// It was 2 s, whose half of 1 s is tighter than any budget the product gives a start, so a
 	// loaded machine could fail the row with nothing wrong: generation 2's real proof dial to a
 	// local listener once took more than 200ms on a host starved of CPU (six busy loops on two
 	// cores, under -race). Generation 1's dial stalls to its deadline, so the row takes half the
 	// grace.
-	grace := shim.DefaultStopGrace
+	grace := 10 * time.Second
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: grace})
 	marker := filepath.Join(t.TempDir(), "marker")
 

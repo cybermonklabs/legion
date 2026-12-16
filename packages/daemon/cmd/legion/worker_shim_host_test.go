@@ -539,8 +539,6 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 // pane user's own HOME, USER and LOGNAME), which is what every helper runs under. The last row
 // reads that none of the three reached the helper.
 //
-// The `warm-codegraph` row reads the detached build too, which is the `warm-codegraph-run` op:
-// the helper has ended by then, and that process holds the lease and makes the codegraph calls.
 // The `carry-session` row runs the daemon's own end of that op (tmux.SendSession), since the
 // session travels on the helper's input part by part, as the workspace rows run the daemon's
 // own answerer (daemon.PaneAct).
@@ -1141,65 +1139,6 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		if logged := kept.messages(); !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, passed) }) {
 			t.Errorf("the act logged %q, want the gate's own pass line (%q) among them", logged, passed)
 		}
-	})
-
-	t.Run("warm-codegraph", func(t *testing.T) {
-		t.Parallel()
-		row := paneDir(t, under, "warm", 0o777)
-		panes, workspaceDir := paneDir(t, row, "panes", 0o777), paneDir(t, row, "workspace", 0o777)
-		calls, release := filepath.Join(row, "codegraph.calls"), filepath.Join(row, "release")
-		bin := paneDir(t, row, "bin", 0o755)
-		if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(buildsWhileItIsHeld(calls, release)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		// Whatever the row ends as, the build it left is let go of and reaped by nobody: it
-		// holds no pipe of this test's.
-		t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
-		// This row's codegraph is the one PATH the switch carries: a helper is told the first
-		// PATH of the environment the switch was made with (paneuser.NewSwitch), and sets it
-		// before anything else, so that is the PATH the detached build finds its codegraph on.
-		environ := slices.DeleteFunc(slices.Clone(paneEnviron), func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			return name == "PATH"
-		})
-		host := paneSwitchOn(t, account, sudo, legion, environ, "PATH="+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
-		said := filepath.Join(panes, "codegraph-warm-"+filepath.Base(workspaceDir)+".log")
-		t.Cleanup(func() {
-			if t.Failed() {
-				read := asThePaneUser(t, context.Background(), host, "cat", said)
-				t.Logf("the build's own log %s (exit %d, %s):\n%s", said, read.Exit, read.Stderr, read.Stdout)
-			}
-		})
-
-		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpWarmCodegraph,
-			paneuser.WarmCodegraphRequest{Dir: workspaceDir, LogDir: panes}, daemon.PaneAnswers{})
-		if err != nil || line.Kind != paneuser.LineDone {
-			t.Fatalf("the warm-codegraph op answered a %s line, %v; want its done line and no error", line.Kind, err)
-		}
-
-		// The helper has ended, and the build it started runs on: it takes the lease the Go
-		// code takes for every warm-up of this workspace, reads the index's state and builds it.
-		// The lease is the pane user's own, in a `.codegraph` only that user enters, so it is read
-		// as that user.
-		lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
-		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-			"the detached build to read the index's state and begin it", func() bool {
-				return slices.Equal(logLines(t, calls), []string{"status --json", "init"})
-			})
-		if !thePaneUserFinds(t, host, lease) {
-			t.Errorf("the build the helper started holds no lease at %s", lease)
-		}
-		if _, err := os.Stat(said); err != nil {
-			t.Errorf("the build's log file is not under %s: %v", panes, err)
-		}
-
-		// It ends when the build ends, and lets the lease go: a warm-up of the same workspace a
-		// minute later would otherwise read the lease as a live build and skip.
-		if err := os.WriteFile(release, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
-			"the build to end and let its lease go", func() bool { return !thePaneUserFinds(t, host, lease) })
 	})
 
 	t.Run("find-session", func(t *testing.T) {

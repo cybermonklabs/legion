@@ -5768,7 +5768,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}
 	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	provisioned, err := r.acts.Provision(ctx, workspace.Request{
+	_, err = r.acts.Provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
 		Origin:       r.gitOrigin,
 		StoreLock:    store,
@@ -5776,14 +5776,6 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}, mint, paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "provisioning: ", Attrs: []any{"issue", key}})
 	if err != nil {
 		return fmt.Errorf("provision workspace for %s: %w", key, err)
-	}
-	// A warm-up that could not be started fails no provision: the launch this provision serves
-	// needs the workspace, and an agent whose index was not built reads the source instead, as it
-	// does on a host with no codegraph at all. Its error quotes what the pane user's helper
-	// answered, which the act cut to paneuser.LineKept where it read it (PaneAct), naming the
-	// bytes it cut.
-	if err := r.acts.WarmCodegraphIndex(ctx, r.stateDir, provisioned.Dir); err != nil {
-		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err.Error())
 	}
 	return nil
 }

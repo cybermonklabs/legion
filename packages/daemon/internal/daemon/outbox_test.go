@@ -4234,8 +4234,6 @@ func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspa
 	return a.unprovisioned(ctx, working)
 }
 
-func (outboxActs) WarmCodegraphIndex(context.Context, string, string) error { return nil }
-
 func (outboxActs) CloneLockAcross(clone string) sync.Locker {
 	return ownActs{}.CloneLockAcross(clone)
 }

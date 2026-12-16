@@ -120,60 +120,6 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 	}
 }
 
-// TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace pins what a launch needs:
-// the call returns while `codegraph init` is still running, and a second call for the same
-// workspace during that build starts no second one.
-func TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace(t *testing.T) {
-	// Not parallel: gives the process a held codegraph stub through PATH with t.Setenv.
-	scratch := t.TempDir()
-	callLog := filepath.Join(scratch, "calls.log")
-	release := filepath.Join(scratch, "release")
-	bin := filepath.Join(scratch, "bin")
-	if err := os.Mkdir(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	script := `#!/bin/sh
-echo "$1" >> ` + shellprefix.Literal(callLog) + `
-case "$1" in
-status) echo '{"initialized":false}' ;;
-init) while [ ! -f ` + shellprefix.Literal(release) + ` ] && [ -d ` + shellprefix.Literal(scratch) + ` ]; do sleep 0.05; done ;;
-esac
-`
-	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// The stub's held `codegraph init` exits once its scratch directory is removed, so no stub
-	// loop is left running past this test regardless of how it ends.
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	dir := t.TempDir()
-
-	// The stub holds its init until the release below, so a call that waited on the build never
-	// returns and this wait fails.
-	testwait.Receive(t, "WarmCodegraphIndexInBackground to return while codegraph init still runs", inFlight(func() struct{} {
-		WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
-		return struct{}{}
-	}))
-	waitFor(t, func() bool {
-		calls, _ := os.ReadFile(callLog)
-		return strings.Contains(string(calls), "init")
-	}, "codegraph init to start")
-	WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool {
-		_, busy := warming.Load(dir)
-		return !busy
-	}, "the background warm-up to finish")
-	calls, err := os.ReadFile(callLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Count(string(calls), "init"); got != 1 {
-		t.Fatalf("codegraph init ran %d times for one workspace, want 1; calls: %q", got, calls)
-	}
-}
-
 func waitFor(t *testing.T, done func() bool, what string) {
 	t.Helper()
 	testwait.Eventually(t, what, done)
@@ -1318,7 +1264,7 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 	})
 	go func() {
 		defer close(r.done)
-		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now(), "")
+		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now())
 	}()
 	return r
 }

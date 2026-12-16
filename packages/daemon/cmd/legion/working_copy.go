@@ -11,7 +11,6 @@ import (
 
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -157,7 +156,7 @@ func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch st
 // that cannot start is said on stderr and the working copy stands, since a role with no index
 // reads the source instead.
 func warmSessionCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
-	if err := startTheCodegraphBuild(paneuser.WarmCodegraphRequest{Dir: dir, LogDir: ws.tempDir()}); err != nil {
+	if err := startTheCodegraphBuild(dir, ws.tempDir()); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), dir, err)
 	}
 }

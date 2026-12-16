@@ -1836,7 +1836,11 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 	}
 }
 
-func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
+// A tree role's shim builds no CodeGraph index of the issue's workspace, which holds no file and in
+// which no session works: it is told no --warm-codegraph, and no --stop-grace, which bounded only
+// the wait for that build's lease. Each session's copy gets its index from its own
+// `legion working-copy`.
+func TestATreeRolesShimWarmsNoIndexOfTheIssuesWorkspace(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -1844,17 +1848,10 @@ func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	}
 	worker := workerOf(t, r, workerSpec(t))
 	shim := worker.Command[:slices.Index(worker.Command, "--")]
-	if !slices.Contains(shim, "--warm-codegraph") {
-		t.Fatalf("the shim runs as %v, want --warm-codegraph before --", worker.Command)
-	}
-	if envOf(worker)["LEGION_WORKSPACE"] == "" {
-		t.Fatalf("the shim is told --warm-codegraph with no LEGION_WORKSPACE to warm; env %v", worker.Env)
-	}
-	// The shim's wait for the CodeGraph warm-up on its way out is bounded by the stop grace its
-	// launcher kills it at, so the shim is told the same TerminationGrace the launcher runs with.
-	at := slices.Index(shim, "--stop-grace")
-	if at < 0 || at+1 >= len(shim) || shim[at+1] != r.terminationGrace.String() {
-		t.Fatalf("the shim runs as %v, want --stop-grace %s, the launcher's own", shim, r.terminationGrace)
+	for _, flag := range []string{"--warm-codegraph", "--stop-grace"} {
+		if slices.Contains(shim, flag) {
+			t.Errorf("the shim runs as %v, want no %s: the issue's workspace holds no file", shim, flag)
+		}
 	}
 }
 
