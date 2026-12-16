@@ -3554,11 +3554,11 @@ controller_session "$3" "$R/fixed"
       // worker image's ARG OMP_SHA256, read from that archive, which it fetches from GitHub unless
       // its run keeps the answer (rig.sh pinned_omp_sha256, $work/pinned-omp/<digest>). Under bazel
       // test, LEGION_TEST_OMP is the declared omp tool and LEGION_TEST_OMP_ROW its release's row,
-      // `omp <version> <digest>` (bazel/tools/defs.bzl's omp tool): the archive of that digest,
-      // which Bazel checked before it took bin/omp out of it (bazel/ci_tools.bzl). Where that is
-      // the worker image's archive, the run keeps the binary's sha256 for the digest, as a fetch
-      // would have kept it, and no test reaches GitHub. Any other Oh My Pi is held to the archive
-      // by the fetch.
+      // `<pin> <version> <digest>` (bazel/tools/defs.bzl's omp tool): the archive of that digest,
+      // which Bazel checked before it took bin/omp out of it (bazel/ci_tools.bzl, which writes the
+      // row). Where that is the worker image's archive, the run keeps the binary's sha256 for the
+      // digest, as a fetch would have kept it, and no test reaches GitHub. Any other Oh My Pi is
+      // held to the archive by the fetch.
       const dockerfile = readFileSync(
         path.join(root, "packages/daemon/docker/worker.Dockerfile"),
         "utf8"
