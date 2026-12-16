@@ -50,7 +50,8 @@ export interface ElementPaint extends PerformanceEntry {
  *  column shows, at the result watch's arming and at each of its frames (`watchReaderActs`). From
  *  the press to that arming nothing samples a column, since a sample there costs every open a
  *  layout: a scroll in that window is read against what the column showed at the press, so it can
- *  read as ambiguous, never as the reader's. `stop` ends the recording. */
+ *  read as ambiguous where the page drew into the column since the press. A first scroll behind
+ *  the reader's input aimed at that column is still the reader's. `stop` ends the recording. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
   readonly insertions: WeakMap<Node, number>;
@@ -388,9 +389,11 @@ interface ReaderWatch {
  * whatever moved it: their wheel, touch, keys or scrollbar, or find-in-page, a link to a block, an
  * assistive tool or another script. Two scrolls the browser makes for the page are the page's: its
  * clamp of a column whose content got shorter, and its scroll anchoring (`columnScrollCause`). A
- * scroll it cannot tell from anchoring is ambiguous, except a first one behind the reader's input.
- * A scroll of any other scroller is the reader's where it follows their wheel, touch, scroll key
- * the page did not take, or press on a scrollbar by less than a smooth scroll lasts.
+ * scroll it cannot tell from anchoring is ambiguous, except a first one behind the reader's input
+ * aimed at that column: their wheel or touch inside it, scroll key the page did not take with the
+ * focus inside it, or with nothing focused after their last press inside it, or press on its
+ * scrollbar. A scroll of any other scroller is the reader's where it follows their wheel, touch,
+ * scroll key the page did not take, or press on a scrollbar, by less than a smooth scroll lasts.
  *
  * A column's scroll is read against what it showed just before the change that scroll answers,
  * which the open's watch keeps current by sampling the columns (`sampleColumns`) as it arms and at
@@ -398,7 +401,9 @@ interface ReaderWatch {
  */
 function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
   let inputAt = Number.NEGATIVE_INFINITY;
-  let dragging = false;
+  let pressedOn: Element | undefined;
+  let lastPressed: EventTarget | null = null;
+  const aimedAt = new WeakMap<Element, number>();
   // A column put into the page since the watch began stood at its top before its first scroll.
   const columns = new Map<HTMLElement, WatchedColumn>();
   for (const column of root.querySelectorAll<HTMLElement>(READING_COLUMN)) {
@@ -408,13 +413,21 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
       top: column.scrollTop,
     });
   }
-  const input = () => {
+  const input = (from: EventTarget | null) => {
     inputAt = performance.now();
+    const column = from instanceof Element ? from.closest(READING_COLUMN) : null;
+    if (column !== null) aimedAt.set(column, inputAt);
   };
+  const moved = (event: Event) => input(event.target);
+  // A key goes to the element that holds the focus. With none, Chromium scrolls from the node of
+  // the last press (`ScrollManager::LogicalScroll`).
   const key = (event: KeyboardEvent) => {
-    if (!event.defaultPrevented && SCROLL_KEYS[event.key] === true) input();
+    if (event.defaultPrevented || SCROLL_KEYS[event.key] !== true) return;
+    const unfocused = event.target === document.body || event.target === document.documentElement;
+    input(unfocused ? lastPressed : event.target);
   };
   const pressed = (event: PointerEvent) => {
+    lastPressed = event.target;
     const box = event.target;
     if (
       !(box instanceof Element) ||
@@ -427,11 +440,12 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
     const y = event.clientY - rect.top - box.clientTop;
     // Inside the scroller's border box and outside its client area: on its scrollbar.
     if (x < box.clientWidth && y < box.clientHeight) return;
-    dragging = true;
-    input();
+    pressedOn = box;
+    inputAt = performance.now();
+    if (box.matches(READING_COLUMN)) aimedAt.set(box, inputAt);
   };
   const released = () => {
-    dragging = false;
+    pressedOn = undefined;
   };
   const columnScrolled = (column: HTMLElement, at: number) => {
     let watched = columns.get(column);
@@ -452,8 +466,10 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
         ? INBOX_AMBIGUOUS_SCROLL.firstScroll
         : columnScrollCause(column, was, move.by);
     if (cause === "anchoring") return;
-    const input = dragging || at - inputAt <= READER_SCROLL_MS;
-    if (cause === "other" || (cause === INBOX_AMBIGUOUS_SCROLL.firstScroll && input)) {
+    const aimed =
+      pressedOn === column ||
+      at - (aimedAt.get(column) ?? Number.NEGATIVE_INFINITY) <= READER_SCROLL_MS;
+    if (cause === "other" || (cause === INBOX_AMBIGUOUS_SCROLL.firstScroll && aimed)) {
       acts.scrolls.set(column, at);
     } else {
       acts.ambiguous.set(column, { at, limit: cause });
@@ -464,7 +480,7 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
     const { target } = event;
     if (target instanceof HTMLElement && target.matches(READING_COLUMN)) {
       columnScrolled(target, at);
-    } else if (target !== null && (dragging || at - inputAt <= READER_SCROLL_MS)) {
+    } else if (target !== null && (pressedOn !== undefined || at - inputAt <= READER_SCROLL_MS)) {
       acts.scrolls.set(target, at);
     }
   };
@@ -488,8 +504,8 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
     acts.resize.at = performance.now();
   };
   const captured = [
-    ["wheel", input],
-    ["touchmove", input],
+    ["wheel", moved],
+    ["touchmove", moved],
     ["pointerdown", pressed],
     ["pointerup", released],
     ["pointercancel", released],

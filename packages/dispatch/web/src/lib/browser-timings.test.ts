@@ -3407,6 +3407,88 @@ test("a scroll that began where the page moved the reading column after its last
   });
 });
 
+/** A list beside `pane`, a scroller 768 px tall with its scrollbar the last 10 px of its 300. */
+function listBeside(pane: HTMLElement): HTMLElement {
+  const list = document.createElement("div");
+  list.getBoundingClientRect = () => new DOMRect(0, 0, 300, 768);
+  Object.defineProperty(list, "clientHeight", { configurable: true, value: 768 });
+  Object.defineProperty(list, "clientWidth", { configurable: true, value: 290 });
+  Object.defineProperty(list, "scrollHeight", { configurable: true, value: 5_000 });
+  pane.before(list);
+  return list;
+}
+
+// A column's first scroll is the reader's only behind input aimed at that column: input
+// elsewhere in the window, in the list, says nothing of who moved the column.
+test.each([
+  {
+    input: "a wheel in the list",
+    act: (list: HTMLElement) => list.dispatchEvent(new Event("wheel", { bubbles: true })),
+  },
+  {
+    input: "a scroll key with the focus in the list",
+    act: (list: HTMLElement) =>
+      list.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "PageDown" })
+      ),
+  },
+  {
+    input: "a scroll key with nothing focused after a press in the list",
+    act: (list: HTMLElement) => {
+      list.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 10 }));
+      list.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "PageDown" })
+      );
+    },
+  },
+  {
+    input: "a press held on the list's scrollbar",
+    act: (list: HTMLElement) =>
+      list.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 295 })),
+  },
+])(
+  "a scroll that began where the page moved the reading column, after $input, names an ambiguous scroll and no reader's scroll",
+  async ({ act }) => {
+    await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+      const thread = forcedThread(pane);
+      const list = listBeside(pane);
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      moveTheBox(pane, 10);
+      pane.dispatchEvent(new Event("scroll"));
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      await mutationsDelivered();
+      to(202);
+      moveTheBox(pane, 1_250);
+      to(203);
+      act(list);
+      thread.grow(100);
+      pane.scrollTop = 1_360;
+      await mutationsDelivered();
+      to(205);
+      pane.dispatchEvent(new Event("scroll"));
+      to(210);
+      screen.emit([paintedOutOfView(content, 207)]);
+      to(300);
+      top = 0;
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: {
+          ambiguous_scroll: { at_ms: 105, limit: "first_scroll" },
+          unpainted: ["root"],
+        },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    });
+  }
+);
+
 // A frame callback of the page's, such as the keeper of the reader's turn, can move the column
 // just before the watch's own: the watch's frame then finds the column where the page's write left
 // it, with that write's scroll still to come, and samples it there. The browser's anchoring that
@@ -3448,39 +3530,75 @@ test("the browser's anchoring after the page moved the reading column ahead of t
 });
 
 // A move that began where the watch never sampled the column is read against nothing the column
-// showed, as a column's first scroll is: behind the reader's own wheel, it is the reader's.
-test("the reader's wheel after the page moved the reading column with no sample since names the reader's scroll and no ambiguous one", async () => {
-  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
-    forcedThread(pane);
-    let top = 900;
-    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    moveTheBox(pane, 10);
-    pane.dispatchEvent(new Event("scroll"));
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
-    await mutationsDelivered();
-    to(202);
-    moveTheBox(pane, 1_250);
-    to(203);
-    screen.emit([paintedOutOfView(content, 203)]);
-    to(204);
-    pane.dispatchEvent(new Event("wheel", { bubbles: true }));
-    pane.scrollTop = 1_340;
-    top = 0;
-    to(205);
-    pane.dispatchEvent(new Event("scroll"));
-    frame(216);
-    frame(232);
-    to(1_232);
-    expect(screen.mark).toHaveBeenCalledTimes(1);
-    const mark = screen.mark.mock.calls[0]?.[1];
-    expect(mark).toMatchObject({
-      missed_paint: { reader_scroll: { at_ms: 105 }, unpainted: ["root"] },
-      render_source: "frame_bound",
+// showed, as a column's first scroll is: behind the reader's own input aimed at the column, a wheel
+// in it, a scroll key with the focus in it or a press on its scrollbar, it is the reader's.
+test.each([
+  {
+    input: "the reader's wheel",
+    act: (pane: HTMLElement) => pane.dispatchEvent(new Event("wheel", { bubbles: true })),
+  },
+  {
+    input: "the reader's scroll key with the focus in the column",
+    act: (pane: HTMLElement) =>
+      pane.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "PageDown" })
+      ),
+  },
+  {
+    input: "the reader's scroll key with nothing focused after their press in the column",
+    act: (pane: HTMLElement) => {
+      const box = pane.firstElementChild;
+      if (box === null) throw new Error("the column holds no box to press");
+      box.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      box.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "PageDown" })
+      );
+    },
+  },
+  {
+    input: "the reader's press on the column's scrollbar",
+    act: (pane: HTMLElement) => {
+      Object.defineProperty(pane, "clientWidth", { configurable: true, value: 790 });
+      pane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 795 }));
+      pane.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    },
+  },
+])(
+  "$input after the page moved the reading column with no sample since names the reader's scroll and no ambiguous one",
+  async ({ act }) => {
+    await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+      forcedThread(pane);
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      moveTheBox(pane, 10);
+      pane.dispatchEvent(new Event("scroll"));
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      await mutationsDelivered();
+      to(202);
+      moveTheBox(pane, 1_250);
+      to(203);
+      screen.emit([paintedOutOfView(content, 203)]);
+      to(204);
+      act(pane);
+      pane.scrollTop = 1_340;
+      top = 0;
+      to(205);
+      pane.dispatchEvent(new Event("scroll"));
+      frame(216);
+      frame(232);
+      to(1_232);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { reader_scroll: { at_ms: 105 }, unpainted: ["root"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.reader_scroll.before_paint");
+      expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
     });
-    expect(mark).not.toHaveProperty("missed_paint.reader_scroll.before_paint");
-    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
-  });
-});
+  }
+);
 
 // The forced anchoring sequence as Chromium 156 ran it at b4528de8: the commit places the column
 // at the reply with the root's body partly drawn, so what the column shows once placed is the root,
