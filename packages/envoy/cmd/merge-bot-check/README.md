@@ -30,8 +30,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   fail the check. Unreadable or replaced evidence gives UNKNOWN.
   Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks ruleset 12331919 for `pr-title` and `merge-bot`, allowing
-  `legion-verdict` and `private-names` as they join. Other required checks fail.
+- `required-set` checks that ruleset 12331919 requires exactly `pr-title` from
+  App 15368 and `merge-bot` from App 5341240, with `Legion verification` from
+  App 5341240 once it is required. Any other required check, `ci-ok` among them,
+  a check pinned to another App and a check that names no App fail. It also
+  reads `.github/workflows/ci.yaml` on `main` and fails while its `on:` key
+  names `merge_group`; an unreadable file or one with no `on:` key gives UNKNOWN.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset must explicitly list no bypass actor. Missing

@@ -58,6 +58,8 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					} else {
 						_ = json.NewEncoder(w).Encode(writer.Ruleset)
 					}
+				case strings.Contains(r.URL.Path, "/contents/"):
+					_, _ = fmt.Fprint(w, `{"encoding":"base64","content":""}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
 					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1"):

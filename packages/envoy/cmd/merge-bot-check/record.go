@@ -57,8 +57,17 @@ type ruleset struct {
 }
 
 type requiredSetRecord struct {
-	Repo    string  `json:"repo"`
-	Ruleset ruleset `json:"ruleset"`
+	Repo       string       `json:"repo"`
+	Ruleset    ruleset      `json:"ruleset"`
+	CIWorkflow workflowFile `json:"ci_workflow"`
+}
+
+// workflowFile is a workflow file as GitHub's contents API answered it at one ref.
+type workflowFile struct {
+	Path string `json:"path"`
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
+	Text string `json:"text"`
 }
 
 type stagingLeg struct {

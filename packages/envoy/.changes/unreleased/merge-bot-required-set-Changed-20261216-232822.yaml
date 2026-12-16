@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `merge-bot-check required-set` passes only the cutover's required checks: `pr-title` from App
+  15368 and `merge-bot` from App 5341240, with `Legion verification` from App 5341240 once it is
+  required. Any other required check, `ci-ok`, `legion-verdict` and `private-names` among them,
+  a check pinned to another App and a check that names no App fail. It also reads
+  `.github/workflows/ci.yaml` on `main`, records it, and fails while its `on:` key names
+  `merge_group`.
+time: 2026-12-16T23:28:22Z
+custom:
+  Issue: INFRA-7964
