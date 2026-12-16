@@ -36,14 +36,15 @@ import (
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
 // by the path that made them. A call no path tagged counts as githubrate.Other, and the first call
-// of each such path logs a github_call_untagged line naming it (githubrate.UntaggedMsg). Eight are
+// of each such path logs a github_call_untagged line naming it (githubrate.UntaggedMsg). Nine are
 // tagged in their own packages: the handoff route's read of a pull request (internal/api,
 // handoff_pull_request), the review assignment's (internal/api, review_assign), an attesting
 // completion's ancestry reads (internal/api, attestation), the controller's credential route
 // (internal/api, controller_credential), token mode's check of a released token
 // (internal/appauth, token_identity), the read of the shared leak check (internal/leakguard,
-// leak_check), a launch's spec and credentials (internal/supervise, launch) and the runtimes'
-// refresh of their processes' credentials (internal/runtime, credential_refresh).
+// leak_check), a launch's spec and credentials (internal/supervise, launch), the runtimes'
+// refresh of their processes' credentials (internal/runtime, credential_refresh) and the
+// runtimes' orphan sweep (internal/runtime, orphan_sweep).
 const (
 	// callerPullRequestReads is the per-issue read (readIssuePullRequest).
 	callerPullRequestReads = "pull_request_reads"

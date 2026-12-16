@@ -323,8 +323,9 @@ read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `int
 intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
 `app_key_proof` (the boot's two reads under each App's own credential), `boot_rename` (the boot's
 rename pass, which reads a configured pair's installations), `credential_refresh` (the
-runtime's refresh of the pods' and panes' credentials), `controller_credential` (the API's build of
-an operator-run controller's GitHub credential), `handoff_pull_request`, `review_assign`,
+runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the runtime's orphan sweep,
+at boot and every minute, which ensures each cached repository's cache), `controller_credential`
+(the API's build of an operator-run controller's GitHub credential), `handoff_pull_request`, `review_assign`,
 `token_identity`, `leak_check`, `rate_reading`, and
 `other` for a call no code path names; each code path that calls GitHub names one, so a call
 under `other` is a path still to be named, and the first one of each path logs the line below). An App on `token_command` is not read

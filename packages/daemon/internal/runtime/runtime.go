@@ -309,6 +309,11 @@ const BreakingDrift = "[breaks the pod] "
 // daemon's rate reading and its GitHub call series count those calls by it.
 const CredentialRefreshCaller = "credential_refresh"
 
+// OrphanSweepCaller is the caller kind (githubrate.WithCaller) of the GitHub calls a runtime's
+// orphan sweep makes (ReconcileOrphans, at boot and on every tick of the daemon's sweep): the
+// sandbox runtime's ensure of each cached repository's cache, which mints its token.
+const OrphanSweepCaller = "orphan_sweep"
+
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
 // a round's recorded reasons (RoundReasons): those open on the mark exactly where one of the
 // round's reasons does, and the mark inside a displayed value further on says nothing.
