@@ -54,6 +54,8 @@ var (
 	implementerSteps    = record.ImplementerSteps
 	atFirstStep         = record.AtFirstStep
 	readPlan            = record.ReadPlan
+	settledHeadsAt      = record.SettledHeadsAt
+	settledEntry        = record.SettledEntry
 	chainIssue          = record.ChainIssue
 	recordOf            = record.RecordOf
 	inLine              = record.InLine

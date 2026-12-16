@@ -651,18 +651,19 @@ func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
 }
 
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
-// (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A move takes
-// a stopped task's reason away, since the task is no longer stopped: the one move of a stopped
-// task that keeps it in the workflow is its start again at step 1 (workflow's startAtFirstStep). A stop
+// (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. The one way
+// back into the workflow of a stopped task is its start again at step 1 (StartTask, workflow's
+// startAtFirstStep), which takes its stop's reason away, since the task is no longer stopped. A stop
 // is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
 // plan has and a stop without its reason are refused.
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+	tasks[0].State, tasks[0].Place = TaskRunning, atFirstStep
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 	})
 	stands := func(tx pgx.Tx) PlanTask {
 		t.Helper()
@@ -682,7 +683,8 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		if got := stands(tx); got.State != TaskStopped || got.StoppedReason != why || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its stop = %s (%q) at %+v, want stopped at step 2 with its reason", got.State, got.StoppedReason, got.Place)
 		}
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		_, err := records.StartTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, planGivenAt)
+		must(t, err)
 		if got := stands(tx); got.State != TaskRunning || got.StoppedReason != "" || got.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) {
 			t.Fatalf("task a after its start again at step 1 = %s (%q) at %+v, want running at step 1 with no reason", got.State, got.StoppedReason, got.Place)
 		}
@@ -737,9 +739,9 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	records := NewStore()
 	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
+	tasks[0].State, tasks[0].Place = TaskRunning, step2
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
+		seedPlan(t, tx, v, tasks, steps)
 	})
 	acts := []struct {
 		name string
@@ -801,10 +803,10 @@ func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
 			v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+			tasks[0].State, tasks[0].Place = TaskRunning, step2
 			records := NewStore()
 			inTx(t, st, func(tx pgx.Tx) {
-				putPlan(t, tx, v, tasks, steps)
-				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
+				seedPlan(t, tx, v, tasks, steps)
 				if tc.stopped {
 					must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
 				}

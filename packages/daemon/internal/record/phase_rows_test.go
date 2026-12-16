@@ -341,7 +341,7 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 		var steps []PlanStep
 		for _, id := range []string{"a", "b"} {
 			tasks = append(tasks, PlanTask{Issue: key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".",
-				State: TaskWaiting})
+				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
 			steps = append(steps,
 				PlanStep{Issue: key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
 				PlanStep{Issue: key, Generation: issue.Generation, Task: id, Position: 2, Role: "reviewer", Type: "review"})
@@ -367,15 +367,11 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, one := range []Issue{issue, waiting} {
 			v, tasks, steps := plan(one.Key)
-			putPlan(t, tx, v, tasks, steps)
-			for _, id := range []string{"a", "b"} {
-				branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID)
-				must(t, err)
-				if one.Key == issue.Key {
-					branches[id] = branch
+			seedPlan(t, tx, v, tasks, steps)
+			if one.Key == issue.Key {
+				for _, task := range tasks {
+					branches[task.Task] = task.Branch
 				}
-				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID,
-					TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 			}
 			if one.ChildrenWait != nil {
 				// The wait of a plan of several tasks holds the start of the one task the test
@@ -485,19 +481,13 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 					var steps []PlanStep
 					for _, id := range ids {
 						tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id,
-							PlanVersion: 1, State: TaskWaiting, BlockText: "Build " + id + "."})
+							PlanVersion: 1, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}, BlockText: "Build " + id + "."})
 						steps = append(steps,
 							PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
 							PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 2, Role: "reviewer", Type: "review"})
 					}
-					putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+					seedPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
 						ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: at}, tasks, steps)
-					for _, id := range ids {
-						_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, id).ID)
-						must(t, err)
-						must(t, records.MoveTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, id).ID,
-							TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
-					}
 				}
 				issue = seedAt(t, tx, issue, phase.Implementing)
 				task := taskOf(t, tx, issue.Key, issue.Generation, tc.task)
@@ -585,9 +575,11 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation, issue.Generation+1, false))
 				issue.Generation++
 				task = taskOf(t, tx, issue.Key, issue.Generation, tc.task)
-				_, err = records.AssignTaskBranch(ctx, tx, task.ID)
+				_, err = records.StartTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: 1}, at)
 				must(t, err)
-				must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: position}, TaskRunning))
+				if position != 1 {
+					must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: position}, TaskRunning))
+				}
 				issue = seedAt(t, tx, issue, phase.Implementing)
 				listed("new generation before its first stored run", nil, "")
 				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 3, at.Add(10*time.Minute))

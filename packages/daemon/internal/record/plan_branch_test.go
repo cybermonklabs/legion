@@ -280,8 +280,8 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
-		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, atFirstStep, TaskRunning))
-		assign(t, tx, planIssue, 1, "a")
+		_, err := NewStore().StartTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, atFirstStep, planGivenAt)
+		must(t, err)
 		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
 		assign(t, tx, planIssue, 1, "b")
 		removeTask(t, tx, planIssue, 1, "b")
@@ -366,7 +366,8 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a")
-		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, atFirstStep, TaskRunning))
+		_, err := NewStore().StartTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, atFirstStep, planGivenAt)
+		must(t, err)
 		if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208" {
 			t.Fatalf("task a, the one task of the plan, took %q, want the issue's branch", a)
 		}

@@ -64,6 +64,8 @@ var (
 	ImplementerSteps    = implementerSteps
 	AtFirstStep         = atFirstStep
 	ReadPlan            = readPlan
+	SettledHeadsAt      = settledHeadsAt
+	SettledEntry        = settledEntry
 	ChainIssue          = chainIssue
 	RecordOf            = recordOf
 	InLine              = inLine

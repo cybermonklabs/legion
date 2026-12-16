@@ -105,6 +105,17 @@ func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredP
 	return plan
 }
 
+// settledHeadsAt is the clock the settled heads of the fixtures were read at.
+var settledHeadsAt = time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
+
+// settledEntry is head's fence as one settlement of ci, run id, left it: the run and a status of
+// deploy stamped with head.
+func settledEntry(head string, id int64) Settlement {
+	return Settlement{Head: head, CheckRuns: []AttemptRun{{Name: "ci", ID: id, Head: head, Conclusion: RunSucceeded, GitHubConclusion: "success"}},
+		Failing: []string{}, Generation: id, Snapshot: head + "-snapshot",
+		Statuses: []CommitStatus{{Context: "deploy", State: CommitStatusSuccess, CreatedAt: settledHeadsAt, Head: head}}}
+}
+
 // chainIssue is one member of the tree the chain tests are read over, on the repository every
 // record carries.
 func chainIssue(key, tree, parent string, stands phase.Phase, status string) Issue {

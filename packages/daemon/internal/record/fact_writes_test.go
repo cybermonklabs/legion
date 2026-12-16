@@ -83,6 +83,11 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		v, tasks, steps := ownersPlan(key, generation, 1, "architect-310", planGivenAt)
 		must(t, store.PutPlan(ctx, tx, v, tasks, steps))
 	}
+	seedStarted := func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		seedPlan(t, ctx, tx)
+		_, err := store.StartTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, at)
+		must(t, err)
+	}
 	sql := func(statement string) step {
 		return func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			_, err := tx.Exec(ctx, statement)
@@ -342,8 +347,12 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a plan's task deleted", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.DeleteTasks(ctx, tx, key, generation, []string{"a"}))
 		}, marks: true},
-		{name: "a plan's task moved", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MoveTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		{name: "a plan's task started", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := store.StartTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, at)
+			must(t, err)
+		}, marks: true},
+		{name: "a plan's task moved", seed: seedStarted, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.MoveTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
 		}, marks: true},
 		{name: "a plan's task stopped", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.StopTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, "its owner stopped it"))
