@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+    `LEGION_CLAIM_STATES` no longer names `suspended`: from the claim-suspension-removed entry no
+    claim view, issue record or agent action answer carries it. An entry fixture's enumerated row may
+    now take a value out of its field (`retire`), and a composed row's value carries the contract it
+    left at (`leftAt`); the schema tests compare each enumeration with the values a reader of this
+    build admits.
+time: 2026-12-16T16:09:28Z
+custom:
+    Issue: INFRA-3570

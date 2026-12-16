@@ -108,7 +108,6 @@ export const ROLE_STATE_WORDS = freeze({
   failed: "failed",
   idle: "idle",
   in_turn: "in a turn",
-  paused: "paused",
   starting: "starting",
 } as const);
 

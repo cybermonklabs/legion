@@ -6,7 +6,23 @@
         "suspendedBy",
         "suspensionHeld",
         "suspensionHeldBy"
-      ]
+      ],
+      "removeValues": {
+        "state": [
+          "suspended"
+        ]
+      }
+    },
+    {
+      "answer": "issue-record",
+      "removeValues": {
+        "architect.state": [
+          "suspended"
+        ],
+        "workers.*.claim.state": [
+          "suspended"
+        ]
+      }
     },
     {
       "answer": "state",
@@ -16,7 +32,15 @@
         "strandedClaims.*.issue",
         "strandedClaims.*.role",
         "strandedClaims.*.state"
-      ]
+      ],
+      "removeValues": {
+        "issues.*.architect.state": [
+          "suspended"
+        ],
+        "issues.*.workers.*.claim.state": [
+          "suspended"
+        ]
+      }
     }
   ],
   "routes": [
@@ -30,5 +54,46 @@
     }
   ],
   "answerRows": [],
-  "enumeratedRows": []
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.state",
+      "values": [],
+      "retire": [
+        "suspended"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.state",
+      "values": [],
+      "retire": [
+        "suspended"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.state",
+      "values": [],
+      "retire": [
+        "suspended"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.state",
+      "values": [],
+      "retire": [
+        "suspended"
+      ]
+    },
+    {
+      "answer": "agent-action",
+      "keyPath": "state",
+      "values": [],
+      "retire": [
+        "suspended"
+      ]
+    }
+  ]
 }

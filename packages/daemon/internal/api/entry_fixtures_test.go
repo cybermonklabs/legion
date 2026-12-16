@@ -126,13 +126,15 @@ type entryTypedSetting struct {
 	Key string `json:"key"`
 }
 
-// entryEnumeratedRow is one row an entry adds to enumerated-fields.json (entryFixture), and Open
-// whether the entry opens the field at its own number.
+// entryEnumeratedRow is one row an entry adds to or changes in enumerated-fields.json
+// (entryFixture), Open whether the entry opens the field at its own number, and Retire the values
+// the entry takes out of the field at its own number, each one's LeftAt.
 type entryEnumeratedRow struct {
 	Answer  AnswerID `json:"answer"`
 	KeyPath string   `json:"keyPath"`
 	Values  []string `json:"values"`
 	Open    bool     `json:"open,omitempty"`
+	Retire  []string `json:"retire,omitempty"`
 }
 
 // The words of a change: an answer or a route the entry adds, or one it removes.
@@ -467,9 +469,11 @@ func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, .
 }
 
 // withEnumeratedRows is rows with entry's rows of enumerated-fields.json added, each value arriving
-// at the entry's number and each row's values sorted by value, and each row it opens open from
-// that number, and refused names a row that adds a value the row before it holds, and a row it
-// opens that the rows before it do not hold or that an entry before it opened.
+// at the entry's number and each row's values sorted by value, each row it opens open from that
+// number, and each value it retires leaving at that number, and refused names a row that adds a
+// value the row before it holds, a row it opens that the rows before it do not hold or that an
+// entry before it opened, and a value it retires that the row before it does not hold or that an
+// entry before it retired.
 func withEnumeratedRows(entry numberedFixture, rows []EnumeratedField, refused func(string, ...any) error) ([]EnumeratedField, error) {
 	after := cloneEnumeratedFields(rows)
 	named := make([]string, len(entry.fixture.EnumeratedRows))
@@ -501,6 +505,16 @@ func withEnumeratedRows(entry numberedFixture, rows []EnumeratedField, refused f
 				return nil, refused("adds `%s` to `%s` of the %s answer in enumerated-fields.json, and that row holds it already", value, added.KeyPath, added.Answer)
 			}
 			row.Values = append(row.Values, EnumeratedValue{Value: value, Since: entry.number})
+		}
+		for _, value := range added.Retire {
+			held := slices.IndexFunc(row.Values, func(held EnumeratedValue) bool { return held.Value == value })
+			switch {
+			case at < 0 || held < 0:
+				return nil, refused("takes `%s` out of `%s` of the %s answer in enumerated-fields.json, and the rows before it hold no such value there", value, added.KeyPath, added.Answer)
+			case row.Values[held].LeftAt != 0:
+				return nil, refused("takes `%s` out of `%s` of the %s answer in enumerated-fields.json, and that value left at %d already", value, added.KeyPath, added.Answer, row.Values[held].LeftAt)
+			}
+			row.Values[held].LeftAt = entry.number
 		}
 		slices.SortFunc(row.Values, func(a, b EnumeratedValue) int { return strings.Compare(a.Value, b.Value) })
 		if at >= 0 {
@@ -696,9 +710,11 @@ func answerRowsOf(before, at []Answer, number int) ([]entryAnswerRow, error) {
 }
 
 // enumeratedRowsOf is the rows of enumerated-fields.json an entry at number adds to before, as at
-// holds them (entryFixtureOf): the values each row gains at number, and each row at opens at
-// number. A row whose opening moves otherwise is refused: one that at opens at another number, or
-// that before holds open and at does not, or open from another number.
+// holds them (entryFixtureOf): the values each row gains at number, each row at opens at number,
+// and the values each row takes out at number. A row whose opening moves otherwise is refused: one
+// that at opens at another number, or that before holds open and at does not, or open from another
+// number; and so is a value that leaves at another number, or that before holds leaving and at
+// does not.
 func enumeratedRowsOf(before, at []EnumeratedField, number int) ([]entryEnumeratedRow, error) {
 	rows := []entryEnumeratedRow{}
 	for _, was := range before {
@@ -713,18 +729,27 @@ func enumeratedRowsOf(before, at []EnumeratedField, number int) ([]entryEnumerat
 		}
 		row := entryEnumeratedRow{Answer: is.Answer, KeyPath: is.KeyPath, Values: []string{}}
 		for _, value := range was.Values {
-			if !slices.Contains(is.Values, value) {
-				return nil, fmt.Errorf("the entry at %d removes or moves `%s` of `%s` of the %s answer in enumerated-fields.json, which an entry fixture cannot write: an entry adds values", number, value.Value, is.KeyPath, is.Answer)
+			if !slices.ContainsFunc(is.Values, func(held EnumeratedValue) bool { return held.Value == value.Value && held.Since == value.Since }) {
+				return nil, fmt.Errorf("the entry at %d removes or moves `%s` of `%s` of the %s answer in enumerated-fields.json, which an entry fixture cannot write: an entry adds values and takes them out", number, value.Value, is.KeyPath, is.Answer)
 			}
 		}
 		for _, value := range is.Values {
-			if slices.Contains(was.Values, value) {
+			position := slices.IndexFunc(was.Values, func(held EnumeratedValue) bool { return held.Value == value.Value })
+			if position < 0 {
+				if value.Since != number || value.LeftAt != 0 {
+					return nil, fmt.Errorf("`%s` of `%s` of the %s answer arrives at %d, leaving at %d, and the entry that adds it is %d: a value an entry adds arrives at the entry and stays", value.Value, is.KeyPath, is.Answer, value.Since, value.LeftAt, number)
+				}
+				row.Values = append(row.Values, value.Value)
 				continue
 			}
-			if value.Since != number {
-				return nil, fmt.Errorf("`%s` of `%s` of the %s answer arrives at %d and the entry that adds it is %d: a value an entry adds arrives at the entry", value.Value, is.KeyPath, is.Answer, value.Since, number)
+			switch left := was.Values[position].LeftAt; {
+			case value.LeftAt == left:
+			case left == 0 && value.LeftAt == number:
+				row.Retire = append(row.Retire, value.Value)
+			default:
+				return nil, fmt.Errorf("`%s` of `%s` of the %s answer leaves at %d before the entry at %d and at %d at it, which an entry fixture cannot write: an entry takes a value out at its own number",
+					value.Value, is.KeyPath, is.Answer, left, number, value.LeftAt)
 			}
-			row.Values = append(row.Values, value.Value)
 		}
 		switch {
 		case is.OpenFrom == was.OpenFrom:
@@ -736,7 +761,7 @@ func enumeratedRowsOf(before, at []EnumeratedField, number int) ([]entryEnumerat
 				"before it declares, at its own number", is.KeyPath, is.Answer, was.OpenFrom, number,
 				is.OpenFrom)
 		}
-		if len(row.Values) > 0 || row.Open {
+		if len(row.Values) > 0 || row.Open || len(row.Retire) > 0 {
 			rows = append(rows, row)
 		}
 	}

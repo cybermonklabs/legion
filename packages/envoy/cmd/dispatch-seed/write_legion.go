@@ -90,9 +90,9 @@ const (
 
 // legionClaimStates are the states the daemon moves a role's claim through (packages/daemon's
 // supervise.ClaimState), in the order a claim takes them: its launch and the three steps that
-// bring the agent to ready, then work and suspension in turn, and the claim retired at its end
+// bring the agent to ready, then work and idle in turn, and the claim retired at its end
 // (claimState).
-var legionClaimStates = []string{"launching", "shim_connected", "registered", "ready", "working", "suspended", "retired"}
+var legionClaimStates = []string{"launching", "shim_connected", "registered", "ready", "working", "idle", "retired"}
 
 // legionPhaseCycle is the phases an issue's `phase` observations take in turn, each a phase the
 // daemon reports (legion.Phase*), no two alike one after the other; a closed issue's last phase
@@ -513,7 +513,7 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 }
 
 // claimState is the state of the at-th of a role's total claim observations: launching,
-// shim_connected, registered and ready, then working and suspended in turn, and retired last.
+// shim_connected, registered and ready, then working and idle in turn, and retired last.
 // No two states one after the other are alike, as the sampler writes a row only where a value
 // moved.
 func claimState(at, total int) string {

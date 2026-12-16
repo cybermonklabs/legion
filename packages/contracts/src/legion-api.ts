@@ -136,7 +136,6 @@ export const LEGION_CLAIM_STATES = [
   "ready",
   "working",
   "idle",
-  "suspended",
   "failed",
   "retired",
 ] as const;
@@ -320,7 +319,7 @@ const legionWaitView = z.object({
 });
 
 /** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
- * absent while no process runs (queued, suspended, failed, retired), `capabilities` is absent
+ * absent while no process runs (queued, failed, retired), `capabilities` is absent
  * until a session of the claim reports on `claims/ready` (the controller's never does), and
  * `failure` is absent for a claim the daemon holds no cause and sentence for. */
 const legionClaimView = z.object({

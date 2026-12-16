@@ -9,5 +9,7 @@
   ],
   "routes": [{ "route": "POST /legion/v1/claims/exit", "removeFieldPaths": ["detail"] }],
   "answerRows": [],
-  "enumeratedRows": []
+  "enumeratedRows": [
+    { "answer": "state", "keyPath": "issues.*.phase", "values": [], "retire": ["implementing"] }
+  ]
 }

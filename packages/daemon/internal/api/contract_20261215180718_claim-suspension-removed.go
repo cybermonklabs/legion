@@ -25,8 +25,10 @@ package api
 // there either.
 //
 // No answer serves `suspended` as a claim's `state`, `claim_stopped` as an issue's `why.state`, or
-// any suspension source; the readers of older contracts still admit those words, so their domains
-// stay as recorded.
+// any suspension source. The entry takes `suspended` out of the claim view's `state` on the state
+// route and the issue record and out of the agent actions' `state` (its retiredValues), so no
+// reader from it up names the word; the readers below it still admit it and the other words, so
+// their domains stay as recorded.
 //
 // The fresh session (`POST /legion/v1/claims/fresh-session`, `legion claims retry
 // --fresh-session`) is one decision of the claim's machine: it lets the process or the launch go,
@@ -44,6 +46,11 @@ func init() {
 			"POST /legion/v1/operator/claims/{token}/suspend":        claimSuspensionRemovedContract,
 			"POST /legion/v1/operator/claims/{token}/resume":         claimSuspensionRemovedContract,
 			"POST /legion/v1/operator/claims/{token}/forget-session": claimSuspensionRemovedContract,
+		},
+		retiredValues: []retiredValues{
+			{answer: AnswerState, keyPath: "issues.*.architect.state", values: []string{"suspended"}},
+			{answer: AnswerState, keyPath: "issues.*.workers.*.claim.state", values: []string{"suspended"}},
+			{answer: AnswerAgentAction, keyPath: "state", values: []string{"suspended"}},
 		},
 	})
 }
