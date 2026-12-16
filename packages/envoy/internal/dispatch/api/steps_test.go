@@ -460,9 +460,15 @@ func TestAStepWriteAppendsItsEvent(t *testing.T) {
 	if read := stepRead(t, handler, issue, id); !reflect.DeepEqual(start.Record.StepRecord, read) {
 		t.Fatalf("the start's event carries %+v, want the record the steps read lists, %+v", start.Record.StepRecord, read)
 	}
-	// The event names the run's workflow node by its id, which a copy of the node row is keyed by.
-	if start.Record.ID != id {
-		t.Fatalf("the start's event names node %q, want the run's id %s", start.Record.ID, id)
+	// The event names the run's workflow node by its id, which a copy of the node row is keyed by,
+	// and holds what the start sent, each value read off the body (implementerStart) rather than off
+	// the steps read, which shares the event's own conversion.
+	if run := start.Record.StepRecord; run.ID != id || run.Issue != issue || run.Task != "default" || run.Step != 2 ||
+		run.Kind != "step" || run.Role != "implementer" || run.Type != "implementation" || run.Generation != 1 ||
+		run.Agent != "legion-leg-leg-1-implementer" || run.StartedAt == nil || !run.StartedAt.Equal(stepStart) ||
+		run.EndedAt != nil || run.Result != "" || run.Attempt != 1 {
+		t.Fatalf("the start's event carries %+v, want run %s of %s: the implementer's step 2 of task default, generation 1, attempt 1, its agent, started at %s",
+			run, id, issue, stepStart)
 	}
 	wantStart := []string{"issue", "generation", "task", "kind", "step", "role", "type", "agent", "started_at"}
 	if !slices.Equal(start.Record.Changed, wantStart) {
@@ -483,9 +489,11 @@ func TestAStepWriteAppendsItsEvent(t *testing.T) {
 	if read := stepRead(t, handler, issue, id); !reflect.DeepEqual(end.Record.StepRecord, read) {
 		t.Fatalf("the end's event carries %+v, want the record the steps read lists, %+v", end.Record.StepRecord, read)
 	}
-	if end.Record.Result != "failed" || end.Record.ReturnedTo == nil || *end.Record.ReturnedTo != 1 {
-		t.Fatalf("the end's event names result %q returned_to %v, want failed and 1: a send-back names the step it went back to",
-			end.Record.Result, end.Record.ReturnedTo)
+	if run := end.Record.StepRecord; run.Result != "failed" || run.ReturnedTo == nil || *run.ReturnedTo != 1 ||
+		run.EndedAt == nil || !run.EndedAt.Equal(stepEnd) || run.Model != "anthropic/claude-opus-5" ||
+		run.StartedAt == nil || !run.StartedAt.Equal(stepStart) || run.ID != id {
+		t.Fatalf("the end's event carries %+v, want run %s failed back to step 1, ended at %s by anthropic/claude-opus-5, still started at %s: a send-back names the step it went back to",
+			run, id, stepEnd, stepStart)
 	}
 	wantEnd := []string{"model", "result", "ended_at", "returned_to"}
 	if !slices.Equal(end.Record.Changed, wantEnd) {
@@ -642,7 +650,15 @@ func TestAFencedWriteAfterAStepWriteLands(t *testing.T) {
 	daemon := daemonSessionOf("LEG")
 	reading := issueRowStateOf(t, database, issue).LastSeq
 
-	putStepOK(t, handler, issue, uuid.NewString(), implementerStart(daemon))
+	run := uuid.NewString()
+	putStepOK(t, handler, issue, run, implementerStart(daemon))
+	// The step write did append its record, so the fence below stands beside a real record event
+	// rather than beside a write that appended nothing.
+	if recorded := stepEventsOf(t, database, issue); len(recorded) != 1 || recorded[0].Record.ID != run {
+		t.Fatalf("the step write left %d step.recorded events of %s, want one of run %s", len(recorded), issue, run)
+	} else {
+		ownedByNoIssue(t, issue, recorded)
+	}
 	fenced := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"title": "Written beside a run", "expected_sequence": reading}, "alice")
 	if fenced.Code != http.StatusOK {

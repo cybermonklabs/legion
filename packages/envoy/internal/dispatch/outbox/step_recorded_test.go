@@ -336,47 +336,70 @@ func TestARecordShapedEventOfAnotherTypeIsNotARecord(t *testing.T) {
 // the lane is given back, so the row is sent once.
 func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, recordIssueKey, nil)
-	recordWrite(t, answerRoute(t, database, broker), "/api/v1/issues/"+recordIssueKey+"/steps/"+recordStepID, map[string]any{
-		"task": "default", "step": 3, "kind": "step", "role": "tester", "type": "testing", "generation": 1,
-		"agent": "legion-tt-tt-1-tester", "started_at": time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC),
-	})
-	recorded := recordRowsOf(t, database, recordIssueKey)
-	if len(recorded) != 1 {
-		t.Fatalf("the start appended %d record events, want one", len(recorded))
-	}
-	id := recorded[0].id
-	deps := Deps{Store: database}
-	deps.lanes = newLanes(func() {})
-	readOf := func(name string) (pendingEvent, bool, bool) {
-		t.Helper()
-		pending, stopped, excluded, err := readBatch(ctx, deps)
-		if err != nil || stopped {
-			t.Fatalf("%s: stopped %v, %v", name, stopped, err)
-		}
-		for _, item := range pending {
-			if item.event.ID == id {
-				return item, true, excluded
+	// A row never tried is read through readBatchSQL's fresh part, and a row already backed off
+	// and due again through its retried part: each part leaves a row whose lane is in flight alone.
+	for _, tc := range []struct {
+		name      string
+		backedOff bool
+	}{
+		{"a row never tried", false},
+		{"a row backed off and due again", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, recordIssueKey, nil)
+			recordWrite(t, answerRoute(t, database, broker), "/api/v1/issues/"+recordIssueKey+"/steps/"+recordStepID, map[string]any{
+				"task": "default", "step": 3, "kind": "step", "role": "tester", "type": "testing", "generation": 1,
+				"agent": "legion-tt-tt-1-tester", "started_at": time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC),
+			})
+			recorded := recordRowsOf(t, database, recordIssueKey)
+			if len(recorded) != 1 {
+				t.Fatalf("the start appended %d record events, want one", len(recorded))
 			}
-		}
-		return pendingEvent{}, false, excluded
-	}
-	first, read, _ := readOf("the first batch's read")
-	if !read || first.record == nil || *first.record != (recordIssue{key: recordIssueKey, project: "TT"}) ||
-		first.owner != recordLanePrefix+strconv.FormatInt(id, 10) || first.event.IssueKey != nil || first.event.Project != "" {
-		t.Fatalf("the first batch read record event %d as %+v (read %v), want it on its own lane %s%d, about %s of TT, with no issue key or project of its own",
-			id, first, read, recordLanePrefix, id, recordIssueKey)
-	}
-	if _, again, excluded := readOf("the read beside it"); again || !excluded {
-		t.Fatalf("a batch beside the one holding record event %d read it %v, excluded %v, want it left alone while its lane is in flight",
-			id, again, excluded)
-	}
-	deps.lanes.release(first.owner)
-	if _, back, _ := readOf("the read once the lane is back"); !back {
-		t.Fatalf("record event %d was not read once its lane was given back", id)
+			id := recorded[0].id
+			if tc.backedOff {
+				if _, err := database.Pool.Exec(ctx,
+					`update events set attempt_count = 1, next_attempt_at = now() - interval '1 second' where id = $1`, id); err != nil {
+					t.Fatalf("back off record event %d: %v", id, err)
+				}
+			}
+			deps := Deps{Store: database}
+			deps.lanes = newLanes(func() {})
+			readOf := func(name string) (pendingEvent, bool, bool) {
+				t.Helper()
+				pending, stopped, excluded, err := readBatch(ctx, deps)
+				if err != nil || stopped {
+					t.Fatalf("%s: stopped %v, %v", name, stopped, err)
+				}
+				for _, item := range pending {
+					if item.event.ID == id {
+						return item, true, excluded
+					}
+				}
+				return pendingEvent{}, false, excluded
+			}
+			first, read, _ := readOf("the first batch's read")
+			if !read || first.record == nil || *first.record != (recordIssue{key: recordIssueKey, project: "TT"}) ||
+				first.owner != recordLanePrefix+strconv.FormatInt(id, 10) || first.event.IssueKey != nil || first.event.Project != "" {
+				t.Fatalf("the first batch read record event %d as %+v (read %v), want it on its own lane %s%d, about %s of TT, with no issue key or project of its own",
+					id, first, read, recordLanePrefix, id, recordIssueKey)
+			}
+			if tc.backedOff && (first.attempts != 1 || first.nextAttempt == nil) {
+				t.Fatalf("the first batch read record event %d at attempt %d, next attempt %v, want the backed-off row at attempt 1",
+					id, first.attempts, first.nextAttempt)
+			}
+			if _, again, excluded := readOf("the read beside it"); again || !excluded {
+				t.Fatalf("a batch beside the one holding record event %d read it %v, excluded %v, want it left alone while its lane is in flight",
+					id, again, excluded)
+			}
+			deps.lanes.release(first.owner)
+			if _, back, _ := readOf("the read once the lane is back"); !back {
+				t.Fatalf("record event %d was not read once its lane was given back", id)
+			}
+		})
 	}
 }
 
