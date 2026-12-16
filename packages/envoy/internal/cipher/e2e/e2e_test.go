@@ -835,9 +835,9 @@ func TestEndToEnd(t *testing.T) {
 // tick. So awaitStatus waits until the clock has seen both arms and holds one timer: once Next has
 // armed, the bound is cancelled, so that one timer is the next tick and the reload has returned.
 // It reads no deadline into that timer: Next reads the fake for its wait and arms it with Reset
-// under a second hold of the fake's lock, so a reload that ran inside the move's gap arms the
-// next tick from the move's target, a second after the grid's moment. The next call reads the
-// tick wherever Next put it.
+// under a second hold of the fake's lock, so a reload whose Next read the fake inside the move's
+// gap, and whose Reset came after the move went on, arms the next tick from the move's target, a
+// second after the grid's moment. The next call reads the tick wherever Next put it.
 func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
