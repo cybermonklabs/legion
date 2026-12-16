@@ -225,6 +225,7 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a proxy's user and password after curl --preproxy",
 		"a token after curl --oauth2, an abbreviation",
 		"a password after curl --proxy-us, an abbreviation",
+		"a password after curl --proxy-u, a shorter abbreviation",
 		"a short SECRET",
 		"a short API_KEY",
 		"a short GITHUB_TOKEN",
@@ -362,6 +363,47 @@ func TestTheGlobalAllowlistIsAnchored(t *testing.T) {
 		}
 		if _, err := anchorLiteralAllowlist([]*config.Allowlist{allowlist}); err == nil {
 			t.Errorf("the control: an allowlist of %q gave no error", regexes)
+		}
+	}
+}
+
+// TestBothCurlReadersReadTheSameOptions: for every prefix of every option of
+// CurlCredentialLongOptions, the broker's reader of an argument vector (CurlCredentialOption) reads
+// it as a credential option; and for each of those and every letter of CurlCredentialShortOptions,
+// Spans hides the value after it in a curl command, given after a blank and after =. The controls
+// are long options that take no credential, which neither reader reads.
+func TestBothCurlReadersReadTheSameOptions(t *testing.T) {
+	t.Parallel()
+	value := strings.Join([]string{"deploy:", "Vq8mZt2", "Lk5"}, "")
+	hides := func(text string) bool {
+		at := strings.Index(text, value)
+		return slices.ContainsFunc(Spans(text), func(span []int) bool { return span[0] <= at && at+len(value) <= span[1] })
+	}
+	var options []string
+	for _, option := range CurlCredentialLongOptions {
+		for n := 1; n <= len(option); n++ {
+			options = append(options, "--"+option[:n])
+		}
+	}
+	for _, letter := range CurlCredentialShortOptions {
+		options = append(options, "-"+string(letter))
+	}
+	for _, option := range options {
+		if strings.HasPrefix(option, "--") && !CurlCredentialOption(option) {
+			t.Errorf("CurlCredentialOption(%q) = false, want true", option)
+		}
+		for _, text := range []string{"curl " + option + " " + value + " https://app.example/api", "curl " + option + "=" + value + " ok"} {
+			if !hides(text) {
+				t.Errorf("Spans leaves the value of %q", text)
+			}
+		}
+	}
+	for _, option := range []string{"--proxy-header", "--cert-type", "--cookie-jar", "--user-agent", "--output", "--passive"} {
+		if CurlCredentialOption(option) {
+			t.Errorf("the control: CurlCredentialOption(%q) = true, want false", option)
+		}
+		if text := "curl " + option + " " + value + " https://app.example/api"; hides(text) {
+			t.Errorf("the control: Spans hides the value of %q", text)
 		}
 	}
 }

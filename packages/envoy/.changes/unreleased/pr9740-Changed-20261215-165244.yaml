@@ -15,9 +15,10 @@ body: |-
   name ending in `SECRET`, `PASSWORD`, `PASSPHRASE` or `_PASS`, or in `TOKEN` after a prefix such
   as `GITHUB_TOKEN`), a URL query parameter that holds a key, a token, a password or a signature
   whatever its entropy, an `Authorization` or `Cookie` header, the value of a curl option that
-  takes a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token, an
-  AWS secret access key or Azure account key after its name, and a private key cut before its END
-  line. A token a terminal wrapped across two lines is found too. A Dispatch key or a Theorem name
+  takes a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token, by any
+  prefix curl reads as one, an AWS secret access key or Azure account key after its name, and a
+  private key cut before its END line. A token a terminal wrapped across two lines is found too. A
+  Dispatch key or a Theorem name
   after a label such as `issue key:`, `auth:` or `token:` stays readable. Each run of such words
   leaves one `…` in its place. The detector reads the first 4 KiB of a text and hides the rest
   from the word that limit runs through. Dispatch no longer leaves out a word that holds an issue

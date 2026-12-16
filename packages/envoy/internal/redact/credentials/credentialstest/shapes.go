@@ -375,6 +375,8 @@ func curlShapes() []Shape {
 		{"a token after curl --oauth2, an abbreviation", join("curl --oauth", "2 ", bearer, " https://app.example/api"), []string{bearer}, ""},
 		{"a password after curl --proxy-us, an abbreviation", join("curl --proxy-us deploy:", proxyPassword, " https://app.example/api"),
 			[]string{"deploy:" + proxyPassword}, ""},
+		{"a password after curl --proxy-u, a shorter abbreviation", join("curl --proxy-u deploy:", proxyPassword, " https://app.example/api"),
+			[]string{"deploy:" + proxyPassword}, "curl --proxy-header X-Trace:1 https://app.example/api"},
 	}
 }
 
