@@ -6,10 +6,11 @@ import Cores.Workflow.Step
 doc.go lines 562-569 (the merge's gate), 651-660 (the settle of the attestations) and 320-322 (the ancestry read).
 This module holds the definitions those rules are written from, and reads nothing but the copy, so a statement about
 a report's move (`Cores/Workflow/Proofs.lean`) and one about a settle (`Cores/Workflow/SettleAttest.lean`) read the
-same gate. Their proofs stay in `SettleAttest.lean`, which keeps the names in the namespace they had, except the one
+same gate. Their proofs stay in `SettleAttest.lean`, which keeps the names in the namespace they had, except the two
 `Proofs.lean` reads the copy's gate by: `gate_iff` (the copy's `mergeAttested` lets a pass through exactly where
-`GateOpensAt`), with the lemmas it uses, `growAttested_lastEffect`, `complete_lastEffect`, `queue_state` and
-`others_loop`, each about the copy alone.
+`GateOpensAt`) and `mergeAttested_reads` (its stepping is the rounds, then the task's ancestry read, wherever the gate
+is read), with the lemmas they use, `growAttested_lastEffect`, `complete_lastEffect`, `queue_state` and `others_loop`,
+each about the copy alone.
 
 What stays there: every definition that reads a proof module, `MovesFrom`, `MovedOn`, `MovedStep`, `SettleStep`,
 `SettleChain`, `AttestRule`, `Good`, `rejoinedFrom`, `LoopQ` and `Inv` (`Entry`, `AttestFrame`, `Same`, `told`,
@@ -106,7 +107,8 @@ def Keeps4 (a b : State) : Prop :=
 ancestry reads they ask, write from `X` to `Y`: nothing but the tasks, the told messages, the last effect id and the
 running agents' cache; every told message kept; and effects numbered one after another from `X`'s last, each the read
 of a task's ancestry, or the head at which an input of a task's work passed its attestation, told to that task's worker
-once (a told message of an input's head that `Y` holds and `X` did not). -/
+once (a told message of an input's head that `Y` holds and `X` did not). `RoundsWriteWhole` states which ones (not yet
+wired into `SettleChain`, INFRA-6532). -/
 def RoundsWrite (X Y : Stepping) : Prop :=
   Keeps4 X.s Y.s ∧ Y.«at» = X.«at» ∧ (∀ T ∈ X.s.told, T ∈ Y.s.told) ∧
   ∃ l, Y.effects = X.effects ++ l ∧ Y.s.lastEffect = X.s.lastEffect + Int64.ofNat l.length ∧
@@ -115,12 +117,67 @@ def RoundsWrite (X Y : Stepping) : Prop :=
         (∃ input source head, f.tell.why = inputHeadWords input X.s.issue "passed" head source f.tell.task) ∧
         ∃ T ∈ Y.s.told, T.kind = ToldInputHead ∧ T ∉ X.s.told
 
+/-! ## What the rounds write -/
+
+/-- doc.go:300-303 and 360-361, the tells of one round from `X`: for each task of `X` that implements and whose steps
+passed, in task order, and each attestation of `X` that passed at that task's passed head, in Evidence's order, the
+head at which the input passed its attestation, told to the worker of each task whose work waits on it, once
+(`tellInputHead`, which marks it in Told, as doc.go:593-595 marks a failed head). -/
+def roundTells (X : Stepping) : Stepping :=
+  X.s.tasks.foldl (fun st t =>
+    if (!implements t || !stepsPassed t) = true then st
+    else X.s.evidence.foldl (fun st a =>
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+        tellInputHead st t.id t.passedHead "passed" a.readHead
+      else st) st) X
+
+/-- doc.go:322-324 and 573-574, the reads of one round on the round's state `s`: for each passed task of `s`, in task
+order, the ancestry read its attestation waits for, once in a step (`queueAttestationRead`). -/
+def roundReads (s : State) (X : Stepping) : Stepping :=
+  s.tasks.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueAttestationRead st s t) X
+
+/-- doc.go:662-663, one round from `X`: its tells, its reads, and each task whose attestation is complete made done
+(`roundOf`). -/
+def roundWritten (X : Stepping) : Stepping :=
+  { roundReads X.s (roundTells X) with s.tasks := roundOf X.s X.s.tasks }
+
+/-- The rounds repeated until a round makes none done, at most `n` of them (as `roundsOf` repeats them). -/
+def roundsWritten : Nat → Stepping → Stepping
+  | 0, X => X
+  | n + 1, X =>
+    if doneCount (roundOf X.s X.s.tasks) = doneCount X.s.tasks then roundWritten X
+    else roundsWritten n (roundWritten X)
+
+/-- doc.go:47, 300-303, 573-574 and 662-663: what the rounds that make done the tasks whose attestation is complete
+write from `X` to `Y`, whole: `Y` is `X` after the rounds (`roundsWritten`), one more than `X` has tasks, each with
+its tells and reads numbered one after another from `X`'s last effect id; nothing else. -/
+def RoundsWriteWhole (X Y : Stepping) : Prop := Y = roundsWritten (X.s.tasks.length + 1) X
+
+/-- doc.go:569-574, the merge's gate read on `X` for the task at index `k`: "before it is read, each task whose
+attestation is complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations),
+once in a step". The rounds, then the ancestry read `k`'s attestation waits for, wherever the gate is read, whatever
+the other tasks. LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the copy's `mergeAttested`
+asks the read so (`mergeAttested_reads`). -/
+def gateRead (X : Stepping) (k : Nat) : Stepping :=
+  let R := roundsWritten (X.s.tasks.length + 1) X
+  queueAttestationRead R R.s (R.s.tasks.getD k default)
+
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`: the rounds
 make done each task whose attestation is complete and ask the ancestry reads (`RoundsWrite`), the task waits for
 attestation, and nothing else moves and nothing else is told. -/
 def HeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
   RoundsWrite X Y ∧
     Y.s.tasks = (finishedTasks X.s).set k { (finishedTasks X.s).getD k default with wait := WaitAttestation }
+
+/-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
+gate read on `X` (`gateRead`), then the task waits for attestation (`waitAttestation`); nothing else. -/
+def HeldMoveWhole (X : Stepping) (k : Nat) (Y : Stepping) : Prop := Y = waitAttestation (gateRead X k) k
+
+/-- doc.go:557-568, the pass recorded of the task at index `k` of `X` that waits for attestation and moves on: where
+the merge's gate is read, the gate read on `X` (`gateRead`); then the task leaves its step's Wait behind. -/
+def passedFrom (X : Stepping) (k : Nat) : Stepping :=
+  let P := if GateRead (X.s.tasks.getD k default) then gateRead X k else X
+  { P with s.tasks := P.s.tasks.set k { P.s.tasks.getD k default with wait := "" } }
 
 /-! ## The stepping at a task's move -/
 
@@ -326,6 +383,25 @@ theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
       simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
       exact others_loop tid F L
 
+/-- doc.go:569-574, where the merge's gate is read: "before it is read, each task whose attestation is complete is made
+done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The gate's
+stepping is the rounds (`finishAttested`), then `T`'s ancestry read (`queueAttestationRead`), whatever the other
+tasks: a gate that another task keeps shut asks the read too. LEGION ruled on 2026-12-15 (22:33Z) that the code
+follows doc.go here. -/
+theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
+    (mergeAttested st ti).2 =
+      (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
+  unfold mergeAttested
+  simp only [Id.run_bind]
+  rw [others_loop]
+  generalize finishAttested st = F
+  generalize F.s.tasks.getD ti default = t
+  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = true
+  · simp only [ha, ↓reduceIte, Id.run_pure]
+  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = false := by
+      simpa using ha
+    simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+
 /-- The copy's gate reads `GateOpen`: `mergeAttested` lets the pass through exactly where the gate opens. -/
 theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔ GateOpensAt st ti := by
   unfold mergeAttested GateOpensAt GateOpen
@@ -333,20 +409,24 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
   rw [others_loop]
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
-  by_cases ha : F.s.tasks.any (fun u => u.id != t.id && !isDone u) = true
+  have hQt : (queueAttestationRead F F.s t).s.tasks = F.s.tasks := by
+    rcases queue_state F F.s t with h | h <;> rw [h]
+  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
     obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
+    rw [hQt] at hu
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc
     constructor
     · intro h; simp at h
     · rintro ⟨hall, -⟩
       rw [hall u hu hc.1] at hc
       exact absurd hc.2 (by decide)
-  · have ha' : F.s.tasks.any (fun u => u.id != t.id && !isDone u) = false := by simpa using ha
+  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = false := by
+      simpa using ha
     simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
     have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → isDone u = true := by
       intro u hu hne
-      have := List.any_eq_false.mp ha' u hu
+      have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
     have hconj : ∀ q : State, ((passedHeadCurrent t && inputsDone q.tasks t && joinedCurrent q.tasks t &&
@@ -378,6 +458,10 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
 #guard_msgs in #print axioms others_loop
 /-- info: 'Workflow.SettleAttest.gate_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_iff
+/--
+info: 'Workflow.SettleAttest.mergeAttested_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms mergeAttested_reads
 
 end SettleAttest
 

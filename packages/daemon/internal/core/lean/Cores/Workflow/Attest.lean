@@ -640,13 +640,18 @@ def merges (t : Task) : Bool :=
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
+/-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
+complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
+so the read is asked wherever the gate is read, also where another task is not done and keeps the gate shut. Model
+first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go` `mergeAttested`)
+follows this copy. -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
+  st := queueAttestationRead st st.s t
   for u in st.s.tasks do
     if u.id != t.id && !isDone u then
       return (false, st)
-  st := queueAttestationRead st st.s t
   return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 

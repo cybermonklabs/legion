@@ -495,7 +495,7 @@ theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested
       split
       · refine ⟨_, Or.inr rfl, fun h => ?_⟩
         cases h
-        exact whole_finishAttested st
+        exact (whole_finishAttested st).trans (same_queue _ _ _).whole
       · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
     · intro h
       cases h
@@ -607,6 +607,9 @@ theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
       else if ch = true then (false, { st with s.tasks := putTask st.s.tasks j { t with wait := "" } })
       else (false, st) := by
   unfold passGate
+  dsimp only
+  -- Named, so that `rfl` does not try to reduce the gate's ancestry read on free tasks.
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M
   rfl
 
 theorem frame_waitAttestation (st : Stepping) (j : Nat) : Frame j st (waitAttestation st j) := by

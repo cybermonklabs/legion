@@ -60,17 +60,19 @@ def gatedReport : Report := { (default : Report) with
 
 def gatedStepping : Stepping := { s := gatedState, effects := [], «at» := 200 }
 
-/-- The gate holds the tester's pass and emits nothing, yet the move ends the reporting run: task `a`
-stays running at testing, waiting for attestation, nothing owed, its row recorded. -/
+/-- The gate, which task `z` keeps shut, holds the tester's pass and emits only `a`'s ancestry read (doc.go:569-574:
+the read is asked wherever the gate is read, as LEGION ruled on 2026-12-15, 22:33Z), yet the move ends the reporting
+run: task `a` stays running at testing, waiting for attestation, nothing owed, its row recorded. -/
 theorem held_pass_ends_run :
     (passAttested gatedStepping 0).1 = true ∧
-    (passAttested gatedStepping 0).2.effects = [] ∧
-    (moveOn gatedStepping 0 default default default).effects.map (·.kind) = [EffectEndStep] ∧
+    (passAttested gatedStepping 0).2.effects = [{ (default : Effect) with
+      id := 1, kind := EffectReadInputs, inputs := { task := "a", attempt := 0, position := 2, entry := 1 } }] ∧
+    (moveOn gatedStepping 0 default default default).effects.map (·.kind) = [EffectReadInputs, EffectEndStep] ∧
     let out := step gatedState (NewReport 200 gatedReport)
     (out.1.tasks.getD 0 default).«at» = 2 ∧ (out.1.tasks.getD 0 default).state = TaskRunning ∧
     (out.1.tasks.getD 0 default).wait = WaitAttestation ∧ out.1.owed = [] ∧
     out.1.rows.any (fun row => row.task == "a" && row.place == 2 && row.record == "rec") = true ∧
-    out.2.map (·.kind) = [EffectEndStep] := by
+    out.2.map (·.kind) = [EffectReadInputs, EffectEndStep] := by
   decide +kernel
 
 /-! ## A late review records its run when its row names a record -/

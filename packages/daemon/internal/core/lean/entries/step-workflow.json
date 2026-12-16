@@ -1976,6 +1976,16 @@
       "name": "Workflow.validReportAdvancesRule_iff",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_validReportAdvancesRule_iff"
+    },
+    {
+      "name": "Workflow.SettleAttest.mergeAttested_reads",
+      "module": "Cores.Workflow.GateRules",
+      "test": "TestLean_GateRules_mergeAttested_reads"
+    },
+    {
+      "name": "Workflow.Faults.GateReadAfterOthers.case_facts",
+      "module": "Cores.Workflow.Faults.GateReadAfterOthers",
+      "test": "TestLean_Faults_GateReadAfterOthers_case_facts"
     }
   ],
   "faults": [
@@ -3115,6 +3125,16 @@
       "test": "TestLean_Acc_StartOutputCorrupted_refutes",
       "valid": "AccWf.StartOutputCorrupted.corruptAux_is_wrong",
       "valid_test": "TestLean_Acc_StartOutputCorrupted_corruptAux_is_wrong"
+    },
+    {
+      "id": "gate-read-after-others",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateReadAfterOthers",
+      "refutes": "Workflow.SettleAttest.mergeAttested_reads",
+      "witness": "Workflow.Faults.GateReadAfterOthers.refutes",
+      "test": "TestLean_Faults_GateReadAfterOthers_refutes",
+      "valid": "Workflow.Faults.GateReadAfterOthers.control",
+      "valid_test": "TestLean_Faults_GateReadAfterOthers_control"
     }
   ]
 }

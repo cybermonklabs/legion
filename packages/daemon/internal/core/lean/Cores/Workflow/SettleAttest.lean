@@ -398,21 +398,8 @@ theorem RowsOf.put {id : String} {a b : Stepping} {row : Row} (h : b.s.rows = pu
   fun p r => by rw [h, rowOf_putRow_ne hne]
 
 theorem mergeAttested_rows (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.rows = st.s.rows := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → r.2.s.rows = st.s.rows) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact (finishAttested_rows_view st).1
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
+  rw [mergeAttested_reads]
+  exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
 
 theorem waitAttestation_rows (st : Stepping) (j : Nat) : (waitAttestation st j).s.rows = st.s.rows := by
   unfold waitAttestation
@@ -479,10 +466,10 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
     s'.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row := by
-  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.rows = next.rows := by
-    intro next pre suf ho
-    obtain ⟨⟨last, ws, ra, he⟩, -⟩ := ho
-    rw [he]
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.rows = next.rows := by
+    intro next last ra pre suf ho
+    rw [ho.1]
   have hput : ∀ (W : State) (step : LineStep),
       (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) = B.s.rows ∨
       ∃ row : Row, row.task = T'.id ∧
@@ -495,16 +482,17 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  have fin : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs →
+  have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs →
       (next.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ next.rows = putRow B.s.rows row) →
       s'.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row := by
-    intro next pre suf ho hn
+    intro next last ra pre suf ho hn
     rw [hout ho]
     exact hn
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact Or.inl (h3 hh hc ha).2.2.1
+      · exact fin (h3 hh hc ha) (Or.inl rfl)
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => fin ho (hput _ _)) (fun hr => ?_)
@@ -512,8 +500,8 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => fin ho (hput _ _)) (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
-    · exact Or.inl (h2 hh hc).2.2.2.2.2.2.2.1
-  · exact Or.inl (h1 hh).2.2.1
+    · exact fin (h2 hh hc) (Or.inl rfl)
+  · exact fin (h1 hh) (Or.inl rfl)
 
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
   rw [forgetRunningAgent_spec]
@@ -758,9 +746,7 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     generalize enter { B with s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
       «at» := (B.s.tasks.getD j default).«at» + 1 } } { B.s.tasks.getD j default with
       «at» := (B.s.tasks.getD j default).«at» + 1 } false c "" n = E at he ⊢
-    have hx := enters_extend (E.s.lastEffect + 1) he
-      (show Same [{ endStepOf (workedEnd w) with id := E.s.lastEffect + 1 }]
-        [endStepOf (workedEnd w)] by simp [Same, unId, endStepOf])
+    have hx := enters_extend [endStepOf (workedEnd w)] he
     rw [emit_eq]
     exact hx
 
@@ -1040,29 +1026,15 @@ theorem roundsWrite_mergeAttested (x : Stepping) (j : Nat) :
     RoundsWrite x (mergeAttested x j).2 ∧ (mergeAttested x j).2.s.tasks = finishedTasks x.s := by
   have hF : RoundsWrite x (finishAttested x) ∧ (finishAttested x).s.tasks = finishedTasks x.s :=
     ⟨roundsWrite_finishAttested x, finishAttested_tasks x⟩
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun y : Option (Bool × Stepping) × Unit => y.1 = some r →
-      RoundsWrite x r.2 ∧ r.2.s.tasks = finishedTasks x.s) _ ?_ _ _ ?_
-    · intro _ y _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact hF
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · refine ⟨hF.1.trans (roundsWrite_queue _ _ _), ?_⟩
-    show (queueAttestationRead (finishAttested x) (finishAttested x).s
-      ((finishAttested x).s.tasks.getD j default)).s.tasks = _
-    rcases queue_state (finishAttested x) (finishAttested x).s ((finishAttested x).s.tasks.getD j default) with h | h
-    · rw [h]
-      exact hF.2
-    · rw [h]
-      exact hF.2
+  rw [mergeAttested_reads]
+  refine ⟨hF.1.trans (roundsWrite_queue _ _ _), ?_⟩
+  show (queueAttestationRead (finishAttested x) (finishAttested x).s
+    ((finishAttested x).s.tasks.getD j default)).s.tasks = _
+  rcases queue_state (finishAttested x) (finishAttested x).s ((finishAttested x).s.tasks.getD j default) with h | h
+  · rw [h]
+    exact hF.2
+  · rw [h]
+    exact hF.2
 
 theorem roundsWrite_waitAttestation (M : Stepping) (j : Nat) :
     RoundsWrite M (waitAttestation M j) ∧
@@ -1186,25 +1158,11 @@ theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests =
       · exact ⟨_, rfl, (hq _ _ _).trans hy⟩
 
 theorem mergeAttested_attests (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.attests = st.s.attests := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → r.2.s.attests = st.s.attests)
-      _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact finishAttested_attests st
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · show (queueAttestationRead (finishAttested st) (finishAttested st).s
-      ((finishAttested st).s.tasks.getD ti default)).s.attests = st.s.attests
-    rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
-      with h | h <;> rw [h] <;> exact finishAttested_attests st
+  rw [mergeAttested_reads]
+  show (queueAttestationRead (finishAttested st) (finishAttested st).s
+    ((finishAttested st).s.tasks.getD ti default)).s.attests = st.s.attests
+  rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
+    with h | h <;> rw [h] <;> exact finishAttested_attests st
 
 theorem passAttested_attests (st : Stepping) (j : Nat) : (passAttested st j).2.s.attests = st.s.attests := by
   rw [passAttested_eq, recordThen_eq, passGate_eq]
@@ -1552,25 +1510,11 @@ theorem getD_set_other {l : List Task} {i j : Nat} {x : Task} (h : j ≠ i) :
 
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2.s.tasks = (finishAttested st).s.tasks := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r →
-      r.2.s.tasks = (finishAttested st).s.tasks) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        rfl
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · show (queueAttestationRead (finishAttested st) (finishAttested st).s
-      ((finishAttested st).s.tasks.getD ti default)).s.tasks = _
-    rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
-      with h | h <;> rw [h]
+  rw [mergeAttested_reads]
+  show (queueAttestationRead (finishAttested st) (finishAttested st).s
+    ((finishAttested st).s.tasks.getD ti default)).s.tasks = _
+  rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
+    with h | h <;> rw [h]
 
 theorem waitAttestation_other (st : Stepping) {j k : Nat} (hk : k ≠ j) :
     (waitAttestation st j).s.tasks.getD k default = st.s.tasks.getD k default := by
@@ -1619,15 +1563,16 @@ theorem passAttested_other (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j defa
 theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) : ∃ X : Task, s'.tasks = B.s.tasks.set i X := by
-  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.tasks = next.tasks :=
-    fun ⟨⟨_, _, _, he⟩, _⟩ => by rw [he]
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact ⟨_, (h3 hh hc ha).1⟩
+      · exact ⟨_, hout (h3 hh hc ha)⟩
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
@@ -1635,8 +1580,8 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => ⟨_, hout ho⟩) (fun ho => ⟨_, hout ho⟩)
-    · exact ⟨_, (h2 hh hc).1⟩
-  · exact ⟨_, (h1 hh).1⟩
+    · exact ⟨_, hout (h2 hh hc)⟩
+  · exact ⟨_, hout (h1 hh)⟩
 
 /-- A move from `B` of the task at index `k` leaves every other task of `B`. -/
 theorem movesFrom_other {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord} {s' : State}
@@ -2372,15 +2317,16 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   have hw : ∀ X : Task, X.«at» = T'.«at» → ((B.s.tasks.set i X).getD i default).«at» = T'.«at» := fun X hX => by
     rw [getD_set_self hi]; exact hX
   have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').«at» = T'.«at» := by split <;> rfl
-  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.tasks = next.tasks :=
-    fun ⟨⟨_, _, _, he⟩, _⟩ => by rw [he]
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [(h3 hh hc ha).1]; exact hw _ rfl
+      · rw [hout (h3 hh hc ha)]; exact hw _ rfl
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => by rw [hout ho]; exact hw _ hwait) (fun hr => ?_)
@@ -2389,8 +2335,8 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [(h2 hh hc).1]; exact hw _ rfl
-  · rw [(h1 hh).1]; exact hw _ rfl
+    · rw [hout (h2 hh hc)]; exact hw _ rfl
+  · rw [hout (h1 hh)]; exact hw _ rfl
 
 /-- A move from `B` of the task at index `k`, its pass `T` with its wait left: past the last place it waits for
 nothing; else it stands at the next place. -/
