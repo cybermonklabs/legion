@@ -25,6 +25,7 @@ import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import {
+  attemptOutcome,
   type DeliveryOutcome,
   deliveryMode,
   deliveryOutcome,
@@ -33,6 +34,7 @@ import {
   failureGuidance,
   isSafeRetry,
   keptForRole,
+  notYetKnownText,
   queuedAttemptParts,
   rowAnsweredWithError,
   withGuidance,
@@ -571,6 +573,10 @@ function ItemControls({
         <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
+            // The session's reply that it cannot tell whether it has the message keeps the
+            // attempt's state, whose word says delivered, and Dispatch's own expiry, whose words
+            // say more than is known: it is read before both, as on the card (`attemptOutcome`).
+            const unknown = attemptOutcome(delivery) === "not-yet-known";
             return (
               <li
                 className="flex flex-wrap items-center gap-x-2"
@@ -582,7 +588,9 @@ function ItemControls({
                   {/* A queued attempt waits for a session that is not running, or for its role's
                       next session, which is what the sender acts on, so it is read before a
                       duplicate. */}
-                  {delivery.state === "queued" ? (
+                  {unknown ? (
+                    notYetKnownText
+                  ) : delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
                         delivery.keptFor ?? delivery.recipient,
@@ -594,7 +602,7 @@ function ItemControls({
                   ) : (
                     <span {...pageChrome}>{DELIVERY_STATE_WORDS[delivery.state]}</span>
                   )}
-                  {delivery.error === null
+                  {unknown || delivery.error === null
                     ? ""
                     : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
                 </span>

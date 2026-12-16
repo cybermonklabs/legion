@@ -135,6 +135,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Each restart judges a delivery's newest hand-over, a replay's own among them, so a replay that a crash cut before any model answer is judged again, and the restored transcript's row of the replay or an answer its capture recorded keeps it from going out twice.
   No frame a Stop targeted is replayed, so no instruction a Stop interrupted runs twice.
   A `UserPromptSubmit` hook that Legion does not own bars no replay: it runs on the replayed frame a second time, as on the person's own resend, and the replay's hand-over record in the journal names the settings source that installs it.
+  A hook that another enabled plugin installs runs on the replayed frame too, and that record does not name it.
 
 - A frame that Claude Code took and a Stop targeted, whose rows a crash lost before any model answer, output or failed write of its turn was recorded, is repaired at the next start, before Claude Code starts.
   The bridge writes the frame's row and the interrupt row a Stop leaves into the restored transcript, each labelled as Legion's, so the resumed session holds the turn as stopped.
@@ -144,17 +145,20 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A repair is done only once a read of the synced file holds both rows, and a crash before that leaves the next start to finish it, writing each row once.
   The journal keeps the records a repair needs until a read finds, and a sync covers, the frame's row.
 
-- The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is taken on a restored row by its words.
+- The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is matched to a restored row by its words.
   Its rows are only those such a run could have written, so a journal-keeping run's own rows that no line names, text typed into its pane among them, are never its rows.
   Each launch of Claude Code records, before Claude Code starts, where the transcript ends, and, once Claude Code has exited and its output is read, where the transcript ends then.
   A row is the rule's only where it lies after such a clean end and up to the next launch's start, told by row ids and not by time or words, or where the journal holds no record at all.
   After a launch with no record of its end, as a crash, a kill or a lost pod leaves, or beside a journal a build before these records wrote, no new row is the rule's: the roll forward that follows such an end may hand a Send over twice, and that duplicate is the accepted residual.
   A prompt of the daemon's goes to Claude Code under a uuid the bridge marks as its own, so its row is never the rule's.
-  A row takes a message only where it was written no earlier than the message's event time, less the difference the listener's clock and Claude Code's may have.
-  The cards and Sends of one text that wait for one read of the transcript are counted together against that text's rows that no line took: where they outnumber those rows, none is taken, and each is answered `transcript_unread` and never written, since a row cannot say which of them Claude Code wrote, and a Send handed over beside it could run twice.
-  The rule's rows, and each take that rests on one, stay the rule's at each later start while the transcript holds them, until Envoy's stream can hold no frame of that run, since such a frame can come again until then.
-  A plugin an upgrade kept in its pane (claude-envoy 7.3.0 and 9.0.x) sends such a Send again only as a card; once Dispatch shows the Send not withdrawn, the rule counts the card as the Send's own line, with Dispatch's whole body for its words, since 9.0.2 cuts a long body.
-  A card the rule may take whose record cannot be read waits unanswered, and one whose record gives no body is refused, since that client writes none of its later deliveries while one waits; neither is handed over, and its Send is reported held, so the person's card reads held, not delivered.
+  A row matches a message only where it was written no earlier than the message's event time, less the difference the listener's clock and Claude Code's may have.
+  A match proves neither a write nor a take: the row may be the Send's, or another input of the same words, text typed into the pane among them.
+  So a card or a Send a row of the rule matches is answered `transcript_unread`, the cannot-tell answer, whatever the count of the cards and Sends of those words and of their rows: it is never written, since a Send whose row it is would run twice, and never answered taken, since the person would read delivered a Send that may never have run.
+  The refusal is journaled, so each later line of that Send gets the same answer, at this start and every later one.
+  The rule's rows stay the rule's at each later start while the transcript holds them, until Envoy's stream can hold no frame of that run, since such a frame can come again until then.
+  A plugin an upgrade kept in its pane (claude-envoy 7.3.0, 9.x or 10.0.0) sends such a Send again only as a card; once Dispatch shows the Send not withdrawn, the rule counts the card as the Send's own line, with Dispatch's whole body for its words, since 9.0.2 cuts a long body.
+  That plugin posts nothing for a refused card, so for a card the rule refuses the bridge posts the Send's cannot-tell reply to Dispatch itself, once, as the session, and the plugin's notice that gives the card up, which carries the Send's words, never reaches Claude Code.
+  A card the rule may match whose record cannot be read waits unanswered, and one whose record gives no body is refused, since that client writes none of its later deliveries while one waits; neither is handed over, and its Send is reported held, so the person's card reads held, not delivered.
   Where the project requires proven sessions, Dispatch refuses that report from a pane's unproven bearer, so the card still reads delivered with no word.
 
 - The bridge is Dispatch's one writer of held state for its Claude Code session (`internal/claudebridge/heldreport.go`): as that session, with the pane's Dispatch credential, it reports each person's Send it holds and the session's held count.

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A person's Send that a release before write receipts accepted, whose words a row of Claude Code's transcript holds, no longer comes back to the restarted session as a card. Nothing but the words ties that row to the Send, which may be another input that said the same, so whether Claude Code has the Send cannot be told: the session hands Claude Code nothing, as a turn or as a card, records no write or take, and posts the reply that says so, coded transcript_unread, once, where Dispatch's thread shows the attempt unanswered; the person's card reads not yet known with those words rather than Delivered. Where the session's moved Send's reply already answered the attempt, Dispatch keeps that reply and nothing is posted. A later frame of the attempt hands nothing over, also after a restart, since Dispatch then holds the attempt answered with that code. Where the Legion bridge answers the line of such a Send that goes as the person's turn transcript_unread or legacy_unknown, the session posts the same reply.
+  A card the Legion bridge answers transcript_unread or holds back legacy_unknown now gets that reply also where Dispatch holds its attempt accepted with no write receipt, as a release before write receipts accepted each Send, and unanswered: the reply's code fails nothing, and such an acceptance read Delivered while nothing had told whether Claude Code has the Send.
+time: 2026-12-16T16:30:00Z
+custom:
+  Issue: pr7226

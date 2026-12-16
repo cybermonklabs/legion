@@ -405,52 +405,55 @@ for (const [receipt, earlierWritten] of [
 
 // A Send the session answered that it cannot tell yet whether it arrived reads as the live view
 // reads it (`attemptLines`): the waiting line and the not-yet-known words, or, for the undecided
-// input, its held line in the waiting line's place. Control: a thread that draws no status for
-// the not-yet-known outcome shows neither.
-for (const held of [false, true]) {
-  test(`Inbox shows a Send the session cannot tell about yet as not yet known${held ? ", with the undecided input's held line" : ""}`, async () => {
-    listed([session]);
-    spy("listAgentMessages", [
-      {
-        message: message("message-1", "Have a look at the build", {
-          deliveries: [
-            {
-              ...messageDeliveryFields(),
-              accepted_as: "user_turn",
-              accepted_at: "2026-10-12T01:00:05Z",
-              attempt: 1,
-              created_at: "2026-10-12T01:00:01Z",
-              delivery: "steer",
-              envelope_id: "envelope-1",
-              error: null,
-              message_id: "message-1",
-              reply_id: null,
-              reply_reason: "transcript_unread",
-              session_id: "planner",
-              state: "sent",
-              write_receipt: "pending",
-              ...(held
-                ? { held_at: "2026-10-12T01:00:06Z", held_reason: "undecided_input" as const }
-                : {}),
-            },
-          ],
-        }),
-        replies: [],
-      } satisfies MessageRead,
-    ]);
-    renderCard(plannerAgentRow({ unread_reply_ids: [] }));
-    const body = await screen.findByTestId("inbox-thread-agent");
-    expect(await within(body).findByText(notYetKnownText)).toBeInTheDocument();
-    const waiting = nativeWriteNotice("pending") ?? "";
-    if (held) {
-      expect(within(body).getByText(heldNotice("undecided_input") ?? "")).toBeInTheDocument();
-      expect(within(body).queryByText(waiting)).toBeNull();
-    } else {
-      expect(within(body).getByText(waiting)).toBeInTheDocument();
-    }
-    expect(within(body).queryByText(/^Failed:/)).toBeNull();
-    expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
-  });
+// input, its held line in the waiting line's place. An older plugin's acceptance, with no write
+// receipt, reads the same, never "Taken as a turn" (the row above). Control: a thread that draws
+// no status for the not-yet-known outcome shows neither.
+for (const receipt of ["pending", "legacy"] as const) {
+  for (const held of [false, true]) {
+    test(`Inbox shows a Send the session cannot tell about yet as not yet known${receipt === "legacy" ? ", after an older plugin's acceptance" : ""}${held ? ", with the undecided input's held line" : ""}`, async () => {
+      listed([session]);
+      spy("listAgentMessages", [
+        {
+          message: message("message-1", "Have a look at the build", {
+            deliveries: [
+              {
+                ...messageDeliveryFields(),
+                accepted_as: "user_turn",
+                accepted_at: "2026-10-12T01:00:05Z",
+                attempt: 1,
+                created_at: "2026-10-12T01:00:01Z",
+                delivery: "steer",
+                envelope_id: "envelope-1",
+                error: null,
+                message_id: "message-1",
+                reply_id: null,
+                reply_reason: "transcript_unread",
+                session_id: "planner",
+                state: "sent",
+                ...(receipt === "pending" ? { write_receipt: "pending" as const } : {}),
+                ...(held
+                  ? { held_at: "2026-10-12T01:00:06Z", held_reason: "undecided_input" as const }
+                  : {}),
+              },
+            ],
+          }),
+          replies: [],
+        } satisfies MessageRead,
+      ]);
+      renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+      const body = await screen.findByTestId("inbox-thread-agent");
+      expect(await within(body).findByText(notYetKnownText)).toBeInTheDocument();
+      const waiting = nativeWriteNotice("pending") ?? "";
+      if (held) {
+        expect(within(body).getByText(heldNotice("undecided_input") ?? "")).toBeInTheDocument();
+        expect(within(body).queryByText(waiting)).toBeNull();
+      } else {
+        expect(within(body).getByText(waiting)).toBeInTheDocument();
+      }
+      expect(within(body).queryByText(/^Failed:/)).toBeNull();
+      expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
+    });
+  }
 }
 
 test("Inbox shows a failed no-envelope pending receipt instead of Waiting and keeps the new-message composer", async () => {

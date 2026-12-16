@@ -45,10 +45,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Where the bridge's last answer of a person's Send names Claude Code's lasting drop of it and the frame is given up, the channel server posts the Send's error reply on Dispatch, naming the drop, before the failure notice (`src/envoy-channel-server.ts`, `src/user-turn-router.ts`).
   The reply never goes through the session's inbox, whose hook could drop it too, and the frame is answered `done` only once Dispatch holds the reply.
   A reply whose post fails is saved owed, and a later recovery pass posts it only while Dispatch shows the attempt accepted and unsettled, so an attempt that something else settled gets none.
-  A Send this session keeps as its card gets that reply, and a card the bridge never wrote because it cannot tell whether Claude Code has the Send gets the cannot-tell reply, only where Dispatch shows the attempt not accepted and unanswered, since a reply would fail the attempt where some process of this session accepted it.
+  A Send this session keeps as its card gets that reply only where Dispatch shows the attempt not accepted and unanswered, since a reply would fail the attempt where some process of this session accepted it.
+  A card the bridge never wrote because it cannot tell whether Claude Code has the Send gets the cannot-tell reply where Dispatch shows the attempt unanswered and either not accepted or accepted with no write receipt, as a release before write receipts accepted each Send: that reply's reason fails nothing, and such an acceptance reads delivered while nothing has told whether Claude Code has the Send.
   Either reply whose read or post fails is saved owed, and each recovery pass tries it again on the same terms.
 
-- A line that hands a person's Send to the Legion bridge gives the time of its frame's envelope (`published_at`, `src/user-turn-router.ts`), so after a run of a bridge that kept no journal, the bridge's first-start rule can take the line on a restored row of its words written no earlier than that time, less the difference the listener's clock and Claude Code's may have; an older bridge ignores the member.
+- A Send that a release before write receipts accepted, which saved no reservation of it, becomes the person's own turn only where no row of Claude Code's transcript holds its words (`HandledSendRecovery.words` in pi-shared, `src/user-turn-router.ts`).
+  Where a row holds them, nothing but the words ties that row to the Send, which may be another input that said the same, so whether Claude Code has the Send cannot be told: its frame hands Claude Code nothing, as a turn or as a card, records no write or take, and the attempt gets the cannot-tell reply on the card's terms above.
+  The same holds where Dispatch already holds the attempt answered with the cannot-tell reason, and where the bridge answers such a Send's line `transcript_unread`, since recovery holds no reservation to answer it from.
+
+- A line that hands a person's Send to the Legion bridge gives the time of its frame's envelope (`published_at`, `src/user-turn-router.ts`), so after a run of a bridge that kept no journal, the bridge's first-start rule can weigh a restored row of its words written no earlier than that time, less the difference the listener's clock and Claude Code's may have, and answers the line `transcript_unread`, never writing it, where such a row may be the Send's; an older bridge ignores the member.
 
 ## Decisions
 

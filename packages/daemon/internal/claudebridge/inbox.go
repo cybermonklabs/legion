@@ -133,7 +133,9 @@ const (
 	// Send that waited unreadBound from its arrival for a read to load the snapshot, which the
 	// bridge never wrote, and each later person's Send of its UUID or of the legacy UUID it names
 	// (expireQueue): its reason says the bridge never wrote it, and the bridge never writes it
-	// afterwards.
+	// afterwards. It also answers a card or a person's Send whose words a row of the first-start
+	// rule holds (refusedByWords), and each later line of its UUID or of its legacy UUID: whether
+	// Claude Code took it cannot be told, and it is never written.
 	codeTranscriptUnread = "transcript_unread"
 )
 

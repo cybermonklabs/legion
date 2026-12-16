@@ -61,9 +61,12 @@ func (b *bridge) givenUp(d delivery) bool {
 // replyGivenUp posts to Dispatch the error reply of message, a Send given up at drop, its third
 // lasting drop (HeldReporter.GivenUpReply), apart from the loop, and tries a read or a post that
 // fails again on the clock (readBackoff). A drop with no reply, or a pane with no Dispatch, posts
-// nothing.
+// nothing. Nor does a Send whose cannot-tell reply the bridge posts (replyCannotTell): the
+// given-up text says Claude Code did not run it, which the bridge cannot tell, and Dispatch lets an
+// error reply replace the cannot-tell reply.
 func (b *bridge) replyGivenUp(message, drop string) {
-	if _, replying := b.givingUp[message]; replying || b.cfg.Held == nil || givenUpReplies[drop] == "" {
+	_, untold := b.cannotTellReplies[message]
+	if _, replying := b.givingUp[message]; replying || untold || b.cfg.Held == nil || givenUpReplies[drop] == "" {
 		return
 	}
 	if b.givingUp == nil {

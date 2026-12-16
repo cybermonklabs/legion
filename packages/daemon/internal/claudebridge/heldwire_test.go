@@ -23,7 +23,7 @@ import (
 )
 
 // heldCall is one call a fakeHeld took: Attempt, Message, Session, Withdrawal, WithdrawalReply,
-// GivenUpReply or Close, with its arguments.
+// GivenUpReply, CannotTellReply or Close, with its arguments.
 type heldCall struct {
 	method   string
 	attempt  HeldAttempt
@@ -79,6 +79,12 @@ func (f *fakeHeld) GivenUpReply(message, drop string) <-chan WithdrawalReplied {
 	f.add(heldCall{method: "GivenUpReply", message: message, why: drop})
 	answer := make(chan WithdrawalReplied, 1)
 	answer <- WithdrawalReplied{}
+	return answer
+}
+func (f *fakeHeld) CannotTellReply(message string) <-chan WithdrawalReplied {
+	f.add(heldCall{method: "CannotTellReply", message: message})
+	answer := make(chan WithdrawalReplied, 1)
+	answer <- WithdrawalReplied{Attempt: 1}
 	return answer
 }
 func (f *fakeHeld) Close(<-chan time.Time) { f.add(heldCall{method: "Close"}) }

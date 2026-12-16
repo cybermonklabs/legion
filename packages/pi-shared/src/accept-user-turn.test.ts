@@ -21,6 +21,7 @@ import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   acceptUserTurn,
   actOnAttempt,
+  type HandledSendWords,
   type QueuedRecovery,
   recoverReservations,
   resetUserTurnAcceptsForTests,
@@ -40,7 +41,8 @@ const MESSAGE = "44444444-4444-4444-8444-444444444444";
 afterEach(resetUserTurnAcceptsForTests);
 
 /** One of a person's direct messages to this session, as the listener publishes it: MESSAGE
- *  unless the row names another. */
+ *  unless the row names another. `cut` marks the body as the first part of a longer one, which
+ *  Dispatch's event cut. */
 function personSends(
   body: string,
   overrides: {
@@ -48,6 +50,7 @@ function personSends(
     readonly attempt?: number;
     readonly issueKey?: string;
     readonly messageId?: string;
+    readonly cut?: true;
   } = {}
 ): string {
   const issueKey = overrides.issueKey ?? null;
@@ -64,6 +67,7 @@ function personSends(
         payload: {
           author: { id: "alice", kind: "user" },
           body,
+          ...(overrides.cut === undefined ? {} : { body_truncated: true }),
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
           id,
@@ -1906,15 +1910,43 @@ const movedReply = {
  *  attempt (`HandledSendRecovery.handledBeforeReceipts`). */
 const handledBeforeReceipts = (key: string): boolean => key === `${MESSAGE}#1`;
 
+/** The host's read that its record holds no row of the Send's words (`HandledSendRecovery.words`). */
+const noRowOfWords = async (): Promise<HandledSendWords> => "absent";
+
+/** Holds what a frame of MESSAGE's attempt 1 came to, `accepted`, and what its host did, `order`,
+ *  to the rule for a handled attempt an earlier release accepted where the host's record of its
+ *  words answered `words`: no row of them makes the person's turn, from recovery alone; a row of
+ *  them makes it one that cannot be told, with no turn and no card; and a record that cannot be
+ *  read keeps the card. */
+function expectHandledOutcome(words: HandledSendWords, accepted: unknown, order: string[]): void {
+  if (words === "absent") {
+    expect(accepted).toMatchObject({
+      receipt: "legacy",
+      turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
+    });
+    expect(order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+  } else if (words === "row") {
+    expect(accepted).toBe("cannot-tell");
+    expect(order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+  } else {
+    expect(accepted).toBeUndefined();
+    expect(order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
+  }
+}
+
+const HANDLED_WORDS: readonly HandledSendWords[] = ["absent", "row", "unread"];
+
 // An earlier release, beside a bridge that kept no journal, records each attempt handled before
 // it accepts, and posts the moved-Send reply for a frame its closing relay never handed over: the
 // frame that comes back to the restarted session is of a Send that never reached the host. It is
 // taken from Dispatch's existing acceptance, which recovery reads, and never from an accept. A
 // later process of that release may have shown the frame as a card since, so the host's own
-// record of the words decides too, from Dispatch's time of the message.
-test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone, only where the host holds no write of its words", async () => {
-  for (const written of [false, true]) {
-    const unwritten: unknown[] = [];
+// record of the words decides too, from Dispatch's time of the message. A row of the words is
+// tied to the Send by nothing but its words, so it can be another input that said the same: the
+// Send is then one that cannot be told, and goes neither as the turn nor as the card.
+test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone, where the host holds no row of its words, cannot be told where a row holds them, and keeps its card where the host cannot read them", async () => {
+  for (const words of HANDLED_WORDS) {
+    const asked: unknown[] = [];
     const session = host({ handledAlready: [`${MESSAGE}#1`] });
     const accepted = await acceptUserTurn({
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
@@ -1926,32 +1958,23 @@ test("a handled attempt an earlier release accepted and answered only with this 
       }),
       handledSends: {
         handledBeforeReceipts,
-        unwritten: async (...args) => {
-          unwritten.push(args);
-          return !written;
+        words: async (...args) => {
+          asked.push(args);
+          return words;
         },
       },
     });
 
-    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
-    if (written) {
-      expect(accepted).toBeUndefined();
-      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
-    } else {
-      expect(accepted).toMatchObject({
-        receipt: "legacy",
-        turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
-      });
-      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
-    }
+    expect(asked).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
+    expectHandledOutcome(words, accepted, session.order);
   }
 });
 
 // With no answer at all, the earlier process may have handed the Send over before it died, so the
 // host's own record decides, from Dispatch's time of the message.
-test("a handled attempt an earlier release accepted that Dispatch holds no answer of becomes the turn only where the host holds no write of its words", async () => {
-  for (const written of [false, true]) {
-    const unwritten: unknown[] = [];
+test("a handled attempt an earlier release accepted that Dispatch holds no answer of becomes the turn where the host holds no row of its words, cannot be told where a row holds them, and keeps its card where the host cannot read them", async () => {
+  for (const words of HANDLED_WORDS) {
+    const asked: unknown[] = [];
     const session = host({ handledAlready: [`${MESSAGE}#1`] });
     const accepted = await acceptUserTurn({
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
@@ -1959,27 +1982,74 @@ test("a handled attempt an earlier release accepted that Dispatch holds no answe
       dispatch: handledDispatch(session.order, { acceptance: "legacy" }),
       handledSends: {
         handledBeforeReceipts,
-        unwritten: async (...args) => {
-          unwritten.push(args);
-          return !written;
+        words: async (...args) => {
+          asked.push(args);
+          return words;
         },
       },
     });
 
-    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
-    if (written) {
-      expect(accepted).toBeUndefined();
-      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
-    } else {
-      expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });
-      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
-    }
+    expect(asked).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
+    expectHandledOutcome(words, accepted, session.order);
   }
 });
 
+// Dispatch's event cuts a long body to its first part, and an earlier release's card of it holds
+// that part alone. The host's record is read for the whole body Dispatch stored, never the
+// frame's cut one, and a row the host finds of it makes the Send one that cannot be told.
+test("a handled attempt whose frame carries a cut body is read in the host's record by the whole body Dispatch stored, and a row of it makes the Send one that cannot be told", async () => {
+  const asked: unknown[] = [];
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("stored wo", { cut: true }), SESSION, DIRECT),
+    ...session,
+    dispatch: handledDispatch(session.order, {
+      acceptance: "legacy",
+      attempt: { reply_id: movedReply.id },
+      replies: [movedReply],
+    }),
+    handledSends: {
+      handledBeforeReceipts,
+      words: async (...args) => {
+        asked.push(args);
+        return "row";
+      },
+    },
+  });
+
+  expect(asked).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
+  expectHandledOutcome("row", accepted, session.order);
+});
+
+// The cannot-tell reply that answered an earlier frame of the attempt keeps its state at
+// Dispatch, which stores only its reason: a later frame of the attempt cannot be told either,
+// whatever the host's record holds, and goes neither as the turn nor as the card.
+test("a handled attempt Dispatch holds answered with the cannot-tell reason cannot be told, and the host's record is not read", async () => {
+  const asked: unknown[] = [];
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    ...session,
+    dispatch: handledDispatch(session.order, {
+      acceptance: "legacy",
+      attempt: { reply_reason: "transcript_unread" },
+    }),
+    handledSends: {
+      handledBeforeReceipts,
+      words: async (...args) => {
+        asked.push(args);
+        return "absent";
+      },
+    },
+  });
+
+  expect(asked).toEqual([]);
+  expectHandledOutcome("row", accepted, session.order);
+});
+
 // Any other answer settled the attempt with something the person has read: another session's
-// moved reply, this session's real reply, a reply the thread does not show, its error reply that
-// gave a reason, a withdrawal, a failure. The frame keeps its card.
+// moved reply, this session's real reply, a reply the thread does not show, a withdrawal, a
+// failure. The frame keeps its card.
 test("a handled attempt answered by anything but this session's moved-Send reply keeps its card", async () => {
   const rows: { readonly attempt: Record<string, unknown>; readonly replies?: object[] }[] = [
     {
@@ -1988,7 +2058,6 @@ test("a handled attempt answered by anything but this session's moved-Send reply
     },
     { attempt: { reply_id: movedReply.id }, replies: [{ ...movedReply, body: "Shipped." }] },
     { attempt: { reply_id: movedReply.id }, replies: [] },
-    { attempt: { reply_reason: "transcript_unread" } },
     { attempt: { withdrawn_at: "2026-12-15T12:11:12Z" } },
     { attempt: { state: "failed", error: "the session never took it" } },
   ];
@@ -2002,7 +2071,7 @@ test("a handled attempt answered by anything but this session's moved-Send reply
         attempt: row.attempt,
         replies: row.replies ?? [],
       }),
-      handledSends: { handledBeforeReceipts, unwritten: async () => true },
+      handledSends: { handledBeforeReceipts, words: noRowOfWords },
     });
 
     expect(accepted).toBeUndefined();
@@ -2020,7 +2089,7 @@ test("a handled attempt Dispatch holds no legacy acceptance of keeps its card an
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
       dispatch: handledDispatch(session.order, { acceptance }),
-      handledSends: { handledBeforeReceipts, unwritten: async () => true },
+      handledSends: { handledBeforeReceipts, words: noRowOfWords },
     });
 
     expect(accepted).toBeUndefined();
@@ -2047,7 +2116,7 @@ test("a handled attempt no release before write receipts handled keeps its card 
         asked.push(key);
         return false;
       },
-      unwritten: async () => true,
+      words: noRowOfWords,
     },
   });
 
@@ -2073,7 +2142,7 @@ test("a handled attempt answered only with this session's moved-Send reply, or n
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
       dispatch: handledDispatch(session.order, { acceptance: "legacy", createdAt, ...answer }),
-      handledSends: { handledBeforeReceipts, unwritten: async () => true },
+      handledSends: { handledBeforeReceipts, words: noRowOfWords },
     });
 
     expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });

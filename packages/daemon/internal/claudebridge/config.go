@@ -132,14 +132,14 @@
 // ok:true, or for a person's Send marked take_receipts, ok:true once a sync of the transcript
 // covers the legacy UUID's row and until then code:"take_unrecorded", each with a settled line
 // of the exact line once the sync covers it, and code:"transcript_unread" where none can. The
-// first-start rule takes a card that nothing else links to a row so by a restored user row, or the
-// queued_command attachment of an input that came mid-turn, whose words are the card's message
-// body as the line rule reads both (comparableLines in packages/contracts: pictures' markdown out,
-// each line trimmed, blank lines dropped), written no earlier than 2 s before the card's envelope
-// time, a row no journal record names; and so a person's Send's exact line that gives
-// published_at, the RFC 3339 time of its frame's envelope as the card writes it, by a row of the
-// line's own words written no earlier than 2 s before that time; a Send's line without
-// published_at is never taken so. Its rows are those of a run of a bridge that kept no journal:
+// first-start rule refuses a card that nothing else links to a row where a restored user row, or
+// the queued_command attachment of an input that came mid-turn, holds the card's message body as
+// the line rule reads both (comparableLines in packages/contracts: pictures' markdown out, each
+// line trimmed, blank lines dropped), written no earlier than 2 s before the card's envelope time,
+// a row no journal record names; and so a person's Send's exact line that gives published_at, the
+// RFC 3339 time of its frame's envelope as the card writes it, where a row of the line's own words
+// was written no earlier than 2 s before that time; a Send's line without published_at is never
+// refused so. Its rows are those of a run of a bridge that kept no journal:
 // each launch of Claude Code records, before Claude Code starts, where the transcript's files end
 // (run_start), and, once Claude Code has exited and its output is read, where they end then
 // (run_end). The rule's rows lie after such a clean end and up to where the next launch found the
@@ -156,17 +156,14 @@
 // its gaps (run_gap), before any transcript_read record covers them, and they stay the rule's rows
 // at every later start while the transcript holds them, since Envoy's stream can bring a frame of
 // that bridge's for 72 hours; a compaction drops that record once it is older than 72 hours and
-// 2 s, when no frame such a row could take can come. A start that ends before it decides its gaps
-// leaves them for the next start to decide. The cards and
-// Sends of one text that wait together for one decision are counted together, and one that comes
-// alone is counted alone, against the rows of that text no card or Send took yet: where they
-// outnumber those rows, none is taken, each gets ok:false and code:"transcript_unread" with a
-// reason that says which was written cannot be told, is never written, and no later card or Send
-// takes those rows; otherwise each takes the first of them in order. So a Send that finds the rows
-// of its words taken is refused so, never written, though an earlier take may rest on its own row.
-// Such a row of the same words that is not the Send, text typed into the pane from 2 s before the
-// message was published on among them, takes the card or line though the Send never ran. A later
-// line of a recorded take, or of a refused one, is answered from the journal. Where a line of the
+// 2 s, when no frame such a row could match can come. A start that ends before it decides its gaps
+// leaves them for the next start to decide. Such a row may be the Send's, or another input of the
+// same words, text typed into the pane from 2 s before the message was published on among them,
+// which the rule cannot tell apart: so the card or line is never written, nor answered taken,
+// whatever the count of cards and Sends of those words and of their rows. It gets ok:false and
+// code:"transcript_unread" with a reason that says whether Claude Code took it cannot be told,
+// and its refusal is recorded, so each later line of its uuid or legacy_uuid is answered so from
+// the journal, also after a restart. Where a line of the
 // legacy UUID was written to Claude Code in this bridge's life with no
 // row or echo of it recorded, or waits to be written, the exact line is not written and is
 // answered ok:false with code:"legacy_unknown" and the reason: which attempt was written is

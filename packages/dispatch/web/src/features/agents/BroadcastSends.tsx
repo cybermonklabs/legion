@@ -16,7 +16,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { deliveryOutcomeState } from "../conversation/delivery";
+import { attemptOutcome, type DeliveryOutcome, deliveryOutcome } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
@@ -115,13 +115,21 @@ function agentCount(count: number): string {
 
 /** How a made broadcast's deliveries stand, from each recipient's latest attempt (`undefined`
  *  where it has none): delivering while any is pending, then not delivered to the failed ones,
- *  then queued for the ones not running, else delivered. */
-function deliveriesText(states: readonly (DeliveryAttemptState | undefined)[]): string {
-  const count = (wanted: DeliveryAttemptState) => states.filter((state) => state === wanted).length;
+ *  then unknown for the ones whose session cannot tell whether it has the message, which reads
+ *  before the state it keeps (`attemptOutcome`), then queued for the ones not running, else
+ *  delivered. */
+function deliveriesText(attempts: readonly (DeliveryOutcome | undefined)[]): string {
+  const states = attempts.map((attempt) =>
+    attemptOutcome(attempt) === "not-yet-known" ? "unknown" : attempt?.state
+  );
+  const count = (wanted: DeliveryAttemptState | "unknown") =>
+    states.filter((state) => state === wanted).length;
   const delivering = count("pending");
   if (delivering > 0) return ` — delivering to ${agentCount(delivering)}…`;
   const failed = count("failed");
   if (failed > 0) return ` — not delivered to ${agentCount(failed)}`;
+  const unknown = count("unknown");
+  if (unknown > 0) return ` — cannot tell whether it reached ${agentCount(unknown)}`;
   const queued = count("queued");
   if (queued > 0) return ` — queued for ${agentCount(queued)} not running`;
   return " — delivered";
@@ -310,9 +318,9 @@ export function BroadcastSends({
  */
 function SentBroadcast({ created }: { created: BroadcastCreated }): ReactNode {
   const read = useQuery({ ...broadcastQuery(created.id), initialData: created }).data;
-  const states = (read.recipients ?? []).map((recipient) => {
-    const state = (recipient.message.deliveries ?? []).at(-1)?.state;
-    return state === undefined ? undefined : deliveryOutcomeState(state);
+  const attempts = (read.recipients ?? []).map((recipient) => {
+    const latest = (recipient.message.deliveries ?? []).at(-1);
+    return latest === undefined ? undefined : deliveryOutcome(latest);
   });
   const excluded = created.excluded ?? [];
   return (
@@ -325,7 +333,7 @@ function SentBroadcast({ created }: { created: BroadcastCreated }): ReactNode {
         Sent to {agentCount((created.recipients ?? []).length)}
       </Link>
       {excluded.length === 0 ? null : `, ${excluded.length} excluded`}
-      {deliveriesText(states)}
+      {deliveriesText(attempts)}
     </>
   );
 }
