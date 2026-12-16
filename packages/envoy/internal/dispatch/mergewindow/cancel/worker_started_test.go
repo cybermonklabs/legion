@@ -159,6 +159,22 @@ var startedRows = []traceCase{
 		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep"})
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
+	{"other-workflow-named-run-not-cancelled", func(t *testing.T, r *rig) {
+		a := groupRun(2401, 7, 1, 2401, ago(10))
+		deploy := groupRun(2402, 7, 1, 2401, ago(10))
+		deploy.Path, deploy.WebhooksLost = ".github/workflows/deploy.yaml", true
+		named := replacement(2403, deploy, ago(8))
+		b := groupRun(2404, 7, 2, 2404, ago(5))
+		r.gh.add(a, deploy, named, b)
+		id := r.record(startedOf("guid-b", b))
+		r.drain(r.worker("a", r.db.Pool))
+		if reads := r.runReads("a"); !slices.Equal(reads, []int64{deploy.ID}) {
+			t.Fatalf("runs %v read to judge them, want run %d alone, which the replacement's title names", reads, deploy.ID)
+		}
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", named.ID: "keep", b.ID: "keep"})
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+	}},
 	{"older-group-and-replacement", func(t *testing.T, r *rig) {
 		a := groupRun(301, 7, 1, 301, ago(10))
 		b := groupRun(303, 7, 2, 303, ago(5))

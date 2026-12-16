@@ -119,8 +119,6 @@ func (p *pass) startedFromStore(ctx context.Context, branch string, asking merge
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
 }
 
-// readStored leaves out a run whose read names another workflow file than the event's: a row names
-// a run only as an envelope did, and the decision judges the runs of the event's workflow alone.
 func (p *pass) readStored(ctx context.Context, ids []int64) ([]mergegroupcancel.Run, error) {
 	var runs []mergegroupcancel.Run
 	for _, id := range ids {
@@ -128,17 +126,24 @@ func (p *pass) readStored(ctx context.Context, ids []int64) ([]mergegroupcancel.
 		if err != nil {
 			return nil, fmt.Errorf("read recorded run %d: %w", id, err)
 		}
-		if !found {
-			continue
+		if found && p.ofWorkflow(item, "record") {
+			runs = append(runs, item.run())
 		}
-		if path.Base(item.Path) != p.ev.Workflow {
-			p.log.Warn("dispatch: merge group cancel: a recorded run is a run of another workflow; it is left out of the decision",
-				"run_id", id, "path", item.Path)
-			continue
-		}
-		runs = append(runs, item.run())
 	}
 	return runs, nil
+}
+
+// ofWorkflow is whether item, a run namedBy (a recorded row or a replacement's title) named, is a
+// run of the event's workflow file as GitHub's read of it answers, logged where it is not: what
+// names a run does not make it one of the event's workflow, and the decision judges that
+// workflow's runs alone.
+func (p *pass) ofWorkflow(item runItem, namedBy string) bool {
+	if path.Base(item.Path) == p.ev.Workflow {
+		return true
+	}
+	p.log.Warn("dispatch: merge group cancel: a run read by its ID is a run of another workflow; it is left out of the decision",
+		"run_id", item.ID, "path", item.Path, "named_by", namedBy)
+	return false
 }
 
 // askingRun is the merge_group run of branch at head, the earliest created where GitHub lists more
@@ -181,7 +186,7 @@ func (p *pass) activeRuns(ctx context.Context) ([]mergegroupcancel.Run, error) {
 }
 
 // resolveNamed is runs with each run a replacement dispatch's title names that runs leave out,
-// read by its ID (a run GitHub knows no longer is left out).
+// read by its ID (a run GitHub knows no longer, or a run of another workflow, is left out).
 func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([]mergegroupcancel.Run, error) {
 	have := make(map[int64]bool, len(runs))
 	for _, run := range runs {
@@ -204,7 +209,7 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 		if err != nil {
 			return nil, fmt.Errorf("read the run replacement %d names: %w", run.ID, err)
 		}
-		if found {
+		if found && p.ofWorkflow(resolved, "replacement") {
 			runs = append(runs, resolved.run())
 		}
 	}
