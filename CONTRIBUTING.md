@@ -75,15 +75,15 @@ Below, the head is the newest commit of your pull request.
 
 - The controller approves no run of a change under `.github/`, and says so in a comment.
   A pull request's run uses the workflow files of that pull request, so such a change could change what the run does and where it runs.
-  If the project wants the change, a Legion implementer reads your change as text and makes it again on a branch of this repository.
+  The owner decides whether the project wants the change; if so, a Legion implementer reads your change as text and makes it again on a branch of this repository.
   Its pull request credits you and links yours, and it gets the review and the approval below.
   Yours is closed once it merges.
 
 - A Legion reviewer reads each head whose checks pass, and posts its review as a comment, never as an approval.
-  Then the repository's owner, `sjawhar` on GitHub, approves that exact head or asks for changes.
+  Then the repository's owner, `sjawhar` on GitHub, approves that exact head, naming its full SHA in the approval, or asks for changes.
   No agent approves or merges your pull request before the owner approves its current head.
   A merge also needs each approval that `.github/CODEOWNERS` asks for.
-  The controller then adds that head to GitHub's merge queue, which tests it together with the changes ahead of it, with this repository's secrets and caches.
-  A push after the owner's approval needs a new review and a new approval.
+  The controller then sends that head to the project's merge path, which tests it together with the changes ahead of it, with this repository's secrets and caches.
+  A push after the owner's approval needs a new review and a new approval, and the controller dismisses the old approval.
 
 - An outside contributor cannot add labels: a maintainer adds any label that the review asks for.
