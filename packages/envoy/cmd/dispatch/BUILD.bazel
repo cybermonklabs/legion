@@ -317,6 +317,10 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
     tags = ["daily-compare"],  # keep
+    # Its tests that name a source path or the build's commit read them from the tree of the
+    # declared files made a git repository of one commit (source_tree_git, testcheckout), not from
+    # the live checkout.
+    tools = ["source_tree_git"],  # keep
     # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
@@ -487,6 +491,7 @@ go_test_part(
     ],
     deadline = 600,
     tags = ["exclusive"],
+    tools = ["source_tree_git"],
 )
 
 # CHECKOUT_BUILDS: its tests build envoy-dispatch with the declared go and module proxy and stamp
