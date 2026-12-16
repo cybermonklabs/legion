@@ -370,11 +370,12 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 }
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
-// rule holds (supervise.HoldsRole: it has not ended and it is not suspended), and that decision is
-// not stopping its process for good (supervise.ClaimView's Stopping) — a suspension, a failure, a
-// release. The owner walk reads it, so no notice but a catch-up is routed to a sub-architect whose
-// session is being stopped: such a notice goes on up the tree while the stop runs, and after it. A
-// catch-up waits for the architect of its own issue (noticeArchitect).
+// rule holds (supervise.HoldsRole: it has not failed or retired), and that decision is not
+// stopping its process (supervise.ClaimView's Stopping) — an end, a failure, a release. The owner
+// walk reads it, so no notice but a catch-up is routed to a sub-architect whose session is being
+// stopped: such a notice goes on up the tree while the stop runs. Once an end has left the claim
+// queued it holds its role again, and its notices wait for its next start. A catch-up waits for
+// the architect of its own issue (noticeArchitect).
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State) && !held.Stopping
 }

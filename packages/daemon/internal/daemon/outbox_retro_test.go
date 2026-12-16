@@ -1356,11 +1356,11 @@ func TestARootArchitectWithAQueuedRetroWakeIsNotSuspended(t *testing.T) {
 	}
 }
 
-// s25: a root architect a retro's wake resumed is stopped again before it takes the wake's task,
-// which then waits on its suspended claim, as a task of no phase does. The task says a retro after
-// a close of the tree ran within the last hour and that somebody published a message to the
-// architect's role topic, which the tree's readmission makes stale: the architect comes back for
-// the readmission's own start, and the wake's task is dropped rather than sent
+// s25: a root architect a retro's wake resumed has its session ended again before it takes the
+// wake's task, which then waits on its queued claim, as a task of no phase does. The task says a
+// retro after a close of the tree ran within the last hour and that somebody published a message
+// to the architect's role topic, which the tree's readmission makes stale: the architect comes back
+// for the readmission's own start, and the wake's task is dropped rather than sent
 // (workflowRuntime.retroWakeHolds), so its process gets the readmission's task alone.
 func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 	t.Parallel()
@@ -1371,15 +1371,16 @@ func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 	if err := r.runner.execute(r.ctx, retroWakeRow(t, root, 79)); err != nil {
 		t.Fatalf("the retro wake of %s's architect = %v, want the architect resumed", root.Key, err)
 	}
-	suspend := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "end_session", Tree: root.Tree, Role: claim.RoleArchitect,
+	end := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "end_session", Tree: root.Tree, Role: claim.RoleArchitect,
 		Generation: root.Generation, Reason: "the tree of " + root.Key + " lingers"}, time.Now())
-	suspend.ID = 80
-	// The suspension of a launch is held until the agent is ready, and acts then, before any task
-	// goes (supervise's holdSuspendUntilReady); the row is answered that it is held.
-	_ = r.runner.execute(r.ctx, suspend)
-	readyUp(r.ctx, t, architect, token)
+	end.ID = 80
+	// The end of a launch stops it at once, before its agent is ready, and the claim keeps the
+	// wake's task it holds.
+	if err := r.runner.execute(r.ctx, end); err != nil {
+		t.Fatalf("the linger's end of %s's architect = %v, want its session ended", root.Key, err)
+	}
 	if got := architect.Claim(); got.State != supervise.StateQueued || got.Pending == nil || got.Pending.Task != retroWakeTask {
-		t.Fatalf("the architect after its suspension = %s holding %+v, want it suspended holding the wake's task", got.State, got.Pending)
+		t.Fatalf("the architect after its end = %s holding %+v, want it queued holding the wake's task", got.State, got.Pending)
 	}
 	sent := len(r.promptsOf(token))
 

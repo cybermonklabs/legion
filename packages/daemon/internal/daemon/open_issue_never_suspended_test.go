@@ -282,7 +282,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 				t.Fatalf("leave %s: %v", status, err)
 			}
 			var rows int
-			op := "suspend"
+			op := "end_session"
 			if status == "done" {
 				op = "issue_close"
 			}

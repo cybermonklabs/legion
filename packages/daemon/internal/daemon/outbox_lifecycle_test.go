@@ -327,11 +327,11 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 }
 
-// An issue's close suspends its workers, and a worker the close finds in a turn is suspended once
-// that turn ends rather than in the middle of a tool call (LEGION-283): the suspend row runs, the
-// claim answers that the suspension is held, the row is retried and the worker stays working with
-// no stop; once the turn ends the worker is suspended once with its session kept, and the row's
-// retry finishes it.
+// An issue's close ends its workers' sessions, and a worker the close finds in a turn has its
+// session ended once that turn ends rather than in the middle of a tool call (LEGION-283): the
+// end_session row runs, the claim answers that it is in a turn (supervise.ErrInTurn), the row is
+// retried and the worker stays working with no stop; once the turn has ended, the row's retry ends
+// the session once, with the session kept, and finishes.
 func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -375,12 +375,12 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
 	}
-	// suspendRow is the planner's suspend rows left unfinished, and the most attempts one has had.
+	// suspendRow is the planner's end_session rows left unfinished, and the most attempts one has had.
 	suspendRow := func() (rows, attempts int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'planner'").
 			Scan(&rows, &attempts); err != nil {
-			t.Fatalf("read the planner's suspend rows: %v", err)
+			t.Fatalf("read the planner's end_session rows: %v", err)
 		}
 		return rows, attempts
 	}
@@ -390,24 +390,27 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 	clock = clock.Add(time.Second)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the close's suspends: %v", err)
+		t.Fatalf("run the close's end_session rows: %v", err)
 	}
 	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Suspend")) != 0 {
-		t.Fatalf("while its turn runs the planner is %s with %d suspend rows run %d times and %d suspensions, want working, the row run once and waiting, none",
+		t.Fatalf("while its turn runs the planner is %s with %d end_session rows run %d times and %d stops, want working, the row run once and waiting, none",
 			machine.Claim().State, rows, attempts, len(rt.CallsOf("Suspend")))
 	}
 
 	endTurn(ctx, t, machine, planner)
-	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after its turn the planner is %s on %q with %d suspensions, want suspended once with its session kept", got.State, got.Session, len(rt.CallsOf("Suspend")))
+	if got := machine.Claim(); got.State == supervise.StateQueued || len(rt.CallsOf("Suspend")) != 0 {
+		t.Fatalf("at its turn's end the planner is %s with %d stops, want its session not yet ended: no end is held for the turn", got.State, len(rt.CallsOf("Suspend")))
 	}
 	clock = clock.Add(time.Hour)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the waiting suspend: %v", err)
+		t.Fatalf("run the waiting end_session: %v", err)
 	}
-	if rows, _ := suspendRow(); rows != 0 || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after the retry the planner's suspend rows left = %d and suspensions %d, want the row finished and one suspension",
-			rows, len(rt.CallsOf("Suspend")))
+	machine.Wait()
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
+		t.Fatalf("after the row's retry the planner is %s on %q with %d stops, want its session ended once and kept", got.State, got.Session, len(rt.CallsOf("Suspend")))
+	}
+	if rows, _ := suspendRow(); rows != 0 {
+		t.Fatalf("after the retry the planner's end_session rows left = %d, want the row finished", rows)
 	}
 }
 
