@@ -822,11 +822,14 @@ func TestAStopWhoseInterruptHasNoAnswerIsNotTakenAndLeavesTheQueue(t *testing.T)
 			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "thaw"), nil, 0o600) })
 			w := r.idleWatch()
 			e := r.dialInbox()
-			e.writeLine(marked("e", cancelE, "script queued,started,init,gate:thaw,echo,assistant,result:self:1,completed"))
+			e.writeLine(marked("e", cancelE, "script queued,started,init,line:E-started,gate:thaw,echo,assistant,result:self:1,completed"))
 			turn := w.turnState("watch", true)
 			g := r.dialInbox()
 			g.writeLine(row.g)
 			r.logged("waits for the next step")
+			// The bridge has read E's started line, so the stop sends E no cancel, only the
+			// interrupt, which a Claude Code that reads one line ahead of its script reads at once.
+			r.logged(notJSONLogged("E-started"))
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			stop.noAnswer()
@@ -849,10 +852,13 @@ func TestAStopWhoseInterruptHasNoAnswerAndThatWithdrewNothingIsNotTaken(t *testi
 	r := cancelRig(t, clock, nil)
 	w := r.idleWatch()
 	e := r.dialInbox()
-	e.writeLine(marked("e", cancelE, "script queued,started,init,gate:thaw"))
+	e.writeLine(marked("e", cancelE, "script queued,started,init,line:E-started,gate:thaw"))
 	turn := w.turnState("watch", true)
-	// A stop before E is written meets its hand-over record instead, and sends no interrupt.
+	// A stop before E is written meets its hand-over record instead, and sends no interrupt; one
+	// before the bridge reads E's started line cancels E first, and Claude Code reads that line in
+	// the interrupt's place.
 	r.waitFor("Claude Code to read E", func() bool { return r.writes(cancelE) == 1 })
+	r.logged(notJSONLogged("E-started"))
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	stop.noAnswer()
