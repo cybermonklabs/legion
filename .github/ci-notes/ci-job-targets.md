@@ -171,10 +171,14 @@ A push makes a new head, and so a new group: its run starts at once, where a gro
 Over 2026-12-14T20Z to 2026-12-15T20Z that wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most.
 The new run's `targets` job then cancels the older heads' runs in its step "Cancel the runs of this pull request's older heads" (`.github/scripts/cancel-older-heads.sh`).
 It force-cancels each unfinished ci.yaml pull_request run of the pull request's head repository and branch whose head SHA is neither the pull request's current head, read from the API, nor the run's own.
+It reads the runs before the pull request, so a head pushed between the two reads is the current head it spares, never an unknown one it cancels; and it cancels nothing for a pull request that is not open, whose branch a later pull request may have taken.
 It never cancels by run id, since a late run of an older head can carry the higher id, and never a run of the current head, which, cancelled while it waits for a runner, writes no check at all.
 The step is `continue-on-error` with a 3-minute timeout, so a refused read or a spent API budget fails no check and holds the job no longer than that.
-A draft's run starts no `targets`, so a push to a draft leaves its older head's run (pr-title and ci-ok) to finish; the first run of a ready head cancels any still going.
 The key holds the number as well as the head, so two pull requests of one branch against two bases keep a group each.
+Three cases leave an older head's run to finish, each measured over the same day:
+a push to a draft, whose run starts no `targets` (2 draft runs were replaced by a new head while still drafts; the first run of a ready head cancels any still going);
+a close before the newest head's run reached its step, since tests-closed.yaml ends only the closed head's run (no close of the day's 157 found an older head's run going then);
+and a pull request from a fork, whose token cannot cancel (none of the 900 pull requests read came from a fork).
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.

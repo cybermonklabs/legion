@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Tests for cancel-older-heads.sh, the act of ci.yaml's targets step "Cancel the runs of this pull
 # request's older heads": which runs of the pull request it force-cancels, the two heads it never
-# cancels (the pull request's current head, and the head its own run tests), what a refused read
-# or cancel does, and, in the `workflow:` row, that the step ci.yaml runs makes the act's
-# force-cancel, so that a change that removes the step, or makes its `run:` stop calling the act or
-# its env: stop handing the act the pull request, fails the row. The row does not evaluate the
-# `if:` of the step or of its job.
+# cancels (the pull request's current head, and the head its own run tests), that it reads the
+# pull request after the run list and cancels nothing for a pull request that is not open, what a
+# refused read or cancel does, and, in the `workflow:` row, that the step ci.yaml runs makes the
+# act's force-cancel, so that a change that removes the step, or makes its `run:` stop calling the
+# act or its env: stop handing the act the pull request, fails the row. The row does not evaluate
+# the `if:` of the step or of its job.
 #
 # The fault-injection controls: a read of the pull request that lags the push (it names an older
-# head than the run's own), and a run whose head a newer push replaced (the read names a newer
-# head). Each is run against the real act and against a broken copy of it that drops one of its two
-# guards, and the copy must cancel the run that guard spares: so the case that says the act spares
-# it is shown able to fail.
+# head than the run's own), a run whose head a newer push replaced (the read names a newer head), a
+# push between the act's two reads, and a re-run of a closed pull request whose branch a later pull
+# request took. Each is run against the real act and against a broken copy of it that drops the
+# guard for that case (or reads the pull request first), and the copy must cancel the run the guard
+# spares: so the case that says the act spares it is shown able to fail.
 #
 # Each case runs the real scripts with a stand-in `gh` first on PATH. It answers the routes the act
 # calls - `pull`, the pull request; `runs`, ci.yaml's pull_request runs of a branch; `cancel`, a
@@ -40,8 +42,10 @@ cat > "$work/bin/gh" <<GH
 # The stand-in GitHub: it counts each route's calls in <route>.count, refuses the first
 # <route>.refuse of them (or every one, where that file holds \`always\`) with the words in
 # <route>.words, refuses a force-cancel of run <id> with the words in cancel.<id>.words, and answers
-# the rest with <route>.body, through the call's --jq filter as gh does. At each force-cancel it
-# writes to <work>/posts whether the act's log, <work>/out, already holds \`cancel <run id> ...\`.
+# the rest with <route>.body, through the call's --jq filter as gh does; the pull request with
+# pull.after-runs.body instead, where it exists, once the run list has been read (a push between
+# the two reads). At each force-cancel it writes to <work>/posts whether the act's log, <work>/out,
+# already holds \`cancel <run id> ...\`.
 set -euo pipefail
 echo "\$*" >> "$work/calls"
 case "\$*" in
@@ -78,6 +82,9 @@ for argument in "\$@"; do
   previous=\$argument
 done
 body=$work/\$route.body
+if [ "\$route" = pull ] && [ -e "$work/pull.after-runs.body" ] && [ -e "$work/runs.count" ]; then
+  body=$work/pull.after-runs.body
+fi
 [ -e "\$body" ] || exit 0
 if [ -n "\$filter" ]; then
   jq -r "\$filter" "\$body"
@@ -110,11 +117,12 @@ older=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 new=cccccccccccccccccccccccccccccccccccccccc
 
-# pull <head sha> [<head repository>]: the pull request as GitHub's REST answer has it. A head
-# repository of `null` is a deleted fork's.
+# pull <head sha> [<head repository> [<state>]]: the pull request as GitHub's REST answer has it. A
+# head repository of `null` is a deleted fork's.
 pull() {
   jq -nc --argjson number "$number" --arg sha "$1" --arg branch "$branch" --arg repository "${2:-o/r}" \
-    '{number: $number, state: "open", head: {sha: $sha, ref: $branch,
+    --arg state "${3:-open}" \
+    '{number: $number, state: $state, head: {sha: $sha, ref: $branch,
       repo: (if $repository == "null" then null else {full_name: $repository} end)}}'
 }
 # runs <id> <head sha> <status> [<repository> [<branch>]]...: ci.yaml's runs as the REST list of a
@@ -144,7 +152,8 @@ act() {
   if [ $# -gt 0 ] && [[ $1 == */* ]]; then script=$1; shift; fi
   set +e
   (cd "$repo_root" && env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GH_RETRY_SECONDS=0 \
-    PR_NUMBER="$number" HEAD_SHA="$new" RUN_ID=103 "$@" timeout 60 "$script") > "$work/out" 2>&1
+    PR_NUMBER="$number" HEAD_SHA="$new" HEAD_REF="$branch" HEAD_REPOSITORY=o/r RUN_ID=103 "$@" \
+    timeout 60 "$script") > "$work/out" 2>&1
   status=$?
   set -e
   out=$(cat "$work/out")
@@ -165,6 +174,8 @@ check "it read ci.yaml's pull_request runs of the pull request's head branch onc
   "$(is "$(reads runs)" 1)"
 check "  as a GET with event=pull_request, branch=$branch and the newest 100" \
   "$(contains "$(cat "$work/calls")" "--method GET repos/o/r/actions/workflows/ci.yaml/runs -f event=pull_request -f branch=$branch -f exclude_pull_requests=true -f per_page=100")"
+check "it read the list before the pull request" \
+  "$(is "$(grep -n -m1 actions/workflows "$work/calls" | cut -d: -f1)/$(grep -n -m1 /pulls/ "$work/calls" | cut -d: -f1)" 1/2)"
 check "it force-cancels the older heads' unfinished runs, 101 and the late 105" \
   "$(is "$(calls "runs/101/force-cancel")/$(calls "runs/105/force-cancel")" 1/1)"
 check "and only those two" "$(is "$(calls force-cancel)" 2)"
@@ -225,6 +236,34 @@ check "it keeps its own run, 105" "$(is "$(lines "keep 105 $old: the head of thi
 check "it force-cancels the oldest head's run alone" \
   "$(is "$(calls "runs/101/force-cancel")/$(calls force-cancel)" 1/1)"
 
+echo "case: fault injection: a head pushed between the two reads is the current head, never a stranger"
+# This run, 105, tests the old head. GitHub took the push of the new head, and created its run, 110,
+# just before the act listed the runs: the pull request names the old head to a read made before
+# the list, and the new head to one made after it.
+fresh
+answers pull "$(pull "$old")"
+answers pull.after-runs "$(pull "$new")"
+answers runs "$replaced_runs"
+act HEAD_SHA="$old" RUN_ID=105
+check "the act ends green" "$(is "$status" 0)"
+check "it never force-cancels the new head's run, 110" "$(is "$(calls "runs/110/force-cancel")" 0)"
+check "  and keeps it as the current head" "$(is "$(lines "keep 110 $new: the current head of the pull request")" 1)"
+check "it force-cancels the oldest head's run alone" \
+  "$(is "$(calls "runs/101/force-cancel")/$(calls force-cancel)" 1/1)"
+
+# closed: pull request 9800 was closed at the old head, and a later pull request of the same branch
+# has a run, 120, at the new head; this run, 105, is a re-run of the closed pull request's run.
+closed_runs=$(runs 101 "$older" in_progress 105 "$old" in_progress 120 "$new" in_progress)
+
+echo "case: fault injection: a re-run of a closed pull request cancels nothing"
+fresh
+answers pull "$(pull "$old" o/r closed)"
+answers runs "$closed_runs"
+act HEAD_SHA="$old" RUN_ID=105
+check "the act ends green" "$(is "$status" 0)"
+check "it says the pull request is closed" "$(is "$(lines "pull request #$number is closed, so no run is cancelled")" 1)"
+check "it cancels nothing, the later pull request's run 120 above all" "$(is "$(calls force-cancel)" 0)"
+
 # broken <name> <text> <replacement>: a copy of the act, beside a copy of gh-read.sh, with the one
 # place that holds the text replaced, its path in `copy`. A text the act does not hold exactly once
 # fails a check, leaves `copy` empty and returns 1.
@@ -264,6 +303,28 @@ if broken no-own-guard "$own_guard" ''; then
   check "the copy force-cancels this run, 103, which the act spares" "$(is "$(calls "runs/103/force-cancel")" 1)"
 fi
 
+echo "case: control: a copy of the act that reads the pull request before the list cancels the new head"
+if broken pull-first $'list_runs\nread_pull\n' $'read_pull\nlist_runs\n'; then
+  fresh
+  answers pull "$(pull "$old")"
+  answers pull.after-runs "$(pull "$new")"
+  answers runs "$replaced_runs"
+  act "$copy" HEAD_SHA="$old" RUN_ID=105
+  check "the copy force-cancels the new head's run, 110, which the act spares" \
+    "$(is "$(calls "runs/110/force-cancel")" 1)"
+fi
+
+echo "case: control: a copy of the act that acts on a closed pull request cancels another one's run"
+# shellcheck disable=SC2016 # the act's own text, which no shell here expands
+if broken no-open-guard 'if [ "$state" != open ]; then' 'if false; then'; then
+  fresh
+  answers pull "$(pull "$old" o/r closed)"
+  answers runs "$closed_runs"
+  act "$copy" HEAD_SHA="$old" RUN_ID=105
+  check "the copy force-cancels the later pull request's run, 120, which the act spares" \
+    "$(is "$(calls "runs/120/force-cancel")" 1)"
+fi
+
 echo "case: a 500 the next attempt of the ladder gets past leaves the act doing its work"
 fresh
 answers pull "$(pull "$new")"
@@ -281,7 +342,7 @@ answers runs "$(runs 101 "$older" in_progress 103 "$new" in_progress)"
 refuses pull always 'gh: Server Error (HTTP 500)'
 act
 check "the act fails" "$(is "$status" 1)"
-check "gh-read.sh made its three attempts, and the act read no list" "$(is "$(reads pull)/$(reads runs)" 3/0)"
+check "gh-read.sh made its three attempts, after the one list" "$(is "$(reads pull)/$(reads runs)" 3/1)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 check "it says UNKNOWN, naming the read" \
   "$(is "$(lines "::error::UNKNOWN: read refused: pull request #$number, at every attempt gh-read.sh made, so no run is cancelled")" 1)"
@@ -293,7 +354,7 @@ answers runs "$(runs 101 "$older" in_progress 103 "$new" in_progress)"
 refuses runs always 'gh: Server Error (HTTP 502)'
 act
 check "the act fails" "$(is "$status" 1)"
-check "gh-read.sh made its three attempts" "$(is "$(reads runs)" 3)"
+check "gh-read.sh made its three attempts, and the act read no pull request" "$(is "$(reads runs)/$(reads pull)" 3/0)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 check "it says UNKNOWN, naming the list" \
   "$(contains "$out" "^::error::UNKNOWN: read refused: ci.yaml's pull_request runs of $branch")"
@@ -328,12 +389,22 @@ answers pull "$(pull "$new" null)"
 answers runs "$(runs 101 "$older" in_progress 103 "$new" in_progress)"
 act
 check "the act fails" "$(is "$status" 1)"
-check "it says UNKNOWN, naming the deleted fork" \
-  "$(contains "$out" "^::error::UNKNOWN: pull request #$number names no head repository (a deleted fork's), so no run is cancelled")"
-check "it read no list and cancels nothing" "$(is "$(reads runs)/$(calls force-cancel)" 0/0)"
+check "it says UNKNOWN, naming the missing repository" \
+  "$(contains "$out" "^::error::UNKNOWN: pull request #$number names the head (no repository):$branch, where the event names o/r:$branch, so no run is cancelled")"
+check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 
-for setting in HEAD_SHA=cccc PR_NUMBER= RUN_ID=abc; do
-  echo "case: an input that is no SHA, number or run id is refused before any call ($setting)"
+echo "case: a pull request whose head branch is not the event's cancels nothing"
+fresh
+answers pull "$(pull "$new")"
+answers runs "$(runs 101 "$older" in_progress o/r other-branch 103 "$new" in_progress o/r other-branch)"
+act HEAD_REF=other-branch
+check "the act fails" "$(is "$status" 1)"
+check "it says UNKNOWN, naming both heads" \
+  "$(contains "$out" "^::error::UNKNOWN: pull request #$number names the head o/r:$branch, where the event names o/r:other-branch")"
+check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
+
+for setting in HEAD_SHA=cccc PR_NUMBER= RUN_ID=abc HEAD_REF= HEAD_REPOSITORY=o; do
+  echo "case: an input that is no SHA, number, run id, branch or owner/name is refused before any call ($setting)"
   fresh
   answers pull "$(pull "$new")"
   act "$setting"
@@ -356,7 +427,8 @@ fresh
 answers pull "$(pull "$new")"
 answers runs "$(runs 101 "$older" in_progress 103 "$new" in_progress)"
 run_step "$ci_yaml" pull_request GITHUB_EVENT_NAME=pull_request GITHUB_RUN_ID=103 GITHUB_REPOSITORY=o/r \
-  github.event.pull_request.number="$number" github.event.pull_request.head.sha="$new"
+  github.event.pull_request.number="$number" github.event.pull_request.head.sha="$new" \
+  github.event.pull_request.head.ref="$branch" github.event.pull_request.head.repo.full_name=o/r
 check "the step ends green" "$(is "$status" 0)"
 check "it read the pull request by the number the event names" "$(is "$(calls "repos/o/r/pulls/$number")" 1)"
 check "it makes one write, the force-cancel of the older head's run" \
