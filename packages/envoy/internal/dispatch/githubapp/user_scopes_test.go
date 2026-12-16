@@ -47,7 +47,7 @@ func TestGitHubAuthorityUserScopesAndSuccessorHistory(t *testing.T) {
 					fmt.Fprint(w, `{"id":3130,"visibility":"public"}`)
 				}
 			}})
-			_, pem := testKeyPEM(t)
+			_, pem := githubtest.Key(t)
 			clients := make([]*Client, 2)
 			for index := range clients {
 				client, err := New(&auth.AppConfig{ClientID: "Iv1.quota", PEM: pem}, base, WithLimits(limits))

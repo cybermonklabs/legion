@@ -24,10 +24,8 @@ A run that reports nothing is no proof on its own: the check runs at a garbage c
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
 CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), under `--config=race`:
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
-The same `env` reaches the package's targets in two plain units of `envoy-go` for what the race build leaves out or shrinks:
-`envoy-go/race-impossible` ("Test what the race build cannot run at all or at full size") for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and `envoy-go/alone` ("Test the timing-sensitive and xid-window rows, alone") for the xid window rows.
-Both are slow suites:
-merge groups request every eligible target of each suite, and a pull request runs neither.
+The same `env` reaches the package's plain targets, which the test legs run as Bazel targets (`.github/ci-notes/ci-job-test-arm64.md`) on every route whose selection holds them, pull requests included (`.github/scripts/ci-targets/targets.py`):
+`docs_test` itself; `docs_norace_test` for what the race build leaves out or shrinks, the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue; and `docs_alone_test` for the xid window rows, which Bazel runs alone on its runner (`exclusive`).
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
