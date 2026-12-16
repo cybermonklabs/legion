@@ -1,5 +1,5 @@
-load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
-load("//bazel/sh:defs.bzl", "step_test")
+load("@gazelle//:def.bzl", "gazelle")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
@@ -41,18 +41,27 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
-# The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
-# 0.54.0's own test rule, which runs the same Gazelle with the same configuration (update, -mode
-# diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
-# BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
-# BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
-# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
+# The runner //:gazelle_test runs: the same Gazelle with the same configuration as //:gazelle, in
+# update's diff mode, which `bazel run --config=ci //:gazelle -- -mode=diff` gives too.
 # keep
-gazelle_test(
+gazelle(
+    name = "gazelle_diff",
+    mode = "diff",
+)
+
+# The Gazelle diff (bazel/gazelle-diff.sh): Gazelle runs over a copy of the tree, every Go and BUILD
+# file of which is in this test's data, so a change to any file reaches it, and an identical tree
+# reuses its result. It runs in test-arm64.
+# keep
+harness_test(
     name = "gazelle_test",
     timeout = "moderate",
-    data = [":tree"],
-    workspace = "//:BUILD.bazel",
+    src = "//bazel:gazelle-diff.sh",
+    args = ["$(rlocationpath :gazelle_diff)"],
+    data = [
+        ":gazelle_diff",
+        ":tree",
+    ],
 )
 
 # The Bazel version is an input of every test target through its macro.

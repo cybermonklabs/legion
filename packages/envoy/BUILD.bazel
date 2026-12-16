@@ -993,7 +993,8 @@ harness_test(
 # which it inherits, which the smoke test, the notices check and the held-port image read. The tests
 # that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
 # //packages/envoy:smoke_image_notices, and through the held-port image
-# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
+# //packages/envoy/infra/host:host_pulumilive_test), so a change to an input of the image reaches
+# them too.
 # Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
 # keep
 step_test(

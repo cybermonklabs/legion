@@ -1779,10 +1779,6 @@
       "uncached_seconds": 0,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/internal/session:session_stale_bound_ten_runs_then_package_test": {
-      "uncached_seconds": 198.2,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/internal/session:session_test": {
       "uncached_seconds": 85.4,
       "uncached_runs": ["49384048764"]
