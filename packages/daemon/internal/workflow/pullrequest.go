@@ -503,17 +503,13 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 
 // ownPullRequestReady raises the workflow core's pull_request event of pr for s's task, wherever it
 // stands, under the key of kind's observation of pr at at, GitHub's clock of the fact
-// (pullRequestEventKey), which is also the event's source time: the core alone judges where the
-// task stands, and moves it on its implementer's held completion only where it stands in
-// implementing and pr is that task's own pull request (ownOfTask) at that completion's commit, and
-// tells the architect of another head where tells. Another pull request on the branch, and a linked
-// pull request, move nothing (dispatch://INFRA-5910 decision 5).
+// (pullRequestEventKey), which is also the event's source time. The core alone decides: it moves
+// the task on its implementer's held completion only where the task stands in implementing and pr
+// is the task's own pull request, the one its State holds, at that completion's commit, and tells
+// the architect of another head where tells. Another pull request on the branch, and a linked pull
+// request, move nothing (dispatch://INFRA-5910 decision 5).
 func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
-	own, err := e.ownOfTask(ctx, tx, s, pr)
-	if err != nil {
-		return err
-	}
-	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at)
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, at)
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's

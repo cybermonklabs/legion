@@ -12,6 +12,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -86,6 +87,9 @@ type Engine interface {
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
 	// WorkingCopyArg is the working copy a task names for a pull request on branch.
 	WorkingCopyArg(issue record.Issue, branch string) string
+	// RepositoryRenames is the deployment's repository equivalence, under which the loader spells the
+	// task's own pull request as a pull request event spells it (Core.spelledAs).
+	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.

@@ -77,8 +77,10 @@ func toldAt(id core.EffectID, head string) Effect {
 		"When the work should not go on, decide LEG-7's phase as for a pull request closed without merging."}}
 }
 
-func pullRequestAt(at core.Time, pr PullRequest, own, tells bool) Event {
-	return NewPullRequest(at, PullRequestEvent{Task: "a", PullRequest: pr, Own: own, Tells: tells})
+// pullRequestAt is a pull request event of task a's pr. It names no Own: the core derives whether pr
+// is the task's own pull request from the State it applies to (ownPullRequest).
+func pullRequestAt(at core.Time, pr PullRequest, tells bool) Event {
+	return NewPullRequest(at, PullRequestEvent{Task: "a", PullRequest: pr, Tells: tells})
 }
 
 func atPullRequest(s State, pr PullRequest) State {
@@ -90,6 +92,9 @@ func heldSequences() []sequence {
 	closedAtCommit.State = PullRequestClosed
 	another := heldPullRequest("h2")
 	another.Number = 43
+	otherRepository := heldPullRequest("h2")
+	otherRepository.Repo = "other/widgets"
+	noneRecorded := atPullRequest(held(), PullRequest{})
 	stacked := heldPullRequest("h2")
 	stacked.State, stacked.MergedIntoIssueBase = PullRequestMerged, true
 	lingering := with(held(), func(s *State) { s.Lingers = true })
@@ -115,9 +120,9 @@ func heldSequences() []sequence {
 			start: heldAt("h1"),
 			steps: []step{
 				{NewReport(200, unread(implementerReport())), held(), []Effect{toldAt(1, "h1")}},
-				{pullRequestAt(300, heldPullRequest("h3"), true, true), with(atPullRequest(held(), heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
+				{pullRequestAt(300, heldPullRequest("h3"), true), with(atPullRequest(held(), heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
 					[]Effect{toldAt(2, "h3")}},
-				{pullRequestAt(400, heldPullRequest("h2"), true, true), with(atPullRequest(held(), heldPullRequest("h2")), func(s *State) {
+				{pullRequestAt(400, heldPullRequest("h2"), true), with(atPullRequest(held(), heldPullRequest("h2")), func(s *State) {
 					s.MovedAt = 400
 					s.Tasks[0].At = 3
 					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
@@ -135,15 +140,31 @@ func heldSequences() []sequence {
 			control: "Tells is not read, so a head already told is told again",
 			start:   held(),
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h1"), true, false), held(), nil},
+				{pullRequestAt(300, heldPullRequest("h1"), false), held(), nil},
 			},
 		},
 		{
 			name:    "a pull request event of a pull request that is not the task's own moves nothing and changes nothing",
-			control: "Own is not read, so another pull request at the completion's commit moves the task on",
+			control: "the core does not compare the event's pull request with the one State holds, so another pull request at the completion's commit moves the task on",
 			start:   held(),
 			steps: []step{
-				{pullRequestAt(300, another, false, true), held(), nil},
+				{pullRequestAt(300, another, true), held(), nil},
+			},
+		},
+		{
+			name:    "a pull request event of the same number in another repository is not the task's own and changes nothing",
+			control: "the core compares the event's pull request with State's by number alone, so a pull request of another repository at the completion's commit moves the task on",
+			start:   held(),
+			steps: []step{
+				{pullRequestAt(300, otherRepository, true), held(), nil},
+			},
+		},
+		{
+			name:    "a pull request event where State holds no pull request is no task's own and changes nothing",
+			control: "the core takes a pull request event as the task's own where State holds none, so it moves the task on at the completion's commit",
+			start:   noneRecorded,
+			steps: []step{
+				{pullRequestAt(300, heldPullRequest("h2"), true), noneRecorded, nil},
 			},
 		},
 		{
@@ -151,7 +172,7 @@ func heldSequences() []sequence {
 			control: "the test of the implementer's completion removed, so the event tells of a completion no row holds",
 			start:   heldAt("h1"),
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h3"), true, true), heldAt("h3"), nil},
+				{pullRequestAt(300, heldPullRequest("h3"), true), heldAt("h3"), nil},
 			},
 		},
 		{
@@ -159,7 +180,7 @@ func heldSequences() []sequence {
 			control: "the test of where the task stands removed, so the event moves a task at testing on",
 			start:   pastImplementing,
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h2"), true, true), atPullRequest(pastImplementing, heldPullRequest("h2")), nil},
+				{pullRequestAt(300, heldPullRequest("h2"), true), atPullRequest(pastImplementing, heldPullRequest("h2")), nil},
 			},
 		},
 		{
@@ -167,8 +188,8 @@ func heldSequences() []sequence {
 			control: "the move on a pull request event does not read Lingers; and the notice of another head reads it",
 			start:   lingering,
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h2"), true, true), atPullRequest(lingering, heldPullRequest("h2")), nil},
-				{pullRequestAt(400, heldPullRequest("h3"), true, true), with(atPullRequest(lingering, heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
+				{pullRequestAt(300, heldPullRequest("h2"), true), atPullRequest(lingering, heldPullRequest("h2")), nil},
+				{pullRequestAt(400, heldPullRequest("h3"), true), with(atPullRequest(lingering, heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
 					[]Effect{toldAt(2, "h3")}},
 			},
 		},
@@ -177,7 +198,7 @@ func heldSequences() []sequence {
 			control: "the notice names the claim the step's start ran under",
 			start:   checkerCompleted,
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h3"), true, true), with(atPullRequest(checkerCompleted, heldPullRequest("h3")), func(s *State) { s.LastEffect = 1 }),
+				{pullRequestAt(300, heldPullRequest("h3"), true), with(atPullRequest(checkerCompleted, heldPullRequest("h3")), func(s *State) { s.LastEffect = 1 }),
 					[]Effect{toldAt(1, "h3")}},
 			},
 		},
@@ -186,7 +207,7 @@ func heldSequences() []sequence {
 			control: "the move on a pull request event does not ask whether the pull request lets an implementation move",
 			start:   held(),
 			steps: []step{
-				{pullRequestAt(300, closedAtCommit, true, true), atPullRequest(held(), closedAtCommit), nil},
+				{pullRequestAt(300, closedAtCommit, true), atPullRequest(held(), closedAtCommit), nil},
 			},
 		},
 		{

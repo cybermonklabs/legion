@@ -145,7 +145,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s); err == nil {
+			s.PullRequest = c.spelledAs(s.PullRequest, e.PullRequest.PullRequest)
+		}
 	case workflow.EventSettle:
 		if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
 			err = c.subjectOf(ctx, tx, *issue, stored, s.Tasks[i].ID, &s)
@@ -155,6 +157,19 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+// spelledAs is own, the pull request read for a pull request event's task, with its repository
+// spelled as event, the event's pull request, spells it where the two are one pull request under the
+// configured renames (the engine's samePullRequest): the record keeps the issue's spelling (the
+// engine's issueSpelling) while a fact names the repository as GitHub does, and the core's Own
+// (workflow's ownPullRequest) is identity. Save writes no State.PullRequest, so the spelling stays
+// in the step.
+func (c Core) spelledAs(own, event workflow.PullRequest) workflow.PullRequest {
+	if own.State != "" && own.Number == event.Number && c.flow.RepositoryRenames().Same(own.Repo, event.Repo) {
+		own.Repo = event.Repo
+	}
+	return own
 }
 
 // reportTask is the task r is of, as the core scopes a report: the task it names; else the task of

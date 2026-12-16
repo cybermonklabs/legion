@@ -58,7 +58,9 @@
 //     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
 //     (each merge forward of the same stretch of work that landed before it, oldest first) and
-//     Withdrawn. A MergeForward whose Head is "" is no ask.
+//     Withdrawn. A MergeForward whose Head is "" is no ask. Where the configured repository renames
+//     name PullRequest and a pull request event's pull request one pull request, the loader spells
+//     PullRequest's Repo as the event's pull request spells it.
 //   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
 //     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
 //     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
@@ -243,11 +245,9 @@
 //     task, wherever the task stands (workflow's pullRequestOpened and pullRequestSynchronized:
 //     the core alone judges where it stands), applied after that handler's write of the record.
 //     Task, the task whose branch it is on (workflow's pullRequestScope); PullRequest, the pull
-//     request as that write left it, every field as State's; Own, whether it is that task's own
-//     (workflow's ownOfTask: the pull request its applicable run names, else the task's own before
-//     any run, compared under the configured repository renames); Tells, whether a pull request
-//     open at another head than a held completion's commit is told: true for an opened or a reopen
-//     other than the one the completion route applies for its own read
+//     request as that write left it, every field as State's; Tells, whether a pull request open at
+//     another head than a held completion's commit is told: true for an opened or a reopen other
+//     than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
 //
 // # Effects
@@ -653,10 +653,12 @@
 // at a step whose work stands moves on, carrying its row's report, at reviewing only on an approval
 // of its pull request's head.
 //
-// A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
-// p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
-// implementing and row, the implementer's row at rolePlace(T, implementer), holds a completion (a
-// Commit or a Record): at p's Head equal to row's Commit, T moves on as a report's move does,
+// A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
+// is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
+// request has its Repo and its Number). Otherwise PullRequest becomes p's, the write its handler
+// made, and T, the task p.Task names, is judged where it stands in implementing and row, the
+// implementer's row at rolePlace(T, implementer), holds a completion (a Commit or a Record): at p's
+// Head equal to row's Commit, T moves on as a report's move does,
 // carrying row's report under the implement word, telling Owner phase-finished and ending row's run,
 // where the tree does not linger and PullRequest lets an implementation move, and MovedAt is t; at
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.

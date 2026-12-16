@@ -587,9 +587,7 @@ func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	if r.IntN(5) == 0 {
 		pr.Number++
 	}
-	own := is.PullRequest.State != "" && pr.Repo == is.PullRequest.Repo && pr.Number == is.PullRequest.Number
-	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr, Own: own,
-		Tells: r.IntN(2) == 0})
+	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr, Tells: r.IntN(2) == 0})
 }
 
 // ref is an entry of the table, or now and then an identity it holds no entry of.
