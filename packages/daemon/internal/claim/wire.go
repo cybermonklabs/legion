@@ -123,9 +123,8 @@ const (
 )
 
 // TurnCodeCyberPolicy is the one class of a refused turn the daemon reads off its report
-// (TurnOutcomeRequest.Code): OpenAI refused the session's content for cyber policy, or Oh My Pi
-// held a request after such a refusal. It is Oh My Pi's own word for the class, the `code` its
-// prompt_result carries for the same refusal.
+// (TurnOutcomeRequest.Code): OpenAI refused the session's content for cyber policy. It is Oh My
+// Pi's own word for the class, the `code` its prompt_result carries for the same refusal.
 const TurnCodeCyberPolicy = fault.CyberPolicy
 
 // TurnOutcomeCaller is one of the two identities a turn outcome is reported under, and the type

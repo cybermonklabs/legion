@@ -34,14 +34,14 @@ const (
 // cybermonklabs/oh-my-pi at the pinned tag); pi-legion classifies a refused turn with the host's
 // own `isCyberPolicyRefusal`, the classifier that sets that code (packages/pi-legion/src/turn-outcome.ts).
 const (
-	// codeCyberPolicy is OpenAI refusing the session's content for cybersecurity risk, or Oh My Pi
-	// holding the request because such a refusal earlier in the session still holds OpenAI's
-	// routes. Oh My Pi sends it with retryable false and with whatever status a gateway relayed the
-	// refusal under, a 503 or a 400 among them. It clears, as every model failure Oh My Pi falls
-	// back from does: the turn goes on in the same session on the next model of its chain, and the
-	// refused model waits out a fixed cooldown that only its time ends (no prompt, message or input
-	// ends it); the session goes back to that model once it is over. Oh My Pi's router keeps that
-	// cooldown and makes that return (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
+	// codeCyberPolicy is OpenAI refusing the session's content for cybersecurity risk. Oh My Pi
+	// sends it with retryable false and with whatever status a gateway relayed the refusal under, a
+	// 503 or a 400 among them. It clears, as every model failure Oh My Pi falls back from does: the
+	// turn goes on in the same session on a model of another family in its chain, where one is
+	// left, passing over every OpenAI model and every chat model whose family the catalog cannot
+	// tell; where none is left, the turn ends refused. Oh My Pi cools no route for the refusal and
+	// keeps nothing of it past that turn (session/refusal-scope.ts of cybermonklabs/oh-my-pi at the
+	// pinned tag).
 	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
 	// prompt's turn and on the report of a turn that ran none alike, and the cause names it, so the
 	// notice at providerErrorRunTold says which refusal the run is made of.
@@ -233,10 +233,10 @@ type providerErrorClass struct {
 // counts toward the run whose sixth turn tells the controller.
 //
 // A cyber-policy refusal (codeCyberPolicy) is transient whatever its status, a
-// 400 among them: the plugin has already moved the session to the next model of
-// its chain, and the refused model's cooldown ends by its time alone. It is
-// named by its class, so a run of them tells the controller which refusal it is
-// made of.
+// 400 among them: Oh My Pi goes on with the refused turn on a model of its
+// chain that cannot be OpenAI's, where it holds one, and cools no route for it.
+// It is named by its class, so a run of them tells the controller which refusal
+// it is made of.
 func classifyProviderError(status int, code string) providerErrorClass {
 	f := fault.ProviderTurn(status, code, nil)
 	class := providerErrorClass{cause: f.Err.Error()}
