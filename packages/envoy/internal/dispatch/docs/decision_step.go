@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -160,16 +163,31 @@ func (s *DecisionStep) OwedTotal() *int64 {
 //     shape's asks stand in a decisions document, which the first part counts;
 //   - a list of gated steps that holds `decisions` is a projects row whose gated_steps does.
 //
+// It reads them in one read-only transaction under its bounds (decisionCountBegin). A count they
+// end answers PostgreSQL's error, counts nothing, and leaves the step's last count standing, and
+// the next tick counts again (recountOwed).
+//
 // kept for one release: decisions-step
-func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOwed, error) {
+func countDecisionStepOwed(ctx context.Context, pool *store.Pool) (DecisionStepOwed, error) {
+	ctx, cancel := context.WithTimeout(ctx, decisionCountTransactionTimeout+decisionCountClientMargin)
+	defer cancel()
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: decisionCountBegin})
+	if err != nil {
+		return DecisionStepOwed{}, fmt.Errorf("count what the decisions step owes: %w", err)
+	}
+	defer func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), decisionCountRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
 	var owed DecisionStepOwed
-	if err := q.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		select (select count(*) from decisions_documents()), -- kept for one release: decisions-documents-fn
 		       (select count(*) from projects p where 'decisions' = any(p.gated_steps))
 	`).Scan(&owed.DecisionsDocuments, &owed.GatedStepsLists); err != nil {
 		return DecisionStepOwed{}, fmt.Errorf("count what the decisions step owes: %w", err)
 	}
-	work, err := graphcensus.ReadRestoreWork(ctx, q)
+	work, err := graphcensus.ReadRestoreWork(ctx, tx)
 	if err != nil {
 		return DecisionStepOwed{}, fmt.Errorf("count what the decisions step owes: %w", err)
 	}
@@ -181,6 +199,45 @@ func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOw
 	owed.Total = owed.DecisionsDocuments + owed.AnswersLeftSpec + owed.GatedStepsLists
 	return owed, nil
 }
+
+// The bounds of the count's transaction (countDecisionStepOwed), which keep it within the 2.5 s a
+// transaction of Dispatch keeps after a failover, on the work the server does in it:
+//   - decisionCountTransactionTimeout is its transaction_timeout, which ends the whole transaction;
+//   - decisionCountStatementTimeout is the statement_timeout of each of its two reads;
+//   - decisionCountClientMargin puts the client's deadline that far past the transaction bound, so
+//     PostgreSQL's own timer ends the count first and the client reads its error;
+//   - decisionCountRollbackTimeout bounds the rollback of a count that failed, on a context the
+//     count's own deadline does not end.
+//
+// The count's reads read whole tables, so no smaller read stands for them, and their time grows
+// with those tables: decisions_documents() reads every document, and the restore's finder every
+// question ask that names a block with its answer state. On the recipe's fixture, cold (shared
+// buffers emptied, each page read charged at production's 0.687 ms), the first read took 5,691
+// pages, 3.93 s, and the finder 4,285 pages, 2.99 s, 6.4 s for the count; warm, 40 ms. So after a
+// failover a count its bounds end has read part of them into memory, and the next ticks' counts
+// read that part warm and go on until one completes.
+//
+// kept for one release: decisions-step
+const (
+	decisionCountTransactionTimeout = 2250 * time.Millisecond
+	decisionCountStatementTimeout   = 2 * time.Second
+	decisionCountClientMargin       = 250 * time.Millisecond
+	decisionCountRollbackTimeout    = 500 * time.Millisecond
+)
+
+// decisionCountBegin is the begin of the count's transaction with its bounds armed, before any
+// other statement: one query of the simple protocol, which pgx sends for a begin query that carries
+// no argument (pgx.TxOptions.BeginQuery). The count writes nothing, so its transaction is read
+// only. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
+// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+//
+// kept for one release: decisions-step
+var decisionCountBegin = strings.Join([]string{
+	"begin isolation level read committed read only",
+	"set local transaction_timeout = 0",
+	"set local transaction_timeout = " + strconv.FormatInt(decisionCountTransactionTimeout.Milliseconds(), 10),
+	store.StatementTimeoutSetting(decisionCountStatementTimeout),
+}, "; ")
 
 // NewDecisionStep is the step of a process serving commit, the commit it registers
 // (processes.Instance.Commit), over database, logging through logger: nil writes each line where

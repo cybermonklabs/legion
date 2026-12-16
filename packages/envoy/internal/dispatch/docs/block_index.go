@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -808,26 +807,42 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 // a row that held no project, the vector trigger copies the vector into its project's meaning
 // vector partition (refs.WindowHNSWInserts).
 //
-// windowWorkTimeout is the server's bound on a window transaction: the statement_timeout its
-// statements run under, what is left of it from the transaction's start (windowTransaction), and
-// the bound of the wait for its owner's lock. A statement past it that rewrites a row holding a
-// vector ends only once that row's HNSW inserts end, since pgvector checks for no interrupt and
-// PostgreSQL reads each index page synchronously inside a critical section (one cold row's
-// statement read 1,018 to 2,735 blocks in two diagnostic runs): so a statement rewrites one such row,
-// and the bound ends the parts that do check, lock waits and the coverage triggers' statements, and
-// makes PostgreSQL decide the outcome. windowClientDeadline is the client's deadline, past
-// windowWorkTimeout so that PostgreSQL's answer comes first and the outcome is known, and
-// windowRollbackBudget the time left past it for the rollback.
+// windowWorkTimeout bounds the wait for a window transaction's owner lock, which runs before the
+// transaction begins, in tries that are each an implicit transaction of their own (windowTransaction).
+//
+// The bounds of the transaction itself, from its begin, which keep it within the 2.5 s a
+// transaction of Dispatch keeps after a failover, on the work the server does in it:
+//   - windowStatementTimeout is the statement_timeout its statements run under;
+//   - windowTransactionTimeout is its transaction_timeout, which ends the whole transaction where no
+//     statement's timer reaches: its commit, a stall of the client between two statements, and a
+//     timer a role's, a database's or a connection's default arms at the begin, which a positive
+//     value leaves running and only 0 stops;
+//   - windowClientDeadline is the client's deadline, past both, so PostgreSQL's answer comes first
+//     and the outcome is known, and windowRollbackBudget the time left past it for the rollback.
+//
+// A statement past a bound that rewrites a row holding a vector ends only once that row's HNSW
+// inserts end, since pgvector checks for no interrupt and PostgreSQL reads each index page
+// synchronously inside a critical section: so a statement rewrites one such row, whose inserts are
+// the floor of the transaction's time, and the bounds end the parts that do check, lock waits and
+// the coverage triggers' statements, and make PostgreSQL decide the outcome. On the recipe's
+// fixture, cold (shared buffers emptied, each page read charged at production's 0.687 ms), 64
+// prewrites of one row, 16 of each window kind, read 1,628 to 2,353 pages of embeddings_cosine
+// each and an ask's or a message's own index 286 to 695 more; the prewrite statement took 1.18 to
+// 2.30 s (median 1.44 s) and its transaction 1.20 to 2.65 s, the longest a document of 814 windows,
+// whose try of every window row (refs.TryLockOwnerWindows) read 363 pages.
 const (
 	windowPrewriteChunksPerTick = 32
 	windowWorkTimeout           = 3500 * time.Millisecond
-	windowClientDeadline        = 5 * time.Second
+	windowStatementTimeout      = 2 * time.Second
+	windowTransactionTimeout    = 2250 * time.Millisecond
+	windowClientDeadline        = 2500 * time.Millisecond
 	windowRollbackBudget        = 500 * time.Millisecond
 )
 
-// errWindowPassedBound marks the error of a window transaction one of whose statements PostgreSQL
-// ended at windowWorkTimeout (windowTransaction).
-var errWindowPassedBound = errors.New("PostgreSQL ended a window statement at windowWorkTimeout")
+// errWindowPassedBound marks the error of a window transaction PostgreSQL ended at one of its
+// bounds (windowTransaction): a statement at windowStatementTimeout (SQLSTATE 57014) or the
+// transaction at windowTransactionTimeout (25P04).
+var errWindowPassedBound = errors.New("PostgreSQL ended a window transaction at its server bound")
 
 // windowRolledBackMessage is the message of the warning writeWindowSet writes for a transaction the
 // server's bound ended.
@@ -910,49 +925,55 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 	return written, err
 }
 
-// windowTransaction runs write in a transaction under the server's bound: its first statement sets
-// a statement_timeout of what is left of windowWorkTimeout from started, so PostgreSQL ends a
-// statement past it and the transaction rolls back, while the client waits windowClientDeadline
-// from started, past that bound, so PostgreSQL's answer comes first; the rollback has
-// windowRollbackBudget past the client's deadline. An error the server's bound gave while the
-// client's deadline was live carries errWindowPassedBound. The owner's lock, the first lock write
-// takes, is waited for before the transaction begins and within windowWorkTimeout (hold,
-// store.Pool.BeginHolding), in tries that are each an implicit transaction of their own, so the
-// lock write takes is granted at once and the transaction waits for no writer of the owner. The
-// zero step, the hold of an owner gone before its read, begins as a plain transaction does.
-// A false answer still commits: the settle step of writeWindowSet may have marked an unaligned item
-// owed (refs.MarkItemBlocksOwed) or settled a retired document's window marker
+// windowTransaction runs write in a transaction under the server's bounds: its first statement
+// (windowBounds) sets a transaction_timeout of windowTransactionTimeout and a statement_timeout of
+// windowStatementTimeout, so PostgreSQL ends the transaction or a statement past them and the
+// transaction rolls back, while the client waits windowClientDeadline from the begin, past both, so
+// PostgreSQL's answer comes first; the rollback has windowRollbackBudget past the client's
+// deadline. An error a server's bound gave carries errWindowPassedBound. The owner's lock, the
+// first lock write takes, is waited for before the transaction begins and within
+// windowWorkTimeout (hold, store.Pool.BeginHolding), in tries that are each an implicit transaction
+// of their own, so the lock write takes is granted at once and the transaction waits for no writer
+// of the owner. The zero step, the hold of an owner gone before its read, begins as a plain
+// transaction does. A false answer still commits: the settle step of writeWindowSet may have marked
+// an unaligned item owed (refs.MarkItemBlocksOwed) or settled a retired document's window marker
 // (refs.SettleUnindexedDocumentWindows).
 func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
-	started := time.Now()
-	ctx, cancel := context.WithDeadline(ctx, started.Add(windowClientDeadline))
-	defer cancel()
-	work, cancelWork := context.WithDeadline(ctx, started.Add(windowWorkTimeout))
+	work, cancelWork := context.WithTimeout(ctx, windowWorkTimeout)
 	defer cancelWork()
 	written, err := store.RetryHeld(work, s.store.Pool, func() (bool, error) {
-		return s.windowTransactionOnce(ctx, work, started, hold, write)
+		return s.windowTransactionOnce(ctx, work, hold, write)
 	})
-	var pgErr *pgconn.PgError
-	if err != nil && ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if code := store.SQLState(err); err != nil && ctx.Err() == nil && (code == "57014" || code == "25P04") {
 		return written, fmt.Errorf("%w: %w", errWindowPassedBound, err)
 	}
 	return written, err
 }
 
+// windowBounds is the first statement of a window transaction: its transaction_timeout
+// (windowTransactionTimeout) and its statement_timeout (windowStatementTimeout).
+// transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
+// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+var windowBounds = "set local transaction_timeout = 0; set local transaction_timeout = " +
+	strconv.FormatInt(windowTransactionTimeout.Milliseconds(), 10) + "; " + store.StatementTimeoutSetting(windowStatementTimeout)
+
 // windowTransactionOnce is one attempt of windowTransaction: it waits for hold within work, which
-// ends at windowWorkTimeout, and runs the transaction under ctx, which ends at windowClientDeadline,
-// sharing the invocation's start, deadlines and rollback bound across busy legacy-row retries.
-func (s *Service) windowTransactionOnce(ctx, work context.Context, started time.Time, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
+// ends at windowWorkTimeout and is shared across busy legacy-row retries, and runs the transaction
+// under ctx with its own client deadline and rollback bound from its begin.
+func (s *Service) windowTransactionOnce(ctx, work context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := s.store.Pool.BeginHolding(work, pgx.TxOptions{}, hold)
 	if err != nil {
 		return false, err
 	}
+	began := time.Now()
+	ctx, cancel := context.WithDeadline(ctx, began.Add(windowClientDeadline))
+	defer cancel()
 	defer func() {
-		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(windowClientDeadline+windowRollbackBudget))
+		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), began.Add(windowClientDeadline+windowRollbackBudget))
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(started.Add(windowWorkTimeout)))); err != nil {
+	if _, err := tx.Exec(ctx, windowBounds); err != nil {
 		return false, err
 	}
 	written, err := write(ctx, tx)

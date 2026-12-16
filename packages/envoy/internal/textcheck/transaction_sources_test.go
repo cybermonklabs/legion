@@ -159,9 +159,10 @@ type inventoriedTransaction struct {
 	bound transactionBound
 }
 
-// transactions is the inventory of the transactions of the meaning vector work, the task progress
-// beside it and the block index's scope read, keyed by the function that opens each, as
-// transactionSources keys a function. Each function must be in the server program, its way in
+// transactions is the inventory of the transactions of the meaning vector work, the embedding
+// queue, the task progress beside it, the block index's scope read and window write, the steps
+// count, the Inbox's ask-thread reads and two test hooks, keyed by the function that opens each,
+// as transactionSources keys a function. Each function must be in the server program, its way in
 // transactionWays, and its bound held where it names one.
 var transactions = map[string]inventoriedTransaction{
 	"internal/dispatch/embedqueue.claimBound": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
@@ -216,6 +217,16 @@ var transactions = map[string]inventoriedTransaction{
 		why: "a test hook's, mounted only under Deps.TestHooksEnabled, which no deployment sets; its waits are a test's"}},
 	"internal/dispatch/api.(*server).writeBlockCut": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "a test hook's, mounted only under Deps.TestHooksEnabled, which no deployment sets; its waits are a test's"}},
+	"internal/dispatch/docs.(*Service).windowTransactionOnce": {way: "Pool.BeginHolding", bound: transactionBound{
+		function: "internal/dispatch/docs.(*Service).windowTransactionOnce", text: "windowBounds",
+		why: "the block index's window write, within the 2.5 s of a failover: its first statement (windowBounds) sets transaction_timeout windowTransactionTimeout (2.25 s), 0 first, which ends the whole transaction on the server, commit and a client stall included, and statement_timeout windowStatementTimeout (2 s) on each statement, 250 ms before the client's windowClientDeadline (2.5 s from the begin); the owner's lock is waited for before the begin, in tries of their own, within windowWorkTimeout (3.5 s). Neither timer ends the HNSW inserts of the one row holding a vector a prewrite rewrites (refs.WindowStatementRows), which pgvector does not interrupt, so they are its floor"}},
+	"internal/dispatch/docs.countDecisionStepOwed": {way: "Pool.BeginTx", bound: transactionBound{
+		function: "internal/dispatch/docs.countDecisionStepOwed", text: "decisionCountBegin",
+		why: "the decisions step's count, one read-only transaction of two whole-table reads within the 2.5 s of a failover: transaction_timeout decisionCountTransactionTimeout (2.25 s), set to 0 first, and statement_timeout decisionCountStatementTimeout (2 s) on each read, armed by its begin query, 250 ms before the client's deadline; a count they end counts nothing and the next tick counts again"}},
+	"internal/dispatch/api.(*server).loadAskThreads": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "the replies, the rewordings and the followers of an Inbox's or an issue's asks, each a statement of its own, its whole implicit transaction, over at most askThreadSlice asks, so a statement's reads follow its slice and not the page; no timer bounds one"}},
+	"internal/dispatch/api.scanAskReaches": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "the claimant and the route of the asks, one statement, its whole implicit transaction, for each slice of askThreadSlice asks (scanAskReachSlice); no timer bounds one"}},
 }
 
 // transactionWatchCases is each case of the transaction log's tests: each test of

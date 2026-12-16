@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -625,7 +626,7 @@ func TestTheLastWindowStatementWritesOneRowHoldingAVectorAndRefusesTwo(t *testin
 // windowRollback is the message of the warning a window statement the server's bound ended writes.
 const windowRollback = "dispatch: block index: a statement passed its server bound and rolled back"
 
-// A window prewrite whose statement runs past the server's bound (windowWorkTimeout) is ended by
+// A window prewrite whose statement runs past the server's bound (windowStatementTimeout) is ended by
 // PostgreSQL before the client's deadline: its transaction rolls back, the owner's windows stand as
 // they were and it stays owed, and one warning names the path, the window kind and the row the
 // prewrite carried. The next pass writes the owner's windows, that row's text once. A trigger holds
@@ -717,6 +718,63 @@ func TestAWindowPrewritePastTheServerBoundRollsBackAndTheNextPassWritesItsRowOnc
 		if count != 1 {
 			t.Errorf("%s was rewritten %d times, want once", row, count)
 		}
+	}
+}
+
+// A window transaction keeps within the 2.5 s a transaction of Dispatch keeps after a failover,
+// on PostgreSQL's own timers, whatever timer a session default arms: under a connection default
+// transaction_timeout of 5 s, PostgreSQL ends a transaction whose statement sleeps, which checks for
+// interrupts, at windowStatementTimeout (57014), and one whose client stalls between two statements at
+// windowTransactionTimeout (25P04), each with nothing written, before the client's deadline and
+// under 2.5 s after the transaction began. The stall ends past windowTransactionTimeout and before
+// windowClientDeadline, so only the transaction's own timer, armed from 0 over the session's, ends
+// it there.
+func TestAWindowTransactionEndsAtItsOwnBoundUnderTwoAndAHalfSeconds(t *testing.T) {
+	// Not parallel: it holds a wall-clock bound, the 2.5 s a window transaction keeps.
+	database, _, id := changedWindowDocument(t)
+	ctx := context.Background()
+	defaulted := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["transaction_timeout"] = "5s"
+	})
+	service := New(Deps{Store: defaulted, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	testcleanup.Add(t, func() {
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = service.Shutdown(stop)
+	})
+	hold, found, err := service.artifactOwnerHold(ctx, id)
+	if err != nil || !found {
+		t.Fatalf("the hold of %s = found %t, %v", id, found, err)
+	}
+	var began time.Time
+	for _, row := range []struct {
+		name, code string
+		write      func(context.Context, pgx.Tx) (bool, error)
+	}{
+		{"a statement that sleeps", "57014", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			_, err := tx.Exec(ctx, `select pg_sleep(6)`)
+			return err == nil, err
+		}},
+		{"a client stalled between two statements", "25P04", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if _, err := tx.Exec(ctx, `select 1`); err != nil {
+				return false, err
+			}
+			time.Sleep(time.Until(began.Add((windowTransactionTimeout + windowClientDeadline) / 2)))
+			_, err := tx.Exec(ctx, `select 1`)
+			return err == nil, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			began = time.Now()
+			written, err := service.windowTransaction(ctx, hold, row.write)
+			elapsed := time.Since(began)
+			if written || !errors.Is(err, errWindowPassedBound) || store.SQLState(err) != row.code {
+				t.Fatalf("the transaction = written %t, %v after %v; want nothing written and PostgreSQL's own bound (%s)", written, err, elapsed, row.code)
+			}
+			if elapsed >= 2500*time.Millisecond {
+				t.Errorf("the transaction answered %v after it began, want under 2.5 s", elapsed)
+			}
+		})
 	}
 }
 
