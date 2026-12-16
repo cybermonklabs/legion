@@ -86,8 +86,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The plan is the issue's `plan.md`.
   A tester, reviewer or acceptance step needs its task's implementer step before it, since it reads the pull request the implementer opens.
   A task with no implementer that needs no task has no pull request, so it takes no tester or reviewer step: a root whose code all lands in its children gives the owner's acceptance alone, and the workflow moves such a task into verifying in place of its merge.
-  Each top-level task that no task needs merges by itself on its own pull request, based on the default branch: the merge of one ends that task alone, and only the last merges the issue into `verifying` (`plan.MergeStep`).
-  A merge waits for the attestation of the tasks it needs only, and the merges of one issue run one at a time on its one merger.
+  A plan has one task that no task needs, and only that task merges: `plan.Supported` refuses a plan of several such tasks or several merges, and refuses `owner` and parts, so the daemon starts no sub-owner.
 
 - A reviewer's review decides its round only when its Legion footer names the current head, since GitHub rewrites a review's `commit_id`.
 
