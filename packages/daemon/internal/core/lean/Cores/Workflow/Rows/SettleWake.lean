@@ -17,7 +17,9 @@ Today the wake runs before the settlement applies (`engine.go:441-451`): it read
 start the core owes, so the claim the core owes a start for is started twice. LEGION's rule (22:53Z): the wake
 reads T's steps after the core applied `head_failed`, and starts no claim the core owes a start for. So it wakes
 no claim whose run the core ended and none the core owes, and nobody for a task that implements; the core's
-return, carrying the failing checks, is the one start.
+return, carrying the failing checks, is the one start. Nor does it wake a merger for a failure `head_failed`
+already carried to the task's work (LEGION, 2026-12-16 00:39Z), even where tasks stand at their merges on one
+merger claim (`merger_not_woken`).
 
 `Read` is what the wake reads and `wakeOver` is `wakeOnSettlement` over it. `compose` runs the core's `head_failed`,
 then a wake. "A claim the core owes a start for" is read in the core's own terms: each start the apply owes, and
@@ -684,5 +686,41 @@ theorem later_settlement_wakes_nobody :
 
 /-- info: 'Workflow.Rows.SettleWake.later_settlement_wakes_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms later_settlement_wakes_nobody
+
+def mergerStep : LineStep := Fixtures.lineStep Merging Merger false false ""
+def mergeStep : RunningStep := { task := "a", role := Merger, phase := Merging, held := false }
+def mergerClaim : String := "LEG-7/merger"
+
+/-- Tasks `a` and `b` stand at their merges on one merger claim: `a`'s merger released while CI runs on `a1`,
+and `b`'s merger start owed. -/
+def atMerges : State :=
+  { (Fixtures.issue
+      [{ (Fixtures.task "a" [Fixtures.implementer, mergerStep] 2) with
+          pullState := PullRequestOpen, pullHead := "a1", passedHead := "a1" },
+       Fixtures.task "b" [Fixtures.implementer, mergerStep] 2]
+      [Fixtures.run "a" 1 Implementer 1, Fixtures.run "a" 2 Merger 1, Fixtures.run "b" 2 Merger 2]) with
+    owed := [{ effect := 5, claim := mergerClaim, task := "b", place := 2, role := Merger, entry := 2 }],
+    lastEffect := 5 }
+
+theorem atMerges_contract : PlanContract atMerges := by
+  unfold PlanContract Contract ImplementsAtSteps; decide
+
+/-- info: 'Workflow.Rows.SettleWake.atMerges_contract' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms atMerges_contract
+
+/-- Reachable: a CI check fails at `a1` while `a` stands at its merge. The core carries the failure to `a`'s
+work (the implementer's start) and ends the merger's run; today's wake wakes the merger, and the rule's wake
+wakes nobody. -/
+theorem merger_not_woken :
+    CIFailure atMerges (settledAt "a1" [mergeStep]) ∧
+      endedClaims (coreOf atMerges 200 (settledAt "a1" [mergeStep])).2 = [mergerClaim] ∧
+      owedClaims (coreOf atMerges 200 (settledAt "a1" [mergeStep])).2 = [implClaim] ∧
+      todayWake (settledAt "a1" [mergeStep]) (atMerges, []) =
+        [{ claim := mergerClaim, role := Merger, task := "a", checks := ["lint"] }] ∧
+      (compose ruleWake atMerges 200 (settledAt "a1" [mergeStep])).wakes = [] := by
+  decide
+
+/-- info: 'Workflow.Rows.SettleWake.merger_not_woken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms merger_not_woken
 
 end Workflow.Rows.SettleWake
