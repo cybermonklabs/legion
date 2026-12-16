@@ -735,36 +735,51 @@ for (const [input, fire] of [
 
 // A wheel heard actively would hold a compositor scroll until the draw of every reply ends; heard
 // passively, the scroll runs at once and the draw comes in the same task.
-test("a first wheel before the rest of a long thread is drawn is heard passively and draws every reply", () => {
+test("a first wheel before the rest of a long thread is drawn is heard passively, draws every reply and ends the staging's listening", () => {
+  const staged = ["pointerdown", "touchstart", "wheel"];
   const heard: { type: string; passive: boolean | undefined }[] = [];
+  const listening = new Map<EventListenerOrEventListenerObject, string>();
   const add = window.addEventListener.bind(window);
+  const remove = window.removeEventListener.bind(window);
   const listen = spyOn(window, "addEventListener").mockImplementation(
     (
       type: string,
       listener: EventListenerOrEventListenerObject,
       options?: boolean | AddEventListenerOptions
     ) => {
-      if (typeof options === "object") heard.push({ passive: options.passive, type });
+      if (typeof options === "object" && options.capture === true && staged.includes(type)) {
+        heard.push({ passive: options.passive, type });
+        listening.set(listener, type);
+      }
       add(type, listener, options);
+    }
+  );
+  const unlisten = spyOn(window, "removeEventListener").mockImplementation(
+    (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | EventListenerOptions
+    ) => {
+      listening.delete(listener);
+      remove(type, listener, options);
     }
   );
   const view = render(drawLong(longThread(200)));
   try {
     expect(drawnReplies(view.container)).toBe(40);
-    const staging = heard.filter(({ type }) =>
-      ["pointerdown", "touchstart", "wheel"].includes(type)
-    );
-    expect(staging.length, "the staging listens for a press, a touch and a wheel").toBeGreaterThan(
-      0
-    );
-    expect(staging.every(({ passive }) => passive === true)).toBe(true);
+    expect(new Set(heard.map(({ type }) => type))).toEqual(new Set(staged));
+    expect(heard.every(({ passive }) => passive === true)).toBe(true);
     const wheel = new WheelEvent("wheel", { cancelable: true, deltaY: 100 });
     act(() => window.dispatchEvent(wheel));
     expect(drawnReplies(view.container)).toBe(200);
     expect(wheel.defaultPrevented).toBe(false);
+    expect([...listening.values()], "the staging still listens with every reply drawn").toEqual(
+      []
+    );
   } finally {
     view.unmount();
     listen.mockRestore();
+    unlisten.mockRestore();
   }
 });
 
