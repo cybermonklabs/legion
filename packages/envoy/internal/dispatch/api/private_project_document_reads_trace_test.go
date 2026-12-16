@@ -1,7 +1,8 @@
 // private_project_document_reads_trace_test.go holds the handler of a route that names a private
 // project's document by its id to reading nothing of the document for a caller who does not read
 // the project: each statement the server sends on the context of a request the document check
-// marked is traced, and none names the document. The rig, the callers and the route helpers are
+// marked is traced, and none names the document; and a hidden document whose id the mark cannot
+// read never reaches the handler at all. The rig, the callers and the route helpers are
 // private_project_documents_test.go's.
 package api
 
@@ -9,6 +10,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // hiddenDocumentStatements is the statements a server sends on the context of a request the
@@ -269,4 +273,65 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne: on each route whose handler
+// reads the document its path names by its id (readsDocumentByID), a request the document check
+// hands to the hidden document's answer (hiddenDocumentAnswer) with an {id} Postgres reads as no
+// uuid (postgresUUID) does not reach the handler and is answered as that route answers a missing
+// document (missingDocumentAnswer): its own 404 (idRoute.NotFound, else ARTIFACT_NOT_FOUND) in its
+// own words (idRoute.NotFoundMessage, else "artifact not found"). The check fails closed rather
+// than hand the handler a mark that names no id (markDocumentHidden), whose read by id would then
+// find the document. The by-id text read answers 404 ARTIFACT_TEXT_NOT_FOUND in a removed
+// document's words, never the ARTIFACT_NOT_FOUND on which a page of the release before deletes its
+// saved edits, and GET /api/v1/artifacts/{id} keeps its own ARTIFACT_NOT_FOUND.
+func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	s := &server{}
+	answered := map[string]string{}
+	for _, route := range s.routes() {
+		of := documentPathOf(route)
+		if !readsDocumentByID(route, of) {
+			continue
+		}
+		code, message := apicode.ArtifactNotFound, "artifact not found"
+		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
+			code = route.IDs.NotFound
+		}
+		if route.IDs != nil && route.IDs.NotFoundMessage != "" {
+			message = route.IDs.NotFoundMessage
+		}
+		name := code.V1Name()
+		if route.Version == apiV2 {
+			name = code.Name()
+		}
+		ran := 0
+		hidden := withMountedRoute(route, loneCRWarner{}, s.hiddenDocumentAnswer(route, of, func(w http.ResponseWriter, _ *http.Request) {
+			ran++
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		request := httptest.NewRequest(route.Method, "/", nil)
+		request.SetPathValue("id", "no-document-id")
+		response := httptest.NewRecorder()
+		hidden(response, request)
+		answered[route.Method+" "+route.Pattern] = strings.TrimSpace(response.Body.String())
+		words, _ := json.Marshal(message)
+		if body := response.Body.String(); ran != 0 || response.Code != http.StatusNotFound || !strings.Contains(body, `"code":"`+name+`"`) ||
+			!strings.Contains(body, string(words)) {
+			t.Errorf("%s %s: an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and 404 %s %s",
+				route.Method, route.Pattern, ran, response.Code, strings.TrimSpace(body), name, words)
+		}
+	}
+	for route, want := range map[string]string{
+		"GET /api/v1/artifacts/{id}/text": `{"code":"ARTIFACT_TEXT_NOT_FOUND","error":"` + textNotFoundMessage + `"}`,
+		"GET /api/v1/artifacts/{id}":      `{"code":"ARTIFACT_NOT_FOUND","error":"artifact not found"}`,
+	} {
+		if got := answered[route]; got != want {
+			t.Errorf("%s: an {id} Postgres reads as no uuid answered %s, want %s", route, got, want)
+		}
+	}
+	if len(answered) == 0 {
+		t.Fatal("walked no route whose handler reads a document by its id")
+	}
+	t.Logf("sent %d routes whose handler reads a document by its id an {id} Postgres reads as no uuid", len(answered))
 }

@@ -323,42 +323,6 @@ func TestEveryRouteThatNamesADocumentHoldsItToItsProject(t *testing.T) {
 	})
 }
 
-// TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne: on each route whose handler
-// reads the document its path names by its id (readsDocumentByID), a request the document check
-// hands to the hidden document's answer (hiddenDocumentAnswer) with an {id} Postgres reads as no
-// uuid (postgresUUID) does not reach the handler and is answered 404 ARTIFACT_NOT_FOUND, as a
-// missing document is (missingDocumentAnswer): the check fails closed rather than hand the handler
-// a mark that names no id (markDocumentHidden), whose read by id would then find the document.
-func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
-	t.Parallel()
-	s := &server{}
-	walked := 0
-	for _, route := range s.routes() {
-		of := documentPathOf(route)
-		if !readsDocumentByID(route, of) {
-			continue
-		}
-		walked++
-		ran := 0
-		hidden := s.hiddenDocumentAnswer(route, of, func(w http.ResponseWriter, _ *http.Request) {
-			ran++
-			w.WriteHeader(http.StatusNoContent)
-		})
-		request := httptest.NewRequest(route.Method, "/", nil)
-		request.SetPathValue("id", "no-document-id")
-		response := httptest.NewRecorder()
-		hidden(response, request)
-		if ran != 0 || response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"ARTIFACT_NOT_FOUND"`) {
-			t.Errorf("%s %s: an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and 404 ARTIFACT_NOT_FOUND",
-				route.Method, route.Pattern, ran, response.Code, strings.TrimSpace(response.Body.String()))
-		}
-	}
-	if walked == 0 {
-		t.Fatal("walked no route whose handler reads a document by its id")
-	}
-	t.Logf("sent %d routes whose handler reads a document by its id an {id} Postgres reads as no uuid", walked)
-}
-
 // documentCaller is one of the credentials a request for a document carries: a person's sign-in at
 // a browser, that person's personal token, an agent's credential, or none at all.
 type documentCaller struct {
