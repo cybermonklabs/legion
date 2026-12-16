@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -34,6 +35,22 @@ type CoreEvents interface {
 	// wait of its own.
 	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 		begun record.WaitedStart) (workflowcore.StartAnswer, error)
+	// Delivered tells the core, in the fact's transaction, that a writer of the fact finished unrun
+	// the outbox row carrying the start effect id owed (workflow.NewDelivered): the start is no
+	// longer live (OwedStartFinished).
+	Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error
+}
+
+// OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that
+// carried a start the core owed (record.OwedStart.OwedEffect): admission's repair of a held start
+// its issue moved past, or a stop for children. The core would otherwise owe that start for good
+// and answer a later start of the task at that place "already owed" (INFRA-3570 S2). A row that
+// carries no owed effect tells it nothing.
+func (e *Engine) OwedStartFinished(ctx context.Context, tx pgx.Tx, start record.OwedStart) error {
+	if start.OwedEffect == 0 {
+		return nil
+	}
+	return e.coreEvents.Delivered(ctx, tx, start.Issue, core.EffectID(start.OwedEffect))
 }
 
 // useOwnCore gives e the door to a workflow core of its own, the one the daemon builds over its

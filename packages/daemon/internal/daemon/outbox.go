@@ -4096,6 +4096,28 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 	return nil
 }
 
+// owedRowDropped tells the workflow core that the outbox is done with the start payload carries for
+// it (record.SuperviseRequest.OwedEffect, an owe_task's or owe_entry's effect), where the row
+// finishes without acting before it reaches a claim: of an earlier generation, a phase or an entry
+// its role has left, an issue out of the workflow, a stopped task's role, a lingering tree, a stale
+// wait-time, or an issue that left while its claim was stored. Such a start is no longer live, but
+// the core still owes it until the outbox reports it (the core's queue: an owe leaves by delivery,
+// a report or a withdrawal), and a later start of the same task at that place, role and claim (a
+// re-admission's start of a mid-phase member, admit's startMidPhaseMembers) would be answered
+// "already owed" and lost (INFRA-3570 S2). The core has one event by which the outbox closes an owe,
+// delivered, so it is the one sent; a row that reached its claim reports delivery only where the
+// claim has the task (supervise's own report), and none of these rows did. A row that carries no
+// owed effect tells the core nothing.
+func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
+	if payload.OwedEffect == 0 || r.owedDelivered == nil {
+		return nil
+	}
+	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), r.now()); err != nil {
+		return fmt.Errorf("tell the workflow core that the outbox is done with the start of %s's %s it owed: %w", issue, payload.Role, err)
+	}
+	return nil
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
@@ -4204,7 +4226,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Generation != current {
 			r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 				"generation", payload.Generation, "current", current, "op", payload.Op, "role", payload.Role)
-			return nil
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		// A task's retirement names the phase that was stopped, which the issue has left by
 		// design — it waits in awaiting_children, or has come back to that phase on an entry of
@@ -4233,7 +4255,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if !stands {
 				r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 					"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
-				return nil
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and its
@@ -4262,7 +4284,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if !entryHolds(payload.Entry, entry) {
 				r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
 					"phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
-				return nil
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 	}
@@ -4314,7 +4336,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
-				return nil
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 			// The role of a stopped task's step starts again only when its task does
 			// (workflow.StoppedStepRole): the start that a later version of the plan, or a person's
@@ -4338,7 +4360,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if stopped == payload.Role {
 					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
 						"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
-					return nil
+					return r.owedRowDropped(ctx, issue.Key, payload)
 				}
 			}
 			// A tree that lingers has left the workflow, and linger holds each member where it
@@ -4369,7 +4391,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if root != nil && root.Lingers() {
 				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
 					"tree", issue.Tree, "role", payload.Role)
-				return nil
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 		if payload.WaitID != "" {
@@ -4379,7 +4401,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			if !current {
 				r.log.Info("outbox wait-time start is stale; finished without a launch or delivery", "row", row.ID, "wait", payload.WaitID, "claim", token)
-				return nil
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 		if finished, err := r.startOnStepSuspension(ctx, row, issue, payload, machine, found); err != nil || finished {
@@ -4530,7 +4552,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if left {
 					r.log.Info("outbox start of an issue that left the workflow while it stored its claim; the claim is retired and the start finished without acting",
 						"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token)
-					return nil
+					return r.owedRowDropped(ctx, issue.Key, payload)
 				}
 			}
 		}

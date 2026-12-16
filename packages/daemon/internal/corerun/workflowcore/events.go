@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
@@ -106,6 +107,22 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStart(TimeOf(e.core.flow.Now()), name, at))); err != nil {
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
+	}
+	return nil
+}
+
+// Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
+// effect id owed is finished (workflow.NewDelivered, under DeliveredKey as the outbox's own report
+// of a delivery is): a writer of the fact finished that row unrun, so the start is no longer live,
+// and a later start of the same task at that place is decided again rather than answered "already
+// owed" and lost (INFRA-3570 S2). Delivery is the core's one event by which the outbox closes an
+// owe. A record key that is no issue key owes nothing. Its source time is the engine's clock.
+func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, DeliveredKey(id), Event(issue, workflow.NewDelivered(TimeOf(e.core.flow.Now()), id))); err != nil {
+		return fmt.Errorf("tell the workflow core that the start effect %d of %s owed is finished: %w", id, issue, err)
 	}
 	return nil
 }
