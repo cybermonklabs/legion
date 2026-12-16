@@ -126,10 +126,11 @@ const (
 	// after the mark, is answered by a settled or refused line on the receipts connection. The
 	// bridge makes the mark durable before it sends such a late line, and appends one when it
 	// records a frame it answered frame_unrecorded, when it answers a marked person's Send
-	// transcript_unread (markUnread), and before it answers one take_unrecorded whose row no sync
-	// covers yet (holdUnsynced). The mark of a line marked row_seen, which no handover of this
-	// bridge's may hold, carries the line's DispatchMessageID and ReceiptRequired itself (oweSeen),
-	// and so does the mark of a Send held for its row's sync, whose take may have no handover here.
+	// transcript_unread (markUnread), before it answers one take_unrecorded whose row no sync
+	// covers yet (holdUnsynced), and before it answers one taken whose row a sync covers
+	// (settleSynced). The mark of a line marked row_seen, which no handover of this bridge's may
+	// hold, carries the line's DispatchMessageID and ReceiptRequired itself (oweSeen), and so does
+	// the mark of either answer of a Send's take, whose take may have no handover here.
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID
@@ -649,9 +650,9 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 // (refused) and unsynced record (transcript_unread) of it that no later ack of that line answers;
 // so does a delivery whose owed mark carries receipt_required itself, a line marked row_seen
 // (oweSeen). A take whose settled line an ack answered owes it again where a later owed mark
-// that carries receipt_required itself names its delivery: that mark is a later client's, answered
-// take_unrecorded on the take as a line sent again after a restart is (holdUnsynced), and that
-// client holds the Send until a settled line of its own. owed holds each with the record it
+// that carries receipt_required itself names its delivery: that mark is a later client's, whose
+// line, sent again after a restart, is answered on the take (holdUnsynced, settleSynced), and that
+// client watches the Send until a settled line of its own. owed holds each with the record it
 // answers. waiting holds every such delivery that owes a line, or whose mark no take or refused
 // record has answered yet. A take of a delivery no record marks was answered on its own request,
 // and owes nothing.

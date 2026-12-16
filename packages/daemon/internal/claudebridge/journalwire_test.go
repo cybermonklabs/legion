@@ -269,6 +269,9 @@ func TestAPreexistingTranscriptTakeWaitsForItsRecord(t *testing.T) {
 	take := heldSync(t, files, "the preexisting row's take sync")
 	inbox.noAnswer()
 	take.free()
+	mark := heldSyncWith(t, files, "the owed mark's sync", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	inbox.noAnswer()
+	mark.free()
 	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
 		t.Fatalf("the transcript-held Send was answered %+v, want taken once durable", got)
 	}
