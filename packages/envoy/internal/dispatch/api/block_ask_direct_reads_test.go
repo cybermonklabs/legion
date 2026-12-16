@@ -10,13 +10,17 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // requireCharactersTree states that tree, the tree what names, draws text as the characters it
@@ -372,6 +376,64 @@ func TestAnEditOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.
 		}
 		if stored != want {
 			t.Fatalf("the ask's question is %q after its edits, want %q", stored, want)
+		}
+	})
+}
+
+// An edit of a block ask whose document reads math by its stamp reads that document on the edit's
+// transaction, which first takes the document owner's lock there. Where that lock's statement fails
+// - here the table it reads is gone - the edit fails at the read under the store's name, 503
+// DOC_SERVICE_UNAVAILABLE, rather than at its next statement as one of a transaction that failure
+// aborted, and leaves the ask as it was. On the ordinary build the edit reads no document, and
+// fails at its own write's lock of that owner, as main's does, under the same missing table.
+func TestAnEditWhoseDocumentReadFailsItsTransactionFailsUnderTheStoresName(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		question := "Ship $x^2$ now?"
+		if creating {
+			question = "Ship x^2 now?"
+		}
+		logs, logger := serverLog()
+		handler, database, _, _ := newInteractionServer(t, func(database *store.Store) docs.API {
+			documentService := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond, Logger: logger})
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+			return documentService
+		}, func(input *DepsInput) { input.Logger = logger })
+		issue, ask := seedBlockAsk(t, handler, "Edit of an unlockable owner", "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Yes\n- No\n:::\n", question)
+		if creating {
+			stampReadsMath(t, database, issue.PrimaryArtifactID)
+		}
+		rename := func(from, to string) {
+			t.Helper()
+			if _, err := database.Pool.Exec(context.Background(), `alter table `+from+` rename to `+to); err != nil {
+				t.Fatalf("rename the table %s to %s: %v", from, to, err)
+			}
+		}
+		// The document owner's lock reads whether the document is retired (docs' lockArtifactOwner),
+		// and no statement of the edit before it reads that table.
+		rename("artifact_retirements", "artifact_retirements_held")
+		refused := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
+			"question": "Ship it today?", "actor": sessionActor(),
+		})
+		rename("artifact_retirements_held", "artifact_retirements")
+
+		switch {
+		case creating && (refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "DOC_SERVICE_UNAVAILABLE")):
+			t.Fatalf("edit the block ask whose document owner's lock fails: status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE; the log:\n%s",
+				refused.Code, refused.Body, logs.String())
+		case !creating && refused.Code != http.StatusInternalServerError:
+			t.Fatalf("edit the block ask on the ordinary build whose document owner's lock fails: status=%d body=%s, want main's 500; the log:\n%s",
+				refused.Code, refused.Body, logs.String())
+		}
+		if logged := logs.String(); strings.Contains(logged, "25P02") || !strings.Contains(logged, "42P01") {
+			t.Fatalf("the refused edit's lines name an aborted transaction (25P02), or not the missing table (42P01):\n%s", logged)
+		}
+		var stored string
+		if err := database.Pool.QueryRow(context.Background(), `select question from asks where id = $1::uuid`, ask).Scan(&stored); err != nil {
+			t.Fatalf("read the ask's question after the refused edit: %v", err)
+		}
+		if stored != question {
+			t.Fatalf("the ask's question is %q after the refused edit, want %q", stored, question)
 		}
 	})
 }

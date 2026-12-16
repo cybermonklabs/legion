@@ -40,7 +40,10 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { issueClaimEventPayloadFields } from "@legion/contracts";
+import {
+  CheckStateChangedEventPayloadSchema,
+  issueClaimEventPayloadFields,
+} from "@legion/contracts";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
 import {
@@ -419,25 +422,36 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Three fields are read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and the `reason` of an attribution move, a fixed
- *  description of the deciding input, and of a retraction, which the server answers with no tree
- *  (`eventPayloadTexts` reads no event of these types) and the app draws as characters
- *  (`DISPATCH_READING_SURFACES`' `attribution-move-reason` and `check-retraction-reason`, each
- *  `rendered: false`). */
+ *  Four fields are read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists, a check state's `reason`, a code of the closed list
+ *  `checkStateReasons` that the app words itself (`CHECK_STATE_REASON_WORDS`), and the `reason`
+ *  of an attribution move, a fixed description of the deciding input, and of a retraction, which
+ *  the server answers with no tree (`eventPayloadTexts` reads no event of these types) and the app
+ *  draws as characters (`DISPATCH_READING_SURFACES`' `attribution-move-reason` and
+ *  `check-retraction-reason`, each `rendered: false`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
+
+const checkStateReasons = new Set<string>(
+  CheckStateChangedEventPayloadSchema.unwrap().shape.reason.options
+);
 
 const characterReasons = new Set(["issue.pull_request_attribution_changed", "result.retracted"]);
 
 function isWordsReason(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
   if (characterReasons.has(event.type)) return true;
-  if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
+  const words =
+    event.type === "check.state_changed"
+      ? checkStateReasons
+      : event.type === "issue.claimed" || event.type === "issue.released"
+        ? claimReasons
+        : undefined;
+  if (words === undefined) return false;
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
-  return typeof payload.reason === "string" && claimReasons.has(payload.reason);
+  return typeof payload.reason === "string" && words.has(payload.reason);
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map

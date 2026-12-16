@@ -36,11 +36,13 @@ import (
 // it at generation 1 where a case records them. Dispatch holds childDoc, LEGION-209's document, at
 // versions 1 to 3, each the one task a with the steps implementer and reviewer.
 
-// planWorld is the harness of these tests: the server, the engine it applies facts with, and the
-// architects of LEGION-208 (root), LEGION-211 (sub) and LEGION-212 (third).
+// planWorld is the harness of these tests: the server, the engine it applies facts with, the facts
+// the route recorded, and the architects of LEGION-208 (root), LEGION-211 (sub) and LEGION-212
+// (third).
 type planWorld struct {
 	h                *harness
 	engine           *workflow.Engine
+	facts            *factRecorder
 	root, sub, third liveClaim
 }
 
@@ -49,7 +51,7 @@ type planWorld struct {
 // made (seedMember); LEGION-209 not recorded is a backlog child of LEGION-208 in Dispatch.
 func newPlanWorld(t *testing.T, recorded bool) planWorld {
 	t.Helper()
-	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	h.handoffs.documents = map[string]string{childDoc: "LEGION-209"}
@@ -70,7 +72,7 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 	for _, key := range members {
 		seedMember(t, h, key, "LEGION-208")
 	}
-	return planWorld{h: h, engine: engine, root: newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect),
+	return planWorld{h: h, engine: engine, facts: facts, root: newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect),
 		sub: newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect), third: newLiveClaimIn(t, h, "LEGION-208", "LEGION-212", claim.RoleArchitect)}
 }
 

@@ -258,6 +258,13 @@ func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, ge
 			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
 		return intake.HeldPlan{}, nil, false
 	}
+	if passed := comparison.PassedOver; passed != nil {
+		// The workflow passes this plan over too and compares no task, unless the issue starts
+		// its work before the fact; then the fact names the version this read saw. Its blocks are
+		// not read: a legacy task's unknown grammar must not keep an earlier owner's plan from
+		// being replaced.
+		return intake.HeldPlan{ArtifactID: passed.ArtifactID, Version: passed.Version}, nil, true
+	}
 	stored := comparison.Stored
 	if stored == nil || stored.Version.ArtifactID == "" {
 		return intake.HeldPlan{}, nil, true

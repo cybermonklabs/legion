@@ -21,15 +21,16 @@ body: |-
   panics or runs past its time) gives the read the rows' texts instead of failing it, as does a
   failed read of an answer's stored label renderings, which draws each label as its own text, or
   of a quoted answer part's answer, which matches the quote as main does, and an answer drawn so
-  is neither kept nor validated by its basis; the live relay and its replay read such a document
-  without waiting for a failed room's recovery and under a short timeout of their own for each
-  document read, so a slow document holds up live delivery a few seconds at most; an answer or
-  an edit of a block ask whose document is stamped to read math fails under that document's
-  store or room error, a plain ask's chosen label whose render fails stores its plain text, and
-  an answer whose chosen labels all draw as their own text stores no rendering of them, so an
-  answer, an edit and their responses on data main wrote make main's statements, except an
-  answer to a plain ask whose chosen label holds a `$` or the word math, which stores its
-  labels' renderings; a cold read of a stored state it cannot render folds that state once.
+  goes out with no validator, and no kept answer serves its bytes; the live relay and its replay
+  read such a document without waiting for a failed room's recovery and under a short timeout of
+  their own, and a document whose read timed out is not read again for that page of events, so a
+  slow document holds up live delivery a few seconds at most; an answer or an edit of a block
+  ask whose document is stamped to read math fails under that document's store or room error, a
+  plain ask's chosen label whose render fails stores its plain text, and an answer whose chosen
+  labels all draw as their own text stores no rendering of them, so an answer, an edit and their
+  responses on data main wrote make main's statements, except an answer to a plain ask whose
+  chosen label holds a `$` or the word math, which stores its labels' renderings; a cold read of
+  a stored state it cannot render folds that state once.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768

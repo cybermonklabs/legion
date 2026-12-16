@@ -169,10 +169,10 @@ func (r *displayTreeReader) flatInto(mode pmdoc.DisplayMode, text blockAskText) 
 // in one query (readMathDocuments). A version that does not parse gives no block
 // (docs.AskBlockRenderings). A failed read of the stamps gives the asks of each document whose
 // stamp it reads no block, and a failed read of one document - one the document service did not
-// read (docs.ErrAskBlocksNotRead), a live event's read past its own bound (liveEventTrees), and at
-// a cut a version that holds no text (versionAtTheCut's refusal), among them - gives its asks none:
-// each is logged and marks the read degraded, and only a request that ended fails it
-// (drawsFromRows).
+// read (docs.ErrAskBlocksNotRead), a live event's read past its own bound or one its page read past
+// it before (liveEventPage), and at a cut a version that holds no text (versionAtTheCut's
+// refusal), among them - gives its asks none: each is logged and marks the read degraded, and
+// only a request that ended fails it (drawsFromRows).
 func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskBlockRendering, error) {
 	renderings := map[string]map[string]docs.AskBlockRendering{}
 	if r.sources == nil {
@@ -226,17 +226,27 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 // version the cut shows, where a failure to read it, a version that holds no text among them,
 // draws the rows as every failed read does; else from the document service
 // (docs.Service.AskRenderings), which logs a document it did not read. A reader with a document
-// read bound (liveEventTrees) reads within it, and fails at once on a failed room rather than wait
-// for its recovery (docs.WithoutRecoveryWait).
+// read bound (liveEventPage) reads within it, and fails at once on a failed room rather than wait
+// for its recovery (docs.WithoutRecoveryWait). A document whose read ended at that bound is read
+// by none of its page's later events: each is answered at once that the document was not read
+// (docs.ErrAskBlocksNotRead), which draws its asks from their rows with no second line, since
+// the read that ended was logged (readAskRenderings).
 func (r *displayTreeReader) readDocumentAsks(artifactID string, blockIDs []string) (map[string]docs.AskBlockRendering, error) {
 	ctx := r.ctx
 	if r.documentReadTimeout > 0 {
+		if r.timedOut[artifactID] {
+			return nil, fmt.Errorf("%w: a read of it ended at the live bound earlier in this page", docs.ErrAskBlocksNotRead)
+		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(docs.WithoutRecoveryWait(ctx), r.documentReadTimeout)
 		defer cancel()
 	}
 	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return r.sources.deps.Docs.AskRenderings(ctx, artifactID, blockIDs)
+		renderings, err := r.sources.deps.Docs.AskRenderings(ctx, artifactID, blockIDs)
+		if err != nil && r.documentReadTimeout > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			r.timedOut[artifactID] = true
+		}
+		return renderings, err
 	}
 	markdown, _, stamp, _, err := r.sources.versionAtTheCut(ctx, artifactID, false)
 	if err != nil {

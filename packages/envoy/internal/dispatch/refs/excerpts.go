@@ -344,18 +344,19 @@ var queueRecordExcerptsStatement = `
 // serves an excerpt after it as well. held is the targets the document cites once that
 // reconciliation is written (Replacement.Held), so a new edge, which holds no excerpt yet, is
 // judged as an owed row. It reads, in one statement, the excerpts q holds on the document's edges,
-// each with the renderer stamp of the version it is stamped at, whether the document's freshness
-// (reference_excerpt_freshness) is missing or below version, and whether the document is owed
-// whole (documentOwedWhole), and applies the record rule's rules 2 to 4 to them: a row owed, or
-// stamped below version where the freshness is missing or below it, serves excerpts' cut after the
-// write in math, the grammar of version's renderer stamp, which its caller passes
-// QueueRecordExcerpts too, whether the record writes it or finds it holding a cut that reads alike
-// in its own grammar and math already, and every other row serves what it holds now. A document
-// owed whole serves no row before the write (StoredExcerpts), and the record ends that state (rule
-// 6), so each of its rows that serves an excerpt after the write moves, the rows the record leaves
-// among them. It names each target whose served answer after the write differs from the one the
-// rows it read serve - in its block, in its text, or in the grammar it serves a text holding a `$`
-// in (pmdoc.ReadsApart, the rule the record statement holds as cutReadsApart) - and writes nothing.
+// each holding a `$` with the renderer stamp of the version it is stamped at, whether the
+// document's freshness (reference_excerpt_freshness) is missing or below version, and whether the
+// document is owed whole (documentOwedWhole), and applies the record rule's rules 2 to 4 to them:
+// a row owed, or stamped below version where the freshness is missing or below it, serves
+// excerpts' cut after the write in math, the grammar of version's renderer stamp, which its caller
+// passes QueueRecordExcerpts too, whether the record writes it or finds it holding a cut that reads
+// alike in its own grammar and math already, and every other row serves what it holds now. A
+// document owed whole serves no row before the write (StoredExcerpts), and the record ends that
+// state (rule 6), so each of its rows that serves an excerpt after the write moves, the rows the
+// record leaves among them. It names each target whose served answer after the write differs from
+// the one the rows it read serve - in its block, in its text, or in the grammar it serves a text
+// holding a `$` in (pmdoc.ReadsApart, the rule the record statement holds as cutReadsApart) - and
+// writes nothing.
 //
 // Nothing in the writer's transaction writes those rows before the record, and the owner lock the
 // writer holds keeps every other recorder of this build, and so every write of the freshness and
@@ -369,7 +370,8 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 		version     *int
 		block, text *string
 		// math is whether the version the row is stamped at reads in the math grammar
-		// (pmdoc.StampReadsMath of its renderer stamp), the grammar StoredExcerpts serves its text in.
+		// (pmdoc.StampReadsMath of its renderer stamp), read for a text holding a `$` alone: math's
+		// one reader, pmdoc.ReadsApart, reads every other text alike in either grammar.
 		math bool
 	}
 	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
@@ -446,16 +448,21 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 }
 
 // excerptsMovedQuery is ExcerptsMoved's read: each mention row of the document $1 with its
-// excerpt and the renderer stamp of the version it is stamped at, read through artifact_versions'
-// (artifact_id, number) key as StoredExcerpts reads it (null where no row holds that version),
-// whether rule 3 applies at the version $2 (freshnessBelowVersion), and whether the document is
-// owed whole (documentOwedWhole), the last two read once for the statement through their keys.
+// excerpt and, where the excerpt holds a `$`, the renderer stamp of the version it is stamped at,
+// read by one probe of artifact_versions' (artifact_id, number) key as StoredExcerpts reads it
+// (null where no row holds that version), whether rule 3 applies at the version $2
+// (freshnessBelowVersion), and whether the document is owed whole (documentOwedWhole), the last
+// two read once for the statement through their keys. The stamp is a scalar subquery behind the
+// `$` test, so a text whose grammar moves nothing reads no version and one that holds a `$` reads
+// its own version alone: a join of artifact_versions can be planned as a read of every version of
+// the document (TestTheExcerptsMovedReadProbesAVersionStampOnlyForAnExcerptHoldingADollar).
 var excerptsMovedQuery = `
-	select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text, v.renderer_version,
+	select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text,
+	       case when strpos(r.excerpt_text, '$') > 0
+	            then (select v.renderer_version from artifact_versions v where v.artifact_id = $1::text::uuid and v.number = r.excerpt_version) end,
 	       ` + freshnessBelowVersion + `,
 	       ` + documentOwedWhole("$1::text::uuid") + `
 	from refs r
-	left join artifact_versions v on v.artifact_id = $1::text::uuid and v.number = r.excerpt_version
 	where r.from_kind = 'artifact' and r.from_id = $1::text`
 
 // ExcerptColumns is excerpts as the four parallel arrays a record statement unnests ($3 to $6 of

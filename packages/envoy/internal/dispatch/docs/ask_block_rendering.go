@@ -61,7 +61,12 @@ var ErrAskBlocksNotRead = errors.New("the document's ask blocks were not read")
 // tree this build's schema refuses and an element only a newer build knows are states of the
 // document, as a block settlement cannot read is, and give no block and no error even where a
 // failed room carries them. Any other failure, a fold of the stored history that failed on its own
-// (errFoldFault) among them, is logged with the document's id and answered ErrAskBlocksNotRead.
+// (errFoldFault) among them, is logged with the document's id and answered ErrAskBlocksNotRead,
+// unless it left the transaction the read joined unable to run another statement
+// (transactionAborted). A read joined to a write's transaction runs the document owner's lock on
+// it (joinRead), whose failure comes back as the store's own error, and a write that drew the
+// rows past it would fail at its next statement under the transaction's abort instead; so that
+// failure is the store's, ErrServiceUnavailable, and logged, since a 503 reaches no server log.
 func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error) {
 	read, tree, err := s.readDocumentForAsks(ctx, artifactID)
 	switch {
@@ -70,6 +75,10 @@ func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs
 		return map[string]AskBlockRendering{}, nil
 	case ctx.Err() != nil || errors.Is(err, ErrServiceUnavailable) && !errors.Is(err, errFoldFault):
 		return nil, err
+	case transactionAborted(ctx):
+		s.log().Warn("dispatch: a read of a document's asks failed the transaction it joined",
+			"artifact", artifactID, "error", LoggedError(err))
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	default:
 		s.log().Warn("dispatch: read a document's asks from their rows: the document read failed",
 			"artifact", artifactID, "error", LoggedError(err))
@@ -79,6 +88,17 @@ func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs
 		tree = read.tree
 	}
 	return askBlockRenderings(tree, blockIDs), nil
+}
+
+// transactionAborted reports whether ctx joins a transaction that can run no further statement:
+// one a failed statement aborted, or whose connection has closed.
+func transactionAborted(ctx context.Context) bool {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return false
+	}
+	conn := tx.Conn()
+	return conn.IsClosed() || conn.PgConn().TxStatus() == 'E'
 }
 
 // askBlockRenderings leaves out each block it cannot read whole: a missing block, one

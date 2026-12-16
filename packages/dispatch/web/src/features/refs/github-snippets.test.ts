@@ -1,6 +1,7 @@
 import { afterEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
 import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
-import { settled } from "@legion/test-fixtures/wait";
+import { drawMath } from "@legion/proof-editor/math";
+import { settled, until } from "@legion/test-fixtures/wait";
 
 import { api } from "../../api/client";
 import { drawnSources } from "./drawn-sources";
@@ -244,6 +245,32 @@ test("a link inside a sentence of a list item stays a link, and nothing is asked
     "read the notes first",
     "see the notes",
   ]);
+});
+
+test("a repaint that keeps a snippet's figure puts its paragraph back with its formula drawn, though the first drawing was cut short", async () => {
+  const root = document.createElement("div");
+  root.innerHTML =
+    `<p><a href="${NOTES}"><span data-math="inline"><span data-math-source>x^2</span></span></a></p>` +
+    `<p><span data-math="inline"><span data-math-source>y^2</span></span></p>`;
+  const [linked, beside] = root.querySelectorAll<HTMLElement>("[data-math]");
+  // The first paint: the formula pass, then a kept answer, which draws the figure at once.
+  const stopMath = drawMath(root);
+  drawGitHubSnippets(root, (_link, draw) => {
+    draw({ commit: COMMIT, lines: ["one", "two"], path: "notes.txt" });
+    return () => {};
+  });
+  expect(childNames(root)).toEqual(["FIGURE", "P"]);
+  // A repaint that keeps the page cancels the first paint's drawings before the renderer has
+  // answered, keeps the figure through the formula pass, and finds no answer kept for the link.
+  stopMath();
+  drawMath(root);
+  drawGitHubSnippets(root, () => () => {});
+  expect(childNames(root)).toEqual(["P", "P"]);
+  // Every drawing waits on the one load of the renderer, so once the formula beside the link is
+  // drawn, the link's own has had its answer too.
+  await until("the formula beside the link drawn", () => beside?.dataset.mathState === "ready");
+  expect(linked?.dataset.mathState).toBe("ready");
+  expect(linked?.querySelector<HTMLElement>("[data-math-source]")?.hidden).toBe(true);
 });
 
 test("an answer with no snippet, or a snippet with no lines, draws the link alone", () => {

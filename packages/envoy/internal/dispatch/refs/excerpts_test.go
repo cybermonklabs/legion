@@ -1,13 +1,18 @@
 package refs
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -633,6 +638,350 @@ func TestStoredExcerptsReadTheStampOnlyOfACutThatMayReadMath(t *testing.T) {
 		t.Errorf("StoredExcerpts probes artifact_versions %.0f times for %d cuts that may read math among %d; want once for each of them and never for a plain cut:\n%s",
 			probes, mayReadMath, len(cuts), explaintest.Outline(t, plan))
 	}
+}
+
+// The three statements below read a version's renderer stamp beside the rows main's statements
+// read: RecordExcerpts' (the record rule's written guard and final select, and the version
+// recorded, its document CTE), QueueRecordExcerpts' (the guard and the final select) and
+// ExcerptsMoved's read (the stamp of each mention's version whose excerpt holds a `$`). Each test
+// holds the statement its function sent to reading artifact_versions only by an index scan of its
+// (artifact_id, number) key keyed by the document, one row a read at most, and to running a probe
+// keyed by both columns only for a row that needs the stamp (requireVersionProbes). The database is
+// loaded in bulk (seedExcerptStampFixture): 400 documents of 10 to 40 versions each, 10,000 in all,
+// citing ten issues each, and a subject document of 28 versions citing 300. The subject goes
+// through the four states of excerptStampScenarios, each written over the one before and
+// committed, and in each the statement is explained, run and measured under both plan-cache modes
+// with the planner's own settings (explaintest.ExplainBuffered), in a transaction rolled back. A
+// copy of the statement that compares number through an expression, so that artifact_id alone
+// keys each read, is the control the check must fail.
+
+// RecordExcerpts' statement reads the recorded version's stamp by one probe, and a mention's
+// version's stamp by one probe for each row that reaches the written guard's grammar test (a row
+// stamped below the version, under rule 3, whose cut is unchanged and holds a `$`) and one for each
+// written row whose unchanged text holds a `$` in its final select.
+func TestTheRecordStatementProbesAVersionStampOnlyForARowThatNeedsIt(t *testing.T) {
+	t.Parallel()
+	walkExcerptStampScenarios(t, func(state excerptStampState) {
+		moved, statement := recordedExcerptRecord(t, state)
+		state.requireMoved(t, "RecordExcerpts", moved)
+		want := versionProbes{"document": {1, 1}, "written": {state.written, state.written}, "": {state.served, state.served}}
+		requireExcerptStatementProbes(t, state.database, "RecordExcerpts' statement, "+state.name, statement, want)
+		if state.dollar && !state.math {
+			requireUnkeyedNumberFails(t, state.database, "RecordExcerpts' statement, "+state.name, statement, want)
+		}
+	})
+}
+
+// QueueRecordExcerpts' statement, which takes the recorded version's grammar from its caller,
+// probes a mention's version's stamp as RecordExcerpts' does.
+func TestTheQueuedRecordStatementProbesAVersionStampOnlyForARowThatNeedsIt(t *testing.T) {
+	t.Parallel()
+	walkExcerptStampScenarios(t, func(state excerptStampState) {
+		queued := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
+			return store.RunWrite(context.Background(), tx, func(b *store.WriteBatch) error {
+				QueueRecordExcerpts(b, state.subject, excerptStampVersions, state.math, state.excerpts)
+				return nil
+			})
+		})
+		if len(queued) != 1 {
+			t.Fatalf("QueueRecordExcerpts queued %d statements, want one", len(queued))
+		}
+		want := versionProbes{"written": {state.written, state.written}, "": {state.served, state.served}}
+		requireExcerptStatementProbes(t, state.database, "QueueRecordExcerpts' statement, "+state.name, queued[0], want)
+		if state.dollar && !state.math {
+			requireUnkeyedNumberFails(t, state.database, "QueueRecordExcerpts' statement, "+state.name, queued[0], want)
+		}
+	})
+}
+
+// ExcerptsMoved's read probes the stamp of a mention's version once for each mention whose stored
+// excerpt holds a `$`, the one text whose grammar can move its served answer, and never for
+// another.
+func TestTheExcerptsMovedReadProbesAVersionStampOnlyForAnExcerptHoldingADollar(t *testing.T) {
+	t.Parallel()
+	walkExcerptStampScenarios(t, func(state excerptStampState) {
+		recorder := &statementRecorder{Queryer: state.database.Pool}
+		moved, err := ExcerptsMoved(context.Background(), recorder, state.subject, excerptStampVersions, state.math, state.targets, state.excerpts)
+		if err != nil {
+			t.Fatalf("work out what the record of version %d moves in %s: %v", excerptStampVersions, state.name, err)
+		}
+		state.requireMoved(t, "ExcerptsMoved", moved)
+		if len(recorder.statements) != 1 {
+			t.Fatalf("ExcerptsMoved sent %d statements, want one", len(recorder.statements))
+		}
+		statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+		probes := 0.0
+		if state.dollar {
+			probes = excerptStampMentions
+		}
+		want := versionProbes{"": {probes, probes}}
+		requireExcerptStatementProbes(t, state.database, "ExcerptsMoved's read, "+state.name, statement, want)
+		if state.dollar && !state.math {
+			requireUnkeyedNumberFails(t, state.database, "ExcerptsMoved's read, "+state.name, statement, want)
+		}
+	})
+}
+
+// excerptStampVersions is how many versions the subject document of the excerpt statements' plan
+// tests holds, the newest of which each records, and excerptStampMentions how many issues it cites.
+const (
+	excerptStampVersions = 28
+	excerptStampMentions = 300
+)
+
+// excerptStampScenario is one state of the subject document: the statements over the subject ($1)
+// that write it over the state before, whether every cut holds a `$`, whether the version recorded
+// is stamped in the math grammar, how often the record rule's written guard and its final select
+// each probe a mention's version, and whether the record moves every mention or none.
+type excerptStampScenario struct {
+	name            string
+	setup           []string
+	dollar, math    bool
+	written, served float64
+	moved           bool
+}
+
+// excerptStampScenarios are the subject's states in the order they are written. The first three
+// hold main's data, every version stamped as main's renderer stamps it; the last stamps the version
+// recorded in the math grammar, which main never writes.
+var excerptStampScenarios = []excerptStampScenario{
+	{name: "main's data with every mention stamped at the version recorded"},
+	{name: "main's data under rule 3, the mentions stamped at versions 1 to 27 and their cuts unchanged, holding no $",
+		setup: []string{
+			`update refs set excerpt_version = 1 + split_part(to_id, '-', 2)::int % 27 where from_kind = 'artifact' and from_id = $1`,
+			`delete from reference_excerpt_freshness where artifact_id = $1::uuid`,
+		}},
+	{name: "main's data under rule 3 with every unchanged cut holding a $",
+		setup:  []string{`update refs set excerpt_text = excerpt_text || ' costs $5' where from_kind = 'artifact' and from_id = $1`},
+		dollar: true, written: excerptStampMentions},
+	{name: "math-stamped data, the version recorded stamped in the math grammar over cuts holding a $",
+		setup: []string{`update artifact_versions set renderer_version = ` + strconv.Itoa(pmdoc.MathRendererVersion) +
+			` where artifact_id = $1::uuid and number = ` + strconv.Itoa(excerptStampVersions)},
+		dollar: true, math: true, written: excerptStampMentions, served: excerptStampMentions, moved: true},
+}
+
+// excerptStampState is a scenario as a test reads it: the database, the subject, the targets it
+// cites in the order a record names them, and the excerpts of the version recorded, each cut as
+// the subject's rows store it.
+type excerptStampState struct {
+	excerptStampScenario
+	database *store.Store
+	subject  string
+	targets  []Target
+	excerpts map[Target]model.GraphExcerpt
+}
+
+// requireMoved fails t unless moved, what reader names as moved by the record, is every target the
+// subject cites where the scenario's record moves them and none where it does not.
+func (state excerptStampState) requireMoved(t *testing.T, reader string, moved []Target) {
+	t.Helper()
+	want := []Target{}
+	if state.moved {
+		want = state.targets
+	}
+	if !slices.Equal(moved, want) {
+		t.Errorf("%s with %s names %d targets moved, want %d", reader, state.name, len(moved), len(want))
+	}
+}
+
+// walkExcerptStampScenarios loads the fixture into a database of its own, then writes each of
+// excerptStampScenarios over it in turn, commits it and runs check on it. A vacuum after each
+// state's writes leaves the subject's rows with no dead version, as a state written long ago
+// holds, so each plan reads the rows the state holds alone.
+func walkExcerptStampScenarios(t *testing.T, check func(excerptStampState)) {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	subject, stored := seedExcerptStampFixture(t, database)
+	targets := slices.SortedFunc(maps.Keys(stored), func(a, b Target) int {
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+	})
+	dollared := make(map[Target]model.GraphExcerpt, len(stored))
+	for target, cut := range stored {
+		cut.Text += " costs $5"
+		dollared[target] = cut
+	}
+	for _, scenario := range excerptStampScenarios {
+		for _, statement := range scenario.setup {
+			if _, err := database.Pool.Exec(ctx, statement, subject); err != nil {
+				t.Fatalf("write %s: %v", scenario.name, err)
+			}
+		}
+		if _, err := database.Pool.Exec(ctx, `vacuum analyze refs, reference_excerpt_freshness, artifact_versions`); err != nil {
+			t.Fatalf("vacuum after %s: %v", scenario.name, err)
+		}
+		excerpts := stored
+		if scenario.dollar {
+			excerpts = dollared
+		}
+		check(excerptStampState{excerptStampScenario: scenario, database: database, subject: subject, targets: targets, excerpts: excerpts})
+	}
+}
+
+// seedExcerptStampFixture loads project CORE's 400 documents, document n holding versions 1 to 10 +
+// n mod 31 and citing ten of 2,000 issues, and the subject, holding excerptStampVersions versions
+// and citing excerptStampMentions issues of its own (loadFixture). Every version is stamped as
+// main's renderer stamps it (pmdoc.RendererVersion), and every mention, and each document's
+// freshness, is stamped at its document's newest version. It answers the subject and the excerpts
+// its rows store.
+func seedExcerptStampFixture(t *testing.T, database *store.Store) (string, map[Target]model.GraphExcerpt) {
+	t.Helper()
+	rows := map[string][][]any{"projects": {{"CORE", "CORE project", "alice"}}}
+	document := func(slug string, versions int, cuts map[Target]model.GraphExcerpt) string {
+		id := uuid.NewString()
+		rows["artifacts"] = append(rows["artifacts"], []any{id, "CORE", slug, slug, "doc", `{"kind":"user","id":"alice"}`, "CORE/" + slug})
+		for number := 1; number <= versions; number++ {
+			rows["artifact_versions"] = append(rows["artifact_versions"],
+				[]any{id, number, fmt.Sprintf("Version %d of %s. %s", number, slug, strings.Repeat("Its words. ", 20)), "[]", pmdoc.RendererVersion})
+		}
+		for target, cut := range cuts {
+			rows["refs"] = append(rows["refs"], []any{"artifact", id, target.Kind, target.ID, versions, cut.BlockID, cut.Text})
+		}
+		rows["reference_excerpt_freshness"] = append(rows["reference_excerpt_freshness"], []any{id, versions})
+		return id
+	}
+	cut := func(issue string, block int) model.GraphExcerpt {
+		return model.GraphExcerpt{BlockID: fmt.Sprintf("b%d", block), Text: "Cites dispatch://" + issue + " among other words of its block."}
+	}
+	for n := 1; n <= 400; n++ {
+		cited := make(map[Target]model.GraphExcerpt, 10)
+		for index := range 10 {
+			issue := fmt.Sprintf("BULK-%d", (n*13+index*7)%2000)
+			cited[Target{Kind: "issue", ID: issue}] = cut(issue, index)
+		}
+		document(fmt.Sprintf("document-%d", n), 10+n%31, cited)
+	}
+	stored := make(map[Target]model.GraphExcerpt, excerptStampMentions)
+	for k := 1; k <= excerptStampMentions; k++ {
+		issue := fmt.Sprintf("SUBJ-%d", k)
+		stored[Target{Kind: "issue", ID: issue}] = cut(issue, k%40)
+	}
+	subject := document("subject", excerptStampVersions, stored)
+	loadFixture(t, database.Pool, []copyTable{
+		{"projects", []string{"key", "name", "default_assignee"}},
+		{"artifacts", []string{"id", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
+		{"artifact_versions", []string{"artifact_id", "number", "markdown", "authors", "renderer_version"}},
+		{"refs", []string{"from_kind", "from_id", "to_kind", "to_id", "excerpt_version", "excerpt_block_id", "excerpt_text"}},
+		{"reference_excerpt_freshness", []string{"artifact_id", "version"}},
+	}, rows)
+	return subject, stored
+}
+
+// recordedExcerptRecord runs RecordExcerpts of the subject's version excerptStampVersions in a
+// transaction it rolls back before it returns, so no lock the record took outlives it into the
+// plans read after it, and answers what the record moved and the statement it sent.
+func recordedExcerptRecord(t *testing.T, state excerptStampState) ([]Target, explaintest.Statement) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := state.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the record: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	recorder := &statementRecorder{Queryer: tx}
+	moved, err := RecordExcerpts(ctx, recorder, state.subject, excerptStampVersions, state.excerpts)
+	if err != nil {
+		t.Fatalf("record version %d with %s: %v", excerptStampVersions, state.name, err)
+	}
+	if len(recorder.statements) != 1 {
+		t.Fatalf("RecordExcerpts sent %d statements, want one", len(recorder.statements))
+	}
+	return moved, explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+}
+
+// versionKeyIndex is artifact_versions' unique (artifact_id, number) index.
+const versionKeyIndex = "artifact_versions_artifact_id_number_key"
+
+// versionProbes is, for each part of a statement's plan, the CTE that holds it ("" for the
+// statement's own query), the fewest and the most times its reads of artifact_versions keyed by
+// both of versionKeyIndex's columns run.
+type versionProbes map[string][2]float64
+
+// requireExcerptStatementProbes explains statement, as its function sent it, run and measured
+// under each plan-cache mode with the planner's own settings, logs each plan and holds it to want
+// (requireVersionProbes).
+func requireExcerptStatementProbes(t *testing.T, database *store.Store, subject string, statement explaintest.Statement, want versionProbes) {
+	t.Helper()
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, context.Background(), database.Pool, statement, mode, "json")
+		explaintest.LogPlan(t, subject+", "+mode, plan)
+		requireVersionProbes(t, subject+", "+mode, plan, want)
+	}
+}
+
+// requireUnkeyedNumberFails holds a copy of statement whose reads of artifact_versions compare
+// number through an expression, so that artifact_id alone keys each, to failing
+// requireVersionProbes: each such read then reads every version of the document.
+func requireUnkeyedNumberFails(t *testing.T, database *store.Store, subject string, statement explaintest.Statement, want versionProbes) {
+	t.Helper()
+	if !strings.Contains(statement.SQL, "v.number = ") {
+		t.Fatalf("%s compares no v.number, which its control rewrites:\n%s", subject, statement.SQL)
+	}
+	control := explaintest.Statement{SQL: strings.ReplaceAll(statement.SQL, "v.number = ", "v.number + 0 = "), Args: statement.Args}
+	subject = "a copy of " + subject + " that compares number through an expression"
+	plan := explaintest.ExplainBuffered(t, context.Background(), database.Pool, control, "force_custom_plan", "json")
+	explaintest.RequireControlFails(t, subject, "a control", "a probe of one version from a read of the document's every version", plan,
+		func(t testing.TB) { requireVersionProbes(t, subject, plan, want) })
+}
+
+// requireVersionProbes fails t unless every read of artifact_versions in plan, an analyzed plan, is
+// an index scan of versionKeyIndex keyed by the document's artifact_id that reads one row a run at
+// most, and the reads keyed by number too run, in each part of the plan, as often as want says,
+// and never in a part it does not name.
+func requireVersionProbes(t testing.TB, subject string, plan json.RawMessage, want versionProbes) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	ran := map[string]float64{}
+	for at, node := range nodes {
+		if node.Relation != "artifact_versions" {
+			continue
+		}
+		read := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+		switch {
+		case (node.Type != "Index Scan" && node.Type != "Index Only Scan") || node.Index != versionKeyIndex:
+			t.Errorf("%s reads artifact_versions by %s, not by an index scan of %s:\n%s", subject, node, versionKeyIndex, explaintest.Outline(t, plan))
+		case !strings.Contains(node.IndexCond, "artifact_id = "):
+			t.Errorf("%s reads artifact_versions by %s with index condition %q, not keyed by the document:\n%s",
+				subject, node, node.IndexCond, explaintest.Outline(t, plan))
+		case read > node.Loops:
+			t.Errorf("%s reads %.0f rows of artifact_versions by %s in %.0f runs, under index condition %q; want one a run at most:\n%s",
+				subject, read, node, node.Loops, node.IndexCond, explaintest.Outline(t, plan))
+		}
+		if strings.Contains(node.IndexCond, "number = ") {
+			ran[cteOf(nodes, at)] += node.Loops
+		}
+	}
+	for _, part := range slices.Sorted(maps.Keys(want)) {
+		if got, bounds := ran[part], want[part]; got < bounds[0] || got > bounds[1] {
+			t.Errorf("%s probes artifact_versions by both key columns %.0f times in %s; want %.0f to %.0f:\n%s",
+				subject, got, planPart(part), bounds[0], bounds[1], explaintest.Outline(t, plan))
+		}
+	}
+	for _, part := range slices.Sorted(maps.Keys(ran)) {
+		if _, named := want[part]; !named && ran[part] > 0 {
+			t.Errorf("%s probes artifact_versions by both key columns %.0f times in %s; want none:\n%s",
+				subject, ran[part], planPart(part), explaintest.Outline(t, plan))
+		}
+	}
+}
+
+// cteOf is the CTE whose plan holds the node at position at of nodes, Nodes' answer, and "" for a
+// node of the statement's own query.
+func cteOf(nodes []explaintest.Node, at int) string {
+	for ; at >= 0; at = nodes[at].Parent {
+		if name, found := strings.CutPrefix(nodes[at].SubplanName, "CTE "); found {
+			return name
+		}
+	}
+	return ""
+}
+
+// planPart names a part of versionProbes as a failure cites it.
+func planPart(part string) string {
+	if part == "" {
+		return "the statement's own query"
+	}
+	return "CTE " + part
 }
 
 // clearExcerptsOnPool marks fromID's excerpts owed from a transaction of its own, as a caller

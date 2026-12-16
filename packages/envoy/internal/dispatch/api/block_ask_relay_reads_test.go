@@ -59,14 +59,22 @@ func (d *heldDocumentReads) reads() []heldDocumentRead {
 	return append([]heldDocumentRead(nil), d.seen...)
 }
 
+// liveEventTrees is the reader of one live event alone: a page of one (liveEventPage).
+func (s *server) liveEventTrees(ctx context.Context) *displayTreeReader {
+	return s.liveEventPage(ctx).trees()
+}
+
 // A live frame's read of a block ask's document - the relay's and a subscription's replay's, each
 // of which encodes one event at a time on a context with no deadline - waits for that document no
 // longer than the relay's own bound (liveDocumentReadTimeout), and waits for no failed room's
 // recovery (docs.WithoutRecoveryWait), so one slow document holds no subscriber's frames for a cold
 // fold's minute or a failed room's eviction. A read that ends at that bound draws the event's
 // question as its row's flat text and marks the reader degraded, and fails no frame, since the
-// frame's own context has not ended (drawsFromRows). On the ordinary build, whose document's stamp
-// reads no math, the frame reads no document and draws the same flat text, not degraded.
+// frame's own context has not ended (drawsFromRows). A later event of the same page on that
+// document - here the same event again - does not read it, and draws its row's flat text at once,
+// degraded too: the page waits for the document one bound, not one for each of its events. On the
+// ordinary build, whose document's stamp reads no math, no frame reads the document, and each
+// draws the same flat text, not degraded.
 func TestALiveFramesDocumentReadEndsAtTheRelaysOwnBound(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy, and the test
 	// holds a live frame's encode to a wall-clock bound.
@@ -92,44 +100,53 @@ func TestALiveFramesDocumentReadEndsAtTheRelaysOwnBound(t *testing.T) {
 		if _, bounded := ctx.Deadline(); bounded || !docs.WaitsForRoomRecovery(ctx) {
 			t.Fatalf("the frame's own context has a deadline (%t) or waits for no room's recovery (%t), want neither, as the relay's", bounded, !docs.WaitsForRoomRecovery(ctx))
 		}
-		reader := served.liveEventTrees(ctx)
-		type encoded struct {
-			frame []byte
-			err   error
+		page := served.liveEventPage(ctx)
+		// encode encodes the event through the page's next reader, which must return within bound,
+		// and answers the reader.
+		encode := func(what string, bound time.Duration) *displayTreeReader {
+			t.Helper()
+			reader := page.trees()
+			type encoded struct {
+				frame []byte
+				err   error
+			}
+			done, finished := make(chan encoded, 1), make(chan struct{})
+			go func() {
+				defer close(finished)
+				frame, err := encodeLiveEvent(event, reader)
+				done <- encoded{frame, err}
+			}()
+			// The test's context ends before its cleanups run, and with it a held read nothing else ended.
+			testcleanup.Add(t, func() { testwait.Receive(t, "the live frame's encode to return", finished) })
+			got, returned := testwait.Within(done, bound)
+			if !returned {
+				t.Fatalf("%s had not returned %s after it began, with its document read held until its context ends", what, bound)
+			}
+			if got.err != nil {
+				t.Fatalf("%s, whose document read ended at the relay's bound, failed: %v", what, got.err)
+			}
+			var frame struct {
+				Trees map[string]json.RawMessage `json:"trees"`
+			}
+			if err := json.Unmarshal(got.frame, &frame); err != nil {
+				t.Fatalf("decode %s %s: %v", what, got.frame, err)
+			}
+			requireFlatTree(t, what+"'s payload.question", frame.Trees["payload.question"], question)
+			return reader
 		}
-		done, finished := make(chan encoded, 1), make(chan struct{})
-		go func() {
-			defer close(finished)
-			frame, err := encodeLiveEvent(event, reader)
-			done <- encoded{frame, err}
-		}()
-		// The test's context ends before its cleanups run, and with it a held read nothing else ended.
-		testcleanup.Add(t, func() { testwait.Receive(t, "the live frame's encode to return", finished) })
-		got, returned := testwait.Within(done, liveDocumentReadTimeout+liveFrameSlack)
-		if !returned {
-			t.Fatalf("the live frame's encode had not returned %s after it began, with its document read held until its context ends: nothing of the relay's own bounds the read",
-				liveDocumentReadTimeout+liveFrameSlack)
-		}
-		if got.err != nil {
-			t.Fatalf("the live frame whose document read ended at the relay's bound failed: %v", got.err)
-		}
-		var frame struct {
-			Trees map[string]json.RawMessage `json:"trees"`
-		}
-		if err := json.Unmarshal(got.frame, &frame); err != nil {
-			t.Fatalf("decode the live frame %s: %v", got.frame, err)
-		}
-		requireFlatTree(t, "the live frame's payload.question", frame.Trees["payload.question"], question)
+		first := encode("the page's first frame", liveDocumentReadTimeout+liveFrameSlack)
+		second := encode("the page's second frame on the same document", liveDocumentReadTimeout)
 
 		reads := documents.reads()
 		if !creating {
-			if len(reads) != 0 || reader.degradedAnswer() {
-				t.Fatalf("the ordinary build's frame read the document %d time(s) and is degraded: %t, want no read and not degraded", len(reads), reader.degradedAnswer())
+			if len(reads) != 0 || first.degradedAnswer() || second.degradedAnswer() {
+				t.Fatalf("the ordinary build's frames read the document %d time(s) and are degraded: %t, %t, want no read and neither degraded",
+					len(reads), first.degradedAnswer(), second.degradedAnswer())
 			}
 			return
 		}
 		if len(reads) != 1 {
-			t.Fatalf("the frame read the block ask's document %d time(s), want once", len(reads))
+			t.Fatalf("the page's two frames read the block ask's document %d time(s), want once", len(reads))
 		}
 		read := reads[0]
 		if !read.bounded || read.deadline.Sub(read.began) > liveDocumentReadTimeout {
@@ -139,8 +156,9 @@ func TestALiveFramesDocumentReadEndsAtTheRelaysOwnBound(t *testing.T) {
 		if !read.noRecoveryWait {
 			t.Fatal("the frame's document read would wait for a failed room's recovery, want it marked docs.WithoutRecoveryWait")
 		}
-		if !reader.degradedAnswer() {
-			t.Fatal("the frame whose document read ended at the relay's bound drew its question from the row without marking the reader degraded")
+		if !first.degradedAnswer() || !second.degradedAnswer() {
+			t.Fatalf("the page's frames drew their question from the row degraded: %t, %t, want both marked degraded",
+				first.degradedAnswer(), second.degradedAnswer())
 		}
 	})
 }

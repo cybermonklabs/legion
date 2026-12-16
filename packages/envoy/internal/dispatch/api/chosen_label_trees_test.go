@@ -989,3 +989,37 @@ func TestAnOptionsLabelAndDescriptionDrawApart(t *testing.T) {
 		})
 	}
 }
+
+// A plain ask's label that holds a `$` stores its rendering with the answer, and the table's row
+// for that answer - the same ask, time and answerer - is the answer's own: a second write of it
+// keeps the row it holds and fails nothing, so only a store error fails the answer.
+func TestAChosenLabelSourcesRowTheAnswerHoldsAlreadyFailsNothing(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "DUPROW", "Held rendering", "The spec.")
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+		map[string]any{"question": "Which price?", "options": []map[string]string{{"label": "Pay $5"}, {"label": "Wait"}}}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create ask: %d %s", created.Code, created.Body)
+	}
+	askID := decodeBody[model.Ask](t, created).ID
+	answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pay $5"}})
+	var at time.Time
+	var by string
+	var held []byte
+	if err := database.Pool.QueryRow(context.Background(),
+		`select answered_at, answered_by, sources from ask_chosen_label_sources where ask_id = $1::uuid`, askID).Scan(&at, &by, &held); err != nil {
+		t.Fatalf("read the answer's stored rendering: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), chosenLabelSourcesInsertSQL, askID, at, by, `[]`); err != nil {
+		t.Fatalf("write the answer's rendering again: %v, want the held row kept and no failure", err)
+	}
+	var kept []byte
+	if err := database.Pool.QueryRow(context.Background(),
+		`select sources from ask_chosen_label_sources where ask_id = $1::uuid`, askID).Scan(&kept); err != nil {
+		t.Fatalf("read the answer's stored rendering again: %v", err)
+	}
+	if !bytes.Equal(kept, held) {
+		t.Fatalf("the second write changed the stored rendering from %s to %s, want it kept", held, kept)
+	}
+}

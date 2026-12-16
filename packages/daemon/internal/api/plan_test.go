@@ -424,6 +424,13 @@ func TestRegisterPlanSkipsLegacyGrammarOfAnEarlierOwnersPlanBeforeWork(t *testin
 	if slices.Contains(w.h.handoffs.reads, "plan:"+planVersion(childDoc, 1)) {
 		t.Fatalf("Dispatch reads = %v, want no read of the passed-over version", w.h.handoffs.reads)
 	}
+	// The fact names the version passed over, so a workflow that no longer passes it over, the
+	// issue having started its work before the fact, compares with or refuses against that version.
+	recorded := w.facts.recorded()
+	given, ok := recorded[len(recorded)-1].(intake.PlanGiven)
+	if want := (intake.HeldPlan{ArtifactID: childDoc, Version: 1}); !ok || !reflect.DeepEqual(given.Held, want) {
+		t.Fatalf("the last fact = %+v, want a PlanGiven holding %+v", recorded[len(recorded)-1], want)
+	}
 	if got, want := w.versionsOf(t, 1), []versionRow{ownersVersion(2, w.root)}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the stored versions = %+v, want %+v: the earlier owner's plan is replaced", got, want)
 	}

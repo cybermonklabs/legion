@@ -160,13 +160,18 @@ type displayTreeReader struct {
 	// registered field has its tree.
 	composed []func()
 	// degraded says resolve drew block asks' texts from their rows after a read of their sources
-	// failed (drawsFromRows). Such an answer is kept by no one and goes out with no validator, so
-	// the next read draws them from their sources again (degradedAnswer).
+	// failed (drawsFromRows). Such an answer's bytes go out with no validator and no kept answer
+	// serves them (withoutValidator), so the next read draws those texts from their sources again
+	// (degradedAnswer); a comment list kept with such rows redraws them at its next update
+	// (updateCommentList).
 	degraded bool
 	// documentReadTimeout, where it is set, bounds each read of a block ask's document, which then
 	// waits for no failed room's recovery either (readDocumentAsks): a live event's reader sets it
-	// (liveEventTrees), and every other reader reads on its request's context alone.
+	// (liveEventPage), and every other reader reads on its request's context alone.
 	documentReadTimeout time.Duration
+	// timedOut is each document whose read ended at documentReadTimeout, shared by the readers of
+	// one relay page or one replay (liveEventPage), which no later event of it reads again.
+	timedOut map[string]bool
 }
 
 // drawsFromRows reports whether a failed read of the sources a block ask's texts draw from - which
@@ -174,7 +179,7 @@ type displayTreeReader struct {
 // those stored - lets each text draw from its row, as main draws it, and marks the read degraded
 // where it does. Only the end of the reader's own context fails the read, since nobody reads that
 // answer, so the failure's own error decides nothing: a context's error among them draws the rows,
-// since a live event's document read ends at a bound of its own (liveEventTrees) and a failed
+// since a live event's document read ends at a bound of its own (liveEventPage) and a failed
 // room's cause can carry another request's cancellation, and neither says that this reader's
 // request ended.
 func (r *displayTreeReader) drawsFromRows() bool {
@@ -242,23 +247,38 @@ func (s *server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode,
 	return &displayTreeReader{server: s, sources: s, ctx: ctx, mode: mode}
 }
 
-// liveEventTrees is the reader of one committed event a live frame carries, for the relay and a
-// subscription's replay: it reads the sources of the event's block asks' texts and chosen labels,
-// and neither reads nor writes the derivable cache table. ctx carries no deadline, and every
-// subscriber's frames wait behind each event's, so each read of a block ask's document is bounded
-// by liveDocumentReadTimeout and waits for no failed room's recovery (readDocumentAsks).
-func (s *server) liveEventTrees(ctx context.Context) *displayTreeReader {
-	return &displayTreeReader{sources: s, ctx: ctx, mode: pmdoc.DisplayLatest, documentReadTimeout: liveDocumentReadTimeout}
+// liveEventPage makes the readers of the committed events of one relay page or one subscription's
+// replay, each event's in turn on one goroutine (trees). A reader reads the sources of its event's
+// block asks' texts and chosen labels, and neither reads nor writes the derivable cache table.
+// ctx carries no deadline, and every subscriber's frames wait behind each event's, so each read
+// of a block ask's document is bounded by liveDocumentReadTimeout and waits for no failed room's
+// recovery (readDocumentAsks). A relay page holds up to maxEventReplay events and a replay up to
+// maxLiveReplay, so a document whose read ended at that bound is read by no later event of the
+// page, which draws its asks from their rows at once: the page waits for each slow document once,
+// not once for each of its events.
+type liveEventPage struct {
+	server   *server
+	ctx      context.Context
+	timedOut map[string]bool
+}
+
+func (s *server) liveEventPage(ctx context.Context) liveEventPage {
+	return liveEventPage{server: s, ctx: ctx, timedOut: map[string]bool{}}
+}
+
+// trees is the reader of the page's next event.
+func (p liveEventPage) trees() *displayTreeReader {
+	return &displayTreeReader{sources: p.server, ctx: p.ctx, mode: pmdoc.DisplayLatest, documentReadTimeout: liveDocumentReadTimeout, timedOut: p.timedOut}
 }
 
 // liveDocumentReadTimeout bounds each read of a block ask's document that a live event's reader
-// makes (liveEventTrees). The relay encodes one event at a time for every subscriber, so a read
+// makes (liveEventPage). The relay encodes one event at a time for every subscriber, so a read
 // that waits holds every frame behind it, and a cold fold of a document may run for a minute. A
 // resident or cached document answers in milliseconds, and a cold fold that a read gives up on runs
-// on for the document's next read (docs' coldRead). So the bound costs a slow document's event only
-// its formulas, which it then draws from its asks' rows, and holds live delivery a few seconds at
-// most for each such document an event's asks are in, since its documents are read one after
-// another (readAskRenderings).
+// on for the document's next read (docs' coldRead). So the bound costs a slow document's events
+// only their formulas, which they then draw from their asks' rows, and holds live delivery a few
+// seconds at most for each such document a page's events' asks are in, since an event's documents
+// are read one after another (readAskRenderings) and the page reads none of them again.
 const liveDocumentReadTimeout = 3 * time.Second
 
 // builtDisplayTrees is the reader of an answer whose texts are read where they stand: a write's
@@ -420,8 +440,9 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // renderings, which asks are block asks, their documents' stamps, and those documents. A failed
 // read of any of them - the renderings a read's chosen labels stored, and an answer part's answer
 // and its labels' renderings, among them - where the request's context has not ended, draws each
-// text it serves from its row, is logged, and degrades the answer, which no one keeps
-// (drawsFromRows; readChosenSources, resolveAnswerParts, resolveAskQuestions, resolveNativeAsks).
+// text it serves from its row, is logged, and degrades the answer, whose bytes go out with no
+// validator and which no kept answer serves (drawsFromRows; readChosenSources,
+// resolveAnswerParts, resolveAskQuestions, resolveNativeAsks).
 // A stored label rendering that does not match its answer draws each label from its row
 // (storedLabels), and a document that gives no block draws its asks' texts from their rows
 // (readAskRenderings). Only the derivable display-tree cache may fall back otherwise. A tree

@@ -73,9 +73,10 @@ var blockReader = markdownReader{md: goldmark.New(
 )}
 
 // writtenReader is blockReader marked as the reader of markdown a caller writes
-// (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
-// ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
-// in one value alone: a `minutes` value written as ASCII digits followed by one `m`
+// (markdownReader.written): every write of a caller's markdown parses with it
+// (parseForWriteHolding, ParseWrittenAsReplacement), and every read of a stored document, and a
+// server rendering written back as a fragment (ParseRenderedFragment), with blockReader. The two
+// differ in one value alone: a `minutes` value written as ASCII digits followed by one `m`
 // (parseStoredTypedAttributeValue), which a stored document's parse reads and a write's refuses
 // where this build creates the attribute (typedDirectiveRefusal). That read, and this reader with
 // it, exist for the documents parseStoredTypedAttributeValue names.

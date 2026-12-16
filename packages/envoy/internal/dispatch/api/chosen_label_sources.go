@@ -112,11 +112,17 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 	}
 	id, at, user := ask.ID, ask.Answer.At, model.CanonicalLogin(ask.Answer.User)
 	return ledger.Queue(func(batch *store.WriteBatch) error {
-		batch.Queue("store the answer's chosen label sources", `insert into ask_chosen_label_sources (ask_id, answered_at, answered_by, sources) values ($1::uuid, $2, $3, $4::jsonb)`,
-			id, at, user, encoded)
+		batch.Queue("store the answer's chosen label sources", chosenLabelSourcesInsertSQL, id, at, user, encoded)
 		return nil
 	})
 }
+
+// chosenLabelSourcesInsertSQL stores one answer's chosen label renderings. A row the table already
+// holds for the same ask, time and answerer is that answer's own, so it is kept and the answer is
+// not failed for it: only a store error fails it.
+const chosenLabelSourcesInsertSQL = `insert into ask_chosen_label_sources (ask_id, answered_at, answered_by, sources)
+	values ($1::uuid, $2, $3, $4::jsonb)
+	on conflict (ask_id, answered_at, answered_by) do nothing`
 
 // answeredBlockOptions is the options of the block of ask, an answered block ask, that its labels
 // take their renderings from: none where the stamp its transition read beside it says that its

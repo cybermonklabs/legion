@@ -1650,15 +1650,16 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 // of where a caller adds a column of its own: the ask's row, the two documents a write of it could
 // write (its block's and its approval request's, each with its deleted mark, and whether the
 // block's reads math by its stamp, askDocumentTargets) and its scope, $1 the ask's id. The stamp
-// is one lookup of artifact_versions' unique (artifact_id, number) index, read here so that a write
-// of a block ask on a document that reads no math, all of main's data, makes no statement of its
-// own to learn that it reads no document.
+// is one probe of artifact_versions' unique (artifact_id, number) index, run for a block ask alone
+// so that every other ask reads no version, and read here so that a write of a block ask on a
+// document that reads no math, all of main's data, makes no statement of its own to learn that it
+// reads no document (TestTheAskTransitionReadProbesOneVersionOfABlockAsksDocumentAlone).
 var (
 	askForTransitionSelect = `
 		select ` + askRowColumns + `,
 			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
 			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
-			` + documentReadsMathSQL("ba.id") + `,
+			case when ba.id is null then false else ` + documentReadsMathSQL("ba.id") + ` end,
 			` + askScopeColumn
 	askForTransitionFrom = `
 		` + askRowFrom + askScopeJoin + `

@@ -408,8 +408,9 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
 	size := 0
+	live := s.liveEventPage(ctx)
 	for _, event := range missed {
-		encoded, err := encodeLiveEvent(event, s.liveEventTrees(ctx))
+		encoded, err := encodeLiveEvent(event, live.trees())
 		if err != nil {
 			return eventReplay{lag: lag}, err
 		}

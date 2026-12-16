@@ -6562,10 +6562,12 @@ Each changed value is appended as a tuple at source event 0.
 Native math node declarations come from the binary, not type nodes in the store.
 Math is readable at 19 and creatable only at 20; this migration enables no staged writer.
 Like `20261123080000`, it writes literal rows and updates by primary key alone, leaving every node and tuple the backfill wrote as it was (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
-It sorts after `20261213074229_comment_list_marks`, the newest earlier migration.
+It sorts after `20261213152844_search_items_bm25_counts` and before the `20261215*` migrations.
+The runner applies every migration a store has not recorded, whatever its timestamp, so a store that already holds a `20261215*` migration applies this one after it; none of those touches the graph's type rows.
 The question map's three `graph_tuples` triggers run only for a `copied_from` tuple to an `ask`, by their `when` clauses, so none runs for these value tuples.
 If a new binary reaches the store before this migration, it installs the store's earlier version without native elements introduced later.
 Roll back the image alone, leaving the store and its recorded migration intact.
+
 ### The view over the store
 
 Migration `20261109215947_graph_edges_tuples` re-states `graph_edges` with one arm over the current tuples and a `node_kind is null` test on each of the four arms whose relations the store now writes.

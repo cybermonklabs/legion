@@ -577,8 +577,9 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			return safe, horizon.Gap(), true
 		}
 		relayed := make([]relayedEvent, len(committed))
+		live := r.server.liveEventPage(tracked)
 		for index, event := range committed {
-			encoded, err := encodeLiveEvent(event, r.server.liveEventTrees(tracked))
+			encoded, err := encodeLiveEvent(event, live.trees())
 			if err != nil {
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
 				return 0, events.GapNone, false
