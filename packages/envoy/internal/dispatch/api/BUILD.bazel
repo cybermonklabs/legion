@@ -2406,9 +2406,10 @@ go_test_part(
 )
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), in the sandbox on api_test's
-# Postgres (bazel/postgres:server): each builds a counted test binary with the host go in the
-# checkout (spec_form_terms_counted_test.go), with the runner's module and build caches, which
-# setup-bazel makes writable inside the sandbox (--sandbox_writable_path).
+# Postgres (bazel/postgres:server): each builds a counted test binary with `go test -c` in the
+# checkout (spec_form_terms_counted_test.go), with the declared go (bazel/tools/defs.bzl): the SDK
+# go.work selects, the pinned module proxy as its only module source, and build and module caches
+# of the test's own, so no host go, host cache or network reaches the build.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2419,6 +2420,7 @@ go_test_part(
     ],
     deadline = 480,
     tags = _API_PART_TAGS,
+    tools = ["go"],
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
