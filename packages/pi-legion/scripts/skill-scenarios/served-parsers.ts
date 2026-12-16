@@ -1,17 +1,17 @@
 // served-parsers.ts OUT COMMIT...: the builds the replay tests take of each commit production
 // Dispatch served, made ahead of the test run (//packages/pi-legion:served_parsers, a Bazel action
 // that runs this with the rules_go SDK's go and the network): for each COMMIT, a checkout of it from
-// the public origin (checkoutServed), and under OUT/COMMIT its Dispatch parser (dispatch-blocks,
-// buildDispatchBlocks), the captured-ask tests' oracle (ask-oracle, buildAskOracle) and, under
-// checkout/, the Go sources of the checkout's packages the glues read. dispatch-fixtures.ts
-// servedParser, servedCheckout and servedAskOracle read them where SKILL_SCENARIOS_SERVED_PARSERS
-// names OUT, in place of fetching and building at test time.
+// the public origin (checkoutServed), and under OUT where servedBuilds places them its Dispatch
+// parser (buildDispatchBlocks), the captured-ask tests' oracle (buildAskOracle) and a checkout of
+// the Go sources of the checkout's packages the glues read. dispatch-fixtures.ts servedParser,
+// servedCheckout and servedAskOracle read them where SKILL_SCENARIOS_SERVED_PARSERS names OUT, in
+// place of fetching and building at test time.
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildAskOracle } from "./ask-oracle";
 import { buildDispatchBlocks } from "./dispatch-blocks";
-import { checkoutServed } from "./served-checkout";
+import { checkoutServed, servedBuilds } from "./served-checkout";
 
 /** The packages of a checkout's envoy module whose Go sources the glues read (selectParserBuild
  *  reads api, docs and pmdoc, declarationsOf reads model), from the module. */
@@ -34,11 +34,13 @@ for (const commit of commits) {
     const checkout = path.join(work, "checkout");
     checkoutServed(commit, checkout);
     const module = path.join(checkout, "packages", "envoy");
-    const builds = path.join(out, commit);
-    mkdirSync(builds, { recursive: true });
-    buildDispatchBlocks(module, commit, path.join(builds, "dispatch-blocks"));
-    buildAskOracle(module, builds, false);
-    const kept = path.join(builds, "checkout", "packages", "envoy");
+    const builds = servedBuilds(out, commit);
+    for (const program of [builds.parser, builds.askOracle]) {
+      mkdirSync(path.dirname(program), { recursive: true });
+    }
+    buildDispatchBlocks(module, commit, builds.parser);
+    buildAskOracle(module, builds.askOracle, "attributes");
+    const kept = path.join(builds.checkout, "packages", "envoy");
     mkdirSync(kept, { recursive: true });
     copyFileSync(path.join(module, "go.mod"), path.join(kept, "go.mod"));
     for (const relative of READ_PACKAGES) {
@@ -48,8 +50,6 @@ for (const commit of commits) {
         copyFileSync(path.join(module, relative, name), path.join(kept, relative, name));
       }
     }
-    // The oracle's build leaves its overlay sources beside it; only the program is a build.
-    for (const name of ["oracle-docs.go", "oracle-main.go"]) rmSync(path.join(builds, name));
     console.log(`served-parsers.ts: built ${commit}`);
   } finally {
     rmSync(work, { recursive: true, force: true });

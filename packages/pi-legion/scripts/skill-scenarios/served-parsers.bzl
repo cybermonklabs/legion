@@ -55,6 +55,7 @@ served_parsers = rule(
             cfg = "exec",
             allow_single_file = True,
         ),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
         "_install_inputs": attr.label(default = "//:bun_install_inputs"),
         "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),

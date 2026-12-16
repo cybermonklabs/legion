@@ -1872,6 +1872,14 @@ exec "\${argv[@]}"
         stderr: `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '${given}', not a whole number of seconds\n`,
       });
     }
+    for (const given of ["9223372036854775808", "18446744073709551615"]) {
+      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
+        code: 1,
+        stdout: "",
+        stderr:
+          "skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout\n",
+      });
+    }
   });
 
   test("a judge refuses a bind that holds a label checkout", () => {

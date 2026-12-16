@@ -2819,12 +2819,16 @@ judge_run_docker() {
 
 # judge_hard_grace prints the seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
 # before its hard kill (judge_run_bwrap): SKILL_SCENARIOS_JUDGE_GRACE, a whole number of seconds,
-# 30 when unset. A value of another shape fails the judge, naming it.
+# 30 when unset. A value of another shape, or one too large for shell arithmetic, fails the judge.
 # shellcheck disable=SC2329 # judge_run_bwrap, which cmd_judge_omp runs through run_judge, runs it
 judge_hard_grace() {
-  local grace=${SKILL_SCENARIOS_JUDGE_GRACE:-30}
+  local grace=${SKILL_SCENARIOS_JUDGE_GRACE:-30} maximum=9223372036854775807
   [[ $grace =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '$grace', not a whole number of seconds"
+  if [[ ${#grace} -gt ${#maximum} ||
+    (${#grace} -eq ${#maximum} && $grace > $maximum) ]]; then
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
+  fi
   printf '%s\n' "$grace"
 }
 
@@ -2849,6 +2853,8 @@ judge_run_bwrap() {
   local grace hard_timeout
   grace=$(judge_hard_grace) || exit 1
   hard_timeout=$((omp_timeout + grace))
+  ((hard_timeout > omp_timeout)) ||
+    fail "judge-omp: SKILL_SCENARIOS_TIMEOUT plus SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
   late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus $grace s)"
   bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
     "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?

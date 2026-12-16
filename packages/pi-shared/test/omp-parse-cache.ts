@@ -20,7 +20,7 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
-import { nativesCache } from "./omp-natives";
+import { holdLock, nativesCache } from "./omp-natives";
 
 /** The loader's file under a HOME with no XDG_CACHE_HOME (Oh My Pi's config root is `~/.omp`). */
 const PARSE_CACHE = path.join(".omp", "cache", "legacy-pi-extension-cache.db");
@@ -42,8 +42,8 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
 /**
  * Once Oh My Pi has stopped in `home`: replaces the kept file `kept` with `home`'s, written whole
  * through SQLite (`VACUUM INTO`, which reads one snapshot of the file and of the log beside it), and
- * renamed into place, where `home`'s holds more answers than the kept one. A HOME where Oh My Pi
- * loaded no extension holds none, and keeps nothing.
+ * renamed into place, where `home`'s holds more answers than the kept one. The final comparison
+ * and rename hold one flock across workers. A HOME where Oh My Pi loaded no extension keeps none.
  */
 export async function keepParseCache(kept: string, home: string): Promise<void> {
   const from = path.join(home, PARSE_CACHE);
@@ -51,14 +51,17 @@ export async function keepParseCache(kept: string, home: string): Promise<void> 
   const staging = `${kept}.${process.pid}.${randomUUID()}.tmp`;
   const database = new Database(from);
   try {
-    if (answers(database) <= (await keptAnswers(kept))) return;
+    const count = answers(database);
+    if (count <= (await keptAnswers(kept))) return;
     database.run("VACUUM INTO ?", [staging]);
+    const release = await holdLock(`${kept}.lock`);
+    try {
+      if (count > (await keptAnswers(kept))) await rename(staging, kept);
+    } finally {
+      await release();
+    }
   } finally {
     database.close();
-  }
-  try {
-    await rename(staging, kept);
-  } finally {
     await rm(staging, { force: true });
   }
 }
@@ -77,7 +80,9 @@ async function keptAnswers(kept: string): Promise<number> {
 /** How many answers `database` holds: 0 where Oh My Pi made no table in it. */
 function answers(database: Database): number {
   const table = database
-    .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'extension_parse_cache'")
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'extension_parse_cache'"
+    )
     .get();
   if (table === null) return 0;
   const row = database

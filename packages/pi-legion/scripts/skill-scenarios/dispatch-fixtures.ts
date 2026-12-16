@@ -30,7 +30,7 @@ import { shellWord } from "./rebuild";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
-import { checkoutServed } from "./served-checkout";
+import { checkoutServed, type ServedBuilds, servedBuilds } from "./served-checkout";
 
 let repository: DispatchBlocks | undefined;
 
@@ -87,16 +87,15 @@ export function parserCheckoutKey(module: string, sources: readonly string[]) {
 
 const servedParsers = new Map<string, DispatchBlocks>();
 
-/** The directory of `commit`'s builds that served-parsers.ts made ahead of the run, where the run
+/** `commit`'s builds that served-parsers.ts made ahead of the run (servedBuilds), where the run
  * names them (SKILL_SCENARIOS_SERVED_PARSERS: //packages/pi-legion:bun_test names
- * //packages/pi-legion:served_parsers, read through `prebuiltProgram`): `<commit>/dispatch-blocks`,
- * `<commit>/ask-oracle` and `<commit>/checkout`, the sources of the checkout's packages the glues
- * read. Undefined where the run names none, or none of `commit`. */
-function prebuiltServed(commit: string): string | undefined {
+ * //packages/pi-legion:served_parsers, read through `prebuiltProgram`). Undefined where the run
+ * names none, or none of `commit`. */
+function prebuiltServed(commit: string): ServedBuilds | undefined {
   const given = prebuiltProgram("SKILL_SCENARIOS_SERVED_PARSERS");
   if (given === undefined) return undefined;
-  const builds = path.join(given, commit);
-  return existsSync(path.join(builds, "dispatch-blocks")) ? builds : undefined;
+  const builds = servedBuilds(given, commit);
+  return existsSync(builds.parser) ? builds : undefined;
 }
 
 /** A real parser of a served commit: the one served-parsers.ts built ahead of the run
@@ -110,7 +109,7 @@ export function servedParser(commit: string, directory: string): DispatchBlocks 
   const prebuilt = prebuiltServed(commit);
   const parser =
     prebuilt !== undefined
-      ? openDispatchBlocks(path.join(prebuilt, "dispatch-blocks"))
+      ? openDispatchBlocks(prebuilt.parser)
       : keptDispatchBlocks(KEPT_PARSERS, commit, (binary) => {
           const checkout = keptCheckout(commit, directory);
           buildDispatchBlocks(path.join(checkout, "packages/envoy"), commit, binary);
@@ -129,19 +128,20 @@ export function servedParser(commit: string, directory: string): DispatchBlocks 
 export function servedCheckout(commit: string, directory: string): string {
   servedParser(commit, directory);
   const prebuilt = prebuiltServed(commit);
-  if (prebuilt !== undefined) return path.join(prebuilt, "checkout");
+  if (prebuilt !== undefined) return prebuilt.checkout;
   return keptCheckout(commit, directory);
 }
 
-/** The captured-ask tests' oracle of a served commit (ask-oracle.ts): the one served-parsers.ts
- * built ahead of the run, else one built in `directory` from the commit's checkout. */
+/** The captured-ask tests' oracle of a served commit (ask-oracle.ts, its `attributes` form): the
+ * one served-parsers.ts built ahead of the run, else one built in `directory` from the commit's
+ * checkout. */
 export function servedAskOracle(commit: string, directory: string): string {
   const prebuilt = prebuiltServed(commit);
-  if (prebuilt !== undefined) return path.join(prebuilt, "ask-oracle");
+  if (prebuilt !== undefined) return prebuilt.askOracle;
   return buildAskOracle(
     path.join(servedCheckout(commit, directory), "packages/envoy"),
-    directory,
-    false
+    path.join(directory, "ask-oracle"),
+    "attributes"
   );
 }
 

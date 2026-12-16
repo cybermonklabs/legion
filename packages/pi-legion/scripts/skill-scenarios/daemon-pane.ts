@@ -48,23 +48,22 @@ export const PROGRAM_TEST = path.join(import.meta.dir, "testdata", "daemon-pane_
  */
 function prebuiltFor(
   module: string,
-  files: Record<string, string>,
+  files: Readonly<Record<string, string>>,
   command: "run" | "test"
 ): string | undefined {
   const programs = prebuiltProgram("SKILL_SCENARIOS_DAEMON_PANE");
   if (programs === undefined || realpathSync(module) !== realpathSync(DAEMON_MODULE)) {
     return undefined;
   }
-  const wanted: Record<string, string> =
+  // `string | undefined`: a name of `files` the table does not hold reads as undefined.
+  const wanted: Record<string, string | undefined> =
     command === "run"
       ? { "cmd/daemon-pane/main.go": PROGRAM }
       : { "cmd/daemon-pane/main.go": PROGRAM, "cmd/daemon-pane/main_test.go": PROGRAM_TEST };
   const given = Object.entries(files);
   if (
     given.length !== Object.keys(wanted).length ||
-    !given.every(
-      ([name, file]) => wanted[name] !== undefined && path.resolve(file) === wanted[name]
-    )
+    !given.every(([name, file]) => wanted[name] === path.resolve(file))
   ) {
     return undefined;
   }

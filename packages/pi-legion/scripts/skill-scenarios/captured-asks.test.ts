@@ -408,7 +408,7 @@ test(
   ...rowWithLimit(async () => {
     const build = repository;
     const { writes } = fixture(build);
-    const oracle = buildAskOracle(ENVOY_MODULE, fresh(), true);
+    const oracle = buildAskOracle(ENVOY_MODULE, path.join(fresh(), "ask-oracle"), "nodes");
     const initial = oracleText(markdown, answered, oracle);
     if (initial.read === undefined) throw new Error("node oracle omitted the served rendering");
     expect(read(writes, "/api/v1/artifacts/art-21/text").markdown).toBe(initial.read.markdown);

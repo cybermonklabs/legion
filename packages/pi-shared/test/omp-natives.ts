@@ -249,7 +249,7 @@ async function resolveBinary(binary: string): Promise<string> {
  * the shell prints a line once flock holds the lock and blocks on its stdin, so the lock lasts
  * until the returned release closes that stdin, or until this process dies and the pipe closes.
  */
-async function holdLock(lockFile: string): Promise<() => Promise<void>> {
+export async function holdLock(lockFile: string): Promise<() => Promise<void>> {
   const holder = Bun.spawn(["flock", "--exclusive", lockFile, "sh", "-c", "echo && read _"], {
     stdin: "pipe",
     stdout: "pipe",

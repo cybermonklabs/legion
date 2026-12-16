@@ -41,6 +41,8 @@ export BUN_INSTALL_CACHE_DIR=$work/bun-cache
 export DO_NOT_TRACK=1
 export NO_COLOR=1
 export GOROOT=${go%/bin/go}
+# The parsers need no C code, so no undeclared host C compiler participates in their builds.
+export CGO_ENABLED=0
 export GOCACHE=$work/go-build
 export GOMODCACHE=$work/go-mod
 export GOPATH=$work/go
