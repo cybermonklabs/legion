@@ -1,0 +1,18 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.arm64.capture/work.hoEZjquh/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'openssl=3.0.22-1~deb12u2'
+Package: openssl
+Version: 3.0.22-1~deb12u2
+Installed-Size: 2354
+Maintainer: Debian OpenSSL Team <pkg-openssl-devel@alioth-lists.debian.net>
+Architecture: arm64
+Depends: libc6 (>= 2.34), libssl3 (>= 3.0.9)
+Suggests: ca-certificates
+Description: Secure Sockets Layer toolkit - cryptographic utility
+Description-md5: 9b6de2bb6e1d9016aeb0f00bcf6617bd
+Homepage: https://www.openssl.org/
+Multi-Arch: foreign
+Section: utils
+Priority: optional
+Filename: pool/updates/main/o/openssl/openssl_3.0.22-1~deb12u2_arm64.deb
+Size: 1409768
+SHA256: 416af916dd59f08e996ec887acf3d267039169ef40ee4d38b44829b5ec3e92a4
+

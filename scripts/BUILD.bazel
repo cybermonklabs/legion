@@ -93,6 +93,120 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+# Job test-arm64: the notices helper builds the real locked go-licenses tool, then loads a small
+# Go program for another platform. Corrupt copies of the downloaded module proxy must fail an
+# offline rebuild against the unchanged go.sum.
+harness_test(
+    name = "go_third_party_notices_test",
+    timeout = "long",
+    src = "go-third-party-notices.test.sh",
+    data = [
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
+        "go-third-party-notices.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = ["requires-network"],
+)
+
+# Job test-arm64: the native URI parser cases, then the real generator and installer replayed in
+# a bounded container over both native captures.
+harness_test(
+    name = "apt_lock_test",
+    src = "apt-lock.test.sh",
+    data = [
+        "apt-lock-lib.sh",
+        ":apt_lock_fixtures",
+        ":apt_lock_replay_inputs",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the actual installer and its source restoration, run only inside disposable
+# pinned containers; Docker's image acquisition is the only network input.
+harness_test(
+    name = "apt_install_locked_test",
+    src = "apt-install-locked.test.sh",
+    data = [
+        ":apt_lock_fixtures",
+        ":apt_lock_replay_inputs",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The native captures the two apt harnesses replay.
+filegroup(
+    name = "apt_lock_fixtures",
+    srcs = glob([
+        "testdata/apt-lock/*.txt",
+        "testdata/apt-lock/native/**/*.txt",
+    ]),
+)
+
+# The generator, the installer and their parser, the replay driver, and the request and the two
+# native locks the replay holds the generator's output to.
+filegroup(
+    name = "apt_lock_replay_inputs",
+    srcs = [
+        "apt-install-locked.sh",
+        "apt-lock.sh",
+        "apt-lock-lib.sh",
+        "testdata/apt-lock/listener-runtime.amd64.lock",
+        "testdata/apt-lock/listener-runtime.arm64.lock",
+        "testdata/apt-lock/listener-runtime.request",
+        "testdata/apt-lock/replay-command.sh",
+        "testdata/apt-lock/replay-lib.sh",
+        "testdata/apt-lock/replay-test.sh",
+    ],
+)
+
+# Job test-arm64: the worker image's contexts gate (check-dockerfile-contexts.sh) over its fixtures:
+# a RUN without --network=none, a name that is neither a stage nor a table entry, a base read other
+# than by FROM, a COPY of a context without --chmod, a heredoc body, and an empty Dockerfile, each
+# held to its failure line. It runs the host's awk and jq.
+harness_test(
+    name = "check_dockerfile_contexts_test",
+    src = "check-dockerfile-contexts.test.sh",
+    data = [
+        "check-dockerfile-contexts.sh",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/dockerfile-contexts/**"]),
+)
+
+# The contexts gate, for the worker image's own contexts test (//packages/daemon), which holds
+# worker.Dockerfile to the tables of packages/daemon/docker/contexts.bzl.
+exports_files(
+    ["check-dockerfile-contexts.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+# Job test-arm64: the pins-lock gate (check-pins-locks.sh) over its fixtures: a version bump the
+# lock does not follow, a relocked lock whose ARG is stale, sha512 rows, a duplicated ARG default,
+# an unknown name, pin expansion, the MODULE.bazel cross-check, and no lock at all, each held to its
+# failure line.
+harness_test(
+    name = "check_pins_locks_test",
+    src = "check-pins-locks.test.sh",
+    data = [
+        "check-pins-locks.sh",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/pins-locks/**"]),
+)
+
+# The pins-lock gate, for the worker image's pins test and relock's harness (//packages/daemon).
+exports_files(
+    ["check-pins-locks.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
@@ -306,6 +420,16 @@ exports_files(
     ],
 )
 
+# The apt installer and its parser, which each apt RUN of the worker image binds beside its locks,
+# for that image's target (//packages/daemon:worker_image).
+exports_files(
+    [
+        "apt-install-locked.sh",
+        "apt-lock-lib.sh",
+    ],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -314,12 +438,15 @@ filegroup(
 )
 
 # The scripts the image targets' builds copy (//packages/daemon:worker_image,
-# //packages/envoy:merge_window_image, //packages/envoy:smoke_image), and the notices script the
+# //packages/envoy:merge_window_image, //packages/envoy:smoke_image), with the tool module of
+# go-licenses that go-third-party-notices.sh reads beside itself, and the notices script the
 # notices check runs (//.github/scripts:go_release_notices).
 # keep
 exports_files(
     [
         "assemble-third-party-notices.sh",
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
         "go-third-party-notices.sh",
     ],
     visibility = [

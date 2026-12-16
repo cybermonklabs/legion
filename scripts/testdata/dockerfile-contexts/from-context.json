@@ -1,0 +1,1 @@
+{ "bases": {}, "contexts": { "fetch-mise": "@worker_fetch_mise//:context" } }

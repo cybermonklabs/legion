@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/bazelbuild/bazelisk.git refs/tags/v1.31.0 'refs/tags/v1.31.0^{}'
+43cabd11b48d031f12a56648f19ca486289b0ed2	refs/tags/v1.31.0

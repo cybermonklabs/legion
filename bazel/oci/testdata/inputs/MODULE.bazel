@@ -1,0 +1,115 @@
+# The fixture module of bazel/oci/inputs.bzl's repository rules: test data, not a part of the
+# repository's own Bazel build (.bazelrc's --deleted_packages). bazel/oci/inputs-fixture.sh copies
+# it to a scratch directory, puts inputs.bzl at bazel/oci/inputs.bzl and scripts/check-pins-locks.sh
+# at check-pins-locks.sh beside it, writes its upstream server's port for each @PORT@, and runs
+# Bazel there. Every URL but two is on that server, which serves upstream/: oci_layout_pull reads
+# only ghcr.io and notices_lock_files only raw.githubusercontent.com, so those two read the network.
+module(name = "inputs_fixture")
+
+bazel_dep(name = "rules_shell", version = "0.10.0")
+
+dockerfile_fetch = use_repo_rule("//bazel/oci:inputs.bzl", "dockerfile_fetch")
+
+oci_layout_pull = use_repo_rule("//bazel/oci:inputs.bzl", "oci_layout_pull")
+
+apt_lock_debs = use_repo_rule("//bazel/oci:inputs.bzl", "apt_lock_debs")
+
+recorded_proxy = use_repo_rule("//bazel/oci:inputs.bzl", "recorded_proxy")
+
+notices_lock_files = use_repo_rule("//bazel/oci:inputs.bzl", "notices_lock_files")
+
+url_lock_files = use_repo_rule("//bazel/oci:inputs.bzl", "url_lock_files")
+
+blind_fetch = use_repo_rule("//:blind.bzl", "blind_fetch")
+
+# One repository of each rule, each held to the right checksums.
+dockerfile_fetch(
+    name = "fixture_fetch_a",
+    lock = "//:pins/fetch-a.lock",
+)
+
+oci_layout_pull(
+    name = "fixture_base",
+    dockerfile = "//:Dockerfile",
+    stage = "base",
+)
+
+apt_lock_debs(
+    name = "fixture_debs",
+    lock = "//:apt/fixture.amd64.lock",
+)
+
+# The record's upstream serves nothing, so each body it does not hold beside itself comes from the
+# mirror: the fetch passes only where the rule tries mirrors after the upstream.
+recorded_proxy(
+    name = "fixture_proxy",
+    lock = "//:proxy/fixture.lock.json",
+    mirrors = ["http://127.0.0.1:@PORT@"],
+)
+
+notices_lock_files(
+    name = "fixture_notices",
+    lock = "//:notices/notices.lock",
+)
+
+url_lock_files(
+    name = "fixture_wheels",
+    lock = "//:wheels/wheels.lock",
+)
+
+# The version-2 shape the pins lock replaced (blind.bzl): the control that shows the remote
+# downloader serves a blob by its sha256 alone.
+blind_fetch(
+    name = "fixture_blind",
+    dockerfile = "//:Dockerfile",
+    url = "http://127.0.0.1:@PORT@/a-${A_VERSION}.tar",
+)
+
+# One repository of each rule whose lock (or, for oci_layout_pull, whose FROM digest) has the last
+# hex digit of one checksum changed. Each rule is called through a second name here, so the pins
+# gate (//:pins_locks_test), which reads the calls spelled dockerfile_fetch(, holds only
+# pins/fetch-a.lock to the Dockerfile, and bazel/oci/plant-checksum.sh, which plants in the first
+# call spelled with the rule's own name, plants in a repository that is right before the plant.
+wrong_dockerfile_fetch = use_repo_rule("//bazel/oci:inputs.bzl", "dockerfile_fetch")
+
+wrong_oci_layout_pull = use_repo_rule("//bazel/oci:inputs.bzl", "oci_layout_pull")
+
+wrong_apt_lock_debs = use_repo_rule("//bazel/oci:inputs.bzl", "apt_lock_debs")
+
+wrong_recorded_proxy = use_repo_rule("//bazel/oci:inputs.bzl", "recorded_proxy")
+
+wrong_notices_lock_files = use_repo_rule("//bazel/oci:inputs.bzl", "notices_lock_files")
+
+wrong_url_lock_files = use_repo_rule("//bazel/oci:inputs.bzl", "url_lock_files")
+
+wrong_dockerfile_fetch(
+    name = "fixture_wrong_dockerfile_fetch",
+    lock = "//:pins/wrong-fetch-a.lock",
+)
+
+wrong_oci_layout_pull(
+    name = "fixture_wrong_oci_layout_pull",
+    dockerfile = "//:wrong.Dockerfile",
+    stage = "base",
+)
+
+wrong_apt_lock_debs(
+    name = "fixture_wrong_apt_lock_debs",
+    lock = "//:apt/wrong.amd64.lock",
+)
+
+wrong_recorded_proxy(
+    name = "fixture_wrong_recorded_proxy",
+    lock = "//:proxy/wrong.lock.json",
+    mirrors = ["http://127.0.0.1:@PORT@"],
+)
+
+wrong_notices_lock_files(
+    name = "fixture_wrong_notices_lock_files",
+    lock = "//:notices/wrong.lock",
+)
+
+wrong_url_lock_files(
+    name = "fixture_wrong_url_lock_files",
+    lock = "//:wheels/wrong.lock",
+)

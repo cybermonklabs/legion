@@ -1,0 +1,4 @@
+# pins-lock-v1
+# pin OMP_PIN omp-pin
+# template omp.tar.gz OMP_SHA256 https://example.invalid/${OMP_PIN.commit}.tar.gz
+omp.tar.gz sha256:e1b771ff6831269c53a658057c68d3177b45f47cc5aec706fdd961fbdb2505df https://example.invalid/omp.tar.gz

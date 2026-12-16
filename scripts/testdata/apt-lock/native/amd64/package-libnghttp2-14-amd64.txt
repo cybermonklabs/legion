@@ -1,0 +1,20 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libnghttp2-14=1.52.0-1+deb12u3'
+Package: libnghttp2-14
+Source: nghttp2
+Version: 1.52.0-1+deb12u3
+Installed-Size: 220
+Maintainer: Tomasz Buchert <tomasz@debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.17)
+Description: library implementing HTTP/2 protocol (shared library)
+Description-md5: e959c1ba3df5439ba338e7e50ed40e05
+Multi-Arch: same
+Homepage: https://nghttp2.org/
+Tag: role::shared-lib
+Section: libs
+Priority: optional
+Filename: pool/main/n/nghttp2/libnghttp2-14_1.52.0-1+deb12u3_amd64.deb
+Size: 72404
+MD5sum: d681e56846f2d3d68a237da84943b2d9
+SHA256: 5a5736cee57e51c1baed869979e6ecdbc6495e939e33203d6cfe3b6e5a149e3f
+

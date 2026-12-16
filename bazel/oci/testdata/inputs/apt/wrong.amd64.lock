@@ -1,0 +1,3 @@
+# apt-lock-v2
+# fixture: apt/fixture.amd64.lock with the last hex digit of the row's sha256 changed
+fixture-a 1 amd64 252b000b73f096c11f177a893404495a3b2a95905645eb1ebbc73cdee426f1c0 fixture-a_1_amd64.deb http://127.0.0.1:@PORT@/a-1.tar

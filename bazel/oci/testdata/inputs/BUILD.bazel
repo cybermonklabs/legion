@@ -1,0 +1,20 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# The pins gate on the fixture, as the worker image's pins gate runs it on worker.Dockerfile.
+# check-pins-locks.sh is the copy of scripts/check-pins-locks.sh that bazel/oci/inputs-fixture.sh
+# puts here; this directory holds none of its own.
+sh_test(
+    name = "pins_locks_test",
+    srcs = ["check-pins-locks.sh"],
+    args = [
+        "--module",
+        "MODULE.bazel",
+        "Dockerfile",
+        "pins/fetch-a.lock",
+    ],
+    data = [
+        "Dockerfile",
+        "MODULE.bazel",
+        "pins/fetch-a.lock",
+    ],
+)

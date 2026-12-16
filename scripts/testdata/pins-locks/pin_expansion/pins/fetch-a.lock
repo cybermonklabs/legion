@@ -1,0 +1,7 @@
+# pins-lock-v1
+# pin OMP_PIN omp-pin
+# pin TOOL_PIN tool-pin
+# template omp.tar.gz OMP_SHA256 https://example.invalid/${OMP_PIN.repo}/releases/download/${OMP_PIN.tag}/omp-${OMP_PIN.version}.tar.gz
+# template tool.tar TOOL_SHA256 https://example.invalid/${TOOL_PIN.repo}/${TOOL_PIN.version}/${TOOL_PIN}.tar
+omp.tar.gz sha256:e1b771ff6831269c53a658057c68d3177b45f47cc5aec706fdd961fbdb2505df https://example.invalid/example/omp/releases/download/v1.2.3/omp-1.2.3.tar.gz
+tool.tar sha256:7c9bbe5ec9b3fb774e8fa0f54247e93c34ddf8e5d16fe3073420de0ae81a262d https://example.invalid/tool/4.5.6/tool@4.5.6.tar

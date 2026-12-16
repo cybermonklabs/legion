@@ -24,8 +24,10 @@ build --@rules_itest//:allow_configuring_tmpdir
 # The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
 # of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
 # files plain files of //tools, so //... holds none of their targets (one fails and one times out on
-# purpose), and //tools:bazelci_testdata leaves them out, since no test reads them.
-common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
+# purpose), and //tools:bazelci_testdata leaves them out, since no test reads them. The fixture
+# module of the image input rules (bazel/oci/testdata/inputs), which bazel/oci/inputs-fixture.sh
+# copies and runs Bazel in, is left out of //... the same way.
+common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws,bazel/oci/testdata/inputs
 
 # A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
 test --test_env=PATH

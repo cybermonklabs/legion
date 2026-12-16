@@ -488,11 +488,21 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
     name = "github_pgvector_textsearch",
     srcs = glob([".github/pgvector-textsearch/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# The tar-build image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_tar_build",
+    srcs = glob([".github/tar-build/**"]),
     visibility = [
         "//.github/scripts:__pkg__",
     ],
@@ -565,6 +575,29 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# keep
+step_test(
+    name = "tar_build_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/tar-build/tar-build.Dockerfile",
+        "--platform",
+        "linux/amd64",
+        "--provenance=false",
+        ".github/tar-build",
+    ],
+    data = [".github/tar-build/tar-build.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
     ],
 )
 
@@ -1261,11 +1294,17 @@ filegroup(
         "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
+        "//tools/notices-lock:all_files",
         "//tools/oci/cmd/build-oci-archive:all_files",
         "//tools/oci/cmd/oci-context:all_files",
         "//tools/oci/internal/ocilayout:all_files",
         "//tools/oci/internal/ocitest:all_files",
         "//tools/oci/internal/process:all_files",
+        "//tools/proxyreplay/cmd/proxy-info-lock:all_files",
+        "//tools/proxyreplay/cmd/proxy-record:all_files",
+        "//tools/proxyreplay/cmd/proxy-replay:all_files",
+        "//tools/proxyreplay/cmd/proxy-verify:all_files",
+        "//tools/proxyreplay:all_files",
         "//tools/quality/cmd/quality:all_files",
         "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",

@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/sh:defs.bzl", "make_variables")
 
 _PACKAGE = glob(
     ["**"],
@@ -295,6 +296,24 @@ exports_files(
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
+)
+
+# The names of the skills this package ships, one for each entry of skills/, for
+# //packages/daemon:worker_image, whose build writes each skills/<name> link from its name rather
+# than read it: Bazel keys a link by the file it reaches, never by its target text. A glob's
+# directory listing is an input, so adding, removing or renaming a link changes the value.
+make_variables(
+    name = "skill_names",
+    variables = {
+        "CLAUDE_ENVOY_SKILLS": ",".join([
+            entry.removeprefix("skills/")
+            for entry in glob(
+                ["skills/*"],
+                exclude_directories = 0,
+            )
+        ]),
+    },
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that

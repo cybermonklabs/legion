@@ -1,0 +1,2 @@
+# command: 'dpkg-query' '-W' '-f' '${db:Status-Status} ${Version} ${Architecture}\n' 'libnghttp2-14:amd64'
+installed 1.52.0-1+deb12u3 amd64

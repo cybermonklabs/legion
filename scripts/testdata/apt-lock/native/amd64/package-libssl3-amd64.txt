@@ -1,0 +1,18 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libssl3=3.0.22-1~deb12u2'
+Package: libssl3
+Source: openssl
+Version: 3.0.22-1~deb12u2
+Installed-Size: 6042
+Maintainer: Debian OpenSSL Team <pkg-openssl-devel@alioth-lists.debian.net>
+Architecture: amd64
+Depends: libc6 (>= 2.34)
+Description: Secure Sockets Layer toolkit - shared libraries
+Description-md5: 88547c6206c7fbc4fcc7d09ce100d210
+Homepage: https://www.openssl.org/
+Multi-Arch: same
+Section: libs
+Priority: optional
+Filename: pool/updates/main/o/openssl/libssl3_3.0.22-1~deb12u2_amd64.deb
+Size: 2039888
+SHA256: cb4784740daa9b3b0eaea2b444bbefa686794afbbf3d678d238c1fd9875f2efd
+

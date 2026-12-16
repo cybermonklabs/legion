@@ -36,6 +36,7 @@ var table = []Class{
 	{Name: "go", Tools: []string{Golangci}},
 	// A change to a module file reads the whole module.
 	{Name: "go-module", Tools: []string{Golangci}},
+	{Name: "go-tool-module", Reason: "The go.mod and go.sum of a module that holds no Go package and exists only to lock a pinned tool dependency graph. golangci-lint reads Go by package, so it finds no packages there."},
 	{Name: "go-script", Reason: "A Go file under packages/pi-legion/scripts/ or scripts/e2e/lib/, or scripts/check-comment-citations.go, which `go run` runs alone or which runs inside another module through an overlay or a copy, outside any module of its own. golangci-lint reads Go by package inside a module, and the gofmt targets of .github/scripts/gofmt-check.sh hold these files."},
 	{Name: "typescript", Tools: jsTools},
 	{Name: "javascript", Tools: jsTools},

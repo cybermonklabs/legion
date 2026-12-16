@@ -1,0 +1,18 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.arm64.capture/work.hoEZjquh/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'ca-certificates=20250419~deb12u2'
+Package: ca-certificates
+Version: 20250419~deb12u2
+Installed-Size: 388
+Maintainer: Julien Cristau <jcristau@debian.org>
+Architecture: all
+Depends: openssl (>= 1.1.1), debconf (>= 0.5) | debconf-2.0
+Breaks: ca-certificates-java (<< 20121112+nmu1)
+Description: Common CA certificates
+Description-md5: e867d2a359bea1800b5bff209fc65bd1
+Enhances: openssl
+Multi-Arch: foreign
+Section: misc
+Priority: standard
+Filename: pool/updates/main/c/ca-certificates/ca-certificates_20250419~deb12u2_all.deb
+Size: 160948
+SHA256: b9f76b5271a7ac373fd5e7e1b5b826a71ddd702b42a0d104955ecb1acfffc94b
+

@@ -10,7 +10,7 @@ A value's own arithmetic stays beside the value.
 
 CI builds packages/daemon/docker/worker.Dockerfile through its Bazel target,
 `//packages/daemon:worker_image`, which builds that file with `docker buildx build` for linux/amd64 with the
-four build arguments and no push, tagged `x86_64` and `merge-group-placement`.
+five build arguments and no push, tagged `x86_64` and `merge-group-placement`.
 It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`, so Bazel never serves its result from the cache.
 A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request.
 This is a placement, not a measured `slow` test: the worker build and the real-cluster sandbox rigs that need a head-built image keep their merge-group and daily placement.
@@ -47,6 +47,7 @@ The worker image generates them from the committed schema entries in its plugin 
 
 The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
+Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools for the WebKit gate, and `./proxyreplay/cmd/proxy-verify` for the go-modules stage, which checks every shipped `.info` file against `packages/daemon/docker/go-proxy-info.lock`; both commands import only the standard library and `tools/proxyreplay`.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
@@ -58,6 +59,19 @@ Their image targets are built in a test leg wherever a change reaches them, on t
 `.github/scripts/check-image-trigger-paths.sh` holds the image target's data to the context.
 It refuses data that miss a file the context keeps: with the daemon test line gone from the `.dockerignore`, the data would leave out test files the build copies, and the check names one.
 It refuses too data that hold a file no build reads, outside a directory a COPY reads; nothing but `CONTEXT_EXCLUDED` keeps a test file out of the data.
+
+## Why the build writes Claude Envoy's skill links
+
+`packages/claude-envoy/skills/<name>` is a tracked symlink to `../../../skills/<name>`, and the plugin stage's `scripts/build.ts --out` copies what each link reaches.
+Bazel keys a source symlink by the file it reaches and never by its target text, and no repository rule records that text either: in Bazel 8.9.0 `rctx.watch` records a directory as `DIR`, and `watch_tree` and `readdir(watch=...)` record names, types and resolved digests.
+So a link changed to `../../../skills/./envoy`, to an absolute checkout path, or to a path the stage does not copy would leave `//packages/daemon:worker_image`'s key unchanged while a fresh build gave another image or failed.
+
+The root `.dockerignore` therefore leaves the links out of the context, and the build takes the skill names in its `CLAUDE_ENVOY_SKILLS` argument, joined by commas.
+`worker_image` reads them with `//packages/claude-envoy:skill_names`, a glob of that package's `skills/` whose directory listing Bazel tracks, through the Make variable `$(CLAUDE_ENVOY_SKILLS)` in its command.
+The build step of `worker-image.yaml` lists the same directory of its checkout.
+The plugin stage sorts the names, refuses an empty list, a repeated name, a name outside `[a-z0-9-]` and a name with no directory under the copied `skills/`, and writes each link as `scripts/pack-skills.sh --restore` writes it, before `build.ts` runs.
+The image then depends only on the set of names and on the repository's skill files, which `//skills:tree` binds.
+The package's links stay its source, and `pack-skills.sh`'s prepack still refuses a link of any other form when the release packs the plugin.
 
 ## Why the worker image reads the tools module
 
@@ -72,9 +86,11 @@ The go-notices stage reads the carry's licenses in `/src/tools` under the same `
 The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` from tools.
 The context excludes tools' `_test.go` files, every `testdata` directory, and `internal/testrepo` and `internal/splittest`.
 Only tests import those two helper packages.
-The registry, README and other tools commands are not image inputs.
+The moves registry and README are not image inputs.
+The separate proxy-replay stage copies the tools module's `go.mod`, the Go files at the top of `tools/proxyreplay` and its `cmd/proxy-replay` and `cmd/proxy-verify` directories, and builds with no workspace or network.
 The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
 The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
+The target also holds `//tools/proxyreplay:context_files`, `//tools/proxyreplay/cmd/proxy-replay:context_files` and `//tools/proxyreplay/cmd/proxy-verify:context_files`, and the two shared apt installer scripts that its locked package transactions bind.
 It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, reaches no target of the job's unit.
 
 On 2026-12-09, `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools list -deps ./moves/cmd/legion-carry`, which reads the root `go.work`, listed 178 packages.
@@ -84,12 +100,44 @@ The only package with embed patterns or embedded files was `internal/tsbridge`, 
 No package in that closure embedded a `testdata` path.
 This reading covers the carry's production imports and embeds, not every file in the tools module.
 
-The release caller's push paths and `LEGION_VERSION_ARGS` cover the same tools inputs and exclusions.
-`LEGION_VERSION_ARGS` names them so a tools-only fix releases a legion version whose pin can deliver the image.
+The release caller's push paths and `LEGION_VERSION_ARGS` cover the same tools inputs and exclusions, including the build-only replay command, and the two shared apt installer scripts.
+`LEGION_VERSION_ARGS` names them so a tools-only or installer-only fix releases a legion version whose pin can deliver the image.
 Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper packages.
 `release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
 `.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
+
+## The APT fixtures
+
+`bash scripts/apt-lock.test.sh` keeps the native amd64 and arm64 URI parser cases, including escaped epochs and malformed-row refusals, and replays the real generator over captured package records.
+A `--print-uris` package row has a quoted URL, cache filename and byte count, with an optional checksum field.
+The resolver takes the required SHA256 from the authenticated index record for the exact package, version and architecture, never from that optional field.
+The generator replay compares its complete output with the native locks in `scripts/testdata/apt-lock`, refuses a captured package record after its SHA256 field is removed, and checks that parser or installer failures publish no final lock.
+`bash scripts/apt-install-locked.test.sh` replays the actual installer: a baseline succeeds; changed SHA256, extra or missing package, missing lock and wrong-architecture lock controls fail before the install transaction.
+The installed-version mismatch is a post-install check: it must stop the helper after the transaction, before later package checks, and restore sources.
+Both harnesses use closed command stand-ins inside disposable, CPU- and memory-limited instances of the pinned Debian CI image, with read-only source mounts, bounded tmpfs, no network and container and anonymous-volume cleanup, so they need the runner's Docker.
+Every stand-in refuses unrecorded arguments.
+These fixture replays do not prove signed-index resolution, native cross-execution or a built image.
+
+## The worker image's notices lock
+
+The worker image's notices stage reads 32 files from GitHub by release tag: the nineteen license and notice files it ships, agent-browser's vendored React DevTools `installHook.js`, whose license head it ships, and the twelve lockfiles and module files its sections link to.
+`packages/daemon/docker/notices.lock` binds each of those reads to a commit and to the SHA-256 of the file at that commit.
+It is a TSV file: a header line that names the columns `repo`, `tag`, `commit`, `path` and `sha256`, then one row for each read, sorted by repo, tag and path, with a newline after every line.
+`go run ./tools/notices-lock "$GITHUB_WORKSPACE" <codegraph node version file> <lock path>`, run from the checkout root, writes it.
+It reads the pins as the stage reads them, from `.omp-pin`, the `@colbymchenry/codegraph` dependency of `packages/daemon/docker/codegraph/package.json`, and the `ARG <name>=<value>` lines of worker.Dockerfile, and it spells each tag as the stage spells it.
+No pin file holds the version of the Node.js inside the CodeGraph bundle, whose LICENSE the stage reads: the second argument is a copy of the `/out/codegraph-node-version` that a build of worker.Dockerfile's plugin-deps stage writes, and the writer refuses to run without it rather than read the `node` on `PATH` or `ARG NODE_VERSION`, which is the image's other Node.js.
+It resolves each tag with `git ls-remote https://github.com/<repo>.git refs/tags/<tag> 'refs/tags/<tag>^{}'`, which reads no git configuration of the machine or the user, and takes the commit an annotated tag peels to; a ref listed with two objects, or a tag not listed, fails the run.
+It reads each file from `https://raw.githubusercontent.com/<repo>/<commit>/<path>` and hashes its bytes as they arrive, one read at a time and with no retry.
+It replaces the lock whole, and only after every pin, tag and read succeeded: a failure names its source and leaves the earlier lock as it was.
+Its Go tests resolve the captured `git ls-remote` answers in `tools/notices-lock/testdata/ls-remote`, each file headed by the command that printed it, and run the writer against local git repositories and a local HTTP server, with no network.
+
+## The tar-build image is published before the worker pins it
+
+`.github/tar-build/tar-build.Dockerfile` carries only the tar stage's Alpine 3.24.4 base and its apk package list.
+The worker keeps source compilation, builder setup and every tar assertion, and its tar stage starts from the tar-build image's digest with no `apk add` of its own.
+`image-publish.yaml`'s `tar-build-image` job calls `.github/workflows/ci-image-build.yaml` as the browser and pgvector-textsearch jobs do, for its one registered platform, `linux/amd64`, and `//:tar_build_image` builds the recipe in a test leg wherever a change reaches it.
+The recipe has a directory of its own: `ci_images.recipe_sha256` hashes every file of a recipe's directory, so a tar-build Dockerfile beside the browser's would move the browser image's recipe hash, and with it the browser digest every browser job pins.
 
 ## Why the workflow has build-only and attest-only calls
 
@@ -342,8 +390,10 @@ The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `
 ## The image target beside the build
 
 The image target `//packages/daemon:worker_image` runs the same build as the build step (the
-context, the Dockerfile, the platform, the four build arguments) with no output, and its data hold
-every file the build copies, so the change that reached it is the one a release build builds.
+context, the Dockerfile, the platform, the five build arguments) with no output, and its data hold
+every file the build copies, so the change that reached it is the one a release build builds. The
+target reads the fifth, the skill names, from its own glob
+([its section](#why-the-build-writes-claude-envoys-skill-links)).
 worker-image.yaml runs no Bazel: its build step stays the image's published build, whose
 provenance, metadata and cache settings guard what a release pins.
 

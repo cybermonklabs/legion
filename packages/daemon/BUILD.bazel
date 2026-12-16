@@ -25,7 +25,7 @@ rig_binaries(
 # push" of .github/workflows/worker-image.yaml publishes, a workflow release.yaml calls and that
 # runs no Bazel: that step stays the image's published build, whose provenance, metadata and cache
 # settings guard what a release pins. This target runs the same build (the context, the Dockerfile,
-# the platform, the four build arguments) with no output, so it proves the build. Its data are the
+# the platform, the five build arguments) with no output, so it proves the build. Its data are the
 # Dockerfile, the .dockerignore that shapes the context (the root's), and every source a COPY, ADD
 # or RUN bind mount of the Dockerfile reads, a directory by its tree, so a change to any of them
 # reaches this target; .github/scripts/check-image-trigger-paths.sh holds the list to the
@@ -41,7 +41,10 @@ rig_binaries(
 # versions, PI_LEGION_VERSION and PI_ENVOY_VERSION, each to the value the target inherits from the
 # run, which a person sets only to reproduce a release's build, else to the empty string, as
 # worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
-# own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
+# own version. The fifth, CLAUDE_ENVOY_SKILLS, is the skill names that
+# //packages/claude-envoy:skill_names reads off that package's skills/ links: the context leaves
+# the links out, and the build writes each one from its name. The wrapper and the order script are
+# in its deps (worker_image_build), not its data:
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
 # data hold only files the build reads. merge-group-placement: the build ran only in the merge
 # group and the daily run before the graph chose CI's work, as the image job of the suite whose
@@ -69,6 +72,8 @@ step_test(
         "PI_LEGION_VERSION",
         "--build-arg",
         "PI_ENVOY_VERSION",
+        "--build-arg",
+        "CLAUDE_ENVOY_SKILLS=$(CLAUDE_ENVOY_SKILLS)",
         ".",
     ],
     data = [
@@ -90,9 +95,15 @@ step_test(
         "//packages/pi-envoy:tree",
         "//packages/pi-legion:context_tree",
         "//packages/pi-shared:tree",
+        # The apt installer and its parser, which each apt RUN binds beside its locks
+        # (docker/apt/, in :context_tree above).
+        "//scripts:apt-install-locked.sh",
+        "//scripts:apt-lock-lib.sh",
         "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
+        "//scripts:go-licenses/go.mod",
+        "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
@@ -111,6 +122,11 @@ step_test(
         "//tools/moves/internal/transform:context_files",
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
+        # tools/proxyreplay and its proxy-replay and proxy-verify commands, which the
+        # proxy-replay stage copies and builds for the webkit-check and go-modules stages.
+        "//tools/proxyreplay:context_files",
+        "//tools/proxyreplay/cmd/proxy-replay:context_files",
+        "//tools/proxyreplay/cmd/proxy-verify:context_files",
     ],
     deadline = 3600,
     env_inherit = [
@@ -124,6 +140,7 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    toolchains = ["//packages/claude-envoy:skill_names"],
     deps = [":worker_image_build"],
 )
 
@@ -145,6 +162,19 @@ harness_test(
     data = [
         "worker-image.sh",
         "//scripts:daemon-contract-order.sh",
+    ],
+)
+
+# Job test-arm64: relock.sh's harness (bash packages/daemon/docker/relock.test.sh): `relock.sh pins`
+# over a scratch tree whose template is a file:// URL, which must write the checksum of the bytes
+# it fetched, never the ARG's, and leave the gate failing until the ARG follows.
+harness_test(
+    name = "relock_test",
+    src = "docker/relock.test.sh",
+    data = [
+        "docker/relock.sh",
+        "//.github/scripts:test-lib.sh",
+        "//scripts:check-pins-locks.sh",
     ],
 )
 
