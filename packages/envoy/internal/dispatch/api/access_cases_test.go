@@ -297,12 +297,14 @@ func accessCaseWriteObservations(t *testing.T, seen []accessCaseObservation) {
 	t.Logf("wrote %d observations of the access cases to %s", len(seen), accessCaseObservations)
 }
 
-// accessCaseUUID, accessCaseTime and accessCaseDigest are the values of an answer that differ
-// between two runs of one tree: an id, a time and a hash.
+// accessCaseUUID, accessCaseTime, accessCaseElapsed and accessCaseDigest are the values of an
+// answer that differ between two runs of one tree: an id, a time, a count of seconds or
+// milliseconds since some moment (an ask list's age_seconds), and a hash.
 var (
-	accessCaseUUID   = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
-	accessCaseTime   = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	accessCaseDigest = regexp.MustCompile(`[0-9a-f]{32,}`)
+	accessCaseUUID    = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	accessCaseTime    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
+	accessCaseElapsed = regexp.MustCompile(`"([a-z_]*_(seconds|ms))":-?[0-9.]+`)
+	accessCaseDigest  = regexp.MustCompile(`[0-9a-f]{32,}`)
 )
 
 // bodyMark is the SHA-256 of answer's body once every value that differs from one run to the
@@ -314,12 +316,13 @@ func (world *accessCaseWorld) bodyMark(answer *httptest.ResponseRecorder) string
 }
 
 // stable is text with every value that differs between two runs of one tree blanked: an id, a
-// time and a hash. Every other value this world answers is the same on both runs, since the
-// world is seeded in one order and each request carries a key of its own: an issue key, a slug
-// and an event id are left as they are, so a changed answer changes its mark.
+// time, an elapsed count and a hash. Every other value this world answers is the same on both
+// runs, since the world is seeded in one order and each request carries a key of its own: an
+// issue key, a slug and an event id are left as they are, so a changed answer changes its mark.
 func (world *accessCaseWorld) stable(text string) string {
 	named := accessCaseUUID.ReplaceAllString(text, "<id>")
 	named = accessCaseTime.ReplaceAllString(named, "<time>")
+	named = accessCaseElapsed.ReplaceAllString(named, `"$1":0`)
 	return accessCaseDigest.ReplaceAllString(named, "<hash>")
 }
 
