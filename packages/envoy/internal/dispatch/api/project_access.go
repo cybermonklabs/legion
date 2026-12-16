@@ -25,7 +25,7 @@ import (
 // visibility, or both, which commit together.
 type projectAccessInput struct {
 	Owner      *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
-	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it."`
+	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release."`
 }
 
 // getProjectAccess answers GET /projects/{key}/access: the project's owner, visibility, list and
@@ -64,13 +64,11 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 		return
 	}
-	// A project is switched private only where the deployment has provisioned it as one: its
-	// namespace, stores and grants exist (DISPATCH_PRIVATE_PROJECTS). A project already private
-	// stays so whatever the list names, and is switched public by its owner at any time.
-	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate &&
-		!slices.Contains(s.deps.PrivateProjects, r.PathValue("key")) {
-		writeError(w, r, apicode.PrivateProjectNotProvisioned,
-			"this deployment has provisioned no private project of this key (DISPATCH_PRIVATE_PROJECTS), so it is not made private here")
+	// No release before E6b makes a project private: the switch is refused before any lock or
+	// write, whoever asks, until E6b's change lifts it together with the guard that refuses the
+	// switch where Envoy cannot be told. A switch to public and every other access write stand.
+	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate {
+		writeError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
 		return
 	}
 	s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {

@@ -584,9 +584,9 @@ var (
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest)
 	// ProjectsRequired refuses a restricted member's personal token that lists no project.
 	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest)
-	// PrivateProjectNotProvisioned refuses a switch to private of a project the deployment has not
-	// provisioned as one (DISPATCH_PRIVATE_PROJECTS).
-	PrivateProjectNotProvisioned = both("PRIVATE_PROJECT_NOT_PROVISIONED", http.StatusConflict)
+	// PrivateSwitchUnavailable refuses every switch of a project to private, which no release
+	// before E6b's makes.
+	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict)
 )
 
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a

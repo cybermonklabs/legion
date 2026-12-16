@@ -117,10 +117,6 @@ type Deps struct {
 	// an agent's credential acting for one is held to its own list (adminReaches). Empty names
 	// nobody.
 	Admins []string
-	// PrivateProjects are the keys of the projects the deployment has provisioned as private
-	// (cmd/dispatch: DISPATCH_PRIVATE_PROJECTS): the only ones a switch to private is allowed for
-	// (putProjectAccess). Empty names none.
-	PrivateProjects []string
 	// AccessAccounts are the subjects of the verified service-account tokens that read the
 	// project and person access answers the secrets broker reads (cmd/dispatch:
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go). Empty names none, and those routes admit no
@@ -454,11 +450,9 @@ type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
-	// Admins, PrivateProjects and AccessAccounts are DISPATCH_ADMINS, DISPATCH_PRIVATE_PROJECTS
-	// and DISPATCH_ACCESS_ACCOUNTS; see Deps.
-	Admins          []string
-	PrivateProjects []string
-	AccessAccounts  []string
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
+	Admins         []string
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -691,7 +685,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
 		Admins:                   input.Admins,
-		PrivateProjects:          input.PrivateProjects,
 		AccessAccounts:           input.AccessAccounts,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,

@@ -149,11 +149,10 @@ type AppContextOptions struct {
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
-	// Admins, PrivateProjects and AccessAccounts are DISPATCH_ADMINS, DISPATCH_PRIVATE_PROJECTS
-	// and DISPATCH_ACCESS_ACCOUNTS, as cmd/dispatch read them. See api.DepsInput.
-	Admins          []string
-	PrivateProjects []string
-	AccessAccounts  []string
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS, as cmd/dispatch
+	// read them. See api.DepsInput.
+	Admins         []string
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -364,7 +363,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Identity:                 opts.Identity,
 		AgentTokens:              opts.AgentTokens,
 		Admins:                   opts.Admins,
-		PrivateProjects:          opts.PrivateProjects,
 		AccessAccounts:           opts.AccessAccounts,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,

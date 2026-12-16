@@ -6,14 +6,12 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -78,9 +76,6 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	}
 	var err error
 	if boot.Admins, err = adminsSetting(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.PrivateProjects, err = privateProjectsSetting(env); err != nil {
 		return bootConfig{}, err
 	}
 	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
@@ -263,29 +258,6 @@ func adminsSetting(env settingValues) ([]string, error) {
 		}
 	}
 	return admins, nil
-}
-
-// projectKeyForm is the form of a project key.
-var projectKeyForm = regexp.MustCompile(contracts.ProjectKeyPattern)
-
-// privateProjectsSetting reads DISPATCH_PRIVATE_PROJECTS, a comma-separated list of project keys,
-// each trimmed and named once; unset or empty, it names none, and no project may be switched
-// private. An entry that is no project key refuses startup, naming the entry.
-func privateProjectsSetting(env settingValues) ([]string, error) {
-	var keys []string
-	for entry := range strings.SplitSeq(env.get("DISPATCH_PRIVATE_PROJECTS"), ",") {
-		key := strings.TrimSpace(entry)
-		if key == "" {
-			continue
-		}
-		if !projectKeyForm.MatchString(key) {
-			return nil, fmt.Errorf("DISPATCH_PRIVATE_PROJECTS must be a comma-separated list of project keys; %q is not one", key)
-		}
-		if !slices.Contains(keys, key) {
-			keys = append(keys, key)
-		}
-	}
-	return keys, nil
 }
 
 // parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the
