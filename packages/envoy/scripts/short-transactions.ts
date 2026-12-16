@@ -5028,11 +5028,22 @@ export const RECONCILE_HEAD_REFUSAL =
   "ci reconcile left a head row another transaction holds for its next pass";
 
 /**
+ * The line a delivery write of head rows logs where its try found a row held (delivery
+ * headRowTry): its site= names the write; its owner is the pull request (repository, pr) or, for
+ * a push's write, the branch (repository, branch).
+ */
+export const DELIVERY_HEAD_REFUSAL =
+  "dispatch delivery: a write of head rows found one held and left it for its next pass";
+
+/**
  * REFUSAL_LINES is every refusal line the phase reads as a turned try's reach: a meaning vector
  * try's (MAIN_WAITS_REFUSAL), the task-progress publish's (TASK_PROGRESS_REFUSAL, one refusal for
  * each issue it names), a NOWAIT writer's write again (NOWAIT_REWRITE_LINE, its site the writer it
- * names), the CI record watch's (RECORD_WATCH_REFUSAL, its owner the pull request), and the CI
- * reconcile's (RECONCILE_HEAD_REFUSAL, its site the write it names, its owner the pull request).
+ * names), the CI record watch's (RECORD_WATCH_REFUSAL, its owner the pull request), the CI
+ * reconcile's (RECONCILE_HEAD_REFUSAL, its site the write it names, its owner the pull request),
+ * and a delivery write of head rows (DELIVERY_HEAD_REFUSAL). A message may have several shapes,
+ * one for each set of keys its owner is told by; a line yields the refusal of each shape whose
+ * keys it holds.
  */
 export const REFUSAL_LINES: RefusalLine[] = [
   { msg: MAIN_WAITS_REFUSAL, site: { key: "site" }, owner: { key: "owner" } },
@@ -5044,28 +5055,30 @@ export const REFUSAL_LINES: RefusalLine[] = [
     owner: { keys: ["repository", "pr"] },
   },
   { msg: RECONCILE_HEAD_REFUSAL, site: { key: "write" }, owner: { keys: ["repository", "pr"] } },
+  { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { keys: ["repository", "pr"] } },
+  { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { keys: ["repository", "branch"] } },
 ];
 
 /** tryRefusals reads every refusal line of a serving process's log (REFUSAL_LINES). */
 export function tryRefusals(log: string): TryRefusal[] {
   return log.split("\n").flatMap((line) => {
     const msg = slogField(line, "msg");
-    const shape = REFUSAL_LINES.find((one) => one.msg === msg);
-    if (shape === undefined) return [];
-    const at = rfc3339Micros(slogField(line, "time") ?? "");
-    const site = "name" in shape.site ? shape.site.name : slogField(line, shape.site.key);
-    if (Number.isNaN(at) || site === null) return [];
-    if ("list" in shape.owner)
-      return (slogField(line, shape.owner.list) ?? "")
-        .replace(/^\[|\]$/g, "")
-        .split(/[\s,]+/)
-        .filter((owner) => owner !== "")
-        .map((owner) => ({ at_us: at, site, owner, line }));
-    const parts = ("keys" in shape.owner ? shape.owner.keys : [shape.owner.key]).map((key) =>
-      slogField(line, key)
-    );
-    if (parts.some((part) => part === null)) return [];
-    return [{ at_us: at, site, owner: parts.join("#"), line }];
+    return REFUSAL_LINES.filter((one) => one.msg === msg).flatMap((shape) => {
+      const at = rfc3339Micros(slogField(line, "time") ?? "");
+      const site = "name" in shape.site ? shape.site.name : slogField(line, shape.site.key);
+      if (Number.isNaN(at) || site === null) return [];
+      if ("list" in shape.owner)
+        return (slogField(line, shape.owner.list) ?? "")
+          .replace(/^\[|\]$/g, "")
+          .split(/[\s,]+/)
+          .filter((owner) => owner !== "")
+          .map((owner) => ({ at_us: at, site, owner, line }));
+      const parts = ("keys" in shape.owner ? shape.owner.keys : [shape.owner.key]).map((key) =>
+        slogField(line, key)
+      );
+      if (parts.some((part) => part === null)) return [];
+      return [{ at_us: at, site, owner: parts.join("#"), line }];
+    });
   });
 }
 
@@ -5569,6 +5582,9 @@ type SetupName =
   | "ci-linked-issues"
   | "reconcile-head"
   | "reconcile-intake"
+  | "github-refused-head"
+  | "intake-closed-push"
+  | "intake-pull-request-row"
   | "intake-shipped"
   | "intake-run"
   | "published-controller"
@@ -6073,6 +6089,16 @@ const INTAKE_APPLICATION = "short-transactions-intake";
  * then ended by the 25P04, not by its pass's deadline.
  */
 const INTAKE_RECONCILE_EVERY_S = 15;
+
+/** The application name of mark-head-checked's boot, whose delivery reconcile waits at main. */
+const MARK_HEAD_APPLICATION = "short-transactions-mark-head";
+
+/**
+ * How often mark-head-checked's boot runs the delivery reconcile, a test process's setting: past
+ * the role's 5 s and the hold after the reach, as the CI reconcile's (INTAKE_RECONCILE_EVERY_S),
+ * so a pass's own bound never ends a wait at main before the 25P04.
+ */
+const MARK_HEAD_RECONCILE_EVERY_S = 15;
 
 /**
  * The merge window's boot (park-link-reads): its application name, the head commit of
@@ -8306,7 +8332,7 @@ export const SITES: Site[] = [
     reach: "boot",
     eventual: true,
     waitingApplication: "short-transactions-deployed",
-    request: (c) => githubWaitBoot(c, false),
+    request: (c) => githubWaitBoot(c, "deployed"),
     proof: (c) =>
       rowProof(
         "the shipped pull request marked with its issue.deployed event after release",
@@ -8314,6 +8340,92 @@ export const SITES: Site[] = [
        and exists(select 1 from events e where e.id>$3::bigint and e.issue_key=$4 and e.type='issue.deployed'
                   and e.payload->>'number'=$2::text)`,
         [c.o.githubRepo ?? "", c.o.githubNumber ?? "", c.o.events ?? "0", c.o.key ?? ""]
+      ),
+  },
+  {
+    id: "head-write",
+    site: "delivery.upsertPullRequestHeadOnce, the intake's write of a pull request's head from its envelope (delivery/pull_request_heads.go UpsertPullRequestHead), on a row no head link read lock covers: at main it waits for the head row inside its transaction, at the head in tries outside any transaction and writes once the row is free",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-pull-request", "intake-pull-request-row"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the envelope's close written on the pull request's head row once it was free (closed_at, which the setup left null)",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and closed_at is not null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? ""]
+      ),
+  },
+  {
+    id: "leave-closed-heads-unread",
+    site: "delivery.Attributor.LeaveClosedHeadsUnread, a push's mark of the open heads whose branch it deleted as unread (delivery/pull_request_heads.go, Intake.handlePushEnvelope), through the intake: at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the rows for their next event",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-closed-push"],
+    on: "intake",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+set\\s+checked_at\\s*=\\s*null\\b"],
+    tries: {
+      site: "leave-closed-heads-unread",
+      owner: (c) => `${INTAKE_REPO}#${c.o.closedBranch ?? ""}`,
+    },
+    // The next event of the branch: the same push delivered again, under a delivery of its own.
+    afterRelease: (c) => ({ subject: c.o.publishSubject ?? "", body: c.o.publishBodyAgain ?? "" }),
+    further: { state: headRowState, passMs: 10_000 },
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the open head whose branch the push deleted left unread (checked_at cleared) once the row was free",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and checked_at is null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
+  {
+    id: "mark-head-checked",
+    site: "delivery.MarkPullRequestHeadChecked, the delivery reconcile's stamp of a head whose pull request GitHub no longer answers (delivery/pull_request_heads.go, Attributor.refreshPullRequestHead): at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the head for its next pass",
+    lock: "head-row",
+    key: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    rowKey: (c) => [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""],
+    setup: ["issue", "github-refused-head"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: MARK_HEAD_APPLICATION,
+    writer: [
+      "\\bupdate\\s+pull_request_heads\\s+set\\s+checked_at\\s*=\\s*\\$3,\\s*attribution_rule\\s*=\\s*\\$4\\b",
+    ],
+    tries: {
+      site: "mark-head-checked",
+      owner: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    },
+    further: {
+      state: (c) => headRowStateOf(c.o.githubRepo ?? "", c.o.refusedNumber ?? ""),
+      passMs: (MARK_HEAD_RECONCILE_EVERY_S + 5) * 1000,
+    },
+    request: (c) => githubWaitBoot(c, "mark-head"),
+    proof: (c) =>
+      rowProof(
+        "the head the setup left unchecked stamped checked under the current attribution rule, after the hold",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int
+           and checked_at is not null and attribution_rule > 0`,
+        [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""]
       ),
   },
   {
@@ -8325,7 +8437,7 @@ export const SITES: Site[] = [
     reach: "boot",
     eventual: true,
     waitingApplication: "short-transactions-pr-close",
-    request: (c) => githubWaitBoot(c, true),
+    request: (c) => githubWaitBoot(c, "close"),
     proof: (c) =>
       rowProof(
         "the recovered close marked closed with its issue.pull_request_closed event after release",
@@ -10365,21 +10477,33 @@ function githubWaitServer(
   c.o.githubPEM = Buffer.from(key.privateKey).toString("base64");
 }
 
-/** Boot the real delivery loop using only the loopback fixture's throwaway App identity. */
-function githubWaitBoot(c: SiteContext, close: boolean): SiteRequest {
+/**
+ * Boot the real delivery loop using only the loopback fixture's throwaway App identity: the
+ * deployed event's recorder, the pull request close's, or the stamp of a head GitHub refuses.
+ */
+function githubWaitBoot(c: SiteContext, kind: "deployed" | "close" | "mark-head"): SiteRequest {
   return {
     method: "BOOT",
-    path: close ? "boot PR close recorder" : "boot deployed event recorder",
+    path: {
+      deployed: "boot deployed event recorder",
+      close: "boot PR close recorder",
+      "mark-head": "boot the stamp of a refused head",
+    }[kind],
     as: "agent",
     env: {
       DISPATCH_TEST_HOOKS: "1",
       DISPATCH_TEST_RECONCILE_AT_START: "1",
-      DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL: "2s",
+      DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:
+        kind === "mark-head" ? `${MARK_HEAD_RECONCILE_EVERY_S}s` : "2s",
       DISPATCH_APP_CLIENT_ID: "short-transactions",
       DISPATCH_APP_PEM_B64: c.o.githubPEM ?? "",
       DISPATCH_GITHUB_API_BASE: c.o.githubURL ?? "",
-      ...(close ? { DISPATCH_CLOSE_PULL_REQUESTS: "on" } : {}),
-      PGAPPNAME: close ? "short-transactions-pr-close" : "short-transactions-deployed",
+      ...(kind === "close" ? { DISPATCH_CLOSE_PULL_REQUESTS: "on" } : {}),
+      PGAPPNAME: {
+        deployed: "short-transactions-deployed",
+        close: "short-transactions-pr-close",
+        "mark-head": MARK_HEAD_APPLICATION,
+      }[kind],
     },
   };
 }
@@ -12046,29 +12170,33 @@ function stagedHead(): { number: number; sha: string } {
 
 /**
  * The recorded state of a staged head's row, every column of it (Site.further): what a write of
- * the CI record watch, the check-states settle or the CI reconcile leaves on it.
+ * the CI record watch, the check-states settle, the CI reconcile or the delivery reconcile leaves
+ * on it.
  */
 function headRowState(c: SiteContext): { sql: string; params: string[] } {
+  return headRowStateOf(INTAKE_REPO, c.o.intakeNumber ?? "");
+}
+
+/** headRowState of the head row of repo's pull request number. */
+function headRowStateOf(repo: string, number: string): { sql: string; params: string[] } {
   return {
     sql: "select to_jsonb(h)::text as state from pull_request_heads h where h.repo = $1 and h.number = $2::int",
-    params: [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    params: [repo, number],
   };
 }
 
 /**
  * The put of a CI record of head sha of INTAKE_REPO's pull request number into the CI bucket,
- * as the listener writes one (cistore.Key: owner.repo.pr<number>.<commit>). A "plain" record
- * holds no check run, so it carries nothing on by itself; a "carried" one holds the webhook mark
- * and CI_CHECK_JOB's completed run, which carries its head (cistore carries), its mark written two
- * hours ago, past MarkWindow, so no reconcile pass takes it for a listener that marks records
- * (besideMarks) and stops reading stamped heads.
+ * as the listener writes one (cistore.Key: owner.repo.pr<number>.<commit>), holding no check run.
+ * A "plain" record carries nothing on by itself; a "carried" one overflowed, which no read mends:
+ * the one record that carries its head beside a listener that writes no webhook mark, which the
+ * drives' listener is (cireconcile carriesHead).
  */
 export function ciRecordPut(
   number: number,
   sha: string,
   kind: "plain" | "carried" = "plain"
 ): { subject: string; body: string } {
-  const now = Date.now();
   return {
     subject: `$KV.envoy_ci_state.${INTAKE_OWNER}.${INTAKE_NAME}.pr${number}.${sha}`,
     body: JSON.stringify({
@@ -12076,25 +12204,13 @@ export function ciRecordPut(
       repo: INTAKE_NAME,
       number: String(number),
       sha,
-      checks:
-        kind === "plain"
-          ? {}
-          : {
-              [CI_CHECK_JOB]: {
-                name: CI_CHECK_JOB,
-                check_run_id: 7001,
-                url: `https://github.com/${INTAKE_REPO}/runs/7001`,
-                status: "completed",
-                conclusion: "success",
-                observed_at: new Date(now - 7_200_000).toISOString(),
-              },
-            },
+      checks: {},
       suites: {},
-      last_event_at: Math.floor(now / 1000),
+      last_event_at: Math.floor(Date.now() / 1000),
       generation: 1,
       emitted_count: 0,
       settled_emitted: false,
-      ...(kind === "carried" ? { webhook: true, webhook_at: now - 7_200_000 } : {}),
+      ...(kind === "carried" ? { overflowed: true } : {}),
     }),
   };
 }
@@ -12125,10 +12241,8 @@ export interface ReconcileHead {
  * the pass reads stamped heads too once it has read the bucket's marks (knowsTheLastHour), and
  * its record that carries nothing leaves its further pass a deadline already kept to write; and a
  * read that GitHub answers is written under the head link read lock (writeUnderHeadLock), after
- * which a head with no record has its deadline cleared. An unread head whose record carries it is
- * stamped read (stampRead); at a process's first pass, which reads such a head from GitHub too
- * (readStart's readCarried), only once a read that gives it up nothing leaves its record carrying
- * it, so GitHub answers its commit empty.
+ * which a head with no record has its deadline cleared. An unread head whose record carries it, an
+ * overflowed one beside the drives' listener, is stamped read with no call to GitHub (stampRead).
  */
 export const RECONCILE_HEADS: Record<string, ReconcileHead> = {
   "reconcile-advance-expiry": {
@@ -12172,7 +12286,7 @@ export const RECONCILE_HEADS: Record<string, ReconcileHead> = {
     takenUp: true,
     expiry: null,
     record: "carried",
-    github: "empty",
+    github: null,
   },
   "reconcile-head-link-read": {
     stamped: false,
@@ -16712,6 +16826,84 @@ export async function setupSite(
         status: 200,
         detail:
           "the document now holds one real compacted row; the parked sweep still holds its previously listed candidate",
+      });
+    } else if (name === "intake-pull-request-row") {
+      // The open head row of the pull request intake-pull-request stages, so the drive's holder has
+      // a row to hold before the envelope's write of the merge; it is stamped as the CI reconcile
+      // stamps a head it gave up and judged by a rule no version is past, so neither reconcile
+      // writes it in the drive's place.
+      const sha = c.o.intakeHeadSha ?? "";
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${INTAKE_REPO}, ${Number(c.o.intakeNumber)}, ${sha}, ${`open-${c.o.intakeNumber}`}, 'main', 'open',
+          ${c.o.key ?? ""}, ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${c.o.intakeNumber}`},
+          clock_timestamp() - interval '1 minute', clock_timestamp(), ${sha}, ${sha}, 2147483647)`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${c.o.intakeNumber}'s open head row at ${sha}, before the envelope of its merge`,
+      });
+    } else if (name === "intake-closed-push") {
+      // An open head of INTAKE_REPO, checked, whose branch a push deletes (after GitHub's zero
+      // commit), so the intake's push handler marks it unread (LeaveClosedHeadsUnread); the push's
+      // envelope twice, under two deliveries, its second the next event after the release. The
+      // row is stamped as the CI reconcile stamps a head it gave up, so no CI pass writes it.
+      await intakeServer(phase);
+      const { number, sha } = stagedHead();
+      const branch = `closed-${number}`;
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${INTAKE_REPO}, ${number}, ${sha}, ${branch}, 'main', 'open', ${c.o.key ?? ""},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${number}`}, clock_timestamp(),
+          clock_timestamp(), ${sha}, ${sha}, 2147483647)`;
+      c.o.intakeNumber = String(number);
+      c.o.intakeHeadSha = sha;
+      c.o.closedBranch = branch;
+      c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.push.branch.${branch}`;
+      const push = {
+        kind: "push",
+        repo: INTAKE_REPO,
+        ref: `refs/heads/${branch}`,
+        after: "0".repeat(40),
+        head_subject: "",
+      };
+      c.o.publishBody = intakeEnvelope(
+        `short-transactions-${crypto.randomUUID()}`,
+        c.o.publishSubject,
+        push
+      );
+      c.o.publishBodyAgain = intakeEnvelope(
+        `short-transactions-${crypto.randomUUID()}`,
+        c.o.publishSubject,
+        push
+      );
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number}'s open head on ${branch}, checked; the push deleting ${branch} published under ${c.o.publishSubject}, twice`,
+      });
+    } else if (name === "github-refused-head") {
+      // An open head of a pull request the loopback GitHub does not answer (a 404, the pull
+      // request gone), never checked, so the delivery reconcile's stale-head refresh takes it up
+      // first and, its read refused, stamps it checked (MarkPullRequestHeadChecked). It is stamped
+      // as the CI reconcile stamps a head it gave up, so no CI pass writes it in the drive's place.
+      githubWaitServer(c, name, record, resources);
+      const repo = c.o.githubRepo ?? "";
+      const { sha } = stagedHead();
+      const number = Number(c.o.githubNumber) + 1;
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${repo}, ${number}, ${sha}, ${`refused-${number}`}, 'main', 'open', ${c.o.key ?? ""},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${repo}/pull/${number}`}, clock_timestamp(),
+          null, ${sha}, ${sha}, 0)`;
+      c.o.refusedNumber = String(number);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${repo}#${number}'s open head at ${sha}, never checked, a pull request the loopback GitHub answers 404`,
       });
     } else if (name === "github-deployed" || name === "github-close") {
       githubWaitServer(c, name, record, resources);

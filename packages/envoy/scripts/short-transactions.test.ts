@@ -108,6 +108,7 @@ import {
   contentionVerdict,
   coverageDriveSpec,
   DECISIONS_STEP_HELD,
+  DELIVERY_HEAD_REFUSAL,
   type DebtToken,
   type DrainPoll,
   debtTokenRead,
@@ -3317,6 +3318,10 @@ test("a target the run did not drive fails the head: an R1 group with no work in
  */
 const BASE_SITE_STATEMENTS: Record<string, string> = {
   // Main's writers of a head row (31c43bc4), each waiting for the held row in its statement.
+  "mark-head-checked":
+    "update pull_request_heads set checked_at = $3, attribution_rule = $4 where repo = $1 and number = $2",
+  "leave-closed-heads-unread":
+    "update pull_request_heads set checked_at = null where lower(repo) = lower($1) and state = 'open' and checked_at is not null and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))",
   "record-watch-write":
     "with expiry as ( update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz) where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open' returning issue_key ) select check_states_owe_pull_request($1, $2) where $5::boolean",
   "check-states-expiry":
@@ -23463,7 +23468,7 @@ test("A-moves reconcile: each CI reconcile site holds its staged head's row, boo
         false,
       ]);
     const write = site.tries?.site ?? "";
-    expect([id, write]).toEqual([id, RECONCILE_WRITES[id]]);
+    expect([id, write]).toEqual([id, RECONCILE_WRITES[id] ?? ""]);
     const line = `time=2026-12-16T10:00:01Z level=INFO msg="${RECONCILE_HEAD_REFUSAL}" write="${write}" repository=short-transactions/intake pr=200011 sha=abc`;
     expect(tryRefusals(line).map((one) => [one.site, one.owner])).toEqual([
       [write, site.tries?.owner(c) ?? ""],
@@ -23562,7 +23567,7 @@ test("A-moves reconcile: each CI reconcile site holds its staged head's row, boo
       takenUp: true,
       expiry: null,
       record: "carried",
-      github: "empty",
+      github: null,
     },
     "reconcile-head-link-read": {
       stamped: false,
@@ -23572,10 +23577,9 @@ test("A-moves reconcile: each CI reconcile site holds its staged head's row, boo
       github: "empty",
     },
   });
-  // A carried record holds the webhook mark, written past MarkWindow, and a completed check run.
+  // A carried record overflowed, the one record that carries its head beside the drives' listener.
   const carried = JSON.parse(ciRecordPut(200011, "abc", "carried").body);
-  expect([carried.webhook, Object.keys(carried.checks).length]).toEqual([true, 1]);
-  expect(Date.now() - carried.webhook_at).toBeGreaterThan(3_600_000);
+  expect([carried.overflowed, carried.webhook]).toEqual([true, undefined]);
 
   const put = ciRecordPut(200011, "abc");
   expect(put.subject).toBe("$KV.envoy_ci_state.short-transactions.intake.pr200011.abc");
@@ -23639,4 +23643,106 @@ test("A-moves A3: a pass site's protected read after its probe's answer is still
     record.completion = { ok: true, detail: "found", t_us: seen + 1_000_000 };
     expect([id, readWitnessMissing(record, table)]).toEqual([id, missing]);
   }
+});
+
+test("A-moves delivery: a delivery write of head rows is told by its own site and pull request or branch, and the refused head's stamp holds its row, boots the delivery reconcile under the hold and proves the stamp after the release", () => {
+  const byPull = `time=2026-12-16T10:00:01Z level=INFO msg="${DELIVERY_HEAD_REFUSAL}" site=mark-head-checked sqlstate=55P03 repository=short-transactions/lock-waits pr=100002`;
+  const byBranch = `time=2026-12-16T10:00:02Z level=INFO msg="${DELIVERY_HEAD_REFUSAL}" site=leave-closed-heads-unread sqlstate=55P03 repository=short-transactions/intake branch=feature`;
+  expect(tryRefusals(`${byPull}\n${byBranch}`).map((one) => [one.site, one.owner])).toEqual([
+    ["mark-head-checked", "short-transactions/lock-waits#100002"],
+    ["leave-closed-heads-unread", "short-transactions/intake#feature"],
+  ]);
+  const site = SITES.find((candidate) => candidate.id === "mark-head-checked");
+  if (site === undefined) throw new Error("no mark-head-checked site");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", githubRepo: "short-transactions/lock-waits", refusedNumber: "100002" },
+  };
+  expect([
+    site.lock,
+    site.rowKey?.(c),
+    site.setup,
+    site.reach,
+    site.tries?.site,
+    site.tries?.owner(c),
+  ]).toEqual([
+    "head-row",
+    ["short-transactions/lock-waits", "100002"],
+    ["issue", "github-refused-head"],
+    "boot",
+    "mark-head-checked",
+    "short-transactions/lock-waits#100002",
+  ]);
+  const request = site.request(c);
+  expect(request.method).toBe("BOOT");
+  expect(request.env?.DISPATCH_TEST_RECONCILE_AT_START).toBe("1");
+  expect(request.env?.DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL).toBe("15s");
+  const writer = (site.writer ?? []).map((pattern) => new RegExp(pattern, "i"));
+  expect(
+    writer.some((pattern) =>
+      pattern.test(
+        "update pull_request_heads set checked_at = $3, attribution_rule = $4 where repo = $1 and number = $2"
+      )
+    )
+  ).toBe(true);
+  const proof = site.proof(c, null);
+  if (!("sql" in proof)) throw new Error("the stamp's proof reads no row");
+  expect(proof.sql).toContain("checked_at is not null and attribution_rule > 0");
+});
+
+test("A-moves delivery head write: the intake's write of a merged pull request's head holds the open row the setup staged and proves the envelope's close written after the release", () => {
+  const site = SITES.find((candidate) => candidate.id === "head-write");
+  if (site === undefined) throw new Error("no head-write site");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", intakeNumber: "200019" },
+  };
+  expect([site.lock, site.rowKey?.(c), site.setup, site.tries]).toEqual([
+    "head-row",
+    ["short-transactions/intake", "200019"],
+    ["issue", "intake-pull-request", "intake-pull-request-row"],
+    undefined,
+  ]);
+  const proof = site.proof(c, null);
+  if (!("sql" in proof)) throw new Error("the head write's proof reads no row");
+  expect(proof.sql).toContain("closed_at is not null");
+});
+
+test("A-moves delivery push: a push deleting an open head's branch is told by its branch, publishes its next delivery after the release, and proves the head left unread", () => {
+  const site = SITES.find((candidate) => candidate.id === "leave-closed-heads-unread");
+  if (site === undefined) throw new Error("no leave-closed-heads-unread site");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: {
+      key: "P-1",
+      intakeNumber: "200017",
+      intakeHeadSha: "abc",
+      closedBranch: "closed-200017",
+      publishSubject: "notifications.github.short-transactions.intake.push.branch.closed-200017",
+      publishBody: "first",
+      publishBodyAgain: "second",
+    },
+  };
+  expect([site.lock, site.rowKey?.(c), site.setup, site.tries?.site, site.tries?.owner(c)]).toEqual(
+    [
+      "head-row",
+      ["short-transactions/intake", "200017"],
+      ["issue", "intake-closed-push"],
+      "leave-closed-heads-unread",
+      "short-transactions/intake#closed-200017",
+    ]
+  );
+  expect([site.request(c).body, site.afterRelease?.(c).body]).toEqual(["first", "second"]);
+  const proof = site.proof(c, null);
+  if (!("sql" in proof)) throw new Error("the push's proof reads no row");
+  expect(proof.sql).toContain("checked_at is null");
 });

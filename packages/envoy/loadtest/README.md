@@ -7422,8 +7422,9 @@ row after the release.
 | `check-states-expiry` (A1b) | `head-row` | the settle's `recordCIExpiry`, tries before its transaction | the expiry, which the setup cleared, stored again |
 | `reconcile-advance-expiry`, `-leave-expired` | `head-row` | the CI reconcile's check of due heads, a try | the deadline moved on; the stamp cleared |
 | `reconcile-give-up` (A2), `-clear-expiry`, `-keep-expiry` | `head-row` | the reconcile's give-up stamp, and its writes after a failed read, each a try | the head given up; the deadline cleared; the deadline kept |
-| `reconcile-leave-unread`, `-stamp-read` | `head-row` | the reconcile's writes after a read that leaves no carrying record, or one that leaves the carrying record standing (a process's first pass reads a carried head too), each a try | the stamp cleared; the stamp written |
-| `reconcile-head-link-read` (A3) | `head-link-read` | the reconcile's write of GitHub's answer, waiting at session level | its final check's read of the head seen on the lock's own backend (`Site.readWitness`), and the pass gone on past the lock |
+| `reconcile-leave-unread`, `-stamp-read` | `head-row` | the reconcile's write after a read that leaves no carrying record, and its stamp of a head whose overflowed record carries it (the one record that carries a head beside a listener that writes no webhook mark), each a try | the stamp cleared; the stamp written |
+| `reconcile-head-link-read` (A3) | `head-link-read` | the reconcile's write of GitHub's answer, waiting at session level | its final check's read of the head seen on the lock's own backend (`Site.readWitness`, the read-witness site Verification v34 names), and the pass gone on past the lock |
+| `mark-head-checked` | `head-row` | the delivery reconcile's stamp of a head whose pull request GitHub no longer answers, a try (a boot whose delivery reconcile runs at its start) | the head stamped checked under the current attribution rule |
 
 Only the intake reads the CI bucket. The measured server runs with NATS off, so its check-states
 settle stores no expiry, and in a race for an issue's lease it nearly always wins. So the expiry
@@ -7446,6 +7447,26 @@ so neither the CI reconcile nor the delivery reconcile writes them in the drive'
 NATS is configured but not connected, at a boot that holds the App key. At the head it passes a
 held row over (`for update skip locked`) and logs no refusal, so its drive would have neither a
 waiter nor a line to reach by.
+
+The no-wait sites (Verification v34): every site whose head never waits for its lock but leaves its
+work to a later pass, each a try told by its own refusal line (`Site.tries`). Each head drive runs
+the held pass, the later pass that commits the work (the proof), and then one further pass with no
+new input (`Site.further`, `furtherPass`). The drive reads the work's recorded state, lets the
+writer run for its own period with a margin, and reads the state again. The further pass fails
+where the state changed, where none was recorded, or, for a row lock, where the held row has any
+committed write in that time. The record (`further` in `lock-waits.json`) gives the window and
+both reads.
+
+| No-wait site | Its writer | Recorded state the further pass compares |
+| --- | --- | --- |
+| `record-watch-write` | the CI record watch | the head row |
+| `reconcile-advance-expiry`, `-leave-expired`, `-give-up`, `-clear-expiry`, `-keep-expiry`, `-leave-unread`, `-stamp-read` | the CI reconcile pass (every 15 s) | the head row |
+| `mark-head-checked` | the delivery reconcile pass (every 15 s) | the head row |
+| `meaning-owner-commit` | the embedding queue's commit | the issue's `embeddings` row |
+| `meaning-owner-window-write` | the comment's window write | its `comment_block_state` row |
+| `meaning-attach-try` | the meaning vector partition attach | the partitions of `meaning_vectors` |
+| `meaning-task-progress-try` | the task-progress publish | the issue's task counts and its counting rule |
+| `meaning-repair-try` | the owner repair | the issue's `meaning_vectors` rows |
 
 ### Additional distinct entry points
 
