@@ -561,11 +561,12 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 }
 
 // documentIDSpellings are the spellings of one document id a path may carry: the canonical one
-// first, then upper case and a hyphen after every four digits (hyphenatedEveryFour), which Postgres
-// reads as that id and Go's uuid parser does not, braces and 32 hex digits, which both read, and a
-// urn:uuid: prefix, which Go's parser reads and Postgres does not. The prefix layer rewrites every
-// spelling Go's parser reads to the canonical one (canonicalizeUUIDPath), and the document check
-// reads the rest as Postgres reads them (postgresUUID).
+// first; upper case, braces and 32 hex digits, which Postgres and Go's uuid parser both read as
+// that id; a hyphen after every four digits (hyphenatedEveryFour), which Postgres reads and Go's
+// parser does not; and a urn:uuid: prefix, which Go's parser reads and Postgres does not. The
+// prefix layer rewrites every spelling Go's parser reads to the canonical one
+// (canonicalizeUUIDPath), and the document check reads the rest as Postgres reads them
+// (postgresUUID).
 var documentIDSpellings = []struct {
 	name  string
 	spell func(string) string
