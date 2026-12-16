@@ -381,9 +381,12 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	client := setupNATS(t)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
-	// The open's bucket lookup waits until the test's give-up, not knownBucketOpenWait's 2 s on
-	// the wall clock, past which the store would open with no bucket and its writes store nothing.
-	filling, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionOpenWait(testwait.UntilGiveUp(t)))
+	// The filling store opens under the test's deadline, and its bucket lookups, the first and the
+	// serving one, wait until the test's give-up, not knownBucketOpenWait's 2 s and
+	// knownBucketServeWait's 10 s on the wall clock, past which the store would open with no bucket
+	// and its writes store nothing.
+	filling, err := OpenKnownSessions(testwait.Context(t), client.Conn, WithKnownSessionReplicas(1),
+		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
@@ -728,7 +731,10 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The records the late open is to answer once the store is repaired.
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionOpenWait(testwait.UntilGiveUp(t)))
+	// The filling store opens as the timed-out-scan row's does: under the test's deadline, with
+	// both bucket lookups waiting until the give-up. The grant is in place while it opens and writes.
+	filling, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1),
+		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}

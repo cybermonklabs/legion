@@ -338,12 +338,13 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 // bus.RequestTimeout's 10 s unless that client set bus.WithBucketReadTimeout, on that client's
 // clock, and on the wall clock where no client owns conn; so conn should be a held client's
 // (bustest.HeldClient), whose clock nothing moves before the test's give-up. A missing bucket's
-// create (bus.EnsureKeyValue) first opens a handle of its own: a send of its STREAM.INFO that draws
-// no answer is sent again (bus.readAgain), each send under the same bucket-read bound, and the read
-// is made again while the member answering reports the bucket missing (bus.awaitBucketApplied),
-// the whole create under the client's start hang guard (bus.WithStartHangGuard, 36 s unless set; a
-// held client's is the time left to the give-up), both on that client's clock. An extra option can
-// set other waits.
+// create (bus.EnsureKeyValue) first opens a handle of its own: each send of its STREAM.INFO is cut
+// at its read limit, 630 ms at first and doubled after each send that draws no answer, up to
+// bus.RequestTimeout, and then sent again (bus.readAgain); the read is made again while the member
+// answering reports the bucket missing (bus.awaitBucketApplied); and the whole create runs under
+// the client's start hang guard (bus.WithStartHangGuard, 36 s unless set; a held client's is the
+// time left to the give-up). The read limits and the guard run on that client's clock, so on a held
+// client neither ends before the give-up. An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
 	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
