@@ -762,9 +762,9 @@
       "id": "ci-expiry-head-row",
       "role": "moved-wait",
       "wait": "head-row",
-      "title": "a pull request's head row (pull_request_heads), which main's CI expiry writes wait for in their statement or transaction: the CI reconcile's stamps and the record watch's write, tries at the head (lock_timeout 1 ms) that leave a held row for the next pass, and the check states settler's expiry write, a try waited for in rolled-back tries outside it",
+      "title": "a pull request's head row (pull_request_heads), which main's CI expiry writes wait for in their statement or transaction: the CI reconcile's stamps and the record watch's write, tries at the head (lock_timeout 1 ms) that leave a held row for the next pass, the check states settler's expiry write, a try waited for in rolled-back tries outside it, delivery's stamps and unread marks of head rows, tries that leave a held row for the next pass or event, and the head write, which waits for a held row outside its transaction",
       "kinds": [],
-      "statements": ["\\bupdate\\s+pull_request_heads\\s+(?:h\\s+)?set\\s+ci_"],
+      "statements": ["\\bupdate\\s+pull_request_heads\\s+(?:h\\s+)?set\\s+(?:ci_|checked_at\\b)"],
       "frames": [
         "api.checkStatesSettler.recordCIExpiry",
         "cireconcile.Reconciler.stampRead",
@@ -775,8 +775,23 @@
         "cireconcile.Reconciler.leaveUnread",
         "cireconcile.Reconciler.stampGivenUp",
         "cireconcile.Reconciler.markDueWithoutBucket",
-        "delivery.recordWatch.writeRecord"
+        "delivery.recordWatch.writeRecord",
+        "delivery.MarkPullRequestHeadChecked",
+        "delivery.stampRefusedWindowHead",
+        "delivery.Attributor.LeaveLinkedHeadsUnread",
+        "delivery.Attributor.tryOweWindowReads",
+        "delivery.Attributor.LeaveClosedHeadsUnread",
+        "delivery.upsertPullRequestHeadOnce"
       ]
+    },
+    {
+      "id": "issue-link-read-row",
+      "role": "moved-wait",
+      "wait": "link-read-row",
+      "title": "a pull request's owed merge window read (pull_request_link_reads), which an issue write that changes its links upserts last in its transaction: a try at the head (lock_timeout 1 ms) whose refusal rolls the write back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+pull_request_link_reads\\b"],
+      "frames": ["api.writeIssue"]
     },
     {
       "id": "github-snippet-cache",

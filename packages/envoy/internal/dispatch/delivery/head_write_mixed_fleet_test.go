@@ -67,8 +67,18 @@ func (h *headWriteTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 	return ctx
 }
 
-// The row waits run in batches (store.WaitForOwnerRows), which pgx traces statement by statement.
-func (h *headWriteTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+// The row waits run in batches (store.WaitForOwnerRows), which pgx traces statement by statement,
+// and so does the locked read of the head row's issue, sent as a try (headIssueTry): a batch that
+// holds the pause text pauses at its end, once its results are read and its locks held.
+func (h *headWriteTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if h.pause == "" {
+		return ctx
+	}
+	for _, queued := range data.Batch.QueuedQueries {
+		if strings.Contains(queued.SQL, h.pause) {
+			return context.WithValue(ctx, headWritePauseKey{}, true)
+		}
+	}
 	return ctx
 }
 
@@ -76,9 +86,17 @@ func (h *headWriteTrace) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pg
 	h.count(data.SQL)
 }
 
-func (h *headWriteTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (h *headWriteTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	h.pauseAt(ctx)
+}
 
 func (h *headWriteTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	h.pauseAt(ctx)
+}
+
+// pauseAt holds the write, the first time only, where ctx is a statement's or a batch's that holds
+// the pause text, until release closes.
+func (h *headWriteTrace) pauseAt(ctx context.Context) {
 	if ctx.Value(headWritePauseKey{}) == nil {
 		return
 	}

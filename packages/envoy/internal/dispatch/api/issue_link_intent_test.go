@@ -131,7 +131,9 @@ func headIssueOf(t *testing.T, h *mergewindowtest.Harness, n int) string {
 
 // failingStatement is a pgx tracer (storetest.Traced) that runs each statement whose text holds
 // marker on a context already cancelled, so the statement does not run, as one the process did
-// not live to send does not, and counts them.
+// not live to send does not, and counts them. A statement sent in a batch, as a try is
+// (store.Pool.TryExec), reaches the tracer only at the batch's start, so the whole batch is
+// stopped there.
 type failingStatement struct {
 	marker string
 	failed atomic.Int32
@@ -141,13 +143,30 @@ func (f *failingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 	if !strings.Contains(data.SQL, f.marker) {
 		return ctx
 	}
+	return f.fail(ctx)
+}
+
+func (*failingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (f *failingStatement) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		if strings.Contains(queued.SQL, f.marker) {
+			return f.fail(ctx)
+		}
+	}
+	return ctx
+}
+
+func (*failingStatement) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*failingStatement) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (f *failingStatement) fail(ctx context.Context) context.Context {
 	f.failed.Add(1)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	return cancelled
 }
-
-func (*failingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // postCommitHeadMark is the text of the statement an issue write sends after its commit to leave
 // the head rows of the pull requests whose links it changed unread

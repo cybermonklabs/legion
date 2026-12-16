@@ -115,6 +115,24 @@ func (b *WriteBatch) QueueBuilt(what, sql string, build func() ([]any, error)) Q
 	return queued
 }
 
+// QueueTry is Queue for a write whose row another process can hold: the statement runs under a
+// lock_timeout of 1 ms, the transaction's own set back after it (rowTrySet, rowTryRestore), and a
+// lock it was refused ends Send with ErrRowsBusy carrying the statement and its arguments. The
+// caller rolls its transaction back, waits for the lock outside any transaction
+// (Pool.WaitForRefusedTry) and runs the write again.
+func (b *WriteBatch) QueueTry(what, sql string, args ...any) {
+	b.Queue("", rowTrySet)
+	queued := b.Queue(what, sql, args...)
+	queued.query.Fn = func(results pgx.BatchResults) error {
+		_, err := results.Exec()
+		if IsLockNotAvailable(err) {
+			return &busyInsert{statement: sql, args: args, cause: queued.failed(err)}
+		}
+		return queued.failed(err)
+	}
+	b.Queue("", rowTryRestore)
+}
+
 // failed is err, the statement's own failure, wrapped as what failed.
 func (q Queued) failed(err error) error {
 	if err == nil || q.what == "" {

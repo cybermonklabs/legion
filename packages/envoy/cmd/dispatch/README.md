@@ -693,11 +693,13 @@ If GitHub answers that a lower layer is closed or merged, the window omits it fr
 This observation does not record a merge or change issue attribution.
 An authoritative open read or a newer event that says the pull request is open clears it.
 An issue write that adds or removes a link to a pull request leaves its head row unread after its commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile.
+That mark, the delivery reconcile's stamp of a head it could not read (`MarkPullRequestHeadChecked`), the window's stamp of a refused head, the marks after an overtaken refresh, and a push's mark of the heads it may have closed are tries (a 1 ms lock timeout): a head row or owed read another transaction holds is left as it is, logged at INFO (`dispatch delivery: a write of head rows found one held and left it for its next pass`, with the write's `site` and the server's `sqlstate`), and its pull request's next event or the reconcile's next pass writes it.
 For a repository the window serves, `Attributor.QueueLinkedReads` records a new pending generation in the issue write's transaction and wakes the refresh and evaluator at commit.
 It records the change even if the first pull request head is not yet visible.
 A pending read without a head uses no GitHub requests or places in the refresh batch.
 A head repair that makes the pull request readable wakes its pending refresh.
 That statement reads the head rows without a lock and locks only its own rows, last in the write's batch, so the issue write takes no head row and no owner for it, and a head write that holds the pull request's row does not hold the issue write.
+It writes those rows as a try too (a 1 ms lock timeout): a row the window's transaction holds rolls the issue write back, which logs `dispatch: a write found its rows held; writing it again` at INFO with `writer=issue-link-reads`, waits for that row with no transaction open, and writes again.
 A process that dies after the commit leaves the read owed, and the window's complete pass, at its start and every five minutes under its lease, reads it with no notification.
 A repository the window does not run for, one it read before included, and a process whose window is off owe no such read and wake nothing; the delivery reconcile reads those rows.
 The process and its API each hold that one list (`Attributor.WithMergeWindow`, `api.DepsInput.MergeWindowRepos`).
@@ -718,6 +720,7 @@ A targeted refresh waits until the retry is due.
 A merged pull request's pending entry ends without reading GitHub.
 A complete pass parks an entry for a closed but unmerged or not-yet-seen pull request without spending a request or a batch place, and the next head write that stores it as open or merged makes the entry due again.
 The head write and the pass take the same transaction advisory lock for the pull request before they change its pending read.
+The head write tries the pull request's row right after that lock; a row another transaction holds rolls it back, and it waits for the row with no transaction open and writes again.
 If the head write commits first, the pass sees the open or merged head and does not park the entry.
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
