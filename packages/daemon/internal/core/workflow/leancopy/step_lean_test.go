@@ -380,15 +380,19 @@ func seedRuns(seed uint64) []seedRun {
 // generateHeldCompletion draws, on a stream of its own, task a whose implementer completed at `h2`
 // while the record held no pull request, so the task stands held at its implementing step; the tree
 // lingers by chance. The events are the issue's own pull requests: at the completion's commit, which
-// moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner.
+// moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner;
+// and now and then another pull request (another number), which changes nothing. The state holds the
+// task's own pull request, as the loader reads it at the event: the row its handler wrote. The copy
+// derives Own from it (INFRA-6532 S1); the Go core still reads the event's Own, set to that derivation.
 func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6538))
 	s := caseAt(2, false)
 	s.Lingers = r.IntN(2) == 0
 	s.Implementer = genClaim(workflow.Implementer)
-	// The completion stands in the record, which held no pull request when it was taken.
+	// The completion stands in the record, which held no pull request at its commit when it was taken.
 	s.Rows = append(slices.Clone(s.Rows), caseImplemented())
-	s.PullRequest = workflow.PullRequest{}
+	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h1", Repo: genRepo, Number: 42,
+		Branch: "legion/LEG-7"}
 	heads := []string{"h2", "h2", "h9"}
 	at := core.Time(200)
 	var events []workflow.Event
@@ -398,11 +402,21 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 		if r.IntN(4) == 0 {
 			pr.State, pr.MergedIntoIssueBase = workflow.PullRequestMerged, r.IntN(3) == 0
 		}
+		if r.IntN(5) == 0 {
+			pr.Number = 43
+		}
 		events = append(events, workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: pr,
-			Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0}))
+			Own: ownPullRequest(s, pr), Tells: r.IntN(3) != 0}))
 		at += core.Time(1 + r.IntN(50))
 	}
 	return s, events
+}
+
+// ownPullRequest is the copy's derivation of a pull request event's Own (`ownPullRequest`, Held.lean;
+// INFRA-6532 S1): pr is the task's own pull request, the one s.PullRequest holds, by Repo and Number.
+// The Go core still reads PullRequestEvent.Own, so the comparisons' generators set it to this.
+func ownPullRequest(s workflow.State, pr workflow.PullRequest) bool {
+	return s.PullRequest.State != "" && pr.Repo == s.PullRequest.Repo && pr.Number == s.PullRequest.Number
 }
 
 // generateSettle draws, on a stream of its own, task a of a line whose retro runs before its merge,
@@ -1777,7 +1791,9 @@ func (g *stepGen) workPoint() workflow.Event {
 }
 
 // pullRequestEvent draws an opened, a reopen or a synchronize of a pull request, mostly of a task
-// whose implementer completed and is held at implementing, at the commit that completion reported.
+// whose implementer completed and is held at implementing, at the commit that completion reported;
+// now and then of another pull request (another number). Its Own is the copy's derivation
+// (ownPullRequest).
 func (g *stepGen) pullRequestEvent() workflow.Event {
 	r, s := g.r, g.s
 	t := s.Tasks[r.IntN(len(s.Tasks))]
@@ -1803,7 +1819,11 @@ func (g *stepGen) pullRequestEvent() workflow.Event {
 	pr.State = g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestMerged,
 		workflow.PullRequestClosed)
 	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
-	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: t.ID, PullRequest: pr, Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0})
+	if r.IntN(5) == 0 {
+		pr.Number++
+	}
+	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: t.ID, PullRequest: pr, Own: ownPullRequest(s, pr),
+		Tells: r.IntN(3) != 0})
 }
 
 func (g *stepGen) retry() workflow.Report {

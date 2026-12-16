@@ -146,7 +146,8 @@ def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
     ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧ (stepAt t o.place).1.role = o.role
 
 def EventPull (s : State) (e : Event) : PullRequest :=
-  if e.kind == EventPullRequest && e.pullRequest.own then e.pullRequest.pullRequest else s.pullRequest
+  if e.kind == EventPullRequest && ownPullRequest s e.pullRequest.pullRequest then e.pullRequest.pullRequest
+  else s.pullRequest
 
 def MergeBaseCause (s : State) (e : Event) (o : Owed) : Prop :=
   let pr := EventPull s e
@@ -2629,7 +2630,8 @@ theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied {
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
-theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest) (ho : e.pullRequest.own = true) :
+theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest)
+    (ho : ownPullRequest s e.pullRequest.pullRequest = true) :
     Ok s e s.applied { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
@@ -2805,7 +2807,7 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     exact hok.good
 
 /-- A pull request event moves the task it reaches to the place after its own. -/
-theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : ownPullRequest s e.pullRequest.pullRequest = true)
     (hf : (taskIndex s.tasks e.pullRequest.task).2 = true) (st : Stepping) (ht : st.s.tasks = s.tasks) :
     MovesOn s e st (taskIndex s.tasks e.pullRequest.task).1 := by
   intro _
@@ -4560,7 +4562,7 @@ theorem run_end_coverage :
 
 /-- info: 'Workflow.merge_take_cause_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merge_take_cause_coverage
-/-- info: 'Workflow.merge_base_cause_coverage' depends on axioms: [propext] -/
+/-- info: 'Workflow.merge_base_cause_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merge_base_cause_coverage
 /--
 info: 'Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -1809,6 +1809,61 @@
       "test": "TestLean_PullRequestRules_covers_no_task"
     },
     {
+      "name": "Workflow.PullRequestRules.own_iff",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_own_iff"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.own_only",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_own_only"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.changes_only_own",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_changes_only_own"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.case_own",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_case_own"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.case_foreign_number",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_case_foreign_number"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.case_foreign_repo",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_case_foreign_repo"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.case_stale_head",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_case_stale_head"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.case_stale_head_untold",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_case_stale_head_untold"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.case_closed",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_case_closed"
+    },
+    {
+      "name": "Workflow.PullRequestOwn.case_none_recorded",
+      "module": "Cores.Workflow.PullRequestOwn",
+      "test": "TestLean_PullRequestOwn_case_none_recorded"
+    },
+    {
+      "name": "Workflow.Faults.PullRequestTrustsOwn.trusting_other",
+      "module": "Cores.Workflow.Faults.PullRequestTrustsOwn",
+      "test": "TestLean_Faults_PullRequestTrustsOwn_trusting_other"
+    },
+    {
       "name": "Workflow.retro_place_waits_for_its_own_busy_agent",
       "module": "Cores.Workflow.AgentWaitRules",
       "test": "TestLean_AgentWaitRules_retro_place_waits_for_its_own_busy_agent"
@@ -5496,6 +5551,26 @@
       "test": "TestLean_Faults_PullRequestIgnored_refutes",
       "valid": "Workflow.Faults.PullRequestIgnored.control",
       "valid_test": "TestLean_Faults_PullRequestIgnored_control"
+    },
+    {
+      "id": "pull-request-trusts-own",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PullRequestTrustsOwn",
+      "refutes": "Workflow.PullRequestOwn.own_only",
+      "witness": "Workflow.Faults.PullRequestTrustsOwn.refutes",
+      "test": "TestLean_Faults_PullRequestTrustsOwn_refutes",
+      "valid": "Workflow.Faults.PullRequestTrustsOwn.control",
+      "valid_test": "TestLean_Faults_PullRequestTrustsOwn_control"
+    },
+    {
+      "id": "pull-request-trusts-own-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PullRequestTrustsOwn",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.PullRequestTrustsOwn.refutes_rule",
+      "test": "TestLean_Faults_PullRequestTrustsOwn_refutes_rule",
+      "valid": "Workflow.Faults.PullRequestTrustsOwn.control",
+      "valid_test": "TestLean_Faults_PullRequestTrustsOwn_control"
     },
     {
       "id": "late-review-any-task",
