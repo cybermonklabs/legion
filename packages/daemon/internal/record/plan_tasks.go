@@ -43,7 +43,7 @@ func (s *Postgres) StartTask(ctx context.Context, tx pgx.Tx, task TaskID, place 
 	if need := stored.UnfinishedNeed(row); need != "" {
 		return 0, fmt.Errorf("%s: its need %s has not finished its own steps (Needs)", describe, need)
 	}
-	if err := s.MoveTask(ctx, tx, task, place, TaskRunning); err != nil {
+	if err := s.move(ctx, tx, task, place, TaskRunning); err != nil {
 		return 0, err
 	}
 	row.Branch = branch

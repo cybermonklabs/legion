@@ -452,13 +452,22 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 			moved = record.TaskWaiting
 		}
 	}
-	if task.Place != place || task.State != moved {
-		if err := records.MoveTask(ctx, tx, task.ID, place, moved); err != nil {
+	if place.Started() && !task.Place.Started() {
+		// A task that stands at a place started there, through the store's one write of a start,
+		// and its join, where it has one, ended before its step ran.
+		attempt, err := records.StartTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, time.Now().UTC())
+		if err != nil {
 			return err
 		}
+		if attempt > 0 {
+			if err := records.EndJoin(ctx, tx, issue.Key, issue.Generation, task.Task, nil, false); err != nil {
+				return err
+			}
+		}
+		task.Place, task.State = record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning
 	}
-	if place.Started() {
-		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
+	if task.Place != place || task.State != moved {
+		if err := records.MoveTask(ctx, tx, task.ID, place, moved); err != nil {
 			return err
 		}
 	}

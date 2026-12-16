@@ -1721,10 +1721,28 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // stopped task and names the place the task stands at, and the wait of the step it stood at
 // (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
 // wait (WaitedStart): the start that follows the move writes its own where its step waits. A place
-// no task can stand at, a running task at no act (a start moves a task to its first step), a step the
-// task does not have, a task the plan does not hold and a task that left the workflow, which nothing
-// moves again, are refused.
+// no task can stand at, a running task at no act (a start moves a task to its first step), a start
+// of a waiting or stopped task, which is StartTask's (it gives the branch and writes the wait for
+// the join first), a step the task does not have, a task the plan does not hold and a task that left
+// the workflow, which nothing moves again, are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
+	if state == TaskRunning && !task.zero() {
+		var now TaskState
+		err := tx.QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = $2 and task = $3`,
+			task.issue, int64(task.generation), task.id).Scan(&now)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("move task %s of %s at generation %d: read its state: %w", task.id, task.issue, task.generation, err)
+		}
+		if now == TaskWaiting || now == TaskStopped {
+			return fmt.Errorf("move task %s of %s at generation %d to running: a start of a %s task is StartTask's (State)",
+				task.id, task.issue, task.generation, now)
+		}
+	}
+	return s.move(ctx, tx, task, place, state)
+}
+
+// move is MoveTask's write, which StartTask makes for a start.
+func (s *Postgres) move(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
 		return fmt.Errorf("%s: %w", describe, errNoTask)
