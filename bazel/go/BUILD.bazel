@@ -1,3 +1,11 @@
+load(
+    "//bazel/go:cover_test_binary_tests.bzl",
+    "cover_test_binary_flags_test",
+    "cover_test_binary_relative_options_test",
+    "cover_test_binary_relative_toolchain_test",
+    "cover_test_binary_tags_test",
+    "cover_test_binary_toolchain_test",
+)
 load("//bazel/sh:defs.bzl", "harness_test")
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -52,6 +60,41 @@ harness_test(
     name = "required_cases_check_test",
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
+)
+
+# go_cover_test_binary's action (cover_test_binary.bzl) on a fixture, at analysis: with a C
+# toolchain registered first, CC, CXX and PATH name its tools and its files are inputs.
+cover_test_binary_toolchain_test(
+    name = "cover_test_binary_toolchain_test",
+    marker = "//bazel/go/testdata/cover:fake-toolchain-marker",
+    target_under_test = "//bazel/go/testdata/cover:counted",
+)
+
+# --copt reaches CGO_CFLAGS and --linkopt CGO_LDFLAGS, and CGO_LDFLAGS_ALLOW allows each link
+# option, regexp-quoted.
+cover_test_binary_flags_test(
+    name = "cover_test_binary_flags_test",
+    target_under_test = "//bazel/go/testdata/cover:counted",
+)
+
+# A compiler relative to the execution root is written under the __EXECROOT__ token, in CC and in
+# PATH, for the script to make absolute.
+cover_test_binary_relative_toolchain_test(
+    name = "cover_test_binary_relative_toolchain_test",
+    target_under_test = "//bazel/go/testdata/cover:counted",
+)
+
+# A relative path option of CGO_CFLAGS (-isystem PATH, -IPATH, --sysroot=PATH) is written under the
+# token, and an absolute one stays as it is.
+cover_test_binary_relative_options_test(
+    name = "cover_test_binary_relative_options_test",
+    target_under_test = "//bazel/go/testdata/cover:counted",
+)
+
+# The configuration's Go build tags reach the build (GOTAGS, which the script passes as -tags).
+cover_test_binary_tags_test(
+    name = "cover_test_binary_tags_test",
+    target_under_test = "//bazel/go/testdata/cover:counted",
 )
 
 # The test each go_test with services runs inside its service_test (defs.bzl): a src of the

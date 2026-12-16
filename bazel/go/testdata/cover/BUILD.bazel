@@ -1,0 +1,92 @@
+load("@rules_cc//cc:defs.bzl", "cc_toolchain")
+load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")
+load(":fake_cc.bzl", "fake_cc_toolchain_config")
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The file the fake C toolchains hold as every file group, so a test can find their files among
+# an action's inputs.
+filegroup(
+    name = "marker",
+    srcs = ["fake-toolchain-marker"],
+)
+
+exports_files(
+    ["fake-toolchain-marker"],
+    visibility = ["//bazel/go:__pkg__"],
+)
+
+# A C toolchain whose tools have absolute paths, and one whose tools are relative to the execution
+# root, for the analysis tests of go_cover_test_binary (bazel/go/cover_test_binary_tests.bzl).
+fake_cc_toolchain_config(
+    name = "fake_cc_config",
+    bin = "/cover-test-binary-fake/bin",
+)
+
+fake_cc_toolchain_config(
+    name = "relative_cc_config",
+    bin = "external/cover-test-binary-fake/bin",
+)
+
+cc_toolchain(
+    name = "fake_cc",
+    all_files = ":marker",
+    ar_files = ":marker",
+    as_files = ":marker",
+    compiler_files = ":marker",
+    dwp_files = ":marker",
+    linker_files = ":marker",
+    objcopy_files = ":marker",
+    strip_files = ":marker",
+    toolchain_config = ":fake_cc_config",
+)
+
+cc_toolchain(
+    name = "relative_cc",
+    all_files = ":marker",
+    ar_files = ":marker",
+    as_files = ":marker",
+    compiler_files = ":marker",
+    dwp_files = ":marker",
+    linker_files = ":marker",
+    objcopy_files = ":marker",
+    strip_files = ":marker",
+    toolchain_config = ":relative_cc_config",
+)
+
+toolchain(
+    name = "fake_cc_toolchain",
+    toolchain = ":fake_cc",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+    visibility = ["//bazel/go:__pkg__"],
+)
+
+toolchain(
+    name = "relative_cc_toolchain",
+    toolchain = ":relative_cc",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+    visibility = ["//bazel/go:__pkg__"],
+)
+
+# The target of the analysis tests. It builds by hand with
+# `bazel build //bazel/go/testdata/cover:counted`.
+go_cover_test_binary(
+    name = "counted",
+    testonly = True,
+    srcs = [
+        "counted.go",
+        "counted_test.go",
+        "go.mod",
+    ],
+    coverpkg = [
+        "example.com/cover",
+        "slices",
+    ],
+    tags = ["manual"],
+    visibility = ["//bazel/go:__pkg__"],
+)
