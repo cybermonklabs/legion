@@ -35,8 +35,7 @@ go_test(
         "stream_names_grant_test.go",
         "task_bucket_test.go",
     ],
-    # natsgrant_test.go reads the package's Go files.
-    data = glob(["testdata/**"]) + glob(["*.go"]) + [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     # Under --config=natslive its live tests start NATS containers through testcontainers.

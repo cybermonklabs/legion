@@ -121,8 +121,7 @@ go_test(
         "worker_background_test.go",
         "worker_silence_test.go",
     ],
-    # keytable_test.go reads the package's Go files.
-    data = glob(["*.go"]) + [
+    data = [
         "//:deploy/kubernetes/daemon/controller.yaml.example",  # keep
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep

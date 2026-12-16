@@ -1,9 +1,9 @@
 """The default data of the Go test macros (//bazel/go:defs.bzl), held at load time.
 
-Each macro form (a plain go_test, a wrapped one, a part with data of its own, a tagged test) holds
-its package's test_files, not its all_files: no BUILD file and no top-level document. A test that
-reads one declares it, here :all_files, and keeps it. The tests these declare check the runfiles
-when they run (reader_test.go).
+Each macro form (a plain go_test, a wrapped one, a part with data of its own, a shared part, a
+tagged test) holds its package's test_files, not its all_files: no BUILD file and no top-level
+document. A test that reads one declares it, here :all_files, and keeps it. The tests these
+declare check the runfiles when they run (reader_test.go).
 """
 
 load("//bazel/go:defs.bzl", "go_tagged_test", "go_test", "go_test_part")
@@ -66,6 +66,19 @@ def narrow_contract_tests():
         args = ["-test.run", "^TestDeclaredBuildFileAndDocument$$"],
         data = [":all_files"],
     )
+    go_test(
+        name = "shared_reader_test",
+        srcs = ["reader_test.go"],
+        args = ["-test.run", _READER],
+        deadline = 120,
+        shared_inner = True,
+    )
+    go_test_part(
+        name = "shared_part_test",
+        of = "shared_reader_test",
+        args = ["-test.run", _READER],
+        shared = True,
+    )
 
     test_files = native.existing_rule("test_files")
     _require(test_files, "the macros declared no test_files in this package")
@@ -91,6 +104,9 @@ def narrow_contract_tests():
         "declared_reader_test",
         "declared_part_test",
         "declared_part_test_inner",
+        "shared_reader_test",
+        "shared_reader_test_inner",
+        "shared_part_test",
     ]:
         rule = native.existing_rule(name)
         _require(rule, "no target %s" % name)
