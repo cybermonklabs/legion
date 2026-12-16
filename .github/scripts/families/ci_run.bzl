@@ -96,8 +96,9 @@ def ci_run_targets():
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
     # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
     # 1 to 4 through wrappers (the plugin-pack part among them), a wrapper whose args name its inner
-    # in no $(rootpath), and a failed query. go_build_tags.py lists the fixture's test files with
-    # the go on PATH.
+    # in no $(rootpath), a test name only a block comment and a raw string write, a test after a
+    # string's escaped backslash and a rune's escaped quote, and a failed query. go_build_tags.py
+    # lists the fixture's test files with the go on PATH.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
@@ -264,8 +265,9 @@ def ci_run_targets():
     )
 
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
-    # programs it runs: their order, each ceiling, a failed and a stopped check, and the
-    # ExecutedByCI file it hands the graph-input checker, given or asked of Bazel.
+    # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
+    # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
+    # (--rules) it hands every check, a new one for each run.
     harness_test(
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
@@ -276,9 +278,10 @@ def ci_run_targets():
     )
 
     # Job test-arm64: graph_inputs.py, the retained graph-input checker, over a scratch checkout and
-    # a stand-in Bazel: an executed file no test reads, a directory file its reader does not hold, a
-    # pin, bazel-diff's go.work answer, an ignored directory, the tree aggregates and a failed
-    # query.
+    # a stand-in Bazel: an executed file no test reads, a directory file its reader does not hold,
+    # or holds only through a generated file, a pin, bazel-diff's go.work answer, an ignored
+    # directory, the tree aggregates, and a failed query, asked once, and one that fails after its
+    # answer, each of which fails only the cases that read the graph.
     harness_test(
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",
