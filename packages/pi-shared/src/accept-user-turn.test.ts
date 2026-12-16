@@ -1910,6 +1910,9 @@ const movedReply = {
  *  attempt (`HandledSendRecovery.handledBeforeReceipts`). */
 const handledBeforeReceipts = (key: string): boolean => key === `${MESSAGE}#1`;
 
+/** The host's read that its record holds no row of the Send's words (`HandledSendRecovery.words`). */
+const noRowOfWords = async (): Promise<HandledSendWords> => "absent";
+
 /** Holds what a frame of MESSAGE's attempt 1 came to, `accepted`, and what its host did, `order`,
  *  to the rule for a handled attempt an earlier release accepted where the host's record of its
  *  words answered `words`: no row of them makes the person's turn, from recovery alone; a row of
@@ -2068,7 +2071,7 @@ test("a handled attempt answered by anything but this session's moved-Send reply
         attempt: row.attempt,
         replies: row.replies ?? [],
       }),
-      handledSends: { handledBeforeReceipts, words: async () => "absent" },
+      handledSends: { handledBeforeReceipts, words: noRowOfWords },
     });
 
     expect(accepted).toBeUndefined();
@@ -2086,7 +2089,7 @@ test("a handled attempt Dispatch holds no legacy acceptance of keeps its card an
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
       dispatch: handledDispatch(session.order, { acceptance }),
-      handledSends: { handledBeforeReceipts, words: async () => "absent" },
+      handledSends: { handledBeforeReceipts, words: noRowOfWords },
     });
 
     expect(accepted).toBeUndefined();
@@ -2113,7 +2116,7 @@ test("a handled attempt no release before write receipts handled keeps its card 
         asked.push(key);
         return false;
       },
-      words: async () => "absent",
+      words: noRowOfWords,
     },
   });
 
@@ -2139,7 +2142,7 @@ test("a handled attempt answered only with this session's moved-Send reply, or n
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
       dispatch: handledDispatch(session.order, { acceptance: "legacy", createdAt, ...answer }),
-      handledSends: { handledBeforeReceipts, words: async () => "absent" },
+      handledSends: { handledBeforeReceipts, words: noRowOfWords },
     });
 
     expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });

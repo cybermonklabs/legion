@@ -374,7 +374,7 @@ async function expectCard(pane: RestartedPane): Promise<void> {
 }
 
 /** The cannot-tell reply with its reason, as the session posts it on S2's attempt. */
-const CANNOT_TELL_REPLY = {
+const CANNOT_TELL_REPLY: DeliveryReplyArgs = {
   error: NATIVE_WRITE_UNKNOWN_REPLY,
   reason: "transcript_unread",
   followUp: false,
