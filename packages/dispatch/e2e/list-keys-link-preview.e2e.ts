@@ -2,8 +2,12 @@
  *  link, which the editor draws as its snippet in a widget between the item's paragraph and its
  *  sublist: Tab, Shift+Tab and Enter at the end of the link leave the stored Markdown, the caret
  *  and the focus that the same key leaves on the same list with plain words, and one Undo takes
- *  the key back. The snippet comes through the real snippet route from the fake GitHub, and the
- *  preview is read once the page has handled every snippet answer (`snippetAnswersHandled`). */
+ *  the key back. It guards the key path of `packages/proof-editor/src/list-tab.ts` that the
+ *  textareas' keys are judged against: Tab and Shift+Tab through `listTabTransaction`, and Enter
+ *  through `taskEnter` and then `splitListItem`, with the widget's DOM between the paragraph and
+ *  the sublist those commands move. The snippet comes through the real snippet route from the fake
+ *  GitHub, and the preview is read once the page has handled every snippet answer
+ *  (`snippetAnswersHandled`). */
 import { randomBytes } from "node:crypto";
 
 import { createIssue, createProject, getArtifactText, putProjectDefaultRepository } from "./api";
