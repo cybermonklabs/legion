@@ -1928,15 +1928,17 @@ func requireNoDeletionState(t *testing.T, builds *twoBuilds, when string, seeded
 // and /api/v2, and through the previous build too where it serves no restore (legion-envoy-v36.7.0,
 // or this tree built as the previous build): each case gets the same status and code from each
 // build; only an untouched document of an open issue is removed, with no row of it left, and its
-// name then takes a new upload; every refused document is left exactly as it stood; and no case
-// writes a delete mark. A document a database holds marked deleted is the one case the builds
-// answer differently, as removalCases says. Every restore this build answers is 409
-// RESTORE_NOT_AVAILABLE and writes nothing, of a live document and of a removed one's id (404
-// ARTIFACT_NOT_FOUND) alike. The expected answers are legion-envoy-v36.7.0's own, which the previous
-// build gives in the same run where it is that release. Beside a release of the marked delete as
-// the previous build, which answers its deletes otherwise, the table runs through this build
-// alone. The row fails at a build that marks a document instead of removing it, takes a session's
-// delete or a written or pointed-at document's, changes a document it refuses, or restores one.
+// name then takes a new upload through the previous build, which both builds read back
+// (requirePreviousUploadIsNew), and one through this build; every refused document is left
+// exactly as it stood; and no case writes a delete mark. A document a database holds marked
+// deleted is the one case the builds answer differently, as removalCases says. Every restore
+// this build answers is 409 RESTORE_NOT_AVAILABLE and writes nothing, of a live document and of a
+// removed one's id (404 ARTIFACT_NOT_FOUND) alike. The expected answers are legion-envoy-v36.7.0's
+// own, which the previous build gives in the same run where it is that release. Beside a release
+// of the marked delete as the previous build, which answers its deletes otherwise, the table runs
+// through this build alone. The row fails at a build that marks a document instead of removing it,
+// takes a session's delete or a written or pointed-at document's, changes a document it refuses, or
+// restores one.
 func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -1951,12 +1953,15 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 
 	var seeded []string
 	var cases []removalCase
+	removedAt := make(map[string]removalCase, 2)
 	for _, version := range []string{"v1", "v2"} {
 		cases = removalCases(t, builds, current, project, open, spec, builds.currentName()+" at "+version, true)
 		seeded = append(seeded, cases[len(cases)-2].id)
 		requireRemovalAnswers(t, builds, current, version, cases)
+		removedAt[version] = cases[len(cases)-1]
 	}
-	removed := cases[len(cases)-1]
+	requirePreviousUploadIsNew(t, builds, open, "Untouched by "+builds.currentName()+" at v1.md", removedAt["v1"].id)
+	removed := removedAt["v2"]
 	if again, _ := uploadVersionedDocument(t, current, open, "Untouched by "+builds.currentName()+" at v2.md", "# Again\n\nWritten after the removal.\n"); again == removed.id {
 		t.Errorf("the upload under the removed document's name stored itself as %s, the removed id, want a new document", again)
 	}
@@ -2001,6 +2006,48 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 		requireRemovalAnswers(t, builds, previous, version, cases)
 	}
 	requireNoDeletionState(t, builds, "after the "+builds.previousName()+"'s deletes", seeded...)
+}
+
+// requirePreviousUploadIsNew uploads a document through the previous build under name, the name of
+// the document removedID that this build removed from issue, and fails the test unless the upload
+// answers 201 with a new document at version 1, which both builds then read. legion-envoy-v37.0.0
+// and v36.7.0 find an upload's document by its name or slug and read no delete mark, so the upload
+// makes a new document only where the removal left no row of the removed one: beside a build that
+// marks a document deleted instead, it writes the next version of the marked document, under its id.
+func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, removedID string) {
+	t.Helper()
+	const words = "Written by the previous build after the removal."
+	answer := builds.previous().send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		documentUpload(t, name, "# Again\n\n"+words+"\n"), asUser(dispatchTestLogin))
+	if answer.status != http.StatusCreated {
+		t.Errorf("the %s answers the upload under the name of the document the %s removed with %s, want 201",
+			builds.previousName(), builds.currentName(), answer)
+		return
+	}
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if err := json.Unmarshal(answer.body, &uploaded); err != nil || uploaded.Artifact.ID == "" {
+		t.Errorf("read the %s's upload under the name of the document the %s removed: %v: %s",
+			builds.previousName(), builds.currentName(), err, answer.body)
+		return
+	}
+	if uploaded.Artifact.ID == removedID || uploaded.Version.Number != 1 {
+		t.Errorf("the %s stored the upload under the name of the document the %s removed as version %d of %s, want version 1 of a new document, not of the removed %s",
+			builds.previousName(), builds.currentName(), uploaded.Version.Number, uploaded.Artifact.ID, removedID)
+		return
+	}
+	for _, reader := range []*dispatchProcess{builds.previous(), builds.current()} {
+		if text := reader.documentText(t, uploaded.Artifact.ID); !strings.Contains(text, words) {
+			t.Errorf("the %s reads the document the %s uploaded under the removed document's name as %q, want it to hold %q",
+				builds.buildName(reader), builds.previousName(), text, words)
+		}
+	}
 }
 
 // documentUpload is the JSON upload of markdown under name.
