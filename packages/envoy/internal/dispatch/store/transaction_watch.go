@@ -133,13 +133,29 @@ func (s *candidateNames) named() (int64, string) {
 	return int64(len(names)), strings.Join(names, "; ")
 }
 
-// install puts the watch on config's tracer, beside what config already traces.
+// install puts the watch on config's tracer, beside what config already traces. While the span
+// threshold is set it also wraps config's OnPgError, so an error answer after which pgconn closes
+// the connection, a FATAL one, ends the candidate's span as it is read (watchedConn.failed),
+// whatever sent the statement it answers: pgx's own statements among them, such as pgxpool's ping
+// of a connection it hands out, which no traced call's end reports.
 func (w *transactionWatch) install(config *pgx.ConnConfig) {
 	w.frontend, w.afterConnect = config.BuildFrontend, config.AfterConnect
 	if config.Tracer == nil {
 		config.Tracer = w
 	} else {
 		config.Tracer = multitracer.New(config.Tracer, w)
+	}
+	if w.spansAfter > 0 {
+		onPgError := config.OnPgError
+		config.OnPgError = func(pg *pgconn.PgConn, pgErr *pgconn.PgError) bool {
+			if onPgError == nil || onPgError(pg, pgErr) {
+				return true
+			}
+			if state, _ := pg.CustomData()[transactionWatchKey].(*watchedConn); state != nil {
+				state.failed(pgErr)
+			}
+			return false
+		}
 	}
 }
 
@@ -1256,15 +1272,26 @@ func (c *watchedConn) writeEvidence(backendStart time.Time, age time.Duration) {
 // initiatingPath is every frame begin captured of the stack that opened the candidate (pathDepth),
 // by function name, from the first one path names on, " < " between two: the callers path leaves
 // out past its pathFrames, up to the request handler or the loop that began the work where the
-// capture reaches it. The caller holds mu.
+// capture reaches it. A statement pgx sends from a goroutine of its own, such as pgxpool's ping of
+// a connection it hands out, has no frame outside the plumbing, and is named by every frame from
+// the first outside the watch's own file. The caller holds mu.
 func (c *watchedConn) initiatingPath() string {
+	if path := c.framesFrom(plumbing); path != "" {
+		return path
+	}
+	return c.framesFrom(watchFrame)
+}
+
+// framesFrom is every frame begin captured of the stack that opened the candidate, by function
+// name, from the first that skip does not hold for on, " < " between two. The caller holds mu.
+func (c *watchedConn) framesFrom(skip func(runtime.Frame) bool) string {
 	var path strings.Builder
 	frames := runtime.CallersFrames(c.cand.pcs[:c.cand.depth])
 	opened := false
 	for more := c.cand.depth > 0; more; {
 		var frame runtime.Frame
 		frame, more = frames.Next()
-		if !opened && plumbing(frame) {
+		if !opened && skip(frame) {
 			continue
 		}
 		if opened {
@@ -1274,6 +1301,11 @@ func (c *watchedConn) initiatingPath() string {
 		path.WriteString(strings.TrimPrefix(frame.Function, modulePrefix))
 	}
 	return path.String()
+}
+
+// watchFrame is whether frame is the watch's own, the writer that opened the candidate.
+func watchFrame(frame runtime.Frame) bool {
+	return strings.HasPrefix(frame.Function, storePackage) && filepath.Base(frame.File) == "transaction_watch.go"
 }
 
 // stamp is t as a record writes it, empty for the zero time.
