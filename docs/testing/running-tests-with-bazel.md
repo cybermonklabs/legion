@@ -85,11 +85,11 @@ When `data` is omitted, a part takes the data of its base go_test; explicit `dat
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree) under the wrapper.
 `with_tools_test` takes `services` as `harness_test` does: the wrapper then runs as the inner test of a `service_test` (`bazel/sh/defs.bzl`'s `service_sh_test`), the tools' variables are that inner test's, and the deadline bounds the servers' startup and cleanup too.
-The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `helm`, `jj`, `jq`, `lean`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `pulumi`, `quint`, `shellcheck` and `squawk`.
+The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `helm`, `jj`, `jq`, `lean`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `pulumi`, `quint`, `shellcheck`, `squawk` and `uv`.
 Each but `bun`, `bun_checkout`, `go`, `postgresql` and `postgresql_server` (described below) is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
-`omp` has an x86_64 build alone: a test that names it is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
+`omp` and `uv` have an x86_64 build alone: a test that names one is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
 `//bazel/tools:tool_<name>_test` is the control of each of those tools and of `go`: under the wrapper, its name answers to the declared runfile and prints the pinned release.
-`claude`, `codex` and `omp` also set `LEGION_TEST_CLAUDE`, `LEGION_TEST_CODEX` and `LEGION_TEST_OMP` to that runfile; `nats_servers` sets `TESTNATS_SERVER_2_10_29`, `TESTNATS_SERVER_2_15_1` and `TESTNATS_SERVER_2_15_3`; `quint` sets `QUINT_HOME` to the directory holding its pinned evaluator.
+`claude`, `codex`, `omp` and `uv` also set `LEGION_TEST_CLAUDE`, `LEGION_TEST_CODEX`, `LEGION_TEST_OMP` and `LEGION_TEST_UV` to that runfile; `nats_servers` sets `TESTNATS_SERVER_2_10_29`, `TESTNATS_SERVER_2_15_1` and `TESTNATS_SERVER_2_15_3`; `quint` sets `QUINT_HOME` to the directory holding its pinned evaluator.
 Five tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
@@ -111,6 +111,8 @@ Five tools are not repositories of `bazel/ci_tools.bzl`:
   It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
   Its modules come from `@go_module_proxy//:proxy` alone (`bazel/go/module_proxy.bzl`): the modules `go.work` and each module's `go.sum` name, downloaded and verified by go in a build action keyed on those files.
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
+  The declared go's caches are the test's own, so each run compiles what it builds from nothing.
+  A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
@@ -134,3 +136,30 @@ An opt-out requires declared inputs and target-owned services where the test use
 The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+
+## Compiled types for a test that type-checks Go source
+
+A Go test that type-checks a package's source (a census of calls, a guard over every package of a module) reads the types of what that source imports from the compiler's export data.
+Under `go test` it asks `go list -deps -export`, which compiles each package the test binary's build did not; under Bazel that is a declared go with an empty cache, a compile of every dependency on each run.
+`go_export_data(name, deps)` in `//bazel/go:export_data.bzl` names the export data rules_go's own compile already wrote for `deps` (go_library, go_binary or go_test targets) and everything they import, and the standard library's archives, as runfiles, with a manifest of them by import path, the target's one output.
+The test names the target in its `data` and the manifest in `LEGION_TEST_GO_EXPORT_DATA = "$(rlocationpath :<name>)"` (`env`), and runs no go command:
+
+```starlark
+go_test(
+    name = "census_test",
+    data = [":census_export_data"],
+    env = {"LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :census_export_data)"},
+    ...
+)
+
+go_export_data(
+    name = "census_export_data",
+    testonly = True,
+    deps = [":census", "//packages/daemon/internal/workflow"],
+)
+```
+
+`packages/daemon/internal/testtypes` reads it: `CompiledDependencies(importPath)` and `CompiledDependenciesOf(importPaths...)` give a `go/importer` lookup over it, `Dependencies(importPath)` the import paths it holds, and under `go test`, where the variable is unset, the same functions ask the go command.
+`CheckPackage` and `CheckPackages` type-check source against that lookup (`CheckPackages` a set of packages, each the others' own, with an overlay, as `go/packages` loads them), and `ModulePackages` lists a module's packages as `go list ./...` does.
+The deps name the packages the test type-checks against; a package its source imports that no dep reaches fails the test, naming it.
+The source itself is read from the checkout (`packages/envoy/testcheckout`), so the target's `data` also names it (the package's `all_files`, a `go_srcs`, a tree).
