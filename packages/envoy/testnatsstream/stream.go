@@ -3,18 +3,25 @@ package testnatsstream
 
 import (
 	"fmt"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Settings are the listener's stream settings and the environment its connection reads. Zero
-// fields leave the bus's defaults in place: one replica, no byte limit and the process environment.
+// Settings are the listener's stream settings, the environment its connection reads and when the
+// caller gives up. Zero fields leave the bus's defaults in place: one replica, no byte limit, the
+// process environment and the bus's own waits.
 type Settings struct {
 	Replicas    int
 	MaxBytes    int64
 	Environment func(string) (string, bool)
+	// GiveUp is when the caller's own wait ends, a test's give-up: the owning connect's start and
+	// every JetStream request of it wait for the server until then (bus.WithStartHangGuard,
+	// bus.WithRequestWait), in place of the bus's 36 s guard and 10 s request wait, which a loaded
+	// runner can pass. Zero keeps the bus's waits, as natsd's provisioning does.
+	GiveUp time.Time
 }
 
 // Provision is the one body that makes the notification stream for a test. It stands in for the
@@ -26,7 +33,11 @@ type Settings struct {
 // It is public so packages/daemon can call it through its module's replace: Go's
 // internal-package rule keeps that module from importing internal/bus/bustest.
 func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
-	opts := make([]bus.ConnectOption, 0, 3)
+	opts := make([]bus.ConnectOption, 0, 5)
+	if !s.GiveUp.IsZero() {
+		left := time.Until(s.GiveUp)
+		opts = append(opts, bus.WithStartHangGuard(left), bus.WithRequestWait(left))
+	}
 	if s.Replicas != 0 {
 		opts = append(opts, bus.WithReplicas(s.Replicas))
 	}

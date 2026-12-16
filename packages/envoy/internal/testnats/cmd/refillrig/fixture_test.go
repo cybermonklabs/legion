@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain removes the NATS server the package's tests share (testnats.Main).
@@ -50,7 +51,7 @@ func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 		t.Fatalf("the refused recreate changed the interest bucket: %v, created %v, was %v", err, after.Created, before.Created)
 	}
 
-	if err := bustest.Provision(conn, 1); err != nil {
+	if err := bustest.Provision(testwait.Context(t), conn, 1); err != nil {
 		t.Fatalf("provision the server: %v", err)
 	}
 	if err := runRecreate([]string{"-nats", uri, "-bucket", "interests", "-sets", "a=1"}); err != nil {

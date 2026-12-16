@@ -16,6 +16,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -71,7 +72,7 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	defer conn.Close()
-	if err := bustest.Provision(conn, *replicas); err != nil {
+	if err := bustest.Provision(context.Background(), conn, *replicas); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)

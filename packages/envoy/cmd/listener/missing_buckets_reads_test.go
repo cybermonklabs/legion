@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A bucket the monitor found missing stays missing until a read finds it present: a read that
@@ -25,7 +26,7 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	conn := bustest.Connect(t, uri)
-	if err := bustest.Provision(conn, 1); err != nil {
+	if err := bustest.Provision(testwait.Context(t), conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 	js, err := conn.JetStream()

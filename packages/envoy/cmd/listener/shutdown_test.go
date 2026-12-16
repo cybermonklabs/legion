@@ -502,7 +502,7 @@ func provisionListenerServer(t *testing.T, uri string, env []string) {
 		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
 	}
 	defer conn.Close()
-	if err := bustest.Provision(conn, replicas); err != nil {
+	if err := bustest.Provision(testwait.Context(t), conn, replicas); err != nil {
 		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
 	}
 }

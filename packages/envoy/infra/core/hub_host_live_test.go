@@ -37,7 +37,7 @@ const subscribeBody = `{"session_id":"` + liveSession + `","topics":[],"self_sub
 
 func TestHubListenerServesItsTailnetName(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildListener(t)
 	own := core.TailnetHostName(liveMachineID, hubTailnetDNSName)
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {

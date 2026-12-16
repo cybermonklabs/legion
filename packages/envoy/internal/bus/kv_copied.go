@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"time"
 	"weak"
 
 	"github.com/nats-io/nats.go"
@@ -40,7 +41,8 @@ var ErrBucketExists = errors.New("bucket exists; a create-only open creates only
 // CreateCopiedBucket creates bucket, one a listener copies, with its configuration at replicas
 // copies (CopiedBucketConfig), or opens it as it is when it exists: the operator's creation,
 // `envoy-infra buckets`, and a test fixture's (internal/bus/bustest), on a server of its own. Its
-// waits end with ctx, the caller's, or at the start's hang guard (EnsureKeyValue).
+// waits end at ctx's deadline when ctx holds one, and at the start's hang guard when it holds none
+// (copiedBucketGuard).
 func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
 	return openCopiedBucket(ctx, conn, js, bucket, replicas, openOrCreate)
 }
@@ -65,5 +67,17 @@ func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, mode)
+	return openKeyValue(ctx, loggerOwning(conn), copiedBucketGuard(ctx), conn, js, &config, mode)
+}
+
+// copiedBucketGuard is the hang guard of a copied bucket's open under ctx: the time left to ctx's
+// deadline when ctx holds one, so a caller that waits to a deadline of its own, a test fixture's
+// (bustest.Provision), is ended by that deadline and by no guard of this package; and the start's
+// hang guard, startHangGuard, when ctx holds none, as an operator's command passes
+// (context.Background()), which keeps its 36 s.
+func copiedBucketGuard(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return time.Until(deadline)
+	}
+	return startHangGuard
 }

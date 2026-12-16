@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -15,8 +16,13 @@ import (
 // testnatsstream.Provision that natsd uses, fails the test on a refusal and returns the deployed
 // configuration. It leaves no client connected to repair a change the test makes later.
 // The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream.
+// Its connect and its requests wait for the server until the test's give-up (testwait.GiveUpAt,
+// Settings.GiveUp) unless s names a give-up of its own, and keep the bus's waits under -timeout 0.
 func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
 	t.Helper()
+	if end, bounded := testwait.GiveUpAt(t); bounded && s.GiveUp.IsZero() {
+		s.GiveUp = end
+	}
 	config, err := testnatsstream.Provision(urls, s)
 	if err != nil {
 		t.Fatal(err)
