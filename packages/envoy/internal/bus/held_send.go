@@ -121,14 +121,14 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 		// does not drain can hold with no report, and the line must not wait for it. The caller
 		// owns the inbox from the moment the publish passed the gate (leave), since a reply can be
 		// queued there; before that the sender ends it.
+		if inbox != nil && s.owner.Load() == inboxSender {
+			_ = inbox.Unsubscribe()
+		}
 		var panicked heldSendPanic
 		if errors.As(err, &panicked) {
 			c.log().Error("envoy nats a held send panicked after its caller stopped waiting",
 				slog.String("panic", fmt.Sprint(panicked.value)),
 				slog.String("stack", string(panicked.stack)))
-		}
-		if inbox != nil && s.owner.Load() == inboxSender {
-			_ = inbox.Unsubscribe()
 		}
 	}()
 	return s
