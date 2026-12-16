@@ -24,8 +24,8 @@ export { Y };
  * server settles an update that changes only these without a version (envoy's
  * `TestAttributesTheEditorDerivesSettleWithoutAVersion`), and the next load derives them again.
  * The pending-edit store (`./pending-sync.ts`), what a kept row says it changes
- * (`./update-summary.ts`) and the browser suite's visual write guard (Dispatch's
- * `e2e/visual-guard.ts`) read an update by this table.
+ * (`./update-summary.ts`, `./document-diff.ts`) and the browser suite's visual write guard
+ * (Dispatch's `e2e/visual-guard.ts`) read an update by this table.
  *
  * @type {Record<string, readonly string[]>}
  */
@@ -67,6 +67,38 @@ const STAMPED_ATTRIBUTE = "blockId";
  */
 export function stampsAttribute(key) {
   return key === STAMPED_ATTRIBUTE;
+}
+
+/**
+ * The attribute values the editor writes as a schema's default where the stored node has none, by
+ * the node that carries them: a table cell whose column aligns nowhere holds "none", which this
+ * editor writes on a cell it edits and on its column's header cell (`./table-cell-alignment.ts`).
+ * Every reader treats the default as the attribute's absence, so neither is a person's change.
+ *
+ * @type {Record<string, Readonly<Record<string, unknown>>>}
+ */
+const DEFAULT_ATTRIBUTES = {
+  table_cell: { alignment: "none" },
+  table_header: { alignment: "none" },
+};
+
+/**
+ * Whether `value` of attribute `key` of a `nodeName` element is the default the editor writes for
+ * it (`DEFAULT_ATTRIBUTES`); with no `nodeName`, whether it is that default for any element.
+ *
+ * @param {string | undefined} nodeName
+ * @param {string} key
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function writesDefault(nodeName, key, value) {
+  const tables =
+    nodeName === undefined
+      ? Object.values(DEFAULT_ATTRIBUTES)
+      : Object.hasOwn(DEFAULT_ATTRIBUTES, nodeName)
+        ? [DEFAULT_ATTRIBUTES[nodeName]]
+        : [];
+  return tables.some((defaults) => Object.hasOwn(defaults, key) && defaults[key] === value);
 }
 
 /**

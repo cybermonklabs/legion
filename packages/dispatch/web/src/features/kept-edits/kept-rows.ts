@@ -150,10 +150,10 @@ export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefi
 }
 
 /**
- * What an entry's rows change, in the words the panel says it with. Where the summary is not
- * exact - a delete or a replaced value it read with no document - the sentence says it reads the
- * saved edits alone, and that only the live document shows the exact effect; where the document
- * already holds every edit, it says so.
+ * What an entry's rows change, in the words the panel says it with. Where the summary was not read
+ * from the document itself - a reading of the saved edits alone (`keptEntries`) - the sentence says
+ * so, and that only the live document shows the exact effect; where the document already holds
+ * every edit, it says so.
  */
 export function entryChanges({
   alreadyHeld,

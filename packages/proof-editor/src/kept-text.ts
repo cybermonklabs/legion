@@ -6,24 +6,38 @@
  *
  * The rows of one client whose sequence numbers follow each other are one entry, with the time
  * range of its rows; a row's client is the one whose id the row is stored under. An entry says what
- * its rows change together (`./update-summary.ts`), and whether they apply, in turn, to the
- * current document without parking, judged as a writable restore judges a row (`addsParking`), and
- * add something it does not hold: Apply to this document is offered only then.
+ * its rows change together, and whether they apply, in turn, to the current document without
+ * parking, judged as a writable restore judges a row (`addsParking`). An entry that applies is read
+ * from the document itself, the current document against the document after its rows
+ * (`./document-diff.ts`); Apply to this document is offered for it unless the document already
+ * holds every edit. Any other entry, and one past the diff's size limit, is read from its saved
+ * edits alone (`./update-summary.ts`), and its reading is never exact: the page cannot see what
+ * its deletes removed, nor whether the document holds its text already.
  */
 
 import type * as Y from "yjs";
 
+import { diffDocuments } from "./document-diff";
+import { addsParking, scratchOf } from "./parking";
 import type { KeptRow, PendingKey } from "./pending-edits";
-import { addsParking, scratchOf } from "./pending-sync";
 import { summarizeUpdates, type UpdateSummary } from "./update-summary";
 
+/** What an entry changes, as the view of kept rows says it. */
+export interface EntrySummary extends UpdateSummary {
+  /** Read from the document itself: false for a reading of the saved edits alone, which the view
+   *  hedges. */
+  exact: boolean;
+  /** The current document already holds every edit of the entry. */
+  alreadyHeld: boolean;
+}
+
 /** One entry of kept rows: the rows it joins, their time range, what they change, and whether
- *  they apply to the current document without parking. */
+ *  they apply to the current document without parking and add to it. */
 export interface KeptEntry {
   keys: PendingKey[];
   from: number;
   to: number;
-  summary: UpdateSummary;
+  summary: EntrySummary;
   applies: boolean;
 }
 
@@ -65,26 +79,40 @@ function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
   return { from, to };
 }
 
-/** Whether `rows` apply in turn to `current` without parking, tried on a copy of it. */
-function appliesTo(current: Y.Doc, rows: readonly KeptRow[]): boolean {
+/** A copy of `current` with `rows` applied in turn, or undefined where one of them parks. */
+function afterRows(current: Y.Doc, rows: readonly KeptRow[]): Y.Doc | undefined {
   const scratch = scratchOf(current);
-  return rows.every((row) => !addsParking(scratch, row.update));
+  return rows.every((row) => !addsParking(scratch, row.update)) ? scratch : undefined;
 }
 
 /**
  * The entries of `rows`, one for each run of one client's consecutive rows. `current` is the
  * document as the page holds it at its current count of deletes, where it has one: an entry
- * applies only to it, and what it changes is read against it (`summarizeUpdates`).
+ * applies only to it, and is read against it.
  */
 export function keptEntries(rows: readonly KeptRow[], current?: Y.Doc): KeptEntry[] {
   return entriesOf(rows).map((entry) => {
-    const summary = summarizeUpdates(
-      entry.map((row) => row.update),
-      current
-    );
+    const after = current === undefined ? undefined : afterRows(current, entry);
+    const change =
+      current === undefined || after === undefined ? undefined : diffDocuments(current, after);
+    const summary: EntrySummary =
+      change === undefined
+        ? {
+            ...summarizeUpdates(entry.map((row) => row.update)),
+            alreadyHeld: false,
+            exact: false,
+          }
+        : {
+            alreadyHeld: change.unchanged,
+            changesFormatting: change.changesFormatting,
+            deletesText: change.deletesText,
+            exact: true,
+            insertedText: change.insertedText,
+            insertsText: change.insertsText,
+          };
     return {
       ...timeRange(entry),
-      applies: current !== undefined && !summary.alreadyHeld && appliesTo(current, entry),
+      applies: after !== undefined && !summary.alreadyHeld,
       keys: entry.map((row) => row.key),
       summary,
     };

@@ -1,14 +1,15 @@
 kind: Changed
 body: |-
   Each entry of **Unsent edits that could not be sent** says whether its edits insert text, delete
-  text or change formatting, read from the saved edits and, where the page can read it, the
-  document. The editor's own marks and block ids, the formats that go with deleted text, and text
-  that only moved to another block count as none of these; a move into a block of another type
-  changes formatting. Where the page cannot read the document, an entry with a delete says it
-  reads the saved edits alone and that the exact effect shows only against the live document;
-  where the document already holds every edit of an entry, the entry says so and offers neither
-  **Copy text** nor **Apply to this document**. **Copy text** shows only on an entry that inserts
-  text. Where the document is there and an entry's edits still fit it, as edits
+  text or change formatting. Where the document is there and the entry's edits still fit it, the
+  page compares the document as it is with the document after the entry, so a split or a join
+  changes neither text nor formatting, a change of block type or a merge of list items changes
+  formatting, and the editor's own marks, block ids and default attributes count as nothing; where
+  the document already holds every edit, the entry says so and offers neither **Copy text** nor
+  **Apply to this document**. Otherwise, or past the comparison's size limit, the page reads the
+  saved edits alone, and the entry says so and that the exact effect shows only against the live
+  document. **Copy text** shows only on an entry that inserts text. Where the document is there
+  and an entry's edits still fit it, as edits
   saved before a delete fit the document once it is restored, the entry offers **Apply to this
   document**: the page saves the edits again as edits of the document at its current count of
   deletes, deletes the old ones in the same browser write, and sends the new ones through a

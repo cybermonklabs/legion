@@ -242,20 +242,14 @@ test("a removed document's panel shows each client's run of rows as one entry of
 
 // One entry typed text, one only deleted text and one only changed formatting: each says what
 // it changes, and only the one that typed text has text to copy. With no document to read them
-// in, a delete names an item and not what it held, so that entry says it reads the saved edits
-// alone; this Dispatch restores no document, so it promises no restore.
-test.each([
-  [
-    "deleted",
-    "As far as its saved edits show, this entry deletes text. The exact effect shows only against the live document.",
-  ],
-  [
-    "removed",
-    "As far as its saved edits show, this entry deletes text. The exact effect shows only against the live document.",
-  ],
-] as const)(
-  "each entry of a %s document says what it changes, and only an entry that inserted text offers Copy text",
-  async (kind, deletes) => {
+// in, each entry says it reads its saved edits alone; this Dispatch restores no document, so it
+// promises no restore.
+const hedged = (what: string) =>
+  `As far as its saved edits show, this entry ${what}. The exact effect shows only against the live document.`;
+
+test.each(["deleted", "removed"] as const)(
+  "each entry of a %s document says what it changes, hedged, and only an entry that inserted text offers Copy text",
+  async (kind) => {
     const artifactId = documentId();
     const server = serverWith("shared text", 100);
     await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " inserted")]);
@@ -280,12 +274,41 @@ test.each([
     expect(
       entries.sort((left, right) => (left.changes ?? "").localeCompare(right.changes ?? ""))
     ).toEqual([
-      { changes: deletes, copies: false, text: false },
-      { changes: "This entry changes formatting.", copies: false, text: false },
-      { changes: "This entry inserts text.", copies: true, text: true },
+      { changes: hedged("changes formatting"), copies: false, text: false },
+      { changes: hedged("deletes text"), copies: false, text: false },
+      { changes: hedged("inserts text"), copies: true, text: true },
     ]);
   }
 );
+
+// Rows typed before the document's delete apply to the live document after a restore: the panel
+// reads the entry from the document itself, so it says what it changes without the hedge.
+test("an entry that applies to the live document says what it changes without the hedge", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(hedged("inserts text"));
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+        "This entry inserts text."
+      )
+    );
+    expect(within(panel).getByTestId("kept-edit").textContent).toContain(
+      "Position unknown: “ typed”"
+    );
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
 
 // After a restore the document holds again what rows typed before its delete were typed against:
 // they apply to it without parking, and Apply saves them again as rows at the current count, which

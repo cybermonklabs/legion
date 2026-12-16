@@ -132,16 +132,18 @@ or apply them.
 While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
 lists each document they belong to; a document that was removed reads **A removed document** when
 the edits do not name it. Each entry shows when the edits were saved, says whether they insert
-text, delete text or change formatting, and offers **Discard**. The editor's own marks and block
-ids, the formats that go with deleted text, and text that only moved to another block (a split, a
-join, a change of block type) count as none of these; a move into a block of another type changes
-formatting. A saved edit that deletes names what it deletes but not what that was, so where your
-browser cannot read the document, the entry says it reads the saved edits alone and that the
-exact effect shows only against the live document. Where the document already holds every edit
-of an entry, the entry says so. An entry whose edits insert text shows that text as **Position
-unknown**, with **Copy text**. Where the document is still there and the entry's edits still fit
-it and add to it, the entry also offers **Apply to this document**: your browser saves the edits
-again as edits of the document as it is now, and sends them. **Discard** removes
+text, delete text or change formatting, and offers **Discard**. Where the document is still there
+and the entry's edits still fit it, your browser compares the document as it is with the document
+after the entry, so the entry says exactly what it changes: a split or a join of a paragraph
+changes neither text nor formatting, a change of a block's type or of how blocks group, such as
+two list items merged into one, changes formatting, and the editor's own marks, block ids and
+default attributes count as none of these. Where the document already holds every edit of an
+entry, the entry says so. Otherwise (the document is gone, the edits no longer fit it, or the
+comparison would be too large) your browser reads the saved edits alone, and the entry says so
+and that the exact effect shows only against the live document. An entry whose edits insert text
+shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
+document and add to it, the entry also offers **Apply to this document**: your browser saves the
+edits again as edits of the document as it is now, and sends them. **Discard** removes
 that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
 signing in or out removes none. A document whose page you have open shows the same line beside its
 connection.

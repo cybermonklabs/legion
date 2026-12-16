@@ -2,8 +2,10 @@
  * What the view of kept rows shows for each entry (`../src/kept-text.ts`): one client's
  * consecutive rows joined into one entry, what the entry changes, with the inserted text its rows
  * carry and did not delete, each run in the order the page last showed it, and whether its rows
- * apply to the current document without parking. Rows are built from real Yjs documents, as a
- * page records them, so no expected byte comes from the code under test.
+ * apply to the current document without parking. An entry that applies is read from the document
+ * itself (`../src/document-diff.ts`), every other one from its saved edits alone, hedged. Rows are
+ * built from real Yjs documents, as a page records them, so no expected byte comes from the code
+ * under test.
  */
 
 import { expect, test } from "bun:test";
@@ -68,7 +70,7 @@ test("one client's consecutive rows are one entry, with its time range and the t
         alreadyHeld: false,
         changesFormatting: false,
         deletesText: false,
-        exact: true,
+        exact: false,
         insertedText: " check the floor first",
         insertsText: true,
       },
@@ -129,7 +131,16 @@ test("text the entry typed and deleted again is not shown, and an entry of delet
       insertsText: false,
     },
   ]);
-  expect(keptEntries(deleting, server).map((entry) => entry.summary.exact)).toEqual([true]);
+  expect(keptEntries(deleting, server).map((entry) => entry.summary)).toEqual([
+    {
+      alreadyHeld: false,
+      changesFormatting: false,
+      deletesText: true,
+      exact: true,
+      insertedText: "",
+      insertsText: false,
+    },
+  ]);
 });
 
 test("runs the entry cannot place against each other follow the order of the rows that first carry them", () => {
@@ -238,10 +249,59 @@ test("an entry applies to a document that holds what its rows were typed against
   Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
   const rebuilt = serverWith("shared", 200);
 
-  expect(keptEntries(rows, current).map((entry) => entry.applies)).toEqual([true]);
-  expect(keptEntries(rows, rebuilt).map((entry) => entry.applies)).toEqual([false]);
+  expect(keptEntries(rows, current).map((entry) => [entry.applies, entry.summary])).toEqual([
+    [
+      true,
+      {
+        alreadyHeld: false,
+        changesFormatting: false,
+        deletesText: false,
+        exact: true,
+        insertedText: " one two",
+        insertsText: true,
+      },
+    ],
+  ]);
+  // The rows park on the rebuilt document, so it is read from the saved edits alone, and never
+  // as one the document already holds.
+  expect(keptEntries(rows, rebuilt).map((entry) => [entry.applies, entry.summary])).toEqual([
+    [
+      false,
+      {
+        alreadyHeld: false,
+        changesFormatting: false,
+        deletesText: false,
+        exact: false,
+        insertedText: " one two",
+        insertsText: true,
+      },
+    ],
+  ]);
   expect(keptEntries(rows).map((entry) => entry.applies)).toEqual([false]);
   expect(paragraphText(current).toString()).toBe("shared");
+});
+
+// Past the diff's size limit, an entry that applies is read from its saved edits alone, hedged,
+// and Apply is still offered.
+test("an entry that applies past the diff's size limit is read from its saved edits alone", () => {
+  const server = serverWith("a".repeat(12_000), 100);
+  const rows = rowsOf(server, 7, [
+    (browser) =>
+      browser.transact(() => {
+        paragraphText(browser).delete(0, 12_000);
+        paragraphText(browser).insert(0, "b".repeat(12_000));
+      }),
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(
+    keptEntries(rows, current).map((entry) => [
+      entry.applies,
+      entry.summary.exact,
+      entry.summary.deletesText,
+    ])
+  ).toEqual([[true, false, true]]);
 });
 
 test("an entry whose rows need an earlier entry's rows does not apply alone", () => {

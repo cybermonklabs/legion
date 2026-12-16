@@ -1,0 +1,378 @@
+/**
+ * What a kept entry changes in the document the page holds, read from the document itself: the
+ * current document and the document after the entry are each rendered to blocks of text, with
+ * their marks and attributes, and compared. However y-prosemirror wrote an edit - it keeps a block
+ * or deletes it and inserts a copy, by heuristics of its own - the two documents say what changed.
+ *
+ * Each textblock is one block: its path, the element names and attributes from the root to it,
+ * and its text, each character with its marks. An inline element is one character of its block.
+ * Neither the editor's authorship mark (`AUTHORSHIP_MARK`) nor an attribute the editor writes
+ * itself counts: a stamp, a derived attribute, or a schema default (`stampsAttribute`,
+ * `derivesAttribute`, `writesDefault` in `./sync-wire.mjs`).
+ *
+ * The blocks are aligned by their text first, so a block that kept its text is matched wherever it
+ * went. Each run of blocks that did not is aligned by its characters, each block opened by a token
+ * that holds its path; a character matches only a character of a block with the same path, so no
+ * letter of text typed in a new kind of block is taken for a letter that was deleted elsewhere.
+ * Every alignment sets aside the common start and end and aligns the rest with a Myers diff. A
+ * matched block or character whose path, attributes or marks differ changes formatting, and so do
+ * two matched blocks that shared more or fewer containers before than after, as when two list
+ * items merge. A block break that is added or removed alone, a split or a join, is no change of
+ * text or formatting.
+ */
+
+import * as Y from "yjs";
+
+import { FRAGMENT_NAME } from "./roots";
+import { derivesAttribute, stampsAttribute, writesDefault } from "./sync-wire";
+
+/** What an entry changes in the document, read from the document before and after it. */
+export interface DocumentChange {
+  /** The document after holds text the document before did not. */
+  insertsText: boolean;
+  /** The document before held text the document after does not. */
+  deletesText: boolean;
+  /** A block's type or attributes, a character's marks, or the blocks' grouping changed. */
+  changesFormatting: boolean;
+  /** The text the document after holds and the one before did not, each run on a line of its
+   *  own, a block break within a run as a line break. */
+  insertedText: string;
+  /** The two documents are the same. */
+  unchanged: boolean;
+}
+
+/** The mark the editor writes on what a person types, naming its author (`./authored-tracker.ts`):
+ *  no formatting a person chose. */
+const AUTHORSHIP_MARK = "proofAuthored";
+
+/** The most tokens one alignment compares once the common start and end are set aside. Past it,
+ *  the change is not read from the document. */
+export const MAX_ALIGNED_TOKENS = 20_000;
+
+/** The most edits one alignment looks for before it gives up, which bounds the Myers diff's time
+ *  and the trace it keeps. */
+const MAX_EDITS = 1_000;
+
+/** What stands for an inline element or an embed in a block's text. */
+const OBJECT = "\uFFFC";
+
+/** What opens a block among the tokens of a run of blocks: no character a text holds. */
+const BOUNDARY = "\u0000";
+
+/** One character of a block, or one inline element, with its marks. */
+interface Token {
+  key: string;
+  marks: string;
+}
+
+interface Block {
+  /** The element names and attributes from the root to the block. */
+  path: string;
+  /** The elements that hold the block, outermost first, by identity. */
+  ancestors: readonly Y.XmlElement[];
+  /** Its tokens' keys, joined: what the alignment of blocks compares. */
+  text: string;
+  tokens: readonly Token[];
+}
+
+/** `attributes` of a `nodeName` element as a person set them: sorted, less what the editor writes
+ *  itself and what holds no value. */
+function attributesOf(nodeName: string, attributes: Record<string, unknown>): string {
+  const set = Object.entries(attributes)
+    .filter(
+      ([key, value]) =>
+        value !== null &&
+        value !== undefined &&
+        !stampsAttribute(key) &&
+        !derivesAttribute(nodeName, key) &&
+        !writesDefault(nodeName, key, value)
+    )
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return set.length === 0 ? "" : JSON.stringify(set);
+}
+
+/** A run of text's marks as a person set them: sorted, less the authorship mark. */
+function marksOf(attributes: Record<string, unknown> | undefined): string {
+  const marks = Object.entries(attributes ?? {})
+    .filter(([key, value]) => key !== AUTHORSHIP_MARK && value !== null && value !== undefined)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return marks.length === 0 ? "" : JSON.stringify(marks);
+}
+
+/** The textblocks of `doc`, in document order. An element that holds text, or nothing, is a
+ *  textblock; any other holds blocks. */
+function render(doc: Y.Doc): Block[] {
+  const blocks: Block[] = [];
+  const walk = (
+    parent: Y.XmlFragment | Y.XmlElement,
+    ancestors: readonly Y.XmlElement[],
+    path: string
+  ): void => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement)) continue;
+      const own = `${path}/${child.nodeName}${attributesOf(child.nodeName, child.getAttributes())}`;
+      const children = child.toArray();
+      if (children.length > 0 && !children.some((each) => each instanceof Y.XmlText)) {
+        walk(child, [...ancestors, child], own);
+        continue;
+      }
+      const tokens: Token[] = [];
+      for (const each of children) {
+        if (each instanceof Y.XmlText) {
+          const delta = each.toDelta() as {
+            insert: unknown;
+            attributes?: Record<string, unknown>;
+          }[];
+          for (const { attributes, insert } of delta) {
+            const marks = marksOf(attributes);
+            if (typeof insert !== "string") {
+              tokens.push({ key: OBJECT, marks });
+              continue;
+            }
+            for (const character of insert) tokens.push({ key: character, marks });
+          }
+        } else if (each instanceof Y.XmlElement) {
+          const key = `${OBJECT}${each.nodeName}${attributesOf(each.nodeName, each.getAttributes())}`;
+          tokens.push({ key, marks: "" });
+        }
+      }
+      blocks.push({ ancestors, path: own, text: tokens.map(({ key }) => key).join(""), tokens });
+    }
+  };
+  walk(doc.getXmlFragment(FRAGMENT_NAME), [], "");
+  return blocks;
+}
+
+const at = (array: Int32Array, index: number): number => array[index] as number;
+
+/**
+ * The longest common subsequence of `a` and `b` as the index pairs it matches, in order, by
+ * Myers's O(ND) diff; undefined where it needs more than `MAX_EDITS` edits.
+ */
+function myers(a: readonly string[], b: readonly string[]): [number, number][] | undefined {
+  const n = a.length;
+  const m = b.length;
+  const max = Math.min(n + m, MAX_EDITS);
+  const offset = max + 1;
+  // The furthest x reached on each diagonal k = x - y, and its state before each step d.
+  const v = new Int32Array(2 * max + 3);
+  const trace: Int32Array[] = [];
+  for (let d = 0; d <= max; d += 1) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x =
+        k === -d || (k !== d && at(v, offset + k - 1) < at(v, offset + k + 1))
+          ? at(v, offset + k + 1)
+          : at(v, offset + k - 1) + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) {
+        x += 1;
+        y += 1;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        return backtrack(trace, n, m, offset);
+      }
+    }
+  }
+  return undefined;
+}
+
+/** The pairs the path that `trace` recorded matches, walked back from (`n`, `m`). */
+function backtrack(
+  trace: readonly Int32Array[],
+  n: number,
+  m: number,
+  offset: number
+): [number, number][] {
+  const pairs: [number, number][] = [];
+  let x = n;
+  let y = m;
+  for (let d = trace.length - 1; d >= 0; d -= 1) {
+    const v = trace[d] as Int32Array;
+    const k = x - y;
+    const previous =
+      k === -d || (k !== d && at(v, offset + k - 1) < at(v, offset + k + 1)) ? k + 1 : k - 1;
+    const previousX = at(v, offset + previous);
+    const previousY = previousX - previous;
+    while (x > previousX && y > previousY) {
+      x -= 1;
+      y -= 1;
+      pairs.push([x, y]);
+    }
+    x = previousX;
+    y = previousY;
+  }
+  return pairs.reverse();
+}
+
+/**
+ * The index pairs `a` and `b` match: their common start and end, and a Myers diff of the rest;
+ * undefined where the rest is past the size limit.
+ */
+function align(a: readonly string[], b: readonly string[]): [number, number][] | undefined {
+  const pairs: [number, number][] = [];
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) {
+    pairs.push([start, start]);
+    start += 1;
+  }
+  let end = 0;
+  while (
+    end < a.length - start &&
+    end < b.length - start &&
+    a[a.length - 1 - end] === b[b.length - 1 - end]
+  ) {
+    end += 1;
+  }
+  const n = a.length - start - end;
+  const m = b.length - start - end;
+  if (n > 0 && m > 0) {
+    if (n + m > MAX_ALIGNED_TOKENS) return undefined;
+    const middle = myers(a.slice(start, start + n), b.slice(start, start + m));
+    if (middle === undefined) return undefined;
+    for (const [i, j] of middle) pairs.push([start + i, start + j]);
+  }
+  for (let k = end; k > 0; k -= 1) pairs.push([a.length - k, b.length - k]);
+  return pairs;
+}
+
+/** A run of blocks as tokens: each block opened by a boundary that holds its path, then its
+ *  characters, each with the index of its block. */
+function tokensOf(blocks: readonly Block[]): {
+  keys: string[];
+  tokens: Token[];
+  blockOf: number[];
+} {
+  const keys: string[] = [];
+  const tokens: Token[] = [];
+  const blockOf: number[] = [];
+  blocks.forEach((block, index) => {
+    keys.push(BOUNDARY + block.path);
+    tokens.push({ key: BOUNDARY, marks: "" });
+    blockOf.push(index);
+    for (const token of block.tokens) {
+      keys.push(token.key);
+      tokens.push(token);
+      blockOf.push(index);
+    }
+  });
+  return { blockOf, keys, tokens };
+}
+
+/** How many containers blocks `first` and `second` of `blocks` share, by identity. */
+function sharedContainers(blocks: readonly Block[], first: number, second: number): number {
+  const one = (blocks[first] as Block).ancestors;
+  const other = (blocks[second] as Block).ancestors;
+  let shared = 0;
+  while (shared < one.length && shared < other.length && one[shared] === other[shared]) {
+    shared += 1;
+  }
+  return shared;
+}
+
+/** What the entry changes: `before` is the document the page holds, `after` that document with
+ *  the entry applied. Undefined where an alignment is past the size limit. */
+export function diffDocuments(before: Y.Doc, after: Y.Doc): DocumentChange | undefined {
+  const old = render(before);
+  const now = render(after);
+  const blockPairs = align(
+    old.map(({ text }) => text),
+    now.map(({ text }) => text)
+  );
+  if (blockPairs === undefined) return undefined;
+
+  let changesFormatting = false;
+  let deletesText = false;
+  let edited = false;
+  const runs: string[] = [];
+  // The blocks matched to each other, in order: by their text, or by their boundary in a run.
+  const matched: [number, number][] = [];
+
+  /** Compares the blocks `old[i0..i1)` and `now[j0..j1)` that the alignment of blocks did not
+   *  match; false where that is past the size limit. */
+  const compareRun = (i0: number, i1: number, j0: number, j1: number): boolean => {
+    const left = tokensOf(old.slice(i0, i1));
+    const right = tokensOf(now.slice(j0, j1));
+    const pairs =
+      left.keys.length === 0 || right.keys.length === 0 ? [] : align(left.keys, right.keys);
+    if (pairs === undefined) return false;
+    const keptLeft = new Set<number>();
+    const keptRight = new Set<number>();
+    for (const [i, j] of pairs) {
+      const leftBlock = old[i0 + (left.blockOf[i] as number)] as Block;
+      const rightBlock = now[j0 + (right.blockOf[j] as number)] as Block;
+      if (leftBlock.path !== rightBlock.path) continue;
+      keptLeft.add(i);
+      keptRight.add(j);
+      const leftToken = left.tokens[i] as Token;
+      if (leftToken.key === BOUNDARY) {
+        matched.push([i0 + (left.blockOf[i] as number), j0 + (right.blockOf[j] as number)]);
+      } else if (leftToken.marks !== (right.tokens[j] as Token).marks) {
+        changesFormatting = true;
+      }
+    }
+    left.tokens.forEach(({ key }, index) => {
+      if (keptLeft.has(index)) return;
+      edited = true;
+      if (key !== BOUNDARY && !key.startsWith(OBJECT)) deletesText = true;
+    });
+    let run = "";
+    let pendingBreak = false;
+    const close = () => {
+      if (run.length > 0) runs.push(run);
+      run = "";
+      pendingBreak = false;
+    };
+    right.tokens.forEach(({ key }, index) => {
+      if (keptRight.has(index)) {
+        close();
+        return;
+      }
+      edited = true;
+      if (key === BOUNDARY) {
+        pendingBreak = run.length > 0;
+      } else if (!key.startsWith(OBJECT)) {
+        run += (pendingBreak ? "\n" : "") + key;
+        pendingBreak = false;
+      }
+    });
+    close();
+    return true;
+  };
+
+  let i = 0;
+  let j = 0;
+  for (const [pi, pj] of [...blockPairs, [old.length, now.length] as [number, number]]) {
+    if ((pi > i || pj > j) && !compareRun(i, pi, j, pj)) return undefined;
+    const oldBlock = old[pi];
+    const newBlock = now[pj];
+    if (oldBlock !== undefined && newBlock !== undefined) {
+      matched.push([pi, pj]);
+      if (
+        oldBlock.path !== newBlock.path ||
+        oldBlock.tokens.some(({ marks }, index) => marks !== newBlock.tokens[index]?.marks)
+      ) {
+        changesFormatting = true;
+      }
+    }
+    i = pi + 1;
+    j = pj + 1;
+  }
+
+  matched.sort(([left], [right]) => left - right);
+  for (let index = 1; index < matched.length; index += 1) {
+    const [i1, j1] = matched[index - 1] as [number, number];
+    const [i2, j2] = matched[index] as [number, number];
+    if (sharedContainers(old, i1, i2) !== sharedContainers(now, j1, j2)) changesFormatting = true;
+  }
+
+  const insertedText = runs.join("\n");
+  return {
+    changesFormatting,
+    deletesText,
+    insertedText,
+    insertsText: insertedText.length > 0,
+    unchanged: !edited && !changesFormatting,
+  };
+}
