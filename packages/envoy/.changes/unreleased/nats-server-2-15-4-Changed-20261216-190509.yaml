@@ -9,7 +9,10 @@ body: |-
   messages and consumers. nats-server 2.15.4 requires nkeys v0.5.1, which reads an nkey seed only in
   its canonical spelling: the listener (`NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`) and the auth
   service refuse a seed broken across lines inside it, or one whose third or last letter is not the
-  canonical one, which they read before. Surrounding whitespace is still trimmed.
+  canonical one, which they read before. Surrounding whitespace is still trimmed. The auth service
+  refuses an authorization request whose server curve key is of low order, as nkeys v0.5.1 does,
+  where the `golang.org/x/crypto` that nats-server 2.15.4 requires would otherwise have made it
+  panic.
 time: 2026-12-16T19:05:09Z
 custom:
   Issue: nats-server-2-15-4
