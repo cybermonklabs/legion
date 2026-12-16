@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
-			earlierPageRefusedRefusal,
+			earlierPageRefusedRefusal, deletedSinceReadRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},

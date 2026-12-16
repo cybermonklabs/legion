@@ -68,7 +68,8 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	store.armed.Store(true)
 	ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 	err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, nil)
+		// Made at the document's count after its delete and restore.
+		_, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, madeAt(1))
 		return err
 	})
 	if err != nil {

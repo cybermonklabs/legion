@@ -920,11 +920,13 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // ReplaceText replaces the entire live document tree so connected clients
 // receive document uploads as a regular server-side transaction. The precondition names the
 // token of the version the caller believes it is replacing and is checked under the write's own
-// locks; a replacement that names none is taken unchecked (see below). A replacement whose live
+// locks; a replacement that names none is taken unchecked (see below). It also names the count of
+// deletes the caller made the replacement at, and a replacement made at another count than the
+// document's is refused (withCallerContent, forkLive). A replacement whose live
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
 // fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	ctx = withPageText(ctx, s.safeDeleteHooks)
+	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return "", errUnjoined
@@ -986,10 +988,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// rather than dropped, since a dropped guard tells the caller its write was conditional
 		// when nothing had checked it.
 		if repairing {
-			if precondition != nil {
+			if precondition.ChecksContent() {
 				return ErrPreconditionUnavailable
 			}
-		} else if precondition != nil {
+		} else if precondition.ChecksContent() {
 			if _, err := checkEditPrecondition(current, *precondition); err != nil {
 				return err
 			}
@@ -2357,14 +2359,16 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 // ApplyOps resolves every requested operation against the document's one Yjs
 // transaction. A conditional edit checks its precondition, resolves the batch,
 // and writes the plan inside that transaction, so no live writer can enter the
-// check-to-apply window.
+// check-to-apply window. An edit whose precondition names only the count of deletes the caller
+// made it at is unconditional; at another count than the document's it is refused
+// (withCallerContent, forkLive).
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
-	ctx = withPageText(ctx, s.safeDeleteHooks)
+	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return EditOutcome{}, errUnjoined
 	}
-	if precondition == nil {
+	if !precondition.ChecksContent() {
 		return s.applyOpsUnconditional(ctx, artifactID, ops, actor)
 	}
 	// The live document's locks, in their order (see liveWrite): its owner's lock and, unless the

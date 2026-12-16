@@ -23,6 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Replay: replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
 		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal, documentDeletedRefusal,
-			earlierPageRefusedRefusal)...),
+			earlierPageRefusedRefusal, deletedSinceReadRefusal)...),
 	}
 })

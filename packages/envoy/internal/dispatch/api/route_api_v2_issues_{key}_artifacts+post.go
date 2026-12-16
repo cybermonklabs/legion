@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		RefusesClosedOwner: true,
 		Refusals: documentContentRefusals(
 			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,
-				earlierPageRefusedRefusal)...,
+				earlierPageRefusedRefusal, deletedSinceReadRefusal)...,
 		),
 	}
 })
