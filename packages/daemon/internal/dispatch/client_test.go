@@ -2132,6 +2132,12 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	// A handoff record is written for the session of the completing claim, which the write names,
 	// never for the session the client writes as (TestWriteHandoffWritesForTheSessionItNamesUnderItsKey).
 	listed["WriteHandoff"] = "the writes for a session they name"
+	// The outage route takes only the project's own proven daemon, whose session its broker token
+	// proves (envoy's route_api_v2_projects_{key}_legion-outages+post.go), so these writes send no
+	// actor and there is no session in their bodies to hold to the one the client writes as.
+	for _, outage := range []string{"OutageJoin", "OutageEnd"} {
+		listed[outage] = "the writes whose route proves the daemon from its own token"
+	}
 	for _, write := range clientWrites() {
 		listed[write.method] = "the table of writes"
 	}
