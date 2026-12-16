@@ -644,7 +644,8 @@ jobs:
         env:
           CI_LEG_SERVICES_JSON: ${{ toJSON(job.services) }}
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
-      # Its own limit ends a stalled run `failure`, so the steps below keep its evidence.
+      # At its limit the runner signals this step's shell alone; exec makes it ci-leg.sh, which
+      # interrupts Bazel's client: the step fails, and the steps below keep its evidence.
       - &ordinary
         name: Run this leg's ordinary bazel test
         id: ordinary
@@ -653,9 +654,9 @@ jobs:
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
-        run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
+        run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
       # The evidence, its upload and the verdict run after a failed test step, but not once the
-      # run is cancelled, so a run a newer push replaced ends in seconds.
+      # run is cancelled, so a run a newer push replaced ends in about a minute.
       # why: .github/ci-notes/ci-job-test-arm64.md#execution-evidence-and-verdict
       - &evidence
         name: Keep the ordinary run's evidence

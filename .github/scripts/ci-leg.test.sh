@@ -133,7 +133,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
-#         1 when its target is $STUB_FAILING_BUILD and 0 otherwise;
+#         1 when its target is $STUB_FAILING_BUILD and 0 otherwise; with $STUB_ORDINARY_STALL set,
+#         the ordinary run stalls as an interrupted client does (its comment below says how);
 #   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
 #         writes the two service identities to PATH as runtime-inputs does;
 #   build //tools/bazelci/cmd/runtime-inputs, info execution_root and cquery --output=files of
@@ -209,6 +210,30 @@ case "$command" in
         ;;
       *) echo "stand-in bazel: a test whose BEP file is no leg's" >&2; exit 2 ;;
     esac
+    if [ -n "${STUB_ORDINARY_STALL:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
+      # A client that stalls: it writes its PID and one whole BEP line, then waits. Each SIGINT is
+      # logged and cuts a line of the BEP short, as an interrupted client leaves it; a second makes
+      # it stop waiting for its server, which takes 2 s more, and it exits 8, Bazel's interrupted.
+      # It never outlives 60 s, so a broken step that never signals it leaves it no longer.
+      ints=0
+      interrupted() {
+        ints=$((ints + 1))
+        echo "SIGINT $ints" >> "$STUB_ORDINARY_STALL/signals"
+        printf '{"id":{"progress":{"opaqueCount":%s}},"progress":{"stderr":"Bazel caught interrupt signal' "$ints" >> "$bep"
+      }
+      trap interrupted INT
+      trap 'echo SIGTERM >> "$STUB_ORDINARY_STALL/signals"' TERM
+      printf '%s\n' '{"id":{"started":{}},"started":{"uuid":"stalled-run","command":"test"}}' > "$bep"
+      echo "$$" > "$STUB_ORDINARY_STALL/pid"
+      until [ "$ints" -ge 2 ] || [ "$SECONDS" -ge 60 ]; do
+        sleep 0.2 &
+        wait "$!" || true
+      done
+      [ "$ints" -ge 2 ] || echo "no second SIGINT in 60 s" >> "$STUB_ORDINARY_STALL/signals"
+      sleep 2 &
+      wait "$!" || true
+      exit 8
+    fi
     [ -z "$source" ] || cp "$source" "$bep"
     exit "$status"
     ;;
@@ -356,7 +381,8 @@ new_case() {
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON \
+    STUB_ORDINARY_STALL
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -904,6 +930,142 @@ check "exits 0" "$(is "$status" 0)"
 check "records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
 check "runs Bazel once: a failed ordinary run is never started again" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+
+# ------------------------------------------------- the ordinary step cut at its own timeout-minutes
+
+# The ordinary step's `run:` text, read from the real ci.yaml, with the leg's number in place of its
+# matrix expression: the file GitHub's runner writes and runs as
+# `bash --noprofile --norc -eo pipefail <file>`. At the step's timeout-minutes the runner sends that
+# one shell SIGINT, then SIGTERM 7.5 s later, and never signals its process group.
+ci_yaml="$script_dir/../workflows/ci.yaml"
+step_text=$(yq -r '.jobs["test-arm64"].steps[] | select(.name == "Run this leg'"'"'s ordinary bazel test") | .run' "$ci_yaml")
+step_text=${step_text//'${{ matrix.leg }}'/1}
+
+# descendants <pid>: every process under that one, one PID a line.
+descendants() {
+  local child
+  for child in $(ps -o pid= --ppid "$1" 2> /dev/null || true); do
+    echo "$child"
+    descendants "$child"
+  done
+}
+
+# cut_step <checkout> <step text>: runs the step text in the checkout as the runner does, on a part
+# the stalling stand-in runs, and signals it as the runner does at the step's limit: SIGINT once the
+# stand-in runs, SIGTERM 7.5 s later, and a third signal, SIGINT, 0.5 s after that. Then it waits up
+# to 15 s for the step to end, and reads, before it kills them one by one, which processes of the
+# step's tree are left. It sets $status (the step's exit, or `running`), $signals (what the stand-in
+# logged), $tree (the processes under the step as the first signal went out, one a line) and $left.
+cut_step() {
+  local at=$1 shell pid waited=0
+  printf '%s\n' "$2" > "$temp/step.sh"
+  rm -rf "$temp/stall"
+  mkdir -p "$temp/stall"
+  # A background command of this harness would start with SIGINT and SIGQUIT ignored; the runner
+  # starts a step with both at their defaults, so env restores them.
+  (cd "$at" && exec env --default-signal=INT,QUIT -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE \
+    -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
+    GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" GITHUB_ACTIONS="$actions" GITHUB_JOB=test-arm64 PATH="$work/bin:$PATH" \
+    STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" \
+    STUB_SCRIPT_LOG="$temp/scripts.log" STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" \
+    STUB_READER="$reader" STUB_EXECROOT="$work/execroot" STUB_ORDINARY_STALL="$temp/stall" CI_LEG_MACHINE_SECONDS=1 \
+    bash --noprofile --norc -eo pipefail "$temp/step.sh") > "$work/out" 2> "$work/err" &
+  shell=$!
+  until [ -s "$temp/stall/pid" ] || [ "$waited" -ge 300 ] || ! kill -0 "$shell" 2> /dev/null; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  tree=$(descendants "$shell")
+  kill -INT "$shell" 2> /dev/null || true
+  sleep 7.5
+  kill -TERM "$shell" 2> /dev/null || true
+  sleep 0.5
+  kill -INT "$shell" 2> /dev/null || true
+  waited=0
+  while kill -0 "$shell" 2> /dev/null && [ "$waited" -lt 150 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -0 "$shell" 2> /dev/null; then
+    status=running
+  else
+    status=0
+    wait "$shell" || status=$?
+  fi
+  sleep 0.5
+  left=''
+  for pid in $shell $tree $(descendants "$shell"); do
+    if kill -0 "$pid" 2> /dev/null; then
+      left="$left $pid"
+    fi
+  done
+  for pid in $left; do kill -KILL "$pid" 2> /dev/null || true; done
+  [ "$status" != running ] || wait "$shell" 2> /dev/null || true
+  signals=$(cat "$temp/stall/signals" 2> /dev/null || true)
+  out=$(< "$work/out")
+  err=$(< "$work/err")
+}
+
+new_case "the ordinary step cut at its own limit interrupts Bazel, records the cut, fails, and leaves no process"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+check "ci.yaml's ordinary step runs ci-leg.sh with exec" \
+  "$(is "$step_text" 'exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "1"')"
+cut_step "$root" "$step_text"
+check "the stand-in Bazel got SIGINT for the runner's SIGINT and its SIGTERM, and never a third" \
+  "$(is "$signals" $'SIGINT 1\nSIGINT 2')"
+check "the step ends 1, so it is a failed step and the steps under !cancelled() run" "$(is "$status" 1)"
+check "ordinary/status says the run was cut, with Bazel's exit" \
+  "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the step was signalled (SIGINT, then SIGTERM, then SIGINT) at its timeout-minutes, and Bazel was interrupted")"
+check "ordinary/wall-seconds is written" "$(is "$(grep -cx '[0-9][0-9]*' "$temp/leg/ordinary/wall-seconds" 2> /dev/null)" 1)"
+check "the BEP keeps the line written before the cut, and the line the cut left short" \
+  "$(is "$(head -c 13 "$temp/leg/ordinary/bep.json")|$(tail -c 30 "$temp/leg/ordinary/bep.json")" '{"id":{"start|"Bazel caught interrupt signal')"
+check "the step says so in an error" "$(contains "$err" "^::error::ci-leg: test-arm64 leg 1: the ordinary run was cut (SIGINT, then SIGTERM, then SIGINT)")"
+check "the step had a tree to read: the stand-in and the machine watch, at least" \
+  "$(is "$( [ "$(wc -w <<<"$tree")" -ge 2 ] && echo yes)" yes)"
+check "no process of the step's tree is left" "$(is "$left" '')"
+
+# broken_root <name> <text> <replacement>: a copy of the checkout whose ci-leg.sh holds the
+# replacement in place of the text, which it must hold exactly once; its path in $broken.
+broken_root() {
+  local text rest found
+  text=$(< "$root/.github/scripts/ci-leg.sh")
+  rest=${text//"$2"/}
+  found=$(((${#text} - ${#rest}) / ${#2}))
+  check "control $1: ci-leg.sh holds the text it replaces exactly once (it holds it $found times)" "$(is "$found" 1)"
+  broken="$work/broken-$1"
+  rm -rf "$broken"
+  cp -R "$root" "$broken"
+  printf '%s\n' "${text/"$2"/"$3"}" > "$broken/.github/scripts/ci-leg.sh"
+}
+
+new_case "control: the step without exec leaves Bazel running and never signalled"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+cut_step "$root" "${step_text#exec }"
+check "the copy runs ci-leg.sh under the runner's shell" "$(is "${step_text#exec }" 'bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "1"')"
+check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
+check "processes of the step's tree are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
+
+new_case "control: Bazel run in the foreground, with no trap or forward, is never signalled"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
+  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
+cut_step "$broken" "$step_text"
+check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
+check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
+check "processes of the step's tree are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
+
+new_case "control: a bare wait under set -e ends the step at the first signal and leaves Bazel running"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+broken_root bare-wait $'  while :; do\n    status=0\n    wait "$pid" || status=$?\n    kill -0 "$pid" 2> /dev/null || break\n  done\n' \
+  $'  wait "$pid"\n'
+cut_step "$broken" "$step_text"
+check "the stand-in Bazel got the first SIGINT alone" "$(is "$signals" 'SIGINT 1')"
+check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
+check "processes of the step's tree are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
 
 new_case "a fresh named-job dispatch adds --nocache_test_results, and a value it does not know is refused"
 select_leg test-arm64 1 '["//:pass_test"]'

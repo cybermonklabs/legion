@@ -194,16 +194,17 @@ package on stderr, where a package that ran has no row, and for a job with no ev
 artifact (UNKNOWN), unless complete all-reused Bazel evidence explains the absence of events.
 Native jobs retain their no-events refusal.
 In a graph run, one whose test legs (`<job> (<leg>)` jobs of test-arm64, test-x86_64 and
-test-browser) started or ran the step that keeps a leg's evidence, coverage also reads
+test-browser) have a start time or ran the step that keeps a leg's evidence, coverage also reads
 each leg's Go ledger, never by a job's id: it downloads the run's bazel-bep-<job>-<leg> artifacts
 by their pattern, as kept does, and for each of the leg's runs (ordinary, and on a scheduled run of
 main the daily pair's fresh run), reads the ledger .github/scripts/ci-leg.sh keeps under
 <run>/go-test-events/ as above, with its bazel/ and go-targets.txt required, so a service-wrapped
 Go test's results are checked as a go_test's are, and a leg that ran Bazel and kept no ledger is
 UNKNOWN, never clean. A leg that ran no test is a validated empty part where its empty-part record
-is there, and UNKNOWN where it is not. A leg whose job started (the run's latest execution of it)
-and kept no artifact is UNKNOWN, as a leg cut by its job's limit is, since it runs no step after
-the cut; so is a leg whose artifact the run's list of artifacts (`gh api
+is there, and UNKNOWN where it is not. A leg whose job has a start time (the run's latest
+execution of it), so started or was cancelled while queued, since GitHub sets started_at on a job
+cancelled while queued too, and kept no artifact is UNKNOWN, as a leg cut by its job's limit is,
+since it runs no step after the cut; so is a leg whose artifact the run's list of artifacts (`gh api
 repos/cybermonklabs/legion/actions/runs/<id>/artifacts?per_page=100&page=<n>`) says GitHub made
 before that leg's latest attempt started, an earlier attempt's that a re-run that uploaded
 nothing left in place. It prints a row for each such run of each leg (its Go
@@ -1526,7 +1527,8 @@ def bazel_cache_evidence(artifact: Path, *, ledger: bool = False) -> dict:
 
 
 def started_legs(jobs: dict[str, dict]) -> dict[str, dict]:
-    """The run's test legs of the build graph that started, by the name of the artifact each keeps
+    """The run's test legs of the build graph whose job started or was cancelled while queued (GitHub
+    sets started_at on both), and was not skipped, by the name of the artifact each keeps
     (bazel-bep-<job>-<leg>), from the run's latest execution of each job."""
     legs = {}
     for name, job in jobs.items():
@@ -1575,7 +1577,8 @@ def graph_go_ledgers(run: int, scratch: Path, legs: dict[str, dict]) -> tuple[li
             failed.append(f"run {run}'s list of artifacts: UNKNOWN: {error}")
         kept = {path.name for path in into.iterdir() if path.is_dir()}
         for name in sorted(set(legs) - kept):
-            why = f"the leg started and kept no artifact (its job ended {legs[name].get('conclusion') or 'unfinished'})"
+            why = (f"the leg started, or was cancelled while queued, and kept no artifact "
+                   f"(its job ended {legs[name].get('conclusion') or 'unfinished'})")
             rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
             failed.append(f"{name}: UNKNOWN: {why}")
         for artifact in sorted(path for path in into.iterdir() if path.is_dir()):

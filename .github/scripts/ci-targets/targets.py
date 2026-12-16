@@ -78,17 +78,24 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
      pair limit on the scheduled run of main, which runs the daily pair), else its setup plus
      LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the leg holds a
-     test whose own deadline (its tag deadline:<seconds>) plus the family's setup is longer, that.
-     GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
+     test whose own deadline (its tag deadline:<seconds>) plus the setup, LEG_BUILD_MINUTES and
+     LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes for the family,
+     which test-times measures as all of a leg's time outside its test step (the steps before it
+     and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit is the leg's
+     less its setup and LEG_TAIL_MINUTES: at that limit the runner signals ci-leg.sh, which
+     interrupts Bazel, and the step ends `failure`, so the evidence, upload and verdict steps
+     after it still run. GitHub cancels a leg that runs past its own limit, which then runs no
+     step under `!cancelled()`, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate); and browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
   which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
-  refuses the selection. It appends to $GITHUB_OUTPUT the two outputs ci.yaml reads:
-  `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix, and
-  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads.
-  No job's `if:` reads either.
+  refuses the selection. It appends to $GITHUB_OUTPUT the three outputs ci.yaml reads:
+  `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix;
+  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads; and
+  `ordinary-timeouts=<JSON>`, each leg's test step limit by `<job>-<leg>`, which that step's
+  timeout-minutes reads. No job's or step's `if:` reads any of them.
 
 slow
   Checks the slow tag, which keeps a test off pull requests, against the table, both ways: every
@@ -162,7 +169,9 @@ PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 BUN_CHECKOUT_INSTALL = "bun_checkout//:install"
 # The most a hosted runner gives one job.
 MAX_MINUTES = 360
-# A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
+# A family's setup, before the table measures it: checkout, restores, installs and setup-bazel. The
+# table's setup_minutes is wider: all of a leg's time outside its test step, so it holds the steps
+# after the test step too, and a measured family's test step limit leaves that time twice.
 DEFAULT_SETUP_MINUTES = 15
 # A leg's limit where the table names none: its setup, twice its estimated test work (its tests'
 # uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
@@ -172,11 +181,13 @@ LEG_BUILD_MINUTES = 15
 # What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
 # (the `ordinary-timeouts` output: the leg's limit less its setup and this) leaves time for: the
 # evidence, upload and verdict steps, leg 1's graph checks, the post steps and the containers' stop.
-# So a test step that stalls ends `failure` at its own limit, and those steps still run and keep its
-# evidence, where a job cut at its limit is `cancelled` and runs none of them. Measured over 860
-# legs of 50 runs (2026-12-16): at most 3.25 minutes, on a leg 1 whose graph checks took 181 s,
-# and 0.75 for the other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a
-# second or less in the slowest legs, so its bound adds about a minute: 5.
+# At the step's limit the runner sends the step's shell SIGINT, then SIGTERM 7.5 s later; the step
+# runs ci-leg.sh with exec, which forwards each to the Bazel client as SIGINT, so the server cancels
+# the run and the step ends `failure`. Those steps then run and keep its evidence, where a job cut
+# at its own limit is `cancelled` and runs none of them. Measured over 860 legs of 50 runs
+# (2026-12-16): at most 3.25 minutes, on a leg 1 whose graph checks took 181 s, and 0.75 for the
+# other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a second or less in the
+# slowest legs, so its bound adds about a minute: 5.
 LEG_TAIL_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4

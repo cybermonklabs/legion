@@ -2763,7 +2763,7 @@ for missing in ledger go-targets record artifacts; do
   check "with no $missing, coverage exits 1 naming only that" "$(is "$status|$err" "1|$want")"
 done
 
-echo "case G4: a test leg that started and kept no artifact is UNKNOWN, never left out"
+echo "case G4: a test leg that started, or was cancelled while queued, and kept no artifact is UNKNOWN, never left out"
 # A leg cut by its job's limit runs no step under !cancelled(), its upload among them: the run's
 # jobs say it started, and no bazel-bep-<job>-<leg> artifact is there.
 graph_variant="$work/graph-go-leg-without-artifact"
@@ -2774,9 +2774,9 @@ k_change "$graph_variant/jobs-94001-all-p1.json" '.jobs += [{id: 94103, name: "t
   | .total_count = (.jobs | length)'
 read_with "$graph_variant" coverage --run 94001 --root "$module"
 check "coverage exits 1, naming the leg and its job's conclusion, and nothing else" \
-  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-3: UNKNOWN: the leg started and kept no artifact (its job ended cancelled)")"
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-3: UNKNOWN: the leg started, or was cancelled while queued, and kept no artifact (its job ended cancelled)")"
 check "it prints the leg UNKNOWN" \
-  "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-3 verdict)" "UNKNOWN: the leg started and kept no artifact (its job ended cancelled)")"
+  "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-3 verdict)" "UNKNOWN: the leg started, or was cancelled while queued, and kept no artifact (its job ended cancelled)")"
 check "the control: the same run with that leg skipped reads clean" \
   "$(k_change "$graph_variant/jobs-94001-all-p1.json" '(.jobs[] | select(.id == 94103)) |= (.conclusion = "skipped" | del(.started_at))'
      read_with "$graph_variant" coverage --run 94001 --root "$module"; is "$status:$err" 0:)"
