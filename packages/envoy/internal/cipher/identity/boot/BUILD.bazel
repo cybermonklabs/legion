@@ -45,6 +45,10 @@ go_test(
         "-test.skip",
         anchored(BOUNDARY),
     ],  # keep
+    # TestStoredPrincipalsStayValid replays stored principals on the Postgres server its services
+    # start (BROKER_TEST_DATABASE_URL), and the database-skip count runs after the tests, so a
+    # database test that skips fails the target.
+    check = "//packages/envoy/scripts:database_skips_check",
     # TestConfigDeclaresNoProviderKind reads internal/cipher/config's files, and
     # TestEachRegisteredProviderRunsTheContract the test files of each provider the registry holds
     # (boot.Kinds()): a provider added to the registry needs its package's all_files here.
@@ -55,6 +59,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
     ],
     embed = [":boot"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
@@ -90,6 +95,7 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
+    services = [],
     tags = [],
     tools = [
         "go",
