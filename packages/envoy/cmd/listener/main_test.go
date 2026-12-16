@@ -5244,6 +5244,23 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 			probes:  2,
 			allowed: []string{"self-health probe failed", "self-health rebuild started"},
 		},
+		{
+			// A cut durable check reads as success (durableProbe), so a probe the shutdown cut can
+			// answer healthy too: no recovery is logged for it.
+			name: "a healthy answer of the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+					return nil
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
+			allowed: []string{"self-health probe failed", "self-health rebuild started"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

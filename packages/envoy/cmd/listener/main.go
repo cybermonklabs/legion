@@ -666,10 +666,11 @@ func runSelfHealthMonitor(
 					// neither rebuilt nor a cause of a restart (checkSelfHealth), so such a read
 					// ends the count as a healthy one would, while failures keeps counting and
 					// `self-health recovered` waits for the lane.
-					if err = probe(); err != nil {
-						if ctx.Err() != nil {
-							return
-						}
+					err = probe()
+					if ctx.Err() != nil {
+						return
+					}
+					if err != nil {
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
 						if readsDisconnected() {
 							// The connected branch above reset the count, so this probe starts it.
