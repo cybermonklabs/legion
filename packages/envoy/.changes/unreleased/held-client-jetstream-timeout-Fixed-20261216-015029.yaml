@@ -8,7 +8,8 @@ body: |-
   give-up, where it ended at nats.go's own five seconds on the wall clock, which a loaded machine
   can pass. Under `go test -timeout 0` the client keeps nats.go's five seconds. The option is not
   `bus.WithRequestWait`, which test builds of the listener set, and no deployed client sets it, so
-  every deployed write or read with no deadline still ends at nats.go's five seconds.
+  it changes no deployed client's waits. A handle opened with a wait of its own
+  (`bus.OpenKeyValueWaiting`, the known-session store's serve wait) waits that wait instead.
 time: 2026-12-16T01:50:29Z
 custom:
     Issue: held-client-jetstream-timeout

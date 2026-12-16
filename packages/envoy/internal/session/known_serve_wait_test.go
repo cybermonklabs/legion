@@ -56,9 +56,11 @@ func requireServeWait(t *testing.T, what string, kv bus.KeyValue) {
 // knownBucketServeWait (knownSessionsDefaults). The store's serve wait is its bucket handle's
 // default timeout, so a write or a read whose context names no deadline, as the store's own sweep's
 // do, waits it and not nats.go's five seconds; and the handle the store's watcher opens again
-// (kvwatch.Watcher.Rewatch, which a reconnect's repair runs) carries it too. The store is on a held
-// client (bustest.HeldClient), whose own default timeout is the time left to the test's give-up:
-// the store's wait, given after the client's, is the one the handle takes.
+// (kvwatch.Watcher.Rewatch, which a reconnect's repair runs) carries it too, as does the legacy
+// handle the move installs, whose JetStream MaxWait is the watcher's request wait (startWatch's
+// kvwatch.WithRequestWait). The store is on a held client (bustest.HeldClient), whose own default
+// timeout is the time left to the test's give-up: the store's wait, given after the client's, is the
+// one the handle takes.
 func TestAKnownSessionStoresServeWaitIsItsHandlesDefaultTimeoutBeforeAndAfterItsWatcherMoves(t *testing.T) {
 	t.Parallel()
 	if got := knownSessionsDefaults().serveWait; got != knownBucketServeWait {
@@ -67,6 +69,9 @@ func TestAKnownSessionStoresServeWaitIsItsHandlesDefaultTimeoutBeforeAndAfterIts
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	known := openServing(t, conn)
+	if got := known.watch().RequestWait(); got != rowServeWait {
+		t.Fatalf("the store's watcher opens its moved legacy handle with a MaxWait of %s, want the store's serve wait, %s", got, rowServeWait)
+	}
 	requireServeWait(t, "the store's handle", known.watch().KV())
 	if err := known.watch().Rewatch(testwait.Context(t), conn); err != nil {
 		t.Fatalf("move the store's watcher: %v", err)

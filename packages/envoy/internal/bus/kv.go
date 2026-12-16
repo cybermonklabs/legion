@@ -108,8 +108,9 @@ type KeyValue struct {
 	// defaultWait is the wait OpenKeyValueWaiting gave the handle: the default timeout of its
 	// jetstream handle, which a request through it with no deadline of its own waits, and the bound
 	// of a watcher's create where no client's request wait bounds it (watchWithin). Zero for every
-	// other constructor, whose handle waits nats.go's own five seconds. A reopen of the bucket reads
-	// it (DefaultWait).
+	// other constructor, whose handle waits the owning client's default timeout
+	// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none. A reopen of
+	// the bucket reads it (DefaultWait).
 	defaultWait time.Duration
 }
 
@@ -159,12 +160,14 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // (jetstream.WithDefaultTimeout): the bound nats.go gives each request on that handle whose context
 // names no deadline, a write's acknowledgement (CreateWithin, UpdateWithin, PutWithin, DeleteWithin)
 // and a read of a key or of the stream, in place of its own 5 s on the wall clock, which no clock of
-// the client's (WithClock) reaches. A d of zero or less keeps nats.go's 5 s, as a client without the
-// option does. It is for a test's client whose own clock the test holds (bustest.Held), so a call
-// the test needs answered ends at the test's give-up and not at a bound of nats.go's that a loaded
-// machine can pass. It is not WithRequestWait, which bounds the client's legacy JetStream contexts
-// and which test builds of cmd/listener set (listenerRequestWaitOptions, natsStart.options): no
-// build of a program sets this one, so every deployed client keeps nats.go's 5 s.
+// the client's (WithClock) reaches. A handle opened with a wait of its own (OpenKeyValueWaiting, the
+// known-session store's serve wait) waits that wait instead: its option comes after the client's
+// and wins. A d of zero or less keeps nats.go's 5 s, as a client without the option does. It is for
+// a test's client whose own clock the test holds (bustest.Held), so a call the test needs answered
+// ends at the test's give-up and not at a bound of nats.go's that a loaded machine can pass. It is
+// not WithRequestWait, which bounds the client's legacy JetStream contexts and which test builds of
+// cmd/listener set (listenerRequestWaitOptions, natsStart.options). No build of a program sets this
+// one, so it changes no deployed client's waits.
 func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.jetStreamDefaultTimeout = d })
 }
@@ -204,12 +207,14 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 // for an answer where the call's own context names no deadline: the jetstream handle a write under
 // its caller's context goes through (CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and
 // GetWithin's read) is made with wait as its default timeout (jetstream.WithDefaultTimeout), where
-// a request through it would otherwise wait nats.go's own five seconds; a watcher's create, which
-// goes through a push context of nats.go's own that the default does not reach, is held to wait
-// where no request wait of the owning client holds it (watchWithin); the legacy handle waits js's
-// MaxWait, which its caller sets. A write or a read whose context names a deadline keeps that
-// context's end, as with OpenKeyValue; a watcher's create ends at the earlier of its context's end
-// and wait. wait must be positive; DefaultWait reads it back.
+// a request through it would otherwise wait the owning client's default timeout
+// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none; wait wins over
+// the client's default. A watcher's create, which goes through a push context of nats.go's own that
+// the default does not reach, is held to wait where no request wait of the owning client holds it
+// (watchWithin); the legacy handle waits js's MaxWait, which its caller sets. A write or a read
+// whose context names a deadline keeps that context's end, as with OpenKeyValue; a watcher's
+// create ends at the earlier of its context's end and wait. wait must be positive; DefaultWait
+// reads it back.
 func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, wait time.Duration) (KeyValue, error) {
 	kv, err := openExisting(ctx, conn, js, bucket, jetstream.WithDefaultTimeout(wait))
 	if err != nil {

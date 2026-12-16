@@ -431,6 +431,12 @@ func (w *Watcher) Name() string {
 	return w.name
 }
 
+// RequestWait is the JetStream MaxWait of the legacy lookup and the legacy handle a Rewatch opens
+// (WithRequestWait, defaultRequestWait unless set).
+func (w *Watcher) RequestWait() time.Duration {
+	return w.requestWait
+}
+
 // KV is the bucket handle the store reads and writes through.
 func (w *Watcher) KV() bus.KeyValue {
 	w.mu.RLock()

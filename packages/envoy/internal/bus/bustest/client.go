@@ -21,7 +21,9 @@ import (
 // clock for one no client owns, which a raw testnats.Connect connection is; and each request whose
 // context names no deadline on a jetstream handle the bus opens on the connection, a write's
 // acknowledgement among them, waits the owning client's default timeout
-// (bus.WithJetStreamDefaultTimeout), and nats.go's 5 s on a connection no client owns.
+// (bus.WithJetStreamDefaultTimeout), and nats.go's 5 s on a connection no client owns, except on a
+// handle opened with a wait of its own (bus.OpenKeyValueWaiting, the known-session store's serve
+// wait), which waits that wait instead.
 func HeldClient(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	return Client(t, uri, Held(t, options...)...)
@@ -119,10 +121,11 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 // however slowly the machine runs. The default timeout is the bound nats.go itself gives a request
 // on such a handle whose context names no deadline, a write's acknowledgement or a read of a key,
 // on the wall clock, which no clock of the client's reaches: its own 5 s, which a loaded machine
-// can pass, without it. Under -timeout 0 it keeps nats.go's 5 s, as Answered keeps the bus's own
-// waits. A client whose server the test stops and starts, or a cluster's, whose start must read
-// again a read a changing group left unanswered, keeps the wall clock instead
-// (AnsweredOnTheWallClock).
+// can pass, without it. A handle opened with a wait of its own (bus.OpenKeyValueWaiting, the
+// known-session store's serve wait) waits that wait instead, which wins over this one. Under
+// -timeout 0 it keeps nats.go's 5 s, as Answered keeps the bus's own waits. A client whose server
+// the test stops and starts, or a cluster's, whose start must read again a read a changing group
+// left unanswered, keeps the wall clock instead (AnsweredOnTheWallClock).
 func Held(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	return Answered(t, append([]bus.ConnectOption{bus.WithClock(MovedAtTheGiveUp(t, clocktest.New(time.Now()))),
 		bus.WithJetStreamDefaultTimeout(AnsweredWait(t))}, options...)...)
