@@ -142,8 +142,8 @@ type idleRigIssue struct {
 // newIdleWakeRig readies every part, boots the daemon, and waits until every seeded issue's pod
 // runs its role, in order, with one issue per name given. Each issue is its own tree root, or a
 // child in the tree of the root idleRigOptions.Parents names, in the workflow at `implementing`
-// with its implementer's claim suspended by the daemon, a source the boot's resume by rule acts on
-// (supervise.SuspendSource.ByRule): the boot itself resumes each claim, and that launch is what
+// with its implementer's claim queued, its session ended by the daemon, which the boot's start of
+// each open step's owner acts on: the boot itself starts each claim, and that launch is what
 // makes the pod, its launcher and its role process, which can all start before the boot returns.
 //
 // plans is what the role process of each issue it names does, by the name the test calls the
