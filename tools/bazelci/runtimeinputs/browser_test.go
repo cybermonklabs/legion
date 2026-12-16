@@ -132,6 +132,18 @@ func TestBrowserServiceFollowsEachInput(t *testing.T) {
 	}
 }
 
+// The shard jobs' container names its image ghcr.io:443/… so that the runner pulls it with no
+// login; the identity is the one the bare host gives, so no browser test's key moves with it.
+func TestBrowserImageIsKeyedWithoutAnExplicitHTTPSPort(t *testing.T) {
+	b := browserFixture(t)
+	b.Image = "ghcr.io/cybermonklabs/legion/ci@sha256:" + strings.Repeat("a", 64)
+	want := browserIdentity(t, b)
+	b.Image = "ghcr.io:443/cybermonklabs/legion/ci@sha256:" + strings.Repeat("a", 64)
+	if got := browserIdentity(t, b); got != want {
+		t.Errorf("ghcr.io:443 gave another identity:\n%s\nghcr.io:\n%s", got, want)
+	}
+}
+
 func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 	for _, c := range []struct {
 		name   string

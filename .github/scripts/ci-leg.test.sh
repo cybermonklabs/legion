@@ -38,8 +38,9 @@
 #     set's record, a refused changed runtime.bazelrc, a comparator difference, and a pair owed and
 #     never run;
 #   - validate's change base in the checkout: origin/main pointed at base.txt's commit, which
-#     edited-migrations-base.sh fetched, and a checkout whose base differs, or a fetch that fails,
-#     refused by name;
+#     edited-migrations-base.sh --hold fetched, and a base that is not an ancestor of HEAD, or a
+#     fetch that fails, refused by name; and, with the real git, a merge group whose group ahead
+#     merged after targets ran (run 49732616412) holding targets' base rather than main's tip;
 #   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
 #     //tools and for no other; its list of the part's Go tests, a go_test and a wrapper whose data
 #     holds a ci-inner go_test, never a shell harness or the inner;
@@ -308,10 +309,11 @@ case "$*" in
   *) echo "stand-in docker: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
-# The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh asks
-# on a pull_request or schedule event (a shallow checkout, its fetch, which exits
-# $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT), ci-leg.sh's update-ref, and
-# prepare's fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
+# The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh
+# --hold asks (a shallow checkout; its fetch, which exits $STUB_GIT_FETCH_EXIT; whether the base
+# is an ancestor of HEAD, which exits $STUB_IS_ANCESTOR_EXIT; and a shallow file that holds no
+# commit, so the range from the base to HEAD is whole), ci-leg.sh's update-ref, and prepare's
+# fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -319,7 +321,8 @@ printf '%s\n' "$*" >> "$STUB_GIT_LOG"
 case "$*" in
   "rev-parse --is-shallow-repository") echo true ;;
   "fetch "*) exit "${STUB_GIT_FETCH_EXIT:-0}" ;;
-  "rev-parse HEAD^1") echo "$STUB_FIRST_PARENT" ;;
+  "merge-base --is-ancestor "*) exit "${STUB_IS_ANCESTOR_EXIT:-0}" ;;
+  "rev-parse --git-path shallow") echo /dev/null ;;
   "update-ref refs/remotes/origin/main "*) ;;
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
@@ -352,13 +355,12 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
+    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS
   event=pull_request
   ref=refs/pull/7/merge
-  first_parent=$base_sha
   actions=true
 }
 
@@ -389,7 +391,7 @@ leg() {
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
-    STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
+    STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
@@ -641,20 +643,22 @@ new_case "validate fetches the change base and points origin/main at it"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "edited-migrations-base.sh fetches HEAD's parents, and origin/main is set to base.txt's commit" \
+check "edited-migrations-base.sh --hold fetches base.txt's commit, finds it under HEAD, and origin/main is set to it" \
   "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --depth=2 --no-tags origin $head_sha
-rev-parse HEAD^1
+fetch --depth=1 --no-tags origin $base_sha
+merge-base --is-ancestor $base_sha $head_sha
+rev-parse --git-path shallow
 update-ref refs/remotes/origin/main $base_sha")"
 check "says so" "$(contains "$out" "origin/main is the change base $base_sha")"
 
-new_case "a checkout whose change base is not base.txt's fails validate by name, before an empty part's record"
+new_case "a change base that is not an ancestor of HEAD fails validate by name, before an empty part's record"
 select_leg test-browser 2 '[]'
-first_parent=ffffffffffffffffffffffffffffffffffffffff
+export STUB_IS_ANCESTOR_EXIT=1
 leg validate test-browser 2
 check "exits 1" "$(is "$status" 1)"
-check "names both commits" \
-  "$(contains "$err" "the checkout's change base is ffffffffffffffffffffffffffffffffffffffff, and the targets job's base.txt names $base_sha")"
+check "names the base and HEAD" "$(contains "$err" "the change base $base_sha is not an ancestor of $head_sha")"
+check "and the step that failed" \
+  "$(contains "$err" "edited-migrations-base.sh --hold $base_sha failed, so the checkout does not hold the change base the targets job's base.txt names")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
 check "records no empty part" "$(is "$(test -e "$temp/leg/empty-part" && echo yes || echo no)" no)"
 
@@ -663,8 +667,111 @@ select_leg test-arm64 1 '["//:pass_test"]'
 export STUB_GIT_FETCH_EXIT=128
 leg validate test-arm64 1
 check "exits 1" "$(is "$status" 1)"
-check "names it" "$(contains "$err" "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $base_sha")"
+check "names it" "$(contains "$err" "edited-migrations-base.sh --hold $base_sha failed, so the checkout does not hold the change base the targets job's base.txt names")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
+
+# ------------------------------------------ the base after the group ahead merged, with real git
+# Run 49732616412, #9758's merge group: its targets job wrote main's commit of that moment,
+# 62dcd0c3, to base.txt; #9763's group ahead merged before the legs started, so main moved to that
+# group's head, 31c43bc4, which is under this group's head. A leg that worked the base out again
+# from main found 31c43bc4 and refused itself; a leg holds base.txt's commit. These cases run
+# ci-leg.sh validate with the real git (no stand-in) in a checkout of a file:// origin, one commit
+# deep as actions/checkout leaves it, with ci-leg.sh and the scripts it runs beside it.
+real=$work/real-git
+mkdir -p "$real"
+rgit() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c user.name=fixture \
+    -c user.email=fixture@example.com -c init.defaultBranch=main "$@"
+}
+rgit init -q --bare "$real/origin.git"
+# GitHub serves any commit reachable from a ref by its sha; a bare repository serves only its tips
+# unless told otherwise.
+rgit -C "$real/origin.git" config uploadpack.allowReachableSHA1InWant true
+rgit init -q "$real/build"
+for n in 1 2 3; do
+  printf '%s\n' "$n" > "$real/build/main.txt"
+  rgit -C "$real/build" add main.txt
+  rgit -C "$real/build" commit -qm "main $n"
+done
+main_then=$(rgit -C "$real/build" rev-parse HEAD)
+rgit -C "$real/build" checkout -q -b side HEAD~1
+printf 'side\n' > "$real/build/side.txt"
+rgit -C "$real/build" add side.txt
+rgit -C "$real/build" commit -qm "a commit under no group's head"
+side=$(rgit -C "$real/build" rev-parse HEAD)
+rgit -C "$real/build" checkout -q --detach "$main_then"
+printf 'ahead\n' > "$real/build/group.txt"
+rgit -C "$real/build" add group.txt
+rgit -C "$real/build" commit -qm "the group ahead's entry (#9763)"
+ahead=$(rgit -C "$real/build" rev-parse HEAD)
+printf 'this\n' > "$real/build/group.txt"
+rgit -C "$real/build" commit -qam "this group's entry (#9758)"
+group_head=$(rgit -C "$real/build" rev-parse HEAD)
+group_ref=refs/heads/gh-readonly-queue/main/pr-9758-$ahead
+rgit -C "$real/build" push -q "$real/origin.git" "$main_then:refs/heads/main" "$side:refs/heads/side" \
+  "$group_head:$group_ref"
+
+# real_checkout: a fresh checkout of the group's head, one commit deep, with ci-leg.sh and the
+# scripts it runs beside it; prints its directory.
+real_checkout() {
+  local dir
+  dir=$(mktemp -d "$real/checkout.XXXXXX")
+  rgit init -q "$dir"
+  rgit -C "$dir" remote add origin "file://$real/origin.git"
+  rgit -C "$dir" fetch -q --depth=1 --no-tags origin "$group_ref"
+  rgit -C "$dir" checkout -q --detach FETCH_HEAD
+  mkdir -p "$dir/.github/scripts"
+  cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
+    "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
+  echo "$dir"
+}
+
+# real_validate <checkout> <base>: ci-leg.sh validate for test-arm64 leg 1 of the group's merge
+# group run, base.txt holding <base>, with the real git; stdout in $out, stderr in $err, exit
+# status in $status.
+real_validate() {
+  local dir=$1
+  temp=$(mktemp -d "$real/temp.XXXXXX")
+  mkdir -p "$temp/ci-targets/parts"
+  jq -n --arg head "$group_head" '{run_id: "4711", run_attempt: "1", head_sha: $head, route: "group", complete: true,
+    legs: {"test-arm64": {"1": {labels: ["//:pass_test"], bun_checkout: false, playwright: false, dispatch_host: false,
+      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, daily: []}}}}' \
+    > "$temp/ci-targets/selection.json"
+  printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
+  printf '%s\n' "$2" > "$temp/ci-targets/base.txt"
+  status=0
+  out=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+    GITHUB_RUN_ATTEMPT=1 GITHUB_SHA="$group_head" GITHUB_EVENT_NAME=merge_group GITHUB_REF="$group_ref" \
+    GITHUB_ACTIONS=true timeout 120 bash "$dir/.github/scripts/ci-leg.sh" validate test-arm64 1 2> "$work/err") ||
+    status=$?
+  err=$(< "$work/err")
+}
+
+echo "case: a merge group whose group ahead merged after targets ran holds targets' base (run 49732616412)"
+dir=$(real_checkout)
+rgit -C "$real/build" push -q -f "$real/origin.git" "$ahead:refs/heads/main"
+real_validate "$dir" "$main_then"
+check "the control holds: main moved onto the group ahead's head, which is under this group's head" \
+  "$(is "$(rgit -C "$real/origin.git" rev-parse refs/heads/main):$(rgit -C "$real/build" rev-parse "$group_head^")" "$ahead:$ahead")"
+check "validate exits 0" "$(is "$status" 0)"
+check "it computes no base of its own from the moved main" \
+  "$(is "$(contains "$err" "the checkout's change base is $ahead")" false)"
+check "origin/main is base.txt's commit, not main's tip" \
+  "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$main_then")"
+check "the first-parent range from the base to the head is whole: both entries, neither cut off" \
+  "$(is "$(rgit -C "$dir" rev-list --first-parent "$group_head" "^$main_then" | tr '\n' ' ')" "$group_head $ahead ")"
+shallow_file=$(rgit -C "$dir" rev-parse --path-format=absolute --git-path shallow)
+check "and no commit of it is in the shallow file" \
+  "$(is "$({ cat "$shallow_file" 2> /dev/null || true; } | grep -cE "^($group_head|$ahead)\$" || true)" 0)"
+rgit -C "$real/build" push -q -f "$real/origin.git" "$main_then:refs/heads/main"
+
+echo "case: a base.txt commit that is not an ancestor of the group's head still fails validate"
+dir=$(real_checkout)
+real_validate "$dir" "$side"
+check "validate exits 1" "$(is "$status" 1)"
+check "names the base and the head" "$(contains "$err" "the change base $side is not an ancestor of $group_head")"
+check "and the step that failed" "$(contains "$err" "edited-migrations-base.sh --hold $side failed")"
+check "origin/main is not set" "$(is "$(rgit -C "$dir" rev-parse -q --verify refs/remotes/origin/main || echo unset)" unset)"
 
 new_case "a non-empty part whose ordinary run left no BEP fails by name"
 select_leg test-arm64 1 '["//:pass_test"]'
