@@ -21,6 +21,7 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
 The executable embeds only the public kept and race sources unchanged, and the two readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
 No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
+`.github/scripts/ci_run_reading.py`, the reading of one or two runs and of one commit, loads the version 23 copy, refuses it unless its hash is the pin below, and reads GitHub through that copy's own functions, so the copy stays while that script reads through it.
 
 | Asset | SHA256 |
 | --- | --- |
