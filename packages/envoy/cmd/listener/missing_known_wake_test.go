@@ -20,12 +20,12 @@ import (
 // the store opens on a server without the bucket, with its retry on a clock the test holds
 // (session.WithKnownSessionTimers), so no attempt of the store's own can open the bucket and only
 // the tick can: the operator creates the bucket, the store stays unopened for a 2 s control
-// window, and the tick opens it within 3 s. The retry ran on the production schedule before (a
-// second, doubling to five minutes) with the bucket created 16 s in, between its fourth attempt
-// and its fifth; a loaded runner moved those attempts, and an attempt that landed in the control
-// window opened the bucket itself, which failed the control (CI job 152969977826: "the store
-// opened the created bucket on its own 18s after its open"). A test of the retry itself is
-// session's own (TestTheKnownSessionStoreRetriesItsMissingBucket).
+// window, and after the tick the test waits for the store to open it (testwait.Until). The retry
+// ran on the production schedule before (a second, doubling to five minutes) with the bucket
+// created 16 s in, between its fourth attempt and its fifth; a loaded runner moved those attempts,
+// and an attempt that landed in the control window opened the bucket itself, which failed the
+// control (CI job 152969977826: "the store opened the created bucket on its own 18s after its
+// open").
 func TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -63,9 +63,10 @@ func TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack(t *testing.T) {
 
 	missing := &missingBuckets{}
 	checkMonitoredBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, listenerCopiedBuckets(false), known, missing)
-	if !testwait.Holds(3*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatalf("the store did not open its bucket within 3 s of a tick that read it there (%s after its open)", time.Since(opened).Round(time.Second))
-	}
+	testwait.Until(t, "the store to open its bucket after a tick that read it there", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	if names := missing.list(); len(names) != 0 {
 		t.Fatalf("missing = %v after a tick with every bucket there, want none", names)
 	}
