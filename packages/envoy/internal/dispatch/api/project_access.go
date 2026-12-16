@@ -244,9 +244,12 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 // adminReaches reports whether r's caller acts as an administrator (DISPATCH_ADMINS) over project
 // key: viewer, r's, is an administrator's who is a full member, and r carries either the person's
 // own sign-in, which lists no project, or a credential whose own list names key. An agent's
-// credential is so held to its list as an owner's is: one that does not name a private project
-// neither sees it nor changes who sees it. key "" is the deployment's members (members.go), which
-// reach every project, more than any list names, so only the person's own sign-in reaches them.
+// credential is so held to its list, and more tightly than an owner's is: an administrator writes
+// through it only a project its list names, where a full member's credential writes any public
+// project it reaches. It fails closed, and the read path is the gate's, which still admits a
+// public project every full member's credential sees. key "" is the deployment's members
+// (members.go), which reach every project, more than any list names, so only the person's own
+// sign-in reaches them.
 func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
 	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
 		return false

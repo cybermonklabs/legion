@@ -14,9 +14,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Read who may see the project and who changes that: its owner, its visibility (public or private), " +
 			"the people and groups its list names, the people it names who have not signed in, and its Slack channels. " +
 			"A project the caller does not see is 404 PROJECT_NOT_FOUND, as a key no project holds. An administrator " +
-			"(DISPATCH_ADMINS) signed in as themselves reads every project's; an agent credential acting for one reads only " +
-			"the projects its own list names, as an owner's does. Either way the administrator reads none of a private " +
-			"project's issues, documents or sessions unless its list names them.",
+			"(DISPATCH_ADMINS) signed in as themselves reads every project's record; an agent credential acting for one " +
+			"reads the record of a project its own list names, and of any public project, as every full member's " +
+			"credential does. The record is not the content: an administrator reads none of a private project's issues, " +
+			"documents or sessions unless its list names them.",
 		Handler:     s.getProjectAccess,
 		Read:        readNoHistory,
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
