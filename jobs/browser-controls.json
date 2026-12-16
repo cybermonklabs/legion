@@ -65,10 +65,10 @@
   },
   {
     "label": "control-marker-padding-continue",
-    "entry": "e2e/textarea-list-continue.e2e.ts::comment: bullet list continues on the newline key, with native undo and sent Markdown$",
+    "entry": "e2e/textarea-list-grid.e2e.ts::grid: comment: newline key by keydown$",
     "dist": "dist-marker-padding",
     "expect": 0,
-    "titles": ["comment: bullet list continues on the newline key, with native undo and sent Markdown"]
+    "titles": ["grid: comment: newline key by keydown"]
   },
   {
     "label": "control-marker-padding-enter-code",

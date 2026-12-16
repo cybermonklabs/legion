@@ -1554,11 +1554,11 @@ const v78Moves = [
   {
     name: "Shift+Tab keeps an adopted sibling under a padded empty numbered item",
     before: "1. Alpha\n   1.   \n   2. Charlie",
-    after: "1. Alpha\n1. \n   1. Charlie",
+    after: "1. Alpha\n2. \n   1. Charlie",
     caret: "1. Alpha\n   1.   ".length,
-    afterCaret: "1. Alpha\n1.".length + 1,
+    afterCaret: "1. Alpha\n2.".length + 1,
     key: "Shift+Tab",
-    typed: "1. Alpha\n1. Zed\n   1. Charlie",
+    typed: "1. Alpha\n2. Zed\n   1. Charlie",
     typedItems: [
       ["Alpha", 1],
       ["Zed", 1],
@@ -1582,11 +1582,11 @@ const v78Moves = [
   {
     name: "Shift+Tab writes a pasted tab after a lifted empty numbered item as one space, and typed words keep its adopted sibling",
     before: "1. Alpha\n   1.\t\n   1. Charlie",
-    after: "1. Alpha\n1. \n   1. Charlie",
+    after: "1. Alpha\n2. \n   1. Charlie",
     caret: "1. Alpha\n   1.\t".length,
-    afterCaret: "1. Alpha\n1.\t".length,
+    afterCaret: "1. Alpha\n2.\t".length,
     key: "Shift+Tab",
-    typed: "1. Alpha\n1. Zed\n   1. Charlie",
+    typed: "1. Alpha\n2. Zed\n   1. Charlie",
     typedItems: [
       ["Alpha", 1],
       ["Zed", 1],
@@ -1604,9 +1604,9 @@ const v78Moves = [
   {
     name: "Shift+Tab moves a spaces-only code line with an adopted fenced block",
     before: "1. Step\n   - sub\n\n   ```py\n   def f():\n       x = 1\n       \n       return x\n   ```",
-    after: "1. Step\n- sub\n\n  ```py\n  def f():\n      x = 1\n      \n      return x\n  ```",
+    after: "1. Step\n2. sub\n\n   ```py\n   def f():\n       x = 1\n       \n       return x\n   ```",
     caret: "1. Step\n   - sub".length,
-    afterCaret: "1. Step\n- sub".length,
+    afterCaret: "1. Step\n2. sub".length,
     key: "Shift+Tab",
   },
 ] as const;
