@@ -3084,6 +3084,26 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 }
 
+// A migration login that cannot make roles fails 20261216054103_dispatch_reader_columns where no
+// dispatch_reader exists yet, as on an AWS stack that moved its Dispatch image before it applied
+// the component version whose bootstrap makes the role. The error keeps Postgres's words and says
+// the deployment's bootstrap must make the role before Dispatch boots.
+func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: "42501", Message: "permission denied to create role",
+		Detail: `Only roles with the CREATEROLE attribute may create roles.`}
+	original := fmt.Errorf("apply migration 20261216054103: execute migration: migration 20261216054103_dispatch_reader_columns.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
+	}
+}
+
 // A pg_textsearch migration error keeps Postgres's words and names the server setup needed
 // when the extension is unavailable or its library is not preloaded.
 func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {

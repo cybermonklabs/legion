@@ -30,7 +30,9 @@ var dispatchReaderWithheld = []string{
 // readerProbe is one transaction, rolled back when the test ends, that holds a role of its own
 // with the membership of dispatch_reader that a read login has (INHERIT TRUE). CREATE ROLE is
 // transactional, and a role is the server's, not the database's, so nothing the probe makes
-// outlives the test.
+// outlives the test. The test login takes SET on the role it makes, as ownerlock_fleet_gate_test.go
+// does: on PostgreSQL 16 and later a CREATEROLE login that is no superuser, an issue pod's, gets
+// ADMIN on the role it makes and not SET, and `set role` refuses it (SQLSTATE 42501).
 type readerProbe struct {
 	t      *testing.T
 	tx     pgx.Tx
@@ -46,6 +48,7 @@ func newReaderProbe(t *testing.T, st *Store) *readerProbe {
 	t.Cleanup(func() { _ = tx.Rollback(t.Context()) })
 	p := &readerProbe{t: t, tx: tx, reader: pgx.Identifier{"dispatch_reader_probe_" + uuid.NewString()}.Sanitize()}
 	p.exec("create role " + p.reader + " nologin inherit")
+	p.exec("grant " + p.reader + " to current_user with set true, inherit false")
 	p.exec("grant dispatch_reader to " + p.reader + " with inherit true, set false")
 	return p
 }
@@ -113,6 +116,7 @@ func TestTheReadRoleReadsNoColumnAMigrationDidNotGrant(t *testing.T) {
 	p := newReaderProbe(t, OpenLatestMigratedTestStore(t))
 	control := pgx.Identifier{"dispatch_reader_control_" + uuid.NewString()}.Sanitize()
 	p.exec("create role " + control + " nologin")
+	p.exec("grant " + control + " to current_user with set true, inherit false")
 	p.exec("grant select on all tables in schema public to " + control)
 	p.exec("alter default privileges in schema public grant select on tables to " + control)
 
@@ -302,7 +306,9 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 		t.Fatal("the read enumerated no column of schema public, so it shows nothing")
 	}
 	if len(wrong) > 0 {
-		t.Errorf("of %d columns, dispatch_reader reads a withheld one or cannot read another: %q", seen, wrong)
+		t.Errorf("of %d columns, dispatch_reader reads a withheld one or cannot read another: %q. A column that a migration "+
+			"numbered below %d adds is granted in that version's grants or withheld in dispatchReaderWithheld; once %d is "+
+			"merged, a migration merged later with a lower number is renumbered above it", seen, wrong, dispatchReaderColumnsVersion, dispatchReaderColumnsVersion)
 	}
 	if !slices.Equal(withheldSeen, dispatchReaderWithheld) {
 		t.Errorf("the withheld columns that exist are %q, want each of %q", withheldSeen, dispatchReaderWithheld)
@@ -317,8 +323,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 // TestTheReadRoleRunsTheOperatorsReads: a member of dispatch_reader runs the reads production's
 // operators make with the read login: their documented examples, their check of the vacuum
 // sessions' tables, and the reads their image build records and their CI fixtures make. Each names
-// its columns, as a reader of a table with a withheld column must, but for a SELECT * of a table
-// whose every column is granted.
+// its columns, as a reader of a table with a withheld column must, but for a SELECT * of
+// issues, whose every column is granted. That read fails once a later migration adds a column to
+// issues and grants it no SELECT: grant the column in that migration, or withhold it on purpose and
+// name it in this read.
 func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 	t.Parallel()
 	p := newReaderProbe(t, OpenLatestMigratedTestStore(t))

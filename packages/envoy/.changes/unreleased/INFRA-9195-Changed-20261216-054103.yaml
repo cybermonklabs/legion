@@ -5,7 +5,9 @@ body: |-
   grants it, so a new secret column is never readable by default. The migration keeps every column
   the production read login read before, but the token hashes, the GitHub and refresh tokens and the
   state of an unfinished GitHub link, and it ends the table grants and the default privilege a
-  deployment gave the role. An AWS deployment's bootstrap makes the role before Dispatch boots.
+  deployment gave the role. An AWS deployment's bootstrap makes the role before Dispatch boots, so
+  an AWS stack applies this component version before it moves `image` to this release; a Dispatch
+  that boots first fails with `permission denied to create role`, which its log explains.
 time: 2026-12-16T05:41:03Z
 custom:
   Issue: INFRA-9195

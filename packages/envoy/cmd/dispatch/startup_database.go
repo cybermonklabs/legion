@@ -302,6 +302,11 @@ func defaultWebDistDir(configured string) (string, error) {
 //     which this application's migration role is not) must create the extension before this
 //     Dispatch ever boots against this database - a one-time ops dependency, not a bug in the
 //     migration retried;
+//   - a missing CREATEROLE where the read role dispatch_reader does not exist yet
+//     (20261216054103_dispatch_reader_columns.up.sql makes it where it is missing): the
+//     deployment's bootstrap must make the role before this Dispatch boots, as the AWS component's
+//     does (infra/aws/dispatch_bootstrap.sh.tmpl), so a stack applies that component version
+//     before it moves its image to a release that holds the migration;
 //   - pg_textsearch (20261208053027_pg_textsearch.up.sql) on a server that ships none (0A000,
 //     `extension "pg_textsearch" is not available`) or that does not preload its library (P0001,
 //     raised by the extension's own script: "pg_textsearch library not loaded"): the server must
@@ -333,6 +338,14 @@ func explainMigrateError(err error) error {
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
+			err,
+		)
+	case pgErr.Code == insufficientPrivilege && pgErr.Message == "permission denied to create role":
+		return fmt.Errorf(
+			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
+				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
+				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
+				"release; not something retrying the migration fixes)",
 			err,
 		)
 	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
