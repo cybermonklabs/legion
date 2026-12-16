@@ -1282,6 +1282,62 @@ func TestARestartHandsOverOnceAnAgentsFrameAStopAnsweredNotTaken(t *testing.T) {
 	}
 }
 
+// A person's Send whose first attempt a UserPromptSubmit hook dropped is refused on that drop, so
+// its client sends its next attempt under a UUID of its own; the journal holds the first attempt's
+// handover. After a crash, Claude Code runs the Send once. A restart that judges that handover as
+// one Claude Code may have taken finds no row of it and no model response after it, and hands it
+// over once more, while the client's next attempt runs as well. The hook drops the Send only at
+// Claude Code's first read of it, so every later read, the restarted Claude Code's among them,
+// runs it.
+func TestAPersonsSendDecidedNotTakenRunsOnceAcrossARestartAndItsNextAttempt(t *testing.T) {
+	const script = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,result:other:1"
+	line := func(uuid string) map[string]any {
+		return map[string]any{"id": "dispatch-person", "uuid": uuid, "legacy_uuid": dispatchUUID, "message": "dispatch-person",
+			"content": script, "take_receipts": true}
+	}
+	files := &journalFiles{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.journalFile = files.open }, "-p", "--session-id", sessionID)
+	first := r.dialInbox()
+	first.writeLine(line(exactUUID))
+	// The step ends with a result that does not name the line, which holds the marked line
+	// undecided; the read after it finds the hook's removal, which refuses the attempt on the
+	// receipts connection, the refusal its client sends the next attempt at.
+	first.answeredUndecidedWithin("dispatch-person")
+	within(t, r, "the first attempt refused on the hook's drop", func() bool {
+		refused := r.journalHolds(JournalRefused, exactUUID)
+		return refused != nil && refused.Drop == droppedByHook && r.journalHolds(JournalHandover, exactUUID) != nil
+	})
+	if take := r.journalHolds(JournalTake, exactUUID); take != nil {
+		t.Fatalf("the journal holds a take of the dropped attempt: %+v", take)
+	}
+	if n := r.writes(exactUUID); n != 1 {
+		t.Fatalf("the killed bridge wrote the first attempt %d times, want once", n)
+	}
+	// The restarted Claude Code starts with the first one's read of the message, so the hook's
+	// drop does not come again.
+	var played []string
+	for _, l := range strings.Split(r.recorded(), "\n") {
+		if strings.HasPrefix(l, "played ") {
+			played = append(played, l+"\n")
+		}
+	}
+	again := r.crashed(files, nil, func(cfg *Config) {
+		if err := os.WriteFile(envValue(cfg.Env, "FAKE_CLAUDE_RECORD"), []byte(strings.Join(played, "")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	next := again.dialInbox()
+	next.writeLine(line(exactRetryUUID))
+	if got, ok := next.answerWithin(10 * time.Second); !ok || got.ID != "dispatch-person" || !got.OK && got.Code != codeTakeUnrecorded {
+		t.Fatalf("the next attempt was answered %+v (answered %t) within 10s, want taken; the bridge logged:\n%s", got, ok, again.log)
+	}
+	runs := func() int { return again.writes(exactUUID) + again.writes(exactRetryUUID) }
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return runs() > 1 }) || runs() != 1 {
+		t.Fatalf("after the hook dropped its first attempt the restarted Claude Code read the Send %d times, want once; the restarted bridge logged:\n%s\nClaude Code read:\n%s",
+			runs(), again.log, claudeRead(again.recorded()))
+	}
+}
+
 // A stop whose turn ends by its own result, not interrupted, as the stop presses is answered
 // nothing: it did not take, so its intent for a Send a restart left owed goes with that answer, and
 // the owed Send's read that succeeds after it decides the Send as if no stop had come, handing it
