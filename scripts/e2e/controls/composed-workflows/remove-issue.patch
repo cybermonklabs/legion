@@ -7,7 +7,7 @@
 -        "issue": {
 -          "kind": "issue",
 -          "since": 17,
--          "creatable_since": 19
+-          "creatable_since": 20
          }
        },
        "since": 3,

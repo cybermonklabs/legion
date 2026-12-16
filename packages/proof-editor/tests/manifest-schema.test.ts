@@ -254,8 +254,12 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 });
 
 /** The version from which an editor creates a task's size: the version that creates check's
- *  branches, above this manifest's. */
+ *  branches, which this manifest's version reaches. */
 const sizeCreatableSince = 19;
+
+/** The manifest as the build before the one that creates size serves it: it reads size and
+ *  creates none. */
+const beforeSizeManifest = { ...manifest, version: sizeCreatableSince - 1 } as BlockSchema;
 
 test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
   const task = manifest.types.find((type) => type.name === "plan_task");
@@ -268,7 +272,7 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     since: 16,
     creatable_since: sizeCreatableSince,
   });
-  expect(manifest.version).toBeLessThan(sizeCreatableSince);
+  expect(manifest.version).toBeGreaterThanOrEqual(sizeCreatableSince);
   const reader = await createHeadlessProof({ blockSchema: manifest });
   for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
@@ -340,7 +344,8 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     },
     { blockSchema: older }
   );
-  // This manifest's editor writes skills and docs and refuses a size it cannot create yet.
+  // The editor of the version before writes skills and docs and refuses a size it cannot create
+  // yet.
   await withMarksEditor(
     ":::plan_task{#task}\nBody.\n:::",
     ({ handle, view }) => {
@@ -350,9 +355,9 @@ test("task skills and docs are created at 16, size is read from 16 and created f
       ).toBe(true);
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBeNull();
     },
-    { blockSchema: manifest }
+    { blockSchema: beforeSizeManifest }
   );
-  // The editor of the version that creates size writes it, as the plain integer.
+  // This manifest's editor creates size, as the plain integer.
   await withMarksEditor(
     ":::plan_task{#task}\nBody.\n:::",
     ({ handle, view }) => {
@@ -360,7 +365,7 @@ test("task skills and docs are created at 16, size is read from 16 and created f
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
       expect(handle.getMarkdown()).toContain('size="90"');
     },
-    { blockSchema: { ...manifest, version: sizeCreatableSince } }
+    { blockSchema: manifest }
   );
   // That editor keeps a stored count outside the bound when it sets another attribute of the task,
   // writes it as the plain count, and sets no count outside the bound.
@@ -378,17 +383,26 @@ test("task skills and docs are created at 16, size is read from 16 and created f
       }
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(12000);
     },
-    { blockSchema: { ...manifest, version: sizeCreatableSince } }
+    { blockSchema: manifest }
   );
 });
 
-test("an editor of this manifest refuses a change of a size a task holds as a build of 16 stored it, and keeps that size", async () => {
+test("an editor of the version before size's refuses a change of a size a task holds as a build of 16 stored it and keeps that size, and this manifest's editor changes it", async () => {
   await withMarksEditor(
     ':::plan_task{#task size="90m"}\nBody.\n:::',
     ({ handle, view }) => {
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
       expect(() => handle.setBlockAttributes("task", { size: 45 })).toThrow();
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
+    },
+    { blockSchema: beforeSizeManifest }
+  );
+  await withMarksEditor(
+    ':::plan_task{#task size="90m"}\nBody.\n:::',
+    ({ handle, view }) => {
+      expect(handle.setBlockAttributes("task", { size: 45 })).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(45);
+      expect(handle.getMarkdown()).toContain('size="45"');
     },
     { blockSchema: manifest }
   );
@@ -402,8 +416,6 @@ function taskSizes(doc: ProseMirrorNode): Record<string, unknown> {
   });
   return sizes;
 }
-
-const sizeCreatableManifest = { ...manifest, version: sizeCreatableSince } as BlockSchema;
 
 test("from the version that creates size, a paste sets a size only as a whole number of minutes from 1 to the bound", async () => {
   // A paste brings a new block, so it sets every size it carries, and reads it as pmdoc's write
@@ -440,7 +452,7 @@ test("from the version that creates size, a paste sets a size only as a whole nu
       for (const size of refused) paste(size);
       for (const { written } of minutesAttributeValues.valid) paste(written);
     },
-    { blockSchema: sizeCreatableManifest }
+    { blockSchema: manifest }
   );
   const want: Record<string, Record<string, unknown>> = {};
   for (const size of refused) {
@@ -472,7 +484,7 @@ test("an editor of the version that creates size loads a stored size as its coun
           above: MINUTES_ATTRIBUTE_MAX + 1,
         });
       },
-      { blockSchema: sizeCreatableManifest, access }
+      { blockSchema: manifest, access }
     );
   }
 });

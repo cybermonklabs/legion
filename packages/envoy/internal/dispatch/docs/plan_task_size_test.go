@@ -19,9 +19,26 @@ import (
 // sizedTasks is a plan of two tasks, a and b, which the tests below give sizes in the room.
 const sizedTasks = ":::plan_task{#a}\nFirst task.\n:::\n\n:::plan_task{#b}\nSecond task.\n:::\n\nNotes.\n"
 
-// heldSizeRefusal is the refusal of a write that changes the size task a holds where this build
+// heldSizeRefusal is the refusal of a write that changes the size task a holds where the build
 // cannot create size (pmdoc's heldMinutesRefusal), as a format of the count it holds.
 const heldSizeRefusal = `typed block "a" of type "plan_task" holds attribute "size" as %d, and this Dispatch build cannot change it yet`
+
+// beforeTheSizeRaise installs, until t ends, the manifest of the build before the raise that
+// creates plan_task's size: block schema 18, which reads a size and creates none. This build, at
+// 19, creates size, so a test of what a build that cannot create size does runs under it. The
+// manifest is process-wide, so a test that calls it is not parallel.
+func beforeTheSizeRaise(t *testing.T) {
+	t.Helper()
+	manifest, err := pmdoc.ManifestAsOfForTest(18)
+	if err != nil {
+		t.Fatalf("build the manifest of block schema 18: %v", err)
+	}
+	restore, err := pmdoc.UseManifestForTest(manifest)
+	if err != nil {
+		t.Fatalf("install the manifest of block schema 18: %v", err)
+	}
+	testcleanup.Add(t, restore)
+}
 
 // setLiveAttribute sets attribute name of the top-level block id names to value, straight into
 // the room as a browser's update reaches it: the room judges no element or value of it, so a test
@@ -87,13 +104,13 @@ func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 // A whole-document upload over an open anchor first writes its target into a scratch document,
 // where it marks each anchor again (ReplaceText). That document starts empty, so the target is
 // judged against itself there, the parse having judged it against the document: an upload that
-// repeats the size its task holds is taken, and keeps it. Before the raise that creates size, a
-// stored size="90m" stays in that form; in a process that creates what the manifest stages, as the
-// build that creates size does, a stored count of 0, which a version-16 build stored as 0m and no
-// write may set, stays as size="0". Each upload changes another paragraph, and the comment's mark
-// stands on its quote again.
+// repeats the size its task holds is taken, and keeps it. Before the raise that creates size
+// (beforeTheSizeRaise), a stored size="90m" stays in that form; in a build that creates size, a
+// stored count of 0, which a version-16 build stored as 0m and no write may set, stays as
+// size="0". Each upload changes another paragraph, and the comment's mark stands on its quote
+// again.
 func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
-	// Not parallel: a case makes the process create what the manifest stages (CreateStagedForTest).
+	// Not parallel: a case installs the manifest of the build before the raise (beforeTheSizeRaise).
 	for _, test := range []struct {
 		name    string
 		minutes float64
@@ -104,8 +121,8 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 		{"a stored 0m where the build creates size", 0, true, `size="0"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if test.staged {
-				testcleanup.Add(t, pmdoc.CreateStagedForTest())
+			if !test.staged {
+				beforeTheSizeRaise(t)
 			}
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
@@ -165,7 +182,8 @@ func TestABuildThatCreatesSizeRefusesTheMFormOnlyInTheTextAWriteBrings(t *testin
 // mints names no size the write sets. The room stays up, and the settlement's version holds each
 // task with its size in the stored form.
 func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it installs the manifest of the build before the raise (beforeTheSizeRaise).
+	beforeTheSizeRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
@@ -190,7 +208,8 @@ func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
 // against that stamped tree (finishBatch), so the id it mints names no size the write sets. Both
 // sizes are kept. An edit that changes a task's size is still refused, naming the count it holds.
 func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it installs the manifest of the build before the raise (beforeTheSizeRaise).
+	beforeTheSizeRaise(t)
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("with a precondition %t", conditional), func(t *testing.T) {
 			t.Parallel()
@@ -236,7 +255,8 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 // write). An upload that changes either size, gives the first the copy's or swaps the two is
 // refused, naming the count the task's own block holds, and leaves the document as it was.
 func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it installs the manifest of the build before the raise (beforeTheSizeRaise).
+	beforeTheSizeRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
@@ -299,10 +319,11 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 
 // Two plan_tasks share an id, the first holding no size and the copy 45. An upload giving the
 // first the copy's size sets a size on a block that holds none, which its pairing with the first
-// block of that id finds: it is refused saying this build reads size but cannot write it yet, and
-// the document is left as it was.
+// block of that id finds: a build before the raise refuses it, saying it reads size but cannot
+// write it yet, and the document is left as it was.
 func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsRefused(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it installs the manifest of the build before the raise (beforeTheSizeRaise).
+	beforeTheSizeRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
@@ -325,11 +346,14 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsRefused(t *testing.T) {
 }
 
 // An upload of a plan's own text beside a browser's copy of a sized task, which repeats the task's
-// id and size, is taken. The parse's id repair keeps the id for the first block in document order,
-// and the upload's write keeps the copy's size under the id it gives the copy (writeJudged).
+// id and size, is taken by a build before the raise. The parse's id repair keeps the id for the
+// first block in document order, and the upload's write keeps the copy's size under the id it
+// gives the copy (writeJudged).
 func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
-	// (pmdoc.SetBlockIDGenerator in installCounterIDs).
+	// (pmdoc.SetBlockIDGenerator in installCounterIDs), and installs the manifest of the build
+	// before the raise (beforeTheSizeRaise).
+	beforeTheSizeRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, sizedTasks)
@@ -356,12 +380,13 @@ const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 // An accepted suggestion is a write, so until the raise that creates size it sets and changes no
 // size: a heading that splits a sized task leaves a second block of the task's id holding the size,
 // at a place where no block of that id held one, and a rewrite of the first of two copies of a task
-// under its id with the copy's size changes the size that first copy holds. Each is refused naming
-// replace_with with the refusal's own words, an INVALID_OP the route answers as 400, and leaves the
-// document as it was. The same split of a task that holds no size is taken, and both are taken in a
-// process that creates what the manifest stages, as the build of the raise does.
+// under its id with the copy's size changes the size that first copy holds. Under the manifest of
+// the build before the raise (beforeTheSizeRaise) each is refused naming replace_with with the
+// refusal's own words, an INVALID_OP the route answers as 400, and leaves the document as it was.
+// The same split of a task that holds no size is taken, and both are taken by this build, which
+// creates size.
 func TestAnAcceptThatSetsOrChangesASizeIsRefusedUntilTheRaise(t *testing.T) {
-	// Not parallel: a case makes the process create what the manifest stages (CreateStagedForTest).
+	// Not parallel: a case installs the manifest of the build before the raise (beforeTheSizeRaise).
 	splitTask := func(minutes any) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, artifactID string) {
 			seedServiceText(t, service, artifactID, splitPlan)
@@ -401,8 +426,8 @@ func TestAnAcceptThatSetsOrChangesASizeIsRefusedUntilTheRaise(t *testing.T) {
 			blocks: copiedBlocks, sizes: []string{"45", "45"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if test.staged {
-				testcleanup.Add(t, pmdoc.CreateStagedForTest())
+			if !test.staged {
+				beforeTheSizeRaise(t)
 			}
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour

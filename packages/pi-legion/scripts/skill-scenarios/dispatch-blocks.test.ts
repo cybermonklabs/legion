@@ -2106,16 +2106,18 @@ test("the fork-copy glue selects buildable forms and refuses another signature",
 });
 
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
-// refuses a plan task's size the held document stores and this build cannot write, so the anchor
-// answers that refusal where Dispatch marks the quote. Negative control: the fork-copy glue's
+// refuses a plan task's size the held document stores and a build of 18 cannot write, so the
+// anchor answers that refusal where Dispatch marks the quote. Negative control: the fork-copy glue's
 // declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live)
 // in place of UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which
 // then reads the anchor's refusal.
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
-  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  // A build of 18, the version before 19, which creates size, reads a size and writes none, so a
+  // document holds one only as a version-16 build stored it: its count followed by `m`, which the
+  // held text keeps. This build's parser under its own manifest at 18 is such a build.
+  const embedded = caseBlockSchema(JSON.parse(built.embeddedSchema())).staged;
+  const parser = built.under({ ...embedded, version: 18 });
   const plan = (size: string) => `:::plan_task{#task${size}}\nRead the issue's open asks.\n:::\n`;
-  // This build reads a size and writes none, so a document holds one only as a version-16 build
-  // stored it: its count followed by `m`, which the held text keeps.
   expect(isRefusal(parser.seed(plan("")))).toBe(false);
   expect(isRefusal(parser.seed(plan(' size="90m"')))).toBe(true);
   const document = parser.blocks(plan(' size="90m"'));
