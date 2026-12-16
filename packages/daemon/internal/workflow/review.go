@@ -945,23 +945,31 @@ func (e *Engine) byReviewer(review intake.PullRequestReview, reviewerSession str
 	return e.byReviewApp(review.Author) && reviewerSession != "" && review.LegionSession() == reviewerSession
 }
 
+// reviewerDecides says whether review is the reviewer's own review-App session (byReviewer) and
+// may decide its round as that: never under Config.CommentReviews, where the reviewer submits a
+// COMMENT on GitHub and its verdict at its completion decides the round.
+func (e *Engine) reviewerDecides(review intake.PullRequestReview, reviewerSession string) bool {
+	return !e.cfg.CommentReviews && e.byReviewer(review, reviewerSession)
+}
+
 // DecidesRound says whether review may decide a review round: it is the reviewer's own review-App
-// session (byReviewer, with reviewerSession as ReviewerSession reads it), or its author has write
-// access or higher to the repository, which intake read from GitHub before the fact reached this
-// transaction (intake.ResolveAuthorCanWrite, for a webhook's review and the daemon's own read of a
-// pull request's reviews alike). On a public repository any account can review a pull request, so
-// anyone else's review decides nothing. GitHub's 404, or a 403 that is not its rate limit, reads as
-// no write access; any other failed read is retried before the review reaches here. A review-App
+// session (reviewerDecides, with reviewerSession as ReviewerSession reads it), or its author has
+// write access or higher to the repository, which intake read from GitHub before the fact reached
+// this transaction (intake.ResolveAuthorCanWrite, for a webhook's review and the daemon's own read
+// of a pull request's reviews alike). On a public repository any account can review a pull request,
+// so anyone else's review decides nothing. GitHub's 404, or a 403 that is not its rate limit, reads
+// as no write access; any other failed read is retried before the review reaches here. A review-App
 // review that is not the reviewer's own session decides nothing either, in the reviewer's first
-// round as in every later one: it is set aside, not counted as a writer's - the daemon never asks
-// GitHub about the review App's own login (daemon's reviewerCanWrite) - or dropped as a
-// stranger's. It is the half of the whole judgement (RefusesRound) that answers for who wrote a
-// review. A refusal it leaves stands at every head (RefusedAtEveryHead), since an account's
-// standing and a session's claim are not things the record's next head changes, save one: a
-// review-App review that comes while the reviewer's claim records no session waits
-// (RefusedWhileNoSession), since the session the claim records later says whose it is.
+// round as in every later one, and under Config.CommentReviews no review-App review decides at all:
+// it is set aside, not counted as a writer's - the daemon never asks GitHub about the review App's
+// own login (daemon's reviewerCanWrite) - or dropped as a stranger's. It is the half of the whole
+// judgement (RefusesRound) that answers for who wrote a review. A refusal it leaves stands at every
+// head (RefusedAtEveryHead), since an account's standing, a session's claim and the project's
+// review_on_github are not things the record's next head changes, save one: a review-App review
+// that comes while the reviewer's claim records no session waits (RefusedWhileNoSession), since the
+// session the claim records later says whose it is.
 func (e *Engine) DecidesRound(review intake.PullRequestReview, reviewerSession string) bool {
-	return e.byReviewer(review, reviewerSession) || review.AuthorCanWrite
+	return e.reviewerDecides(review, reviewerSession) || review.AuthorCanWrite
 }
 
 // RoundRefusal is RefusesRound's answer: why a review must not decide a review round, and how long
@@ -1016,6 +1024,8 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 		switch {
 		case !e.byReviewApp(review.Author):
 			return RoundRefusal{Reason: "its author is neither the review App nor an account with write access to the repository", Lasts: RefusedAtEveryHead}
+		case e.cfg.CommentReviews:
+			return RoundRefusal{Reason: commentReviewsDecideNothing + ", the reviewer's own included", Lasts: RefusedAtEveryHead}
 		case reviewerSession == "":
 			return RoundRefusal{Reason: "the reviewer's claim records no session, so the next read of the pull request's reviews judges it again", Lasts: RefusedWhileNoSession}
 		}
@@ -1094,12 +1104,13 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (cl
 }
 
 // reviewersAnswer says whether fact is the reviewer's answer to a round it completed undecided: a
-// review from the reviewer's own review-App session (byReviewer), more than answerSkew after the
-// completion was applied. A review submitted before the completion but delivered after it is not,
-// since the completion comes through the API and the review by webhook; nor is one with no
-// submission time, or anyone else's, the review App's other sessions included.
+// review from the reviewer's own review-App session that may decide its round (reviewerDecides),
+// more than answerSkew after the completion was applied. A review submitted before the completion
+// but delivered after it is not, since the completion comes through the API and the review by
+// webhook; nor is one with no submission time, or anyone else's, the review App's other sessions
+// included, nor any under Config.CommentReviews, where no review of the review App decides.
 func (e *Engine) reviewersAnswer(fact intake.PullRequestReview, reviewer record.PhaseRow, reviewerSession string) bool {
-	return e.byReviewer(fact, reviewerSession) && fact.SubmittedAt.After(reviewer.CompletedAt.Add(answerSkew))
+	return e.reviewerDecides(fact, reviewerSession) && fact.SubmittedAt.After(reviewer.CompletedAt.Add(answerSkew))
 }
 
 func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) (intake.Result, error) {
@@ -1628,7 +1639,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, false, row, pr)}
 			}
 			if own && row.HandoffCommit != row.Decision.Head {
-				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: personApprovalUnreadReason(row, *pr)}
+				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: e.personApprovalUnreadReason(row, *pr)}
 			}
 		}
 		switch pr.State {
@@ -1659,11 +1670,15 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	case !completed:
 		return round{}
 	case decided == "":
-		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: undecidedReason(row, *pr)}
+		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: e.undecidedReason(row, *pr)}
 	case classify.ApprovalSetAside(*pr, row.Decision.Head):
+		ends := fmt.Sprintf("only an APPROVE of %s or a REQUEST_CHANGES ends the round", pr.HeadSHA)
+		if e.cfg.CommentReviews {
+			ends = verdictEnds(pr.HeadSHA)
+		}
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA,
-			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so only an APPROVE of %s or a REQUEST_CHANGES ends the round",
-				row.Decision.Head, prName(pr.Repo, pr.Number), pr.HeadSHA, pr.HeadSHA)}
+			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so %s",
+				row.Decision.Head, prName(pr.Repo, pr.Number), pr.HeadSHA, ends)}
 	}
 	return round{}
 }
@@ -1758,21 +1773,41 @@ func (e *Engine) withPull(pulls roundPulls, pr record.PullRequest) roundPulls {
 // head decides (record.ReviewDecision.Person) once the reviewer has completed at another head, or
 // at none: the reviewer has not read the code the person approved, so the completion does not end
 // the round on that approval (reviewRound).
-func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) string {
+func (e *Engine) personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) string {
 	completedAt := row.HandoffCommit
 	if completedAt == "" {
 		completedAt = "no head"
 	}
-	return fmt.Sprintf("a person approved head %s on pull request %s, and the reviewer completed its round at %s, so it has not read the approved code: only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round",
-		row.Decision.Head, prName(pr.Repo, pr.Number), completedAt, pr.HeadSHA)
+	ends := fmt.Sprintf("only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round", pr.HeadSHA)
+	if e.cfg.CommentReviews {
+		ends = verdictEnds(pr.HeadSHA)
+	}
+	return fmt.Sprintf("a person approved head %s on pull request %s, and the reviewer completed its round at %s, so it has not read the approved code: %s",
+		row.Decision.Head, prName(pr.Repo, pr.Number), completedAt, ends)
 }
+
+// verdictEnds is what ends a round stuck on another head's approval under Config.CommentReviews,
+// where the reviewer decides by the verdict of its completion and not on GitHub.
+func verdictEnds(head string) string {
+	return fmt.Sprintf("only the reviewer's verdict at its completion at %s or a REQUEST_CHANGES ends the round", head)
+}
+
+// commentReviewsDecideNothing is what a stuck round's reason says of the review App's reviews
+// under Config.CommentReviews, where the reviewer's verdict at its completion decides its round.
+const commentReviewsDecideNothing = "under review_on_github comment no review of the review App decides a round"
 
 // undecidedReason is what the architect is told of a round its reviewer completed with no review
 // that decided it (stuckUndecided): what would end the round, and, when the daemon set a review
 // aside that would otherwise have decided it, why it did (record.ReviewDecision.Refused).
-func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
-	reason := fmt.Sprintf("the reviewer completed its round on pull request %s with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own session as the review App (its Legion footer naming the session recorded on the reviewer's claim, and naming %s as the head it read: a review-App review whose footer names no head, or another head, is set aside and decides nothing, since GitHub's commit_id for a review moves with the pull request), and a COMMENT decides nothing",
-		prName(pr.Repo, pr.Number), pr.HeadSHA, pr.HeadSHA)
+func (e *Engine) undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
+	var reason string
+	if e.cfg.CommentReviews {
+		reason = fmt.Sprintf("the reviewer completed its round on pull request %s with no verdict that decides it: %s, so only the reviewer's verdict approve or changes at its completion at head %s, or an APPROVE of that head or a REQUEST_CHANGES from an account with write access to the repository, ends the round",
+			prName(pr.Repo, pr.Number), commentReviewsDecideNothing, pr.HeadSHA)
+	} else {
+		reason = fmt.Sprintf("the reviewer completed its round on pull request %s with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own session as the review App (its Legion footer naming the session recorded on the reviewer's claim, and naming %s as the head it read: a review-App review whose footer names no head, or another head, is set aside and decides nothing, since GitHub's commit_id for a review moves with the pull request), and a COMMENT decides nothing",
+			prName(pr.Repo, pr.Number), pr.HeadSHA, pr.HeadSHA)
+	}
 	if row.Decision != nil && row.Decision.Refused != "" {
 		reason += "; a review that would otherwise have decided this round was set aside - " + row.Decision.Refused
 	}

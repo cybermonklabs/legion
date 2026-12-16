@@ -1397,6 +1397,11 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 // but delivered after it, still ends the round. The review App's own reviews decide by its login
 // and the reviewer's session their footers name (byReviewer), never by write access: GitHub gives
 // its bot account no collaborator permission of its own.
+//
+// Under `review_on_github: comment` (Config.CommentReviews) no review of the review App decides,
+// the reviewer's own included: its APPROVE and its REQUEST_CHANGES leave the round as stuck as a
+// stranger's, refused at every head so the daemon's read of the list judges them once, and the
+// architect is told that the reviewer's verdict decides. A writer's review decides as before.
 func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
@@ -1413,31 +1418,55 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 		{name: "a request for changes by an account without write access", author: "a-reader", state: "changes_requested", want: phase.Reviewing},
 		{name: "another App's approval", author: "another-app[bot]", state: "approved", want: phase.Reviewing},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
-			if got := reviewStuckNotices(t, pool); len(got) != 1 {
-				t.Fatalf("the reviewer's completion told the architect %d times (%+v), want once", len(got), got)
+		for _, comment := range []bool{false, true} {
+			want, decision := tc.want, phase.Accepting
+			name := tc.name
+			if comment {
+				name += " under comment reviews"
+				decision = phase.Reviewing
+				if tc.author == testReviewApp {
+					want = phase.Reviewing
+				}
 			}
-			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 8, SubmittedAt: submitted.Add(time.Minute), State: tc.state,
-				CommitID: headOne, Author: tc.author, AuthorCanWrite: tc.canWrite, Body: reviewBodyOf(tc.author, "the review", headOne)})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the review the issue is in %s, want %s", got, tc.want)
-			}
-			if tc.want != phase.Reviewing {
-				return
-			}
-			if got := reviewStuckNotices(t, pool); len(got) != 1 {
-				t.Fatalf("a review that decides nothing told the architect again: %+v", got)
-			}
-			apply("the reviewer's decision", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 7, SubmittedAt: submitted, State: "approved",
-				CommitID: headOne, Author: testReviewApp, Body: reviewBody("the decision", headOne)})
-			if got := issuePhase(t, pool); got != phase.Accepting {
-				t.Fatalf("after the review App's approval the issue is in %s, want accepting", got)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				pool := migratedPool(t)
+				seedReviewOf(t, pool, headOne, "green")
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine.cfg.CommentReviews = comment
+				apply := applyFacts(t, pool, engine)
+				apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
+				told := reviewStuckNotices(t, pool)
+				if len(told) != 1 {
+					t.Fatalf("the reviewer's completion told the architect %d times (%+v), want once", len(told), told)
+				}
+				if verdictDecides := strings.Contains(told[0].Reason, commentReviewsDecideNothing); verdictDecides != comment {
+					t.Errorf("the stuck notice says the reviewer's verdict decides: %t, want %t: %q", verdictDecides, comment, told[0].Reason)
+				}
+				review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 8, SubmittedAt: submitted.Add(time.Minute), State: tc.state,
+					CommitID: headOne, Author: tc.author, AuthorCanWrite: tc.canWrite, Body: reviewBodyOf(tc.author, "the review", headOne)}
+				if comment && tc.author == testReviewApp {
+					refusal := engine.RefusesRound(review, record.PullRequest{HeadSHA: headOne}, "ses-reviewer")
+					if refusal.Reason == "" || refusal.Lasts != RefusedAtEveryHead {
+						t.Errorf("the reviewer's own review under comment reviews is refused %+v, want a refusal at every head", refusal)
+					}
+				}
+				apply("review", review)
+				if got := issuePhase(t, pool); got != want {
+					t.Fatalf("after the review the issue is in %s, want %s", got, want)
+				}
+				if want != phase.Reviewing {
+					return
+				}
+				if got := reviewStuckNotices(t, pool); len(got) != 1 {
+					t.Fatalf("a review that decides nothing told the architect again: %+v", got)
+				}
+				apply("the reviewer's decision", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 7, SubmittedAt: submitted, State: "approved",
+					CommitID: headOne, Author: testReviewApp, Body: reviewBody("the decision", headOne)})
+				if got := issuePhase(t, pool); got != decision {
+					t.Fatalf("after the review App's approval the issue is in %s, want %s", got, decision)
+				}
+			})
+		}
 	}
 }
 

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A project names the review its reviewer submits on GitHub with
+  `projects.<KEY>.review_on_github`: `approve`, the default and today's behaviour, or `comment`.
+  Under `comment` the reviewer's text tells it to submit a `COMMENT` review and send its verdict
+  when it completes, the merger's text asks the reviewer for no approval, and no review of the
+  review App decides a review round or answers a stuck one; the stuck notices say so. This
+  release refuses `comment` at load, naming the key, until the reviewer's completion carries its
+  verdict.
+time: 2026-12-16T09:09:23Z
+custom:
+    Issue: review-on-github

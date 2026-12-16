@@ -30,32 +30,34 @@ var ceilings = map[string]int{
 
 const claudeCodePartCeiling = 2871
 
-// Each composed role text holds at most its ceiling. The test reads sizes only.
+// Each composed role text holds at most its ceiling, under each Review. The test reads sizes only.
 func TestEachComposedRoleTextHoldsItsCeiling(t *testing.T) {
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	for _, c := range everyComposition() {
-		t.Run(c.name, func(t *testing.T) {
-			ceiling, ok := ceilings[c.name]
-			if !ok {
-				t.Fatalf("no ceiling for the composed text of the %s: add one, its size plus 500 bytes", c.name)
-			}
-			paths, err := c.compose(composer)
-			if err != nil {
-				t.Fatalf("compose: %v", err)
-			}
-			text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
-			if err != nil {
-				t.Fatalf("join the parts: %v", err)
-			}
-			size := len(text)
-			t.Logf("%d bytes, ceiling %d", size, ceiling)
-			if size > ceiling {
-				t.Errorf("the composed text of the %s is %d bytes, over its ceiling of %d: shorten it, or raise the ceiling in this change", c.name, size, ceiling)
-			}
-		})
+	for _, review := range reviews {
+		composer, err := NewForReview(t.TempDir(), review)
+		if err != nil {
+			t.Fatalf("NewForReview(%s): %v", review, err)
+		}
+		for _, c := range everyComposition() {
+			t.Run(string(review)+"/"+c.name, func(t *testing.T) {
+				ceiling, ok := ceilings[c.name]
+				if !ok {
+					t.Fatalf("no ceiling for the composed text of the %s: add one, its size plus 500 bytes", c.name)
+				}
+				paths, err := c.compose(composer)
+				if err != nil {
+					t.Fatalf("compose: %v", err)
+				}
+				text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+				if err != nil {
+					t.Fatalf("join the parts: %v", err)
+				}
+				size := len(text)
+				t.Logf("%d bytes, ceiling %d", size, ceiling)
+				if size > ceiling {
+					t.Errorf("the composed text of the %s is %d bytes, over its ceiling of %d: shorten it, or raise the ceiling in this change", c.name, size, ceiling)
+				}
+			})
+		}
 	}
 	for name := range ceilings {
 		found := false

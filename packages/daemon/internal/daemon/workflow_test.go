@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
 // linger_hours and production_check_hours reach the workflow engine as the durations they name, a
@@ -63,6 +64,23 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	want := []planwords.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}
 	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want the five serial steps %+v", got, want)
+	}
+}
+
+// The project's `review_on_github` reaches both of its readers: the engine, where under `comment`
+// no review of the review App decides a round, and the role prompts boot composes, whose
+// reviewer's and merger's texts follow it. A project that leaves it at `approve` gives neither.
+func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Projects: map[string]config.Project{"DEMO": {CommentReviews: true}, "ACME": {}}}
+	for project, want := range map[string]prompts.Review{"DEMO": prompts.ReviewComment, "ACME": prompts.ReviewApprove} {
+		cfg.Project = project
+		if got := engineConfig(cfg, "legion-reviewer[bot]", nil).CommentReviews; got != (want == prompts.ReviewComment) {
+			t.Errorf("%s's engine has comment reviews %t, want %t", project, got, want == prompts.ReviewComment)
+		}
+		if got := promptReview(cfg); got != want {
+			t.Errorf("%s's prompts are composed for %q, want %q", project, got, want)
+		}
 	}
 }
 
