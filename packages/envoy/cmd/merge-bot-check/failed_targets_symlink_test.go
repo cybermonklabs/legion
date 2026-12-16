@@ -49,6 +49,12 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 	write("real/dir/f.txt", "f\n")
 	link("mid", "real/dir")           // an intermediate directory link that a hop's target crosses
 	link("top/l.txt", "../mid/f.txt") // a file link whose target path passes through mid
+	write("b/inner/file.txt", "inner\n")
+	write("b/target.txt", "target\n")
+	write("dir/target.txt", "the path a cleaned target would name\n")
+	link("dir/link", "../b/inner")                // a link a target meets before its ".."
+	link("a/normal", "../dir/link/file.txt")      // the direct path through dir/link: the control
+	link("a/dotdot", "../dir/link/../target.txt") // ".." after dir/link applies to b/inner, not dir
 	for _, tc := range []struct {
 		input   string
 		reached []string
@@ -57,6 +63,8 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 		{"pkg/skills/x/SKILL.md", []string{"pkg/skills/x", "skills/x/SKILL.md"}},
 		{"hop/one.txt", []string{"hop/one.txt", "hop/two.txt", "c/final.txt"}},
 		{"top/l.txt", []string{"top/l.txt", "mid", "real/dir/f.txt"}},
+		{"a/normal", []string{"a/normal", "dir/link", "b/inner/file.txt"}},
+		{"a/dotdot", []string{"a/dotdot", "dir/link", "b/target.txt"}},
 	} {
 		files, missing := checkoutFiles(ws, []string{tc.input})
 		if len(missing) != 0 {

@@ -265,30 +265,29 @@ func executedInputs(executed, tools string) ([]string, error) {
 }
 
 // checkoutFiles is every repository path the paths reach, as mergebot.FailedTarget.Inputs asks
-// (cause.go): each of paths; each symlink a path crosses, with every hop of its chain and every
-// link a hop's target crosses; the file or directory each ends at; and each file under such a
-// directory, through every link inside it. A link is named by the path git records for it, its
-// directory resolved, so a change git lists reaches it. Every path is relative to workspace, and
-// they are sorted; missing names each path that does not exist or cannot be read.
+// (cause.go): each of paths; each symlink met while resolving a path, its links' targets included,
+// component by component as the kernel does; the file or directory each ends at; and each file
+// under such a directory, through every link inside it. A link is named by the path git records
+// for it, its directory resolved, so a change git lists reaches it. Every path is relative to
+// workspace, and they are sorted; missing names each path that does not exist or cannot be read.
 func checkoutFiles(workspace string, paths []string) (files, missing []string) {
 	root, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
 		return nil, paths
 	}
-	w := inputWalk{root: root, seen: map[string]bool{}, walked: map[string]bool{}, chained: map[string]bool{}}
+	w := inputWalk{root: root, seen: map[string]bool{}, walked: map[string]bool{}}
 	for _, p := range paths {
 		w.visit(p)
 	}
 	return slices.Sorted(maps.Keys(w.seen)), w.missing
 }
 
-// inputWalk is checkoutFiles' walk: the paths it reached, the real directories it walked, the
-// paths whose chain it followed, and the paths it could not read.
+// inputWalk is checkoutFiles' walk: the paths it reached, the real directories it walked, and the
+// paths it could not read.
 type inputWalk struct {
 	root    string
 	seen    map[string]bool
 	walked  map[string]bool
-	chained map[string]bool
 	missing []string
 }
 
@@ -301,23 +300,16 @@ func (w *inputWalk) rel(full string) (string, bool) {
 	return filepath.ToSlash(r), true
 }
 
-// physical is p with its directory resolved: the path git records for p itself.
-func (w *inputWalk) physical(p string) (string, bool) {
-	dir, err := filepath.EvalSymlinks(filepath.Join(w.root, path.Dir(p)))
-	if err != nil {
-		return "", false
-	}
-	return w.rel(filepath.Join(dir, path.Base(p)))
-}
+// maxLinks is how many links one path's resolution follows before it stops, as Linux's
+// MAXSYMLINKS, so a cycle ends.
+const maxLinks = 40
 
-// visit adds p, each link it crosses with its chain, the path it ends at, and, where that is a
+// visit adds p, each link met while resolving it, the path it ends at, and, where that is a
 // directory not walked yet, each entry of it by its real path.
 func (w *inputWalk) visit(p string) {
 	w.seen[p] = true
-	parts := strings.Split(p, "/")
-	for i := range parts {
-		w.chain(strings.Join(parts[:i+1], "/"))
-	}
+	links := maxLinks
+	w.follow("", p, &links)
 	real, err := filepath.EvalSymlinks(filepath.Join(w.root, p))
 	if err != nil {
 		w.missing = append(w.missing, p)
@@ -347,41 +339,61 @@ func (w *inputWalk) visit(p string) {
 	}
 }
 
-// chain adds p where it is a link, by its physical path, and each hop of its chain: the path each
-// link's target names, with the chain of every link among that path's parent directories, until a
-// path that is no link or one outside the checkout. It follows each path's chain once, so a cycle,
-// also one through a parent directory, ends.
-func (w *inputWalk) chain(p string) {
-	if w.chained[p] {
-		return
+// follow resolves rest from dir, a real directory of the checkout ("" its root), component by
+// component as the kernel does, and adds each link it meets by its path, which is the path git
+// records since dir is real. A link is replaced by its target, resolved the same way from the
+// link's own directory, so a link the target names before a ".." is met and followed first, and
+// ".." takes the parent of the real directory reached. It returns the real path reached (the
+// unresolved rest joined on where a component does not exist), and false where the path leaves
+// the checkout, a link cannot be read, or more than links links would be followed.
+func (w *inputWalk) follow(dir, rest string, links *int) (string, bool) {
+	parts := strings.Split(rest, "/")
+	for i, part := range parts {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if dir == "" {
+				return "", false
+			}
+			if dir = path.Dir(dir); dir == "." {
+				dir = ""
+			}
+			continue
+		}
+		next := path.Join(dir, part)
+		info, err := os.Lstat(filepath.Join(w.root, next))
+		if err != nil {
+			return path.Join(append([]string{next}, parts[i+1:]...)...), true
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			dir = next
+			continue
+		}
+		w.seen[next] = true
+		if *links == 0 {
+			return "", false
+		}
+		*links--
+		target, err := os.Readlink(filepath.Join(w.root, next))
+		if err != nil {
+			return "", false
+		}
+		from := dir
+		if filepath.IsAbs(target) {
+			inside, ok := strings.CutPrefix(filepath.ToSlash(target), filepath.ToSlash(w.root)+"/")
+			if !ok {
+				return "", false
+			}
+			from, target = "", inside
+		}
+		resolved, ok := w.follow(from, filepath.ToSlash(target), links)
+		if !ok {
+			return "", false
+		}
+		dir = resolved
 	}
-	w.chained[p] = true
-	full := filepath.Join(w.root, p)
-	info, err := os.Lstat(full)
-	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
-		return
-	}
-	link, ok := w.physical(p)
-	if !ok {
-		return
-	}
-	w.seen[link] = true
-	target, err := os.Readlink(full)
-	if err != nil {
-		return
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(w.root, path.Dir(link), target)
-	}
-	next, ok := w.rel(filepath.Clean(target))
-	if !ok {
-		return
-	}
-	w.seen[next] = true
-	parts := strings.Split(next, "/")
-	for i := range parts {
-		w.chain(strings.Join(parts[:i+1], "/"))
-	}
+	return dir, true
 }
 
 // bazelPackages is every package of the checkout: each directory of a tracked BUILD or BUILD.bazel
