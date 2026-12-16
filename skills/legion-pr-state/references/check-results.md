@@ -67,10 +67,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Read its report with `wait` before proceeding.
    A cleanup that can affect one of those checks is not neutral for this procedure.
    If neutrality is uncertain or disputed, or behaviour changes, return the change to implementation.
-   The tester writes its `test` handoff with the cleanup in `failures`.
-   Then it uses `request_backward_move` to return the issue to `implementing`.
-   The `reason` of that move names the cleanup commit and the neutrality report.
-   The reviewer requests changes.
+   The tester lists the cleanup in `failures` and returns the issue by `request_backward_move`, naming the cleanup commit and the report; the reviewer requests changes.
    In the one pass after the third round, they give the change to the implementer on Envoy instead.
    Run no check on that rejected own commit as a substitute for returning it.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
