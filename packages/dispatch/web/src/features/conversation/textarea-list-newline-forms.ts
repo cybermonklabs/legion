@@ -2,7 +2,7 @@ import { boxBlocks, isEmptyItemChain, sourceLine } from "./textarea-list-box-rea
 import type { SourceEdit } from "./textarea-list-edits";
 import { holdsWords, markerToken, quotedBlankLine } from "./textarea-list-marker";
 import type { Named, Readings } from "./textarea-list-newline-contract";
-import { boxAlone, previousSibling, type ReadBlock, taskState } from "./textarea-list-readback";
+import { boxAlone, type ReadBlock, sibling, taskState } from "./textarea-list-readback";
 import {
   type Block,
   emptyItemChain,
@@ -80,7 +80,7 @@ function runTop(
     if (top !== undefined) break;
     const item = block;
     if (box.find((each) => each.holder === item)?.kind === "paragraph") break;
-    const prior = previousSibling(box, block);
+    const prior = sibling(box, block, -1);
     block = prior?.kind === "listItem" ? prior : block.holder;
   }
   return top;
@@ -156,7 +156,7 @@ function absorbedLines(
 ): Set<number> {
   const lines = new Set<number>();
   const own = affected.map((block) => lineStart(text, block.at));
-  for (const block of [...affected, ...affected.map((each) => previousSibling(box, each))]) {
+  for (const block of [...affected, ...affected.map((each) => sibling(box, each, -1))]) {
     const words =
       block?.kind === "paragraph"
         ? block
@@ -240,7 +240,7 @@ export function blankForms(
     paragraph !== undefined &&
     emptyPlace <= (paragraph.wordsAt ?? paragraph.at);
   const previous = [...affected, ...(movesParagraph ? [paragraph] : [])].map((block) => {
-    const prior = previousSibling(box, block);
+    const prior = sibling(box, block, -1);
     if (prior === undefined || prior.kind === "listItem") return prior;
     if (prior === paragraph) return undefined;
     return box
@@ -270,7 +270,7 @@ export function blankForms(
   const absorbed = absorbedLines(text, before, affected, edits);
   const places = [
     emptyPlace,
-    ...affected.flatMap((block) => [block.at, previousSibling(box, block)?.at, block.holder?.at]),
+    ...affected.flatMap((block) => [block.at, sibling(box, block, -1)?.at, block.holder?.at]),
   ];
   const reached = places.flatMap((at) => {
     const words = at === undefined ? undefined : wordsHolding(text, raw, lineStart(text, at));

@@ -157,3 +157,17 @@ test("Shift+Tab over a selection of words below a bare marker keeps their task",
   if (editor === undefined || editor === "kept") throw new Error("The editor moved no item");
   expect(tasks(moved)).toEqual(tasks(editor));
 });
+
+// A box alone below a bare marker, with no words after it, is no task GFM reads, but words: Tab
+// then writes the space after the marker it moves, as for any bare marker, wherever
+// the caret stands on the marker line, and GFM reads the same words.
+for (const caret of [16, 17]) {
+  test(`Tab writes the space after a bare marker over a box alone: at ${caret}`, () => {
+    const text = "- Al0x\n  - Xx2x\n-\n  [x]";
+    const edit = listTabEdit(text, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(text, edit);
+    expect(moved).toBe("- Al0x\n  - Xx2x\n  - \n    [x]");
+    expect(tasks(moved)).toEqual(tasks("- Al0x\n  - Xx2x\n  -\n    [x]"));
+  });
+}

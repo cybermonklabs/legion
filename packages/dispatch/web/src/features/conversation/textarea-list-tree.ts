@@ -269,7 +269,7 @@ export function itemAt(nodes: readonly Block[], at: number): Item | undefined {
 
 /** Each list item of `nodes`, in document order, and whether it stands in another item: a quote
  *  or a footnote's definition starts afresh, as `locate` counts an item's parent. */
-function* itemsInItems(
+export function* itemsInItems(
   nodes: readonly Block[],
   inItem = false
 ): Generator<{ readonly item: Item; readonly nested: boolean }> {

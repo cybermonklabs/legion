@@ -4,7 +4,7 @@ import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { codeSpanAt } from "./textarea-list-inline";
 import { lineColumn, markerAt, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
 import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
-import { markerLineBox, opensItemContent } from "./textarea-list-place";
+import { markerLineBox, opensTaskWords } from "./textarea-list-place";
 import {
   type Block,
   emptyItemChain,
@@ -14,7 +14,7 @@ import {
   lineStart,
   markdownBlocks,
 } from "./textarea-list-reading";
-import { holdsBlocks, inParagraph } from "./textarea-list-tree";
+import { holdsBlocks, inParagraph, itemsInItems } from "./textarea-list-tree";
 
 /**
  * Where the newline key puts a backslash, or another escape, at the start of a line of the item it
@@ -437,18 +437,14 @@ function shiftedItemEscapes(
   }
 }
 
-/** `item`, an item of the box's reading, and each item it holds, through each block that holds
- *  blocks (`holdsBlocks`), in document order. */
-function heldItems(item: Item): Item[] {
-  const items: Item[] = [];
-  const visit = (blocks: readonly Block[]) => {
-    for (const block of blocks) {
-      if (block.type === "listItem") items.push(block);
-      if (holdsBlocks(block)) visit(block.children);
-    }
-  };
-  visit([item]);
-  return items;
+/** Whether an edit among `edits` already writes a character of `at` to `last`, or puts a backslash
+ *  right before `at`: an opening there stays as that edit writes it. */
+function covered(edits: readonly SourceEdit[], at: number, last = at): boolean {
+  return edits.some(
+    (edit) =>
+      (edit.start <= last && at < edit.end) ||
+      (edit.start === at && edit.end === at && edit.text === "\\")
+  );
 }
 
 /** GFM reads `[\t]` as a task's box only where its tab takes one column, so a line of the split
@@ -470,20 +466,15 @@ function tabBoxSpellings(
   const placed = placeAfter(edits);
   const written = editedText(text, edits);
   let lineCaret = caret;
-  for (const item of heldItems(found.item)) {
+  const items = [found.item, ...Array.from(itemsInItems(found.item.children), (each) => each.item)];
+  for (const item of items) {
     const first = item.children[0];
     const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
     const end = first?.position?.end.offset;
     const itemAt = item.position?.start.offset;
     if (at === undefined || end === undefined || itemAt === undefined) continue;
-    if (!text.startsWith("[\t]", at) || !opensItemContent(text, itemAt, at)) continue;
-    if (!/^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(text.slice(at + TASK_BOX_WIDTH, end))) continue;
-    const rewritten = edits.some(
-      (edit) =>
-        (edit.start <= at + 1 && at < edit.end) ||
-        (edit.start === at && edit.end === at && edit.text === "\\")
-    );
-    if (rewritten) continue;
+    if (!text.startsWith("[\t]", at) || !opensTaskWords(text, itemAt, at, end)) continue;
+    if (covered(edits, at, at + 1)) continue;
     const task = taskBoxAt(text, at, "gfm");
     if (task === taskBoxAt(written, placed(at), "gfm")) continue;
     if (task) {
@@ -520,15 +511,9 @@ function paragraphOpeningEscapes(
   const { aboveWords, found, head, leftLine, nodes, place } = context;
   const openings = paragraphOpeningWords(text, found.item.children, lineStart(text, head.at));
   const splitLine = lineStart(text, place);
-  const covered = (words: number) =>
-    edits.some(
-      (edit) =>
-        (edit.start <= words && words < edit.end) ||
-        (edit.start === words && edit.end === words && edit.text === "\\")
-    );
   let lineCaret = caret;
   for (const { at: words, markers } of openings) {
-    if (covered(words) || words === tagAt) continue;
+    if (covered(edits, words) || words === tagAt) continue;
     const at = placeAfter(edits)(words);
     const box = markers && !aboveWords && lineStart(text, words) > splitLine;
     const [read, kept] = box ? [boxBlocks, boxBlocks] : [markdownBlocks, micromarkBlocks];

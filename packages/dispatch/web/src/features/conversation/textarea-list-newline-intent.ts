@@ -8,7 +8,8 @@ import {
   type SourceEdit,
 } from "./textarea-list-edits";
 import { taskBoxAt } from "./textarea-list-marker";
-import { boxReadsIntent, keepsOtherLines, splitFault } from "./textarea-list-newline-box-check";
+import { boxReadsIntent, keepsOtherLines } from "./textarea-list-newline-box-check";
+import { splitFault } from "./textarea-list-newline-caret-check";
 import type {
   Failure,
   Named,

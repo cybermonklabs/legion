@@ -968,6 +968,52 @@ for (const [text, caret, written] of [
   });
 }
 
+// A task whose box ends its line with a hard break of spaces opens its words with that break. A
+// split right after it, at the end of the box's line or before the words on the next line, leaves
+// the checked item the break, which an empty link keeps a break, and gives the new unchecked item,
+// whose box takes one space, the words, the caret before them, as the editor's Enter does: a word
+// typed there begins the new task's words.
+for (const [text, caret, written] of [
+  ["- [x]  \n  a\n- c", 7, { caret: 21, text: "- [x]  \n  []()\n- [ ] a\n- c" }],
+  ["- [x]  \n  a\n- c", 8, { caret: 21, text: "- [x]  \n  []()\n- [ ] a\n- c" }],
+  ["- [x]  \n  a\n- c", 9, { caret: 21, text: "- [x]  \n  []()\n- [ ] a\n- c" }],
+  ["- [x]  \n  a\n- c", 10, { caret: 21, text: "- [x]  \n  []()\n- [ ] a\n- c" }],
+  ["- [x]  \n  a b\n- c", 10, { caret: 21, text: "- [x]  \n  []()\n- [ ] a b\n- c" }],
+] as const) {
+  test(`the newline key splits after the hard break a task's box opens its words with: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
+// At the end of words that a hard break of spaces ends, in an item whose marker's padding is wider
+// than one space, the key writes the break as a backslash that opens the new item's words, as the
+// editor's Enter does, and the caret stands before it: that break is no blank the key drops.
+for (const [text, caret, written] of [
+  ["-   a  \n    b", 5, { caret: 10, text: "-   a\n-   \\\n    b" }],
+  ["-   a  \n    b", 6, { caret: 10, text: "-   a\n-   \\\n    b" }],
+  ["-  a  \n   b", 4, { caret: 8, text: "-  a\n-  \\\n   b" }],
+  ["-  a  \n   b", 5, { caret: 8, text: "-  a\n-  \\\n   b" }],
+  ["1.  a  \n    b", 5, { caret: 10, text: "1.  a\n2.  \\\n    b" }],
+  ["-   **a  \n    b**", 7, { caret: 16, text: "-   **a**\n-   **\\\n    b**" }],
+  ["> -   a  \n>     b", 7, { caret: 14, text: "> -   a\n> -   \\\n>     b" }],
+  ["[^1]: -   a  \n        b", 11, { caret: 20, text: "[^1]: -   a\n    -   \\\n        b" }],
+] as const) {
+  test(`the newline key writes a hard break that ends the words as a backslash: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
+// A link whose words after the cut are a blank, written `[ ](address)` in the new item, opens the
+// new item's words though they look like a task's box: the caret stands after its opening bracket,
+// before the blank, as in any link, and the word typed there begins the link's words.
+test("the newline key keeps a link's blank in the new item and the caret before it", () => {
+  const text = "9. [Bold](https://x.y)\n10. [| ](https://x.y)\n    more";
+  expect(pressedNewline(text, 29)).toEqual({
+    caret: 49,
+    text: "9. [Bold](https://x.y)\n10. [|](https://x.y)\n11. [ ](https://x.y)\n    more",
+  });
+});
+
 // At the start of a bare web address in bold words, the editor's new item holds the address as a
 // link, and the words typed there stay in it. A word typed before the address in the textarea ends
 // the address, and with it the backslash that let the bold close: the word begins the new item's

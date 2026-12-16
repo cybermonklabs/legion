@@ -9,8 +9,8 @@ import {
   keepsTypedBlocks,
   outline,
   placements,
-  previousSibling,
   type ReadBlock,
+  sibling,
   taskState,
 } from "./textarea-list-readback";
 import { codeFence, lineBreakAfter, lineEndAt, lineStart } from "./textarea-list-reading";
@@ -173,7 +173,7 @@ export function rawReadsNamed(
     ) {
       return false;
     }
-    const own = previousSibling(after.box, block);
+    const own = sibling(after.box, block, -1);
     const kept = own === undefined ? undefined : raw.leaves.get(lineStart(written, own.at));
     if (kept !== undefined && kept.holder !== owner) return false;
     // A supplied item is empty: an item with words of its own is compared by them.
@@ -226,7 +226,7 @@ export function agreedBefore(
   const affected = [names.item, ...names.into, ...names.moved.keys()];
   const compared = new Set([
     ...affected,
-    ...affected.map((block) => previousSibling(before.box, block)),
+    ...affected.map((block) => sibling(before.box, block, -1)),
   ]);
   const excluded = new Set<ReadBlock>();
   const first = new Map<ReadBlock, ReadBlock>();

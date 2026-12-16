@@ -270,8 +270,7 @@ function keptBlanks(
       };
     }
   }
-  const inPadding = padding.length - 1;
-  return { inPadding, keepsBlanks: inPadding > 0, kept, writtenWidth: newWidth };
+  return { inPadding: padding.length - 1, keepsBlanks: false, kept, writtenWidth: newWidth };
 }
 
 /** What the split item's line ends with after the words the split leaves, which end at `cut`
@@ -377,11 +376,12 @@ function reopenedCode(
  *  (`wordsAfterLine`), a link before them, which it holds, and only the marks inside it there.
  *
  *  Words typed at the caret take the blanks kept as the new marker's padding off the new item's
- *  content column, and each column of a later line of a code span past that column is code: a
- *  code span of the new item's words that goes on past its line goes on that line instead, its
- *  fence kept, as GFM reads its code, so GFM reads the editor's code before and after words are
- *  typed (`codeOnOneLine`). A code span split here opens again first in the new item's words
- *  where no mark opens around it (`reopenedCode`). With no mark open again and no task's new box
+ *  content column, or the rest of that padding where the caret stands inside it (`inPadding`),
+ *  and each column of a later line of a code span past that column is code: a code span of the
+ *  new item's words that goes on past its line goes on that line instead, its fence kept, as GFM
+ *  reads its code, so GFM reads the editor's code before and after words are typed
+ *  (`codeOnOneLine`). A code span split here opens again first in the new item's words where no
+ *  mark opens around it (`reopenedCode`). With no mark open again and no task's new box
  *  before them, the words after the caret stand at the start of the new item's content: the blanks
  *  before them, which outside marks hold only spaces and tabs, widen the new marker's padding or
  *  go, and their opening is one the escape pass judges (`newWords`), unless a code span already
@@ -405,7 +405,8 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
   const reopenLater = inner !== undefined && !inner.code && resume === lineEnd;
   const inside = openers.slice(linkOpeners.length);
   const reopen = reopenLater && inside !== "" ? wordsAfterLine(text, lineEnd, /^\s*/) : undefined;
-  const oneLine = keepsBlanks && !reopenLater ? codeSpansPastLine(text, nodes, resume) : [];
+  const oneLine =
+    (keepsBlanks || inPadding > 0) && !reopenLater ? codeSpansPastLine(text, nodes, resume) : [];
   const outerOpeners = openers.slice(0, openers.length - (inner?.code ? inner.open.length : 0));
   const code = reopenedCode(text, context, resume, outerOpeners);
   const reopened = `${outerOpeners}${code.open}`;

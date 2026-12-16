@@ -1,4 +1,5 @@
 import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
+import { type BreakRun, completedBreakRun, splitMarks, unitEdge } from "./textarea-list-inline";
 import {
   blankStart,
   innerLead,
@@ -13,6 +14,7 @@ import {
 import {
   type Block,
   emptyItemChain,
+  type Inline,
   type Item,
   lineEndAt,
   lineStart,
@@ -175,17 +177,19 @@ export function needsSpaceAt(text: string, head: ListMarker, place: number): boo
 }
 
 /** Whether `item`, whose marker `head` reads, opens its words on the line after its marker line
- *  with a task's box at its first content (`opensItemContent`): GFM reads that box as the item's
- *  task box only while nothing follows the marker, so a space a key writes after a bare marker
- *  (`needsSpaceAt`) would make it words. */
+ *  with a task's box that GFM reads as the item's (`opensTaskWords`), words after it: GFM reads
+ *  that box as the item's task box only while nothing follows the marker, so a space a key writes
+ *  after a bare marker (`needsSpaceAt`) would make it words. */
 export function boxOpensBelow(text: string, item: Item, head: ListMarker): boolean {
   const first = item.children[0];
   const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+  const end = first?.position?.end.offset;
   return (
     at !== undefined &&
+    end !== undefined &&
     at > head.end &&
     taskBoxAt(text, at, "gfm") &&
-    opensItemContent(text, head.at, at)
+    opensTaskWords(text, head.at, at, end)
   );
 }
 
@@ -236,6 +240,17 @@ export function opensItemContent(text: string, item: number, at: number): boolea
   );
 }
 
+/** Whether a task's box at `at`, opening the first paragraph of the item whose marker starts at
+ *  `itemAt`, a paragraph that ends at `end`, stands where GFM reads an item's task box: at the
+ *  item's first content (`opensItemContent`), with words after it, on its line or the next
+ *  (`gfmTaskListItem`). Whether GFM reads the bytes there as a box is `taskBoxAt`'s. */
+export function opensTaskWords(text: string, itemAt: number, at: number, end: number): boolean {
+  return (
+    opensItemContent(text, itemAt, at) &&
+    /^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(text.slice(at + TASK_BOX_WIDTH, end))
+  );
+}
+
 /** The task's box that opens the words of `item`, whose marker `head` reads, on the line after a
  *  marker that nothing follows, at the item's first content (`opensItemContent`), with the blanks
  *  after it, where words follow it on its line: where it starts (`at`) and its source (`box`), as
@@ -246,10 +261,8 @@ export function boxBelowMarker(
   item: Item,
   head: ListMarker
 ): { readonly at: number; readonly box: string } | undefined {
-  const first = item.children[0];
-  const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
-  if (at === undefined || at <= head.end || !taskBoxAt(text, at, "gfm")) return undefined;
-  if (!opensItemContent(text, head.at, at)) return undefined;
+  const at = item.children[0]?.position?.start.offset;
+  if (at === undefined || !boxOpensBelow(text, item, head)) return undefined;
   const end = lineEndAt(text, at);
   const blanks = /^[ \t]*/.exec(text.slice(at + TASK_BOX_WIDTH, end))?.[0] ?? "";
   if (blanks === "" || at + TASK_BOX_WIDTH + blanks.length >= end) return undefined;
@@ -279,6 +292,40 @@ export function openingWords(text: string, item: Item, head: ListMarker): number
   // In a task the paragraph CommonMark reads opens with the box, on the marker line.
   const opening = words < head.end && start === words ? afterTaskBox(text, words, end) : start;
   return opening > head.end ? opening : undefined;
+}
+
+/** Where the newline key splits the words `nodes` of `item`, whose marker `head` reads, for a
+ *  caret that stands at `offset` in them: out of a construct the list keys keep whole to its nearer
+ *  edge (`unitEdge`), where a task's box gives the new item a box (`box`, `boxEnd`), out of a mark's
+ *  delimiters (`splitMarks`, `marks`), and past a run of hard breaks it stands right after, at the
+ *  end of the line that run ends (`completedBreakRun`, `completed`), but where a link that closes
+ *  right after the run takes the split past it and keeps the run. The box opens the words on the
+ *  line after the marker (`boxBelowMarker`), at `words`, or on the marker line (`markerLineBox`),
+ *  where the words can open on the next line (`opening`). The newline key's plan sets its cut
+ *  there, and its contract judges that cut from the caret before the key the same way. */
+export function wordsSplitPlace(
+  text: string,
+  item: Item,
+  head: ListMarker,
+  nodes: readonly Inline[],
+  offset: number
+) {
+  const below = boxBelowMarker(text, item, head);
+  const words = below?.at ?? head.wordsStart;
+  const opening = below === undefined ? openingWords(text, item, head) : undefined;
+  const box = below?.box ?? markerLineBox(text, head, opening !== undefined);
+  const boxEnd = words + (box?.length ?? 0);
+  let { marks, place } = splitMarks(
+    text,
+    nodes,
+    unitEdge(text, nodes, offset, box !== undefined, boxEnd)
+  );
+  let completed: BreakRun | undefined = completedBreakRun(text, nodes, place);
+  if (completed !== undefined && completed.place !== place) {
+    ({ marks, place } = splitMarks(text, nodes, completed.place));
+    if (place !== completed.place) completed = undefined;
+  }
+  return { box, boxEnd, completed, marks, opening, place, words };
 }
 
 /** Where a list Tab puts `offset`, on the marker line whose marker `head` reads: as `itemPlace`

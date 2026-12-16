@@ -1,13 +1,6 @@
 import { isEmptyItemChain, sourceLine } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
-import {
-  type BreakRun,
-  completedBreakRun,
-  type Mark,
-  relocatedClose,
-  splitMarks,
-  unitEdge,
-} from "./textarea-list-inline";
+import { type BreakRun, type Mark, relocatedClose } from "./textarea-list-inline";
 import {
   type ListMarker,
   newMarkerColumns,
@@ -16,7 +9,7 @@ import {
 } from "./textarea-list-marker";
 import type { SplitIntent } from "./textarea-list-newline-contract";
 import { type EmptiedLine, emptiedLine, NO_LINE_EDITS } from "./textarea-list-newline-empty";
-import { boxBelowMarker, markerLineBox, openingWords } from "./textarea-list-place";
+import { wordsSplitPlace } from "./textarea-list-place";
 import { type Block, type Inline, type Item, lineEndAt } from "./textarea-list-reading";
 import type { Located } from "./textarea-list-tree";
 
@@ -205,35 +198,24 @@ export function wordsAfterLine(text: string, lineEnd: number, blanks: RegExp): n
   return text.length;
 }
 
-/** Where the split of the item `located` stands and the task's box it meets (`SplitContext`).
- *  Inside marked words, each mark the caret stands in closes before the new line and opens again
- *  after the new marker (`splitMarks`). A caret at the end of the line that a hard break ends
- *  stands after it, the later edge where both are as near, so the split is there too
- *  (`completedBreakRun`), but a link that closes right after the run takes the split past it, and
- *  keeps the run. `breakOpens` is whether a task's box alone on its line followed by a hard break
- *  of spaces, as `[X]   ` over a later line, opens GFM's words with that break: a split at the
- *  marker line's end or on the next line stands after it, so the split item keeps the break, and
- *  its box with it, and the new box takes one space. A caret before that line's end stands at the
- *  start of the words, before the break. A task's box that opens the words on the line after a
- *  marker that nothing follows (`boxBelowMarker`) is the item's box as one on its marker line is,
- *  and the words start there (`words`). */
+/** Where the split of the item `located` stands and the task's box it meets (`SplitContext`), as
+ *  the shared place rule gives it (`wordsSplitPlace`): inside marked words, each mark the caret
+ *  stands in closes before the new line and opens again after the new marker, and a caret at the
+ *  end of the line that a hard break ends stands after it, where a link that closes right after
+ *  the run does not take the split past it. `breakOpens` is whether a task's box alone on its line
+ *  followed by a hard break of spaces, as `[X]   ` over a later line, opens GFM's words with that
+ *  break: a split at the marker line's end or on the next line stands after it, so the split item
+ *  keeps the break, and its box with it, and the new box takes one space. A caret before that
+ *  line's end stands at the start of the words, before the break. */
 function splitPlace(text: string, located: NewlineItem) {
   const { found, head, nodes, offset, opensWords } = located;
-  const below = boxBelowMarker(text, found.item, head);
-  const words = below?.at ?? head.wordsStart;
-  const opening = below === undefined ? openingWords(text, found.item, head) : undefined;
-  const box = below?.box ?? markerLineBox(text, head, opening !== undefined);
-  const boxEnd = words + (box?.length ?? 0);
-  let { marks, place } = splitMarks(
+  const { box, boxEnd, completed, marks, opening, place, words } = wordsSplitPlace(
     text,
+    found.item,
+    head,
     nodes,
-    unitEdge(text, nodes, offset, box !== undefined, boxEnd)
+    offset
   );
-  let completed = completedBreakRun(text, nodes, place);
-  if (completed !== undefined && completed.place !== place) {
-    ({ marks, place } = splitMarks(text, nodes, completed.place));
-    if (place !== completed.place) completed = undefined;
-  }
   const blankMarkerLine = head.empty && place <= head.end;
   const startOfWords =
     box === undefined ? boxEnd : Math.min(boxEnd, words + box.trimEnd().length + 1);

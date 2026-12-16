@@ -9,7 +9,12 @@ import {
   taskBoxAt,
   taskBoxState,
 } from "./textarea-list-marker";
-import { afterTaskBox, markerLineBox, opensItemContent } from "./textarea-list-place";
+import {
+  afterTaskBox,
+  markerLineBox,
+  opensItemContent,
+  opensTaskWords,
+} from "./textarea-list-place";
 import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
 import { holdsBlocks } from "./textarea-list-tree";
 
@@ -69,27 +74,28 @@ export interface ReadBlock {
   readonly words: string | undefined;
 }
 
-/** The block right before `block` in its holder among `blocks`, a reading's; undefined where it
- *  stands first there. The newline key's check 2 compares it with each block the intent names. */
-export function previousSibling(
+/** The block `step` places after `block` in its holder among `blocks`, a reading's, or before it
+ *  where `step` is negative; undefined where none stands there. The newline key's check 2 compares
+ *  the block right before each block the intent names. */
+export function sibling(
   blocks: readonly ReadBlock[],
-  block: ReadBlock
+  block: ReadBlock,
+  step: number
 ): ReadBlock | undefined {
   const siblings = blocks.filter((each) => each.holder === block.holder);
-  return siblings[siblings.indexOf(block) - 1];
+  return siblings[siblings.indexOf(block) + step];
 }
 
 /** The task state GFM reads for an item whose first block a reading reads as `first` in `text`:
  *  `x` for a checked box and a space for an unchecked one, where that block is a paragraph that
- *  opens with GFM's box (`taskBoxAt`) at the item's first content (`opensItemContent`) and holds
- *  words after it, on its line or the next (`gfmTaskListItem`); none for a heading, which holds no
- *  task, and for any other block. */
+ *  opens with GFM's box (`taskBoxAt`) where GFM reads an item's task box (`opensTaskWords`); none
+ *  for a heading, which holds no task, and for any other block. */
 export function taskState(text: string, first: ReadBlock | undefined): string | undefined {
   if (first?.kind !== "paragraph" || !taskBoxAt(text, first.at, "gfm")) return undefined;
   const item = first.holder;
-  if (item?.kind !== "listItem" || !opensItemContent(text, item.at, first.at)) return undefined;
-  const after = text.slice(first.at + TASK_BOX_WIDTH, first.end);
-  if (!/^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(after)) return undefined;
+  if (item?.kind !== "listItem" || !opensTaskWords(text, item.at, first.at, first.end)) {
+    return undefined;
+  }
   return taskBoxState(text, first.at);
 }
 
