@@ -84,7 +84,7 @@ from pathlib import Path
 
 import yaml
 
-from ci_images import split_reference
+from ci_images import BUILT, row_kind, split_reference
 
 
 class LineLoader(yaml.SafeLoader):
@@ -519,42 +519,38 @@ def joined_lines(text: str):
         yield start, pending.strip()
 
 
-mirror_upstreams: dict[str, str] | None = None
+rows_by_digest: dict[str, tuple[str, str]] | None = None
 
 
-def mirror_rows() -> dict[str, str]:
-    """digest -> upstream or built:<recipe>, from CI_IMAGES. Read once, and only when a FROM
-    names the package: a repository that mirrors or builds nothing never has to hold the file."""
-    global mirror_upstreams
-    if mirror_upstreams is not None:
-        return mirror_upstreams
-    mirror_upstreams = {}
+def mirror_rows() -> dict[str, tuple[str, str]]:
+    """digest -> (kind, source) of its row, as ci_images.row_kind reads it, from CI_IMAGES. Read
+    once, and only when a FROM names the package: a repository that mirrors or builds nothing
+    never has to hold the file."""
+    global rows_by_digest
+    if rows_by_digest is not None:
+        return rows_by_digest
+    rows_by_digest = {}
     if not CI_IMAGES.is_file():
         problems.append(
             f"::error file={CI_IMAGES}::{CI_IMAGES} is missing: it is the one file that says "
             f"which upstream image or repository recipe each {MIRROR_REGISTRY} digest comes from"
         )
-        return mirror_upstreams
+        return rows_by_digest
     content = read_text(CI_IMAGES)
     if content is None:
-        return mirror_upstreams
+        return rows_by_digest
     try:
         document = yaml.safe_load(content)
     except yaml.YAMLError as error:
         problems.append(f"::error file={CI_IMAGES}::{CI_IMAGES} is not valid YAML: {one_line(error)}")
-        return mirror_upstreams
+        return rows_by_digest
     rows = document.get("images") if isinstance(document, dict) else None
     for row in rows or []:
-        if not isinstance(row, dict):
+        kind_and_source = row_kind(row)
+        if kind_and_source is None or not isinstance(row.get("digest"), str):
             continue
-        digest, upstream, built = row.get("digest"), row.get("upstream"), row.get("built")
-        if not isinstance(digest, str):
-            continue
-        if isinstance(upstream, str):
-            mirror_upstreams[digest] = upstream
-        elif isinstance(built, str):
-            mirror_upstreams[digest] = f"built:{built}"
-    return mirror_upstreams
+        rows_by_digest[row["digest"]] = kind_and_source
+    return rows_by_digest
 
 
 for dockerfile in dockerfiles:
@@ -585,17 +581,19 @@ for dockerfile in dockerfiles:
         elif upper.startswith("FROM ") and MIRROR_REGISTRY in stripped.lower():
             image = stripped.split()[1]
             digest = reference_parts(image)[3]
-            upstream = mirror_rows().get(digest) if digest else None
-            if upstream is None:
+            row = mirror_rows().get(digest) if digest else None
+            if row is None:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
                     f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
                     f"its rows, which ci.yaml's ci-images job publishes"
                 )
+                continue
+            kind, upstream = row
             # A built row names no upstream: its Bun is whatever its recipe installs, and that
             # recipe is a *.Dockerfile of this tree, which this loop holds to the pin like any other.
-            elif (
-                not upstream.startswith("built:")
+            if (
+                kind != BUILT
                 and "oven/bun" in upstream.lower()
                 and not bun_tag_is_pinned(upstream, pinned)
             ):
