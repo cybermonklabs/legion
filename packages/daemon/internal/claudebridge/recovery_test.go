@@ -803,10 +803,10 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
 			inbox.refusedAs("send", codeTranscriptUnread)
-			r.waitFor("the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+			within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
 			r.owedWait(1, rereadDelay)
 			clock.raise(rereadDelay)
-			r.logged("the read of the restored transcript failed again")
+			r.owedReadEnds(1, true)
 			if n := r.writes(dispatchUUID); n != 0 {
 				t.Fatalf("the owed Send was handed over %d times while reads failed", n)
 			}
@@ -815,20 +815,20 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 			}
 			r.owedWait(2, 2*rereadDelay)
 			clock.raise(rereadDelay + 2*rereadDelay)
-			r.logged("a read of the restored transcript succeeded")
+			r.owedReadEnds(2, false)
 			receipts := r.receiptClient("receipts")
 			switch {
 			case row.found:
-				r.waitFor("the take", func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil })
+				within(t, r, "the take", func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil })
 				receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
 			case row.replay:
-				r.waitFor("the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+				within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
 				r.stepEnds()
 				if !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
 					t.Fatalf("Claude Code did not read the Send's exact line:\n%s", r.recorded())
 				}
 			default:
-				r.waitFor("the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
+				within(t, r, "the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
 				if got := receipts.receipt(JournalAckRefused, "send", dispatchUUID, 1); got.Error != reason {
 					t.Fatalf("the refused receipts line carries %q, want the stop's words %q", got.Error, reason)
 				}

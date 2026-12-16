@@ -646,9 +646,36 @@ func (r *rig) owedWait(n int, want time.Duration) {
 		}
 		return waits
 	}
-	r.waitFor(fmt.Sprintf("wait %d before a read for an owed mark", n), func() bool { return len(waits()) >= n })
+	within(r.t, r, fmt.Sprintf("wait %d before a read for an owed mark", n), func() bool { return len(waits()) >= n })
 	if got := waits()[n-1]; got != want.String() {
 		r.t.Fatalf("the bridge waits %s before read %d for an owed mark, want %v", got, n, want)
+	}
+}
+
+// owedReadEnds waits for the nth read of the restored transcript that the bridge's clock starts for
+// the owed marks a failed read at the restart left (decideOwed) to end, and fails the test unless
+// it failed where failed is set and succeeded where it is not. The read runs apart from the loop,
+// and the bridge sets the wait before the next one as it starts it (rereadOwed), so a row waits for
+// the read's end before it makes the transcript readable and before it raises the clock past that
+// wait: a read still under way could find the transcript either way, and a wait that ends while a
+// read is under way starts none, so the one after it comes twice as late.
+func (r *rig) owedReadEnds(n int, failed bool) {
+	r.t.Helper()
+	ends := func() []bool {
+		var ends []bool
+		for _, line := range strings.Split(r.log.String(), "\n") {
+			switch {
+			case strings.Contains(line, "the read of the restored transcript failed again"):
+				ends = append(ends, true)
+			case strings.Contains(line, "a read of the restored transcript succeeded"):
+				ends = append(ends, false)
+			}
+		}
+		return ends
+	}
+	within(r.t, r, fmt.Sprintf("read %d of the restored transcript for an owed mark to end", n), func() bool { return len(ends()) >= n })
+	if got := ends()[n-1]; got != failed {
+		r.t.Fatalf("read %d of the restored transcript for an owed mark failed %t, want %t; the bridge logged:\n%s", n, got, failed, r.log)
 	}
 }
 

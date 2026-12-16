@@ -1111,7 +1111,7 @@ func (r *rig) failRead(path string, reading *os.File, n int) {
 		r.t.Fatal(err)
 	}
 	finishTranscript(r.t, reading, "")
-	r.waitFor(fmt.Sprintf("failed read %d of the native transcript", n), func() bool {
+	within(r.t, r, fmt.Sprintf("failed read %d of the native transcript", n), func() bool {
 		return strings.Count(r.log.String(), "the read of the native transcript failed") >= n
 	})
 	if err := os.Remove(unreadable); err != nil {

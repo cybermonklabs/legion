@@ -294,7 +294,7 @@ func TestARestartClearsAnOlderCardsHoldUnderItsMessage(t *testing.T) {
 					t.Fatal(err)
 				}
 				clock.raise(rereadDelay)
-				r.logged("a read of the restored transcript succeeded")
+				r.owedReadEnds(1, false)
 			}
 			calls := r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldNone})
 			if record := r.journalHolds(JournalDecided, cardUUID); record == nil || record.Outcome != JournalOutcomeTaken {
