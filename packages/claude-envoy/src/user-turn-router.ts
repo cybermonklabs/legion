@@ -269,12 +269,14 @@ export const NATIVE_WRITE_REFUSED_REPLY =
 
 /** The error reply of a Send whose frame was given up (`UserTurnRouter.answerGivenUp`) after the
  *  Legion bridge's last answer of its line, an answer not taken or the refused line of its hold,
- *  named Claude Code's lasting drop of it (`InboxDrop`), by that drop. A reply without a reason
- *  settles the attempt failed and clears its hold, so no later Send waits behind it. */
+ *  named Claude Code's lasting drop of it (`InboxDrop`), by that drop. The last answer alone
+ *  chooses the text, and earlier offers may have met the other drop, so neither text says how
+ *  often. A reply without a reason settles the attempt failed and clears its hold, so no later
+ *  Send waits behind it. */
 export const GIVEN_UP_REPLIES: Readonly<Record<InboxDrop, string>> = {
-  hook: "Claude Code did not run this message: a hook in the session blocked it each time it was offered. Send it again to run it.",
+  hook: "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it.",
   prompt_check:
-    "Claude Code did not run this message: it refused it each time before the turn began. Send it again to run it.",
+    "Claude Code did not run this message: it refused it before the turn began. Send it again to run it.",
 }
 
 /** The error reply of a Send the Legion bridge withdrew at a Stop, with the Stop's words

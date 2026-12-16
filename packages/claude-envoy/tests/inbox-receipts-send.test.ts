@@ -1599,9 +1599,9 @@ test("a person's Send the bridge refuses with no code counts toward the give-up:
 /** The error reply of a Send the bridge answered not taken at each offer, by the lasting drop its
  *  last answer names: the words the person reads on the Send's card. */
 const GIVEN_UP_REPLIES = {
-  hook: "Claude Code did not run this message: a hook in the session blocked it each time it was offered. Send it again to run it.",
+  hook: "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it.",
   prompt_check:
-    "Claude Code did not run this message: it refused it each time before the turn began. Send it again to run it.",
+    "Claude Code did not run this message: it refused it before the turn began. Send it again to run it.",
 } as const
 
 const LATER = "44444444-4444-4444-8444-444444444444"
