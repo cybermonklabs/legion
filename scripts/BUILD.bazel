@@ -306,6 +306,22 @@ exports_files(
     ],
 )
 
+# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
+        "e2e/controller-exchange.sh",
+        "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
+        "e2e/stage1-skeleton.sh",
+        "e2e/tar-pin.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

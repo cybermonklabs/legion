@@ -328,7 +328,9 @@ go_tagged_test(
 )
 
 # The NATS image pin the envoy-go legs' pull-test-images step reads (its consts input), for their
-# step target (//.github/ci/jobs:envoy-go_steps).
+# step target (//.github/ci/jobs:envoy-go_steps), and that .github/scripts/check-ci-images.sh reads
+# as a file of CI's reach, for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
 # keep
 exports_files(
     [
@@ -336,5 +338,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

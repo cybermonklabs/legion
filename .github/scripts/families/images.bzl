@@ -5,6 +5,56 @@ Each is a target of //.github/scripts: its BUILD.bazel calls images_targets().""
 
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
+# The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the two built
+# images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker and
+# //:github_pgvector_textsearch hold: its REACH, file for file. The package mode reads each for the
+# digests of the package its references pin (rule 9), so a change to any pin reaches the targets
+# below that run that mode, and it refuses a REACH file it cannot read, so a file REACH gains and
+# this list lacks fails that mode by name.
+_CI_IMAGES_REACH = [
+    "dispatch-browser-visual-suite.sh",
+    "dispatch-e2e-prepare.sh",
+    "//packages/daemon:docker/worker.Dockerfile",
+    "//packages/daemon/internal/ompsessions:searchpath_test.go",
+    "//packages/daemon/internal/testnats:nats.go",
+    "//packages/dispatch:e2e/visual-run.sh",
+    "//packages/envoy:docker/Dockerfile",
+    "//packages/envoy:docker/merge-window.Dockerfile",
+    "//packages/envoy-client:test/nats-server.ts",
+    "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
+    "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
+    "//packages/envoy/internal/testnats:nats.go",
+    "//packages/envoy/internal/testpg:testpg.go",
+    "//packages/envoy/internal/tests3:seaweedfs.go",
+    "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+    "//scripts:e2e/automatic-upgrade-kind.sh",
+    "//scripts:e2e/broker-boot-recovery.sh",
+    "//scripts:e2e/controller-exchange.sh",
+    "//scripts:e2e/issue-pod-start-kind.sh",
+    "//scripts:e2e/role-profile-kind.sh",
+    "//scripts:e2e/stage1-skeleton.sh",
+    "//scripts:e2e/tar-pin.sh",
+    "//scripts/e2e/lib:kind-sandbox.sh",
+    "//tools/quality/internal/tools:shellcheck.go",
+    "//tools/quality/internal/tools:sqruff.go",
+]
+
+# What check-ci-images.sh's package mode reads: the image list, the reference grammar, the build
+# workflow and both registered build contexts (rule 10 hashes them), the Bun pin and the worker
+# Dockerfile its rule 3 reads the pinned Bun and Go from (the Dockerfile is in the reach below),
+# and every file of CI's reach, whose pins rule 9 reads.
+_CI_IMAGES_PACKAGE_DATA = [
+    "ci_images.py",
+    "workflow_paths.py",
+    "//.github/actions:tree",
+    "//:.bun-version",
+    "//:.github/ci-images.yaml",
+    "//:.github/workflows/ci-image-build.yaml",
+    "//:github_docker",
+    "//:github_pgvector_textsearch",
+    "//:github_workflows",
+] + _CI_IMAGES_REACH
+
 def images_targets():
     """Declares the targets."""
     # Job test-arm64: the Bun pin check.
@@ -104,38 +154,28 @@ def images_targets():
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow.
+    # .github/workflows/ci-image-build.yaml, the build workflow, and whose pins it reads in every file
+    # of CI's reach.
     harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
-            "ci_images.py",
             "test-lib.sh",
-            "workflow_paths.py",
-            "//:.github/ci-images.yaml",
-            "//:.github/workflows/ci-image-build.yaml",
-            "//:github_docker",
-            "//:github_pgvector_textsearch",
-        ],
+        ] + _CI_IMAGES_PACKAGE_DATA,
     )
 
     # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: both Dockerfile directories and the build workflow.
+    # above does: both Dockerfile directories and the build workflow, and runs the check's package
+    # mode, which reads the pins of every file of CI's reach.
     harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
-            "ci_images.py",
             "mirror-ci-images.sh",
             "test-lib.sh",
-            "workflow_paths.py",
-            "//:.github/ci-images.yaml",
-            "//:.github/workflows/ci-image-build.yaml",
-            "//:github_docker",
-            "//:github_pgvector_textsearch",
-        ],
+        ] + _CI_IMAGES_PACKAGE_DATA,
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
@@ -304,25 +344,20 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: every row of .github/ci-images.yaml is in the package
-    # (`.github/scripts/check-ci-images.sh package`). It asks the package (ghcr.io) for each row
-    # with the crane on PATH (.github/actions/install-crane), and holds each built row to the recipe
-    # ci_images.recipe_sha256 hashes: every file of that row's Dockerfile directory (.github/docker
-    # for the browser image, .github/pgvector-textsearch for the pgvector-textsearch image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow. The copies into the package run
+    # Job test-arm64: every row of .github/ci-images.yaml, and every digest of the package a file of
+    # CI's reach pins, is in the package (`.github/scripts/check-ci-images.sh package`). It asks the
+    # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
+    # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
+    # of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/pgvector-textsearch for the pgvector-textsearch image) and
+    # .github/workflows/ci-image-build.yaml, the build workflow. Every workflow, action and file of
+    # REACH is in its data, so a change to any pin selects it. The copies into the package run
     # outside Bazel, in .github/workflows/image-publish.yaml.
     harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
         args = ["package"],
-        data = [
-            "ci_images.py",
-            "workflow_paths.py",
-            "//:.github/ci-images.yaml",
-            "//:.github/workflows/ci-image-build.yaml",
-            "//:github_docker",
-            "//:github_pgvector_textsearch",
-        ],
+        data = _CI_IMAGES_PACKAGE_DATA,
         tags = ["requires-network"],
     )
 

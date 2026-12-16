@@ -46,11 +46,14 @@ exports_files(
     ],
 )
 
-# The image pull step reads the image pin beside the embedded preparation script.
+# The image pull step reads the image pin beside the embedded preparation script, and
+# .github/scripts/check-ci-images.sh reads it as a file of CI's reach, for that check's package mode
+# and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["seaweedfs.go"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

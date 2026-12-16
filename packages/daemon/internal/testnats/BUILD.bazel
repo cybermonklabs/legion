@@ -65,3 +65,12 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# image constants), for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
+# keep
+exports_files(
+    ["nats.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
