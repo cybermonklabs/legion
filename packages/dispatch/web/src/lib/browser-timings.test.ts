@@ -2706,8 +2706,10 @@ test.each([
 
 /** Makes `pane` the reading column, a scroller 768 px tall from the window's top, with `lead` the
  *  first box it shows, 100 px down its view and 40 px tall: the box the browser anchors the
- *  column's scroll to. Answers how to move `lead` up the view and how to make it taller. */
+ *  column's scroll to. Answers `lead` (`box`), how to move it up the view and how to make it
+ *  taller. */
 function readingColumn(pane: HTMLElement): {
+  readonly box: HTMLElement;
   readonly lift: (by: number) => void;
   readonly grow: (by: number) => void;
 } {
@@ -2720,6 +2722,7 @@ function readingColumn(pane: HTMLElement): {
   lead.getBoundingClientRect = () => new DOMRect(0, top, 200, height);
   pane.prepend(lead);
   return {
+    box: lead,
     grow: (by) => {
       height += by;
     },
@@ -2819,6 +2822,508 @@ test.each([
     });
   }
 );
+
+// What the reading column shows is taken again at each frame the open's watch samples, so content
+// that grew and was painted before a scroll is no growth of the frame that scroll answers: a
+// wheel that moves nothing the column shows is the reader's.
+test("a reader's wheel after the reading column's content grew and was painted names the reader's scroll and no ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const lead = readingColumn(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(250);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    lead.box.append("The words drawn after the column's placement.");
+    lead.grow(30);
+    await mutationsDelivered();
+    frame(266);
+    to(300);
+    top = 0;
+    pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+    pane.scrollTop += 50;
+    lead.lift(50);
+    pane.dispatchEvent(new Event("scroll"));
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { reader_scroll: { at_ms: 200 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// The browser applies a change's anchoring at the first layout after that change, a script's read
+// of the layout among them, and reports its scroll only at the frame after that layout's. A frame
+// the watch samples in between finds the column moved, so the anchoring's scroll is still read
+// against what the column showed before the change: here a box drawn in place of the one it
+// first showed.
+test("the browser's anchoring made before a frame the watch samples and heard after it names neither the reader's scroll nor an ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const lead = readingColumn(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(250);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    const drawn = document.createElement("div");
+    drawn.getBoundingClientRect = () => new DOMRect(0, 100, 200, 40);
+    lead.box.replaceWith(drawn);
+    await mutationsDelivered();
+    frame(266);
+    to(280);
+    // A block put in above the view moves the drawn box down the column's content, and the
+    // browser's anchoring scrolls the column by as far, so the box stands still in the view.
+    const above = document.createElement("div");
+    above.getBoundingClientRect = () => new DOMRect(0, -60, 200, 50);
+    pane.prepend(above);
+    pane.scrollTop += 50;
+    await mutationsDelivered();
+    frame(282);
+    to(300);
+    top = 0;
+    pane.dispatchEvent(new Event("scroll"));
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+/** Makes `pane` the reading column, a scroller 768 px tall from the window's top over 10,000 px of
+ *  content, and answers what lays a box out in it: `height` tall at `offset` down the column's
+ *  content, standing in the view where the column's scroll puts it. Answers the box's place, which
+ *  a row changes as the page's layout would. */
+function laidOutColumn(
+  pane: HTMLElement
+): (box: HTMLElement, offset: number, height: number) => { offset: number; height: number } {
+  pane.setAttribute("data-inbox-pane-scroller", "");
+  pane.getBoundingClientRect = () => new DOMRect(0, 0, 800, 768);
+  Object.defineProperty(pane, "clientHeight", { configurable: true, value: 768 });
+  Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 10_000 });
+  return (box, offset, height) => {
+    const place = { height, offset };
+    box.getBoundingClientRect = () =>
+      new DOMRect(0, place.offset - pane.scrollTop, 400, place.height);
+    return place;
+  };
+}
+
+// CSS Scroll Anchoring takes a focused field that takes typed text, where it is in view, as the
+// anchor before any other box (css-scroll-anchoring-1 §2.1, step 3): a box between the first box
+// in view and the field that gets shorter moves the field, and the browser scrolls the column by
+// as far, while the first box in view stays where it stood down the column's content.
+test.each(["textarea", "content-editable box"] as const)(
+  "the browser's anchoring to a focused %s in the reading column names neither the reader's scroll nor an ambiguous one",
+  async (kind) => {
+    await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+      const layOut = laidOutColumn(pane);
+      const lead = document.createElement("div");
+      const between = document.createElement("div");
+      const field = document.createElement(kind === "textarea" ? "textarea" : "div");
+      if (kind === "content-editable box") field.setAttribute("contenteditable", "true");
+      layOut(lead, 400, 40);
+      const betweenAt = layOut(between, 440, 100);
+      const fieldAt = layOut(field, 600, 40);
+      pane.prepend(lead, between, field);
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      to(210);
+      screen.emit([paintedOutOfView(content, 205)]);
+      to(250);
+      field.focus({ preventScroll: true });
+      moveTheBox(pane, 300);
+      pane.dispatchEvent(new Event("scroll"));
+      to(300);
+      betweenAt.height -= 50;
+      fieldAt.offset -= 50;
+      pane.scrollTop -= 50;
+      top = 0;
+      pane.dispatchEvent(new Event("scroll"));
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+      expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+    });
+  }
+);
+
+// A box the column showed that has left the page says nothing of a scroll, but the deepest box it
+// showed that is still in the page does: the browser anchors to a box inside it, the one put in
+// place of the box that left (a body's formatted blocks, the full stage after the early one, a
+// keyed redraw), so growth above that box grows it with its top still.
+test("an anchoring scroll after the deepest box the reading column showed was replaced names no reader's scroll", async () => {
+  await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+    const layOut = laidOutColumn(pane);
+    const outer = document.createElement("div");
+    const inner = document.createElement("div");
+    const outerAt = layOut(outer, 0, 2_000);
+    layOut(inner, 400, 40);
+    outer.append(inner);
+    pane.prepend(outer);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(250);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    to(300);
+    const formatted = document.createElement("div");
+    layOut(formatted, 450, 40);
+    inner.replaceWith(formatted);
+    outerAt.height += 50;
+    pane.scrollTop += 50;
+    top = 0;
+    pane.dispatchEvent(new Event("scroll"));
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { ambiguous_scroll: { at_ms: 200, limit: "text_anchor" }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+  });
+});
+
+// The browser's clamp of a column whose content got shorter is the page's: it puts the column up
+// to the end of what it now holds.
+test("the browser's clamp of a reading column whose content got shorter names neither the reader's scroll nor an ambiguous one", async () => {
+  await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+    const layOut = laidOutColumn(pane);
+    const lead = document.createElement("div");
+    layOut(lead, 400, 40);
+    pane.prepend(lead);
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 2_000 });
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(250);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    to(300);
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 1_018 });
+    pane.scrollTop = 250;
+    top = 0;
+    pane.dispatchEvent(new Event("scroll"));
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// Chromium makes no later entry for an element it painted out of view, so only an act after that
+// paint can have brought the element into view: an act before it explains nothing, and the open is
+// a missing observation whose cause it does not name.
+test.each([
+  "the reader's scroll",
+  "the reader's resize of the window",
+  "a scroll of the reading column the watch could not tell from anchoring",
+] as const)(
+  "%s before the out-of-view paint of the element in view names no cause of the missing observation",
+  async (act) => {
+    await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+      if (act === "a scroll of the reading column the watch could not tell from anchoring") {
+        readingColumn(pane);
+      }
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      to(202);
+      if (act === "the reader's resize of the window") {
+        window.dispatchEvent(new Event("resize"));
+      } else {
+        if (act === "the reader's scroll") {
+          pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+        }
+        pane.scrollTop += 50;
+        pane.dispatchEvent(new Event("scroll"));
+      }
+      to(210);
+      screen.emit([paintedOutOfView(content, 205)]);
+      to(300);
+      top = 0;
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+        render_source: "frame_bound",
+      });
+      for (const cause of ["reader_scroll", "reader_resize", "ambiguous_scroll"]) {
+        expect(mark).not.toHaveProperty(`missed_paint.${cause}`);
+      }
+    });
+  }
+);
+
+// The open's watch samples the reading column as it arms, at the commit that drew the result, so a
+// scroll heard before the watch's first frame is read against what that commit drew, not against
+// what the column showed before it.
+test("a scroll heard before the open's first frame, after its commit replaced what the reading column showed, names the reader's scroll", async () => {
+  await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+    const layOut = laidOutColumn(pane);
+    const before = document.createElement("div");
+    layOut(before, 400, 40);
+    pane.prepend(before);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    const drawn = document.createElement("div");
+    layOut(drawn, 400, 40);
+    before.replaceWith(drawn);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    pane.scrollTop += 50;
+    top = 0;
+    pane.dispatchEvent(new Event("scroll"));
+    frame(216);
+    frame(232);
+    to(1_232);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { reader_scroll: { at_ms: 110 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// Between the press and the commit that arms the open's watch no frame samples the reading column,
+// so the press's own record samples it after each task that puts boxes into the page or takes them
+// out: what the page draws in the column before the commit, such as a stand-in for a thread still
+// loading, is no growth of the frame a later scroll answers.
+test("a reader's wheel after the reading column's content grew before the open's commit names the reader's scroll and no ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const lead = readingColumn(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    to(201);
+    screen.emit([paintedOutOfView(content, 201)]);
+    lead.box.append(document.createElement("p"));
+    lead.grow(30);
+    await mutationsDelivered();
+    to(203);
+    top = 0;
+    pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+    pane.scrollTop += 50;
+    lead.lift(50);
+    pane.dispatchEvent(new Event("scroll"));
+    to(210);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(1_232);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { reader_scroll: { at_ms: 103 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// The geometry of the forced anchoring sequence as Chromium 156 ran it
+// (`inbox-open-forced.multiprocess.e2e.ts`, `visible-b-after-anchoring`): the page places the
+// column at 1360 px while the root's body is still drawing, so what the column shows then ends at
+// the root; the body is drawn and the root left out of the browser's choice of an anchor, which is
+// then the replies below it. A block put in above the view pushes the replies 316 px down, and the
+// browser scrolls the column to 1676 px before a frame the watch samples and reports it after;
+// then the block and 864 px more of the root go, and the browser scrolls the column back to
+// 496 px, which brings B, painted out of view, into it. Both scrolls are the browser's anchoring.
+test("the forced anchoring sequence's two anchoring scrolls name neither the reader's scroll nor an ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const layOut = laidOutColumn(pane);
+    const thread = document.createElement("div");
+    const root = document.createElement("div");
+    const replies = document.createElement("div");
+    const threadAt = layOut(thread, 0, 1_760);
+    const rootAt = layOut(root, 0, 1_500);
+    const repliesAt = layOut(replies, 1_508, 200);
+    thread.append(root, replies);
+    pane.prepend(thread);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(250);
+    moveTheBox(pane, 1_360);
+    pane.dispatchEvent(new Event("scroll"));
+    to(260);
+    root.append(document.createElement("p"));
+    root.style.overflowAnchor = "none";
+    await mutationsDelivered();
+    frame(266);
+    to(280);
+    const block = document.createElement("div");
+    root.append(block);
+    for (const grown of [threadAt, rootAt]) grown.height += 316;
+    repliesAt.offset += 316;
+    pane.scrollTop = 1_676;
+    await mutationsDelivered();
+    frame(282);
+    to(298);
+    pane.dispatchEvent(new Event("scroll"));
+    to(300);
+    block.remove();
+    for (const shrunk of [threadAt, rootAt]) shrunk.height -= 1_180;
+    repliesAt.offset -= 1_180;
+    pane.scrollTop = 496;
+    top = 57;
+    await mutationsDelivered();
+    frame(316);
+    to(330);
+    pane.dispatchEvent(new Event("scroll"));
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// CSS Scroll Anchoring passes over an absolutely positioned box only where its containing block
+// stands outside the scroller: one placed against a box inside the column, first in view, is the
+// browser's anchor like any other. Placed at the foot of that box, it moves down as the box grows
+// below what else the column shows.
+test("the browser's anchoring to an absolutely positioned box placed inside the reading column names no reader's scroll", async () => {
+  await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+    const layOut = laidOutColumn(pane);
+    const holder = document.createElement("div");
+    const placed = document.createElement("div");
+    const next = document.createElement("div");
+    holder.style.position = "relative";
+    placed.style.position = "absolute";
+    Object.defineProperty(placed, "offsetParent", { configurable: true, value: holder });
+    layOut(holder, 0, 2_000);
+    const placedAt = layOut(placed, 400, 40);
+    layOut(next, 500, 40);
+    holder.append(placed, next);
+    pane.prepend(holder);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(250);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    to(300);
+    placedAt.offset += 50;
+    pane.scrollTop += 50;
+    top = 0;
+    pane.dispatchEvent(new Event("scroll"));
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// CSS Scroll Anchoring measures a box by its scrollable overflow, and Chromium by its border box
+// down to the foot of that overflow where the box lets it show: a box whose border box stands
+// above the view while what spills out of it reaches into the view is looked into, and the
+// browser anchors to what spills, which moves as the box's content grows above it.
+test("the browser's anchoring to a box spilling out of one above the view names no reader's scroll", async () => {
+  await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+    const layOut = laidOutColumn(pane);
+    const short = document.createElement("div");
+    const spill = document.createElement("div");
+    const next = document.createElement("div");
+    short.style.overflowX = "visible";
+    short.style.overflowY = "visible";
+    layOut(short, 0, 250);
+    Object.defineProperty(short, "scrollHeight", { configurable: true, value: 500 });
+    const spillAt = layOut(spill, 400, 40);
+    layOut(next, 250, 400);
+    short.append(spill);
+    pane.prepend(short, next);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(250);
+    moveTheBox(pane, 300);
+    pane.dispatchEvent(new Event("scroll"));
+    to(300);
+    spillAt.offset += 50;
+    pane.scrollTop += 50;
+    top = 0;
+    pane.dispatchEvent(new Event("scroll"));
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
 
 // The page cannot resize the window: a resize before completion is the reader's, and where it
 // brought into view an element Chromium had painted out of view, the open's record names it.

@@ -1,4 +1,5 @@
 import { type ColumnMove, columnMoves } from "../features/inbox/pane-placement";
+import { takesText } from "../features/shell/keymap";
 import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_MISSING,
@@ -43,13 +44,17 @@ export interface ElementPaint extends PerformanceEntry {
 /** What an Inbox press records from the press, before its result watch can arm: every element
  *  entry, when each node was last put into the page, the latest of the reader's own scrolls of
  *  each scroller, each reading column's latest scroll the watch could not tell from the page's,
- *  and the reader's latest resize of the window. `stop` ends the recording. */
+ *  and the reader's latest resize of the window. `sampleColumns` takes again what each reading
+ *  column shows, at the result watch's arming and at each of its frames (`watchReaderActs`); until
+ *  a watch first does, the record samples the columns itself after each task that puts nodes into
+ *  the page or takes them out. `stop` ends the recording. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
   readonly insertions: WeakMap<Node, number>;
   readonly readerScrolls: Map<EventTarget, number>;
   readonly ambiguousScrolls: Map<EventTarget, AmbiguousScroll>;
   readonly readerResize: { at?: number };
+  readonly sampleColumns: () => void;
   readonly stop: () => void;
 }
 
@@ -168,47 +173,102 @@ interface ShownAt {
   readonly height: number;
 }
 
-/** What `column` shows, each where it stands down the column's content: the element the browser
- *  anchors the column's scroll to, as CSS Scroll Anchoring selects it (the first box in the view
- *  in the page's order that the browser may anchor to, taken where the view shows it whole and
- *  else looked into), and each box inside the column around it. Empty where no such box is in
- *  view. */
-function shownIn(column: HTMLElement): ShownAt[] {
+/** What a column shows that the browser may anchor its scroll to (`shownIn`): chains of boxes, each
+ *  from the outer box down to the deepest. */
+type Shown = readonly (readonly ShownAt[])[];
+
+/**
+ * What `column` shows that the browser may anchor its scroll to, each box where it stands down the
+ * column's content, found as CSS Scroll Anchoring finds the anchor (css-scroll-anchoring-1 §2.1)
+ * and as Chromium measures a box for it (`ScrollAnchor::Examine`). One chain starts at the
+ * focused element, where that is an anchor priority candidate: a field that takes typed text
+ * (`takesText`), in view, with no box from it up to the column that the browser passes over. The
+ * other starts at the column. Down from a box, each takes the first box in the page's order that
+ * stands in the view, and looks into it while the view shows it only in part. A box stands in the
+ * view by its border box, down to the foot of its scrollable overflow where it lets its overflow
+ * show. The browser passes over a box with no height, one whose `overflow-anchor` is `none`, a
+ * fixed or sticky one, and an absolutely positioned one whose containing block (`offsetParent`)
+ * stands outside the column.
+ *
+ * Unlike the browser, the walk takes no run of text, takes a box whose `display` is `inline` as a
+ * box, does not look into a box whose `display` is `contents`, looks for an absolutely positioned
+ * box only under its DOM parent, and takes no `scroll-padding` off the view. Where the browser
+ * anchors to text, or to a box inside one the walk took, the box the walk took changes height
+ * with its top still (`text_anchor`).
+ */
+function shownIn(column: HTMLElement): ShownAt[][] {
   const top = column.getBoundingClientRect().top + column.clientTop;
   const bottom = top + column.clientHeight;
-  const shown: ShownAt[] = [];
-  for (let box: Element | undefined = column; box !== undefined; ) {
-    const inside: Element = box;
-    box = undefined;
-    for (const child of inside.children) {
-      const rect = child.getBoundingClientRect();
-      if (rect.height <= 0 || rect.bottom <= top || rect.top >= bottom) continue;
-      const { overflowAnchor, position } = getComputedStyle(child);
-      if (
-        overflowAnchor === "none" ||
-        position === "absolute" ||
-        position === "fixed" ||
-        position === "sticky"
-      ) {
-        continue;
+  const placed = (element: Element, rect: DOMRect): ShownAt => ({
+    element,
+    height: rect.height,
+    offset: rect.top - top + column.scrollTop,
+  });
+  const passedOver = (element: Element, style: CSSStyleDeclaration): boolean =>
+    style.overflowAnchor === "none" ||
+    style.position === "fixed" ||
+    style.position === "sticky" ||
+    (style.position === "absolute" &&
+      !(
+        element instanceof HTMLElement &&
+        element.offsetParent !== null &&
+        column.contains(element.offsetParent)
+      ));
+  /** Where the view shows `element` at all, its border box and whether the view shows it whole. */
+  const inView = (element: Element): { rect: DOMRect; whole: boolean } | undefined => {
+    const rect = element.getBoundingClientRect();
+    let foot = rect.bottom;
+    let style: CSSStyleDeclaration | undefined;
+    const overflowFoot = rect.top + element.clientTop + element.scrollHeight;
+    if (overflowFoot > foot) {
+      style = getComputedStyle(element);
+      if (style.overflowX === "visible" && style.overflowY === "visible") foot = overflowFoot;
+    }
+    if (foot <= rect.top || foot <= top || rect.top >= bottom) return;
+    if (passedOver(element, style ?? getComputedStyle(element))) return;
+    return { rect, whole: rect.top >= top && foot <= bottom };
+  };
+  const chain = (from: Element, shown: ShownAt[]): ShownAt[] => {
+    for (let box: Element | undefined = from; box !== undefined; ) {
+      const inside: Element = box;
+      box = undefined;
+      for (const child of inside.children) {
+        const seen = inView(child);
+        if (seen === undefined) continue;
+        shown.push(placed(child, seen.rect));
+        if (!seen.whole) box = child;
+        break;
       }
-      shown.push({
-        element: child,
-        height: rect.height,
-        offset: rect.top - top + column.scrollTop,
-      });
-      if (rect.top < top || rect.bottom > bottom) box = child;
-      break;
+    }
+    return shown;
+  };
+  const chains: ShownAt[][] = [];
+  const field = document.activeElement;
+  if (field !== null && field !== column && column.contains(field) && takesText(field)) {
+    let viable = true;
+    for (let box = field.parentElement; box !== null && box !== column; box = box.parentElement) {
+      if (passedOver(box, getComputedStyle(box))) {
+        viable = false;
+        break;
+      }
+    }
+    const seen = viable ? inView(field) : undefined;
+    if (seen !== undefined) {
+      const first = [placed(field, seen.rect)];
+      chains.push(seen.whole ? first : chain(field, first));
     }
   }
-  return shown;
+  chains.push(chain(column, []));
+  return chains;
 }
 
 /** A reading column as the reader's record reads it at each of its scrolls: what moved it other
- *  than the page, and what it showed after its last scroll. */
+ *  than the page, where it stood at its last scroll heard, and what it showed when last sampled
+ *  while it stood there. */
 interface WatchedColumn {
   readonly moved: () => ColumnMove | undefined;
-  shown: readonly ShownAt[];
+  top: number;
+  shown: Shown;
 }
 
 /** A scroll of the reading column the watch could not tell from the page's own or the reader's,
@@ -228,15 +288,18 @@ interface ReaderActs {
 }
 
 /** What moved `column` by `by` where the page did not write it, read against `was`, what it showed
- *  after its scroll before: the browser's anchoring, where something it showed moved down its
- *  content by as far as the column moved, so it stands where it stood in the view; somebody else,
- *  where nothing it showed moved at all; else one of the limits of `INBOX_AMBIGUOUS_SCROLL`. */
+ *  before the change this scroll answers: the browser's anchoring, where something it showed moved
+ *  down its content by as far as the column moved, so it stands where it stood in the view;
+ *  somebody else, where nothing it showed moved at all; else one of the limits of
+ *  `INBOX_AMBIGUOUS_SCROLL`. A box that has left the page says nothing; the deepest box of a chain
+ *  still in it changing height with its top still is `text_anchor`, since the browser may have
+ *  anchored to text inside it, or to a box put in it in place of one that left. */
 function columnScrollCause(
   column: HTMLElement,
-  was: readonly ShownAt[],
+  was: Shown,
   by: number
 ): "anchoring" | "other" | InboxAmbiguousScrollLimit {
-  const kept = was.filter(({ element }) => element.isConnected);
+  const kept = was.flat().filter(({ element }) => element.isConnected);
   if (kept.length === 0) return INBOX_AMBIGUOUS_SCROLL.firstScroll;
   let shifted = false;
   for (const { element, offset } of kept) {
@@ -245,14 +308,24 @@ function columnScrollCause(
     if (Math.abs(moved) >= 1) shifted = true;
   }
   if (shifted) return INBOX_AMBIGUOUS_SCROLL.mixedFrame;
-  const deepest = was.at(-1);
-  if (
-    deepest?.element.isConnected === true &&
-    Math.abs(deepest.element.getBoundingClientRect().height - deepest.height) >= 1
-  ) {
-    return INBOX_AMBIGUOUS_SCROLL.textAnchor;
+  for (const chain of was) {
+    let deepest: ShownAt | undefined;
+    for (const shown of chain) if (shown.element.isConnected) deepest = shown;
+    if (
+      deepest !== undefined &&
+      Math.abs(deepest.element.getBoundingClientRect().height - deepest.height) >= 1
+    ) {
+      return INBOX_AMBIGUOUS_SCROLL.textAnchor;
+    }
   }
   return "other";
+}
+
+/** The reader's record as `watchReaderActs` keeps it: what takes again what each reading column
+ *  shows, and what stops the recording. */
+interface ReaderWatch {
+  readonly sampleColumns: () => void;
+  readonly stop: () => void;
 }
 
 /**
@@ -265,16 +338,24 @@ function columnScrollCause(
  * clamp of a column whose content got shorter, and its scroll anchoring (`columnScrollCause`). A
  * scroll it cannot tell from anchoring is ambiguous, except a first one behind the reader's input.
  * A scroll of any other scroller is the reader's where it follows their wheel, touch, scroll key
- * the page did not take, or press on a scrollbar by less than a smooth scroll lasts. Answers what
- * stops the recording.
+ * the page did not take, or press on a scrollbar by less than a smooth scroll lasts.
+ *
+ * A column's scroll is read against what it showed just before the change that scroll answers,
+ * which its callers keep current by sampling the columns (`sampleColumns`): the press's record
+ * after each task that puts nodes into the page or takes them out until the open's watch arms, and
+ * the watch as it arms and at each of its frames.
  */
-function watchReaderActs(root: ParentNode, acts: ReaderActs): () => void {
+function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
   let inputAt = Number.NEGATIVE_INFINITY;
   let dragging = false;
   // A column put into the page since the watch began stood at its top before its first scroll.
-  const columns = new WeakMap<Element, WatchedColumn>();
+  const columns = new Map<HTMLElement, WatchedColumn>();
   for (const column of root.querySelectorAll<HTMLElement>(READING_COLUMN)) {
-    columns.set(column, { moved: columnMoves(column), shown: shownIn(column) });
+    columns.set(column, {
+      moved: columnMoves(column),
+      shown: shownIn(column),
+      top: column.scrollTop,
+    });
   }
   const input = () => {
     inputAt = performance.now();
@@ -304,12 +385,13 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): () => void {
   const columnScrolled = (column: HTMLElement, at: number) => {
     let watched = columns.get(column);
     if (watched === undefined) {
-      watched = { moved: columnMoves(column, 0), shown: [] };
+      watched = { moved: columnMoves(column, 0), shown: [], top: 0 };
       columns.set(column, watched);
     }
     const move = watched.moved();
     const was = watched.shown;
     watched.shown = shownIn(column);
+    watched.top = column.scrollTop;
     if (move === undefined || move.clamped) return;
     const cause = columnScrollCause(column, was, move.by);
     if (cause === "anchoring") return;
@@ -329,6 +411,18 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): () => void {
       acts.scrolls.set(target, at);
     }
   };
+  // Chromium makes a change's scroll anchoring, and any clamp of the column, in the first layout
+  // after that change, a script's read of the layout among them (`Document::UpdateStyleAndLayout`),
+  // and dispatches that scroll only at the animation frame after the next frame's layout
+  // (`PaintLayerScrollableArea::UpdateScrollOffset`). Reading where a column stands lays the page
+  // out first, so a column found where its last scroll left it has no such scroll still to come,
+  // and what it shows now is what the next one answers; one found elsewhere keeps what it showed
+  // before it moved, for that scroll to be read against.
+  const sampleColumns = () => {
+    for (const [column, watched] of columns) {
+      if (column.isConnected && column.scrollTop === watched.top) watched.shown = shownIn(column);
+    }
+  };
   const resized = () => {
     acts.resize.at = performance.now();
   };
@@ -346,11 +440,14 @@ function watchReaderActs(root: ParentNode, acts: ReaderActs): () => void {
   }
   // Heard as it bubbles out, once the page has taken the key or let it scroll.
   window.addEventListener("keydown", key);
-  return () => {
-    for (const [type, listener] of captured) {
-      window.removeEventListener(type, listener as EventListener, true);
-    }
-    window.removeEventListener("keydown", key);
+  return {
+    sampleColumns,
+    stop: () => {
+      for (const [type, listener] of captured) {
+        window.removeEventListener(type, listener as EventListener, true);
+      }
+      window.removeEventListener("keydown", key);
+    },
   };
 }
 
@@ -488,18 +585,28 @@ export class BrowserDraws {
   holdInboxPaints(root: ParentNode & Node): InboxPaintHold {
     const insertions = new WeakMap<Node, number>();
     const acts: ReaderActs = { ambiguous: new Map(), resize: {}, scrolls: new Map() };
-    const observer = new MutationObserver((records) => noteInsertions(records, insertions));
+    const readerActs = watchReaderActs(root, acts);
+    // Until the result watch arms and samples the columns at its frames, the page can draw into a
+    // column with no frame of the watch's to sample it: a stand-in for the result still loading.
+    let sampledByWatch = false;
+    const observer = new MutationObserver((records) => {
+      noteInsertions(records, insertions);
+      if (!sampledByWatch) readerActs.sampleColumns();
+    });
     observer.observe(root, { childList: true, subtree: true });
-    const stopReaderActs = watchReaderActs(root, acts);
     const hold: InboxPaintHold = {
       ambiguousScrolls: acts.ambiguous,
       entries: [],
       insertions,
       readerResize: acts.resize,
       readerScrolls: acts.scrolls,
+      sampleColumns: () => {
+        sampledByWatch = true;
+        readerActs.sampleColumns();
+      },
       stop: () => {
         observer.disconnect();
-        stopReaderActs();
+        readerActs.stop();
       },
     };
     this.#inboxHolds.add(hold);
@@ -651,8 +758,9 @@ export class BrowserDraws {
             resize: held.readerResize,
             scrolls: held.readerScrolls,
           };
-    const stopReaderActs =
+    const readerActs =
       inboxOpen === undefined || held !== undefined ? undefined : watchReaderActs(root, acts);
+    const sampleColumns = held?.sampleColumns ?? readerActs?.sampleColumns;
     const offered: ElementPaint[] = [];
     const offeredOwn = new WeakSet<ElementPaint>();
     const latestInsertion = (element: Element, moment: number) =>
@@ -762,7 +870,7 @@ export class BrowserDraws {
         root.removeEventListener("error", loaded, true);
         root.removeEventListener("transitionend", restyled, true);
         root.removeEventListener("animationend", restyled, true);
-        stopReaderActs?.();
+        readerActs?.stop();
       }
       stopped();
       return true;
@@ -987,22 +1095,38 @@ export class BrowserDraws {
         missing.map(({ element }) => id(element.getAttribute("elementtiming") ?? "")),
         () => 0
       );
-      // The reader's latest own scroll before the last pass of a scroller around an element in
-      // view whose only paint came out of view, the latest such scroll the watch could not tell
-      // from the page's, and the reader's latest resize of the window before it: what brought it
-      // into view.
+      // When Chromium last painted each element in view out of view since it was last put into
+      // the page. It makes no later entry for such an element, so only an act after that paint can
+      // have brought the element into view: the reader's latest own scroll before the last pass of
+      // a scroller around the element, the latest such scroll the watch could not tell from the
+      // page's, and the reader's latest resize of the window.
+      const paintedOut = new Map<Element, number>();
+      for (const { element, reason } of missing) {
+        if (reason === INBOX_OPEN_MISSING.paintedOutOfView) {
+          paintedOut.set(element, Number.NEGATIVE_INFINITY);
+        }
+      }
+      for (const entry of offered) {
+        const { element } = entry;
+        if (element === null || !offeredOwn.has(entry) || !paintedOutOfView(entry)) continue;
+        const at = paintedOut.get(element);
+        if (at === undefined) continue;
+        const inserted = latestInsertion(element, last.at);
+        if (inserted !== undefined && (entry.paintTime ?? entry.renderTime) <= inserted) continue;
+        if (entry.renderTime > at) paintedOut.set(element, entry.renderTime);
+      }
       let scrolledAt: number | undefined;
       let ambiguous: AmbiguousScroll | undefined;
       let resizedAt: number | undefined;
-      for (const { element, reason } of missing) {
-        if (reason !== INBOX_OPEN_MISSING.paintedOutOfView) continue;
-        if (acts.resize.at !== undefined && acts.resize.at <= last.at) resizedAt = acts.resize.at;
+      for (const [element, paintedAt] of paintedOut) {
+        const explains = (at: number) => at > paintedAt && at <= last.at;
+        if (acts.resize.at !== undefined && explains(acts.resize.at)) resizedAt = acts.resize.at;
         for (const [scroller, at] of acts.scrolls) {
-          if (at > last.at || (scroller instanceof Node && !scroller.contains(element))) continue;
+          if (!explains(at) || (scroller instanceof Node && !scroller.contains(element))) continue;
           if (scrolledAt === undefined || at > scrolledAt) scrolledAt = at;
         }
         for (const [scroller, scroll] of acts.ambiguous) {
-          if (scroll.at > last.at || (scroller instanceof Node && !scroller.contains(element))) {
+          if (!explains(scroll.at) || (scroller instanceof Node && !scroller.contains(element))) {
             continue;
           }
           if (ambiguous === undefined || scroll.at > ambiguous.at) ambiguous = scroll;
@@ -1050,6 +1174,7 @@ export class BrowserDraws {
         if (finish() && untilBound(started) === 0) inboxOpen?.overBound();
         return;
       }
+      sampleColumns?.();
       if (completeContent() || frameBound !== undefined || drawing) return;
       const target = firstVisibleTarget(root, selector);
       const draw = bound(target, performance.now(), watch.queue);
@@ -1157,6 +1282,8 @@ export class BrowserDraws {
       root.addEventListener("error", loaded, true);
       root.addEventListener("transitionend", restyled, true);
       root.addEventListener("animationend", restyled, true);
+      // A scroll heard before this watch's first frame answers what the commit that armed it drew.
+      sampleColumns?.();
     }
     // No completion runs synchronously from replay: the first sample judges completeness, once
     // the caller has the watch's cancel handle. All live checks apply.
