@@ -316,15 +316,19 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	return nil
 }
 
-// newReleaseBeforeRig is the store the release before plan step agents leaves, upgraded after the
-// seed of the walk's issue and the control in reviewing on the plan `implementer reviewer`
-// (seedPlanInReviewing), the control's plan rows deleted, with the daemon booted on it at the real
-// Dispatch of this package's tests, and each issue's recorded claims resumed in their sessions.
+// releaseBeforeStepAgents is the last release before a plan step names its agent
+// (20261128145833_plan_step_agent).
+const releaseBeforeStepAgents = "legion-v26.56.0"
+
+// newReleaseBeforeRig is the store the release before plan step agents leaves
+// (releaseBeforeStepAgents), upgraded after the seed of the walk's issue and the control in
+// reviewing on the plan `implementer reviewer` (seedPlanInReviewing), the control's plan rows
+// deleted, with the daemon booted on it at the real Dispatch of this package's tests, and each
+// issue's recorded claims resumed in their sessions.
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
-	st, dsn := storeBefore(t, migrationsFrom(t, planStepAgentMigrationSuffix)...)
+	st, dsn := storeOfRelease(t, releaseBeforeStepAgents)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

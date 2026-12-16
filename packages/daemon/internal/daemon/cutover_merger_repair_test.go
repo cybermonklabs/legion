@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -32,30 +30,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// cutoverRelease is the directory of what this test keeps of legion-v19.57.3, the release the
-// deployments ran when the cutover began: migrations.txt, the name of every migration the tag
-// embeds (jj file list -r legion-v19.57.3 packages/daemon/internal/store/migrations), and the
-// tag's own text of the five migrations of that list whose text main has changed since
-// (cutoverReleaseText).
-const cutoverRelease = "testdata/legion-v19.57.3"
-
-// cutoverReleaseText names the five migrations legion-v19.57.3 shares with this head whose text
-// this head has changed, which the record is built from at the tag's own text (jj file show -r
-// legion-v19.57.3 <path>). Three of them changed only in their comments (0052_dispatch_issues,
-// 0067_phase_assignment and 20261109191929_outbox_write_mark), and they are kept at the tag's text
-// all the same, so the record is built from the tag's own text of every migration it embeds.
-// Every other migration of the tag is applied from the embedded set, whose text for those versions
-// is the tag's.
-var cutoverReleaseText = []string{"0052_dispatch_issues", "0067_phase_assignment",
-	"20261109191929_outbox_write_mark", "20261110225246_backward_moves_and_cap_told",
-	"20261110235320_design_gates_publish"}
+// cutoverRelease is the release the deployments ran when the cutover began, whose record the test
+// builds (storeOfRelease).
+const cutoverRelease = "legion-v19.57.3"
 
 // The daemon's own lines this test reads: the repair's one record per boot (workflow's
 // cutoverMergerRepair, and the daemon's repairCutoverMergers for a boot that finds the repair
@@ -116,13 +98,9 @@ const cutoverEntrySweep = time.Second
 // Migration 20261029120700 moves every such issue to `merging`, where the merger now merges, and
 // writes it no task. Without the repair its pull request waits open with nobody to merge it.
 //
-// The record is built as legion-v19.57.3 leaves it, not as this head would write it. The test
-// applies by hand exactly the migrations the tag embeds (cutoverRelease's migrations.txt), in
-// version order: the five whose text main has changed since at the tag's own text, and the rest
-// from the embedded set. A cut of the embedded set at the tag's newest version would be wrong:
-// this head embeds migrations below that version which the tag does not, because a version is the
-// moment its migration was written and not the moment it merged. The list internal/store's
-// upgrade test applies is no release's either. On that schema the test writes the issues with
+// The record is built as legion-v19.57.3 leaves it, not as this head would write it: on exactly the
+// migrations the tag embeds, at the tag's statements (storeOfRelease). The list internal/store's
+// upgrade test applies is no release's. On that schema the test writes the issues with
 // plain SQL in that release's columns, the phase assignment among them (0067_phase_assignment):
 // each merger's phases row carries the token that release minted when it started the merger on
 // merging, and the merger's claim carries the same token as the one its worker took. Then
@@ -587,13 +565,13 @@ func (r *cutoverRig) mergerRow(t *testing.T, issue cutoverIssue) cutoverMergerRo
 	return row
 }
 
-// newCutoverRig builds the record legion-v19.57.3 leaves (cutoverReleaseStore, seed), brings it to
+// newCutoverRig builds the record legion-v19.57.3 leaves (storeOfRelease, seed), brings it to
 // this head's schema with Store.Migrate, and readies the configuration and every stand-in the
 // daemon boots on. It boots nothing.
 func newCutoverRig(t *testing.T) *cutoverRig {
 	t.Helper()
 	ctx := context.Background()
-	st, dsn := cutoverReleaseStore(t)
+	st, dsn := storeOfRelease(t, cutoverRelease)
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.PostgresDSN = dsn
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
@@ -686,56 +664,6 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.o.beforeStartTask = rig.merging.before
 	rig.results = map[claim.Token]<-chan struct{}{}
 	return rig
-}
-
-// cutoverReleaseStore is a database of this test's own carrying exactly the migrations
-// legion-v19.57.3 embeds, applied by hand in version order (applyMigrationsByHand): the five of
-// cutoverReleaseText at the tag's own text, and every other one from the embedded set. Each name
-// the list holds must be the embedded migration of its version, so a migration renamed or
-// renumbered since the tag is named here rather than applied as something else.
-func cutoverReleaseStore(t *testing.T) (*store.Store, string) {
-	t.Helper()
-	dsn := testdb.Database(t, "legion_cutover")
-	st, err := store.Open(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("open the store legion-v19.57.3 leaves: %v", err)
-	}
-	t.Cleanup(st.Close)
-	listed, err := os.ReadFile(filepath.Join(cutoverRelease, "migrations.txt"))
-	if err != nil {
-		t.Fatalf("read legion-v19.57.3's migration list: %v", err)
-	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	embedded := make(map[int]migrations.Migration, len(all))
-	for _, migration := range all {
-		embedded[migration.Version] = migration
-	}
-	var release []migrations.Migration
-	for _, name := range strings.Fields(string(listed)) {
-		digits, _, _ := strings.Cut(name, "_")
-		version, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("legion-v19.57.3's migration %q names no version: %v", name, err)
-		}
-		migration, ok := embedded[version]
-		if !ok || migration.Name != name+".up.sql" {
-			t.Fatalf("legion-v19.57.3 embeds %s, and this head embeds %q at version %d", name, migration.Name, version)
-		}
-		if slices.Contains(cutoverReleaseText, name) {
-			text, err := os.ReadFile(filepath.Join(cutoverRelease, migration.Name))
-			if err != nil {
-				t.Fatalf("read legion-v19.57.3's text of %s: %v", migration.Name, err)
-			}
-			migration.SQL = string(text)
-		}
-		release = append(release, migration)
-	}
-	slices.SortFunc(release, func(x, y migrations.Migration) int { return cmp.Compare(x.Version, y.Version) })
-	applyMigrationsByHand(t, st, release)
-	return st, dsn
 }
 
 // seed writes the old record with plain SQL in legion-v19.57.3's columns, as that release's
