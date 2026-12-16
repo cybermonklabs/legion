@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
@@ -231,5 +232,82 @@ func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
 	}
 	if got := compiled(t, true, true); len(got) != 1 || !strings.HasSuffix(got[0], "/checks.test") {
 		t.Errorf("after the fill, with an absolute replacement, run's go test compiled %v, want the test main alone", got)
+	}
+}
+
+// The fill also covers the fuzz stage's build and each Go fault's: after it, the fuzz stage's go
+// test compiles nothing, and neither does the go test of a fault that edits the package's own
+// source, in the fault's patched tree. A fault of a property no Go test decides gets no fill. The
+// control is the same two checks on a cache the fill did not fill, which compile both.
+func TestBuildGoLeavesTheFuzzStageAndGoFaultsNothingToCompile(t *testing.T) {
+	compiled := func(t *testing.T, fill bool) (fuzz, fault []string, built string) {
+		t.Helper()
+		s, m, stdout := fixture(t)
+		s.Capture, s.Packages = nil, nil
+		// A module no earlier test built, so the cache holds none of its own entries.
+		unique := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()) + strconv.FormatInt(time.Now().UnixNano(), 10)
+		file(t, s.Root, "go.work", "go 1.21\n\nuse ./mod\n")
+		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n")
+		file(t, s.Root, "mod/checks/logic.go", "package checks\n\nconst V = 1\n\nconst Name = \""+unique+"\"\n")
+		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport \"testing\"\n\n"+
+			"func TestComp(t *testing.T) {\n\tif V != 1 {\n\t\tt.Fatal(Name)\n\t}\n}\n\n"+
+			"func FuzzComp(f *testing.F) {\n\tf.Add(1)\n\tf.Fuzz(func(t *testing.T, n int) { _ = n + V })\n}\n")
+		file(t, s.Root, "faults/edit.patch", "--- a/mod/checks/logic.go\n+++ b/mod/checks/logic.go\n@@ -1,5 +1,5 @@\n package checks\n \n-const V = 1\n+const V = 2\n \n const Name = \""+unique+"\"\n")
+		m.Code = []string{"mod/checks/logic.go"}
+		m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "^TestComp$", Fuzz: "FuzzComp"}}
+		m.Properties = append(m.Properties, manifest.Property{Name: "other", Kind: "hold"})
+		m.Faults = []manifest.Fault{{Name: "edit", Patch: "faults/edit.patch", Violates: "agrees"}, {Name: "elsewhere", Patch: "faults/edit.patch", Violates: "other"}}
+		depth := manifest.Depth{Fuzz: "1s"}
+		m.Depths["ci"] = depth
+		if fill {
+			if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var mu sync.Mutex
+		var packages *[]string
+		s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			test := c.Args[0] == "go" && c.Args[1] == "test"
+			if test {
+				c.Args = slices.Insert(slices.Clone(c.Args), 2, "-x") // -x prints the commands; it keys no action.
+			}
+			out := checker.Capture(ctx, c)
+			for line := range strings.Lines(out.Text + out.Stderr) {
+				var event struct{ ImportPath, Output string }
+				if !test {
+					continue
+				}
+				if json.Unmarshal([]byte(line), &event) == nil {
+					line = event.Output
+				}
+				if strings.Contains(line, "/compile ") {
+					mu.Lock()
+					*packages = append(*packages, cmp.Or(event.ImportPath, strings.TrimSpace(line)))
+					mu.Unlock()
+				}
+			}
+			return out
+		}
+		s.Packages = (&selection.Packages{Root: s.Root, Run: s.Capture}).List
+		packages = &fuzz
+		if row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", depth, true); err != nil || row.Verdict.Status != verdict.Pass {
+			t.Fatalf("fuzz stage: %+v %v", row, err)
+		}
+		packages = &fault
+		rows := s.goFault(t.Context(), m, m.Faults[0], m.GoTests[0], "", "", depth, report.Row{Model: m.ID, Property: "agrees", Stage: "go-tests", Verdict: verdict.Verdict{Status: verdict.Pass}})
+		if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+			t.Fatalf("the fault was not caught: %+v", rows)
+		}
+		return fuzz, fault, stdout.String()
+	}
+	fuzz, fault, built := compiled(t, true)
+	if len(fuzz) != 0 || len(fault) != 0 {
+		t.Errorf("after the fill, the fuzz stage compiled %v and the fault's go test %v, want nothing", fuzz, fault)
+	}
+	if !strings.Contains(built, " ./checks fuzz FuzzComp in ") || !strings.Contains(built, " ./checks fault edit in ") || strings.Contains(built, "fault elsewhere") {
+		t.Errorf("the fill's builds: %s", built)
+	}
+	if fuzz, fault, _ := compiled(t, false); len(fuzz) == 0 || len(fault) == 0 {
+		t.Errorf("control: without the fill, the fuzz stage compiled %v and the fault's go test %v, so this test cannot see a compile", fuzz, fault)
 	}
 }

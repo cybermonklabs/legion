@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// build-go fills a Go build cache with what run's Go tests compile, so a leg that restores the
-// cache compiles only what changed since the fill. No workflow at this head runs it.
+// build-go fills a Go build cache with what run's Go tests compile (Runner.BuildGo), so a run that
+// starts from the cache compiles only what changed since the fill. The airlock model's Bazel cache
+// action (//packages/envoy/internal/cipher/proxyrules:airlock_go_cache) runs it.
 func newBuildGo(dir string, stdout, stderr io.Writer) *cobra.Command {
-	return &cobra.Command{Use: "build-go [model...]", Short: "Build the models' Go test binaries as run builds them, running no test", RunE: func(cmd *cobra.Command, args []string) error {
+	return &cobra.Command{Use: "build-go [model...]", Short: "Build the models' Go test binaries, fuzz builds and Go faults as run builds them, running no test", RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		root, catalog, err := loadCatalog(ctx, dir)
 		if err != nil {
