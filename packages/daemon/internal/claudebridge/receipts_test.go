@@ -601,9 +601,8 @@ func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMo
 			within(t, r, "the restart to decide the refused Send", func() bool {
 				return r.writes(dispatchUUID) != 0 || strings.Contains(r.log.String(), "the restart hands attempt "+dispatchUUID+" over no more")
 			})
-			r.quiet()
-			if n := r.writes(dispatchUUID); n != 0 {
-				t.Fatalf("the restart handed the refused Send over %d times:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
+				t.Fatalf("the restart handed the refused Send over %d times:\n%s\nthe bridge logged:\n%s", r.writes(dispatchUUID), r.recorded(), r.log)
 			}
 		})
 	}
