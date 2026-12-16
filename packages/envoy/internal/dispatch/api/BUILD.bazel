@@ -1528,6 +1528,7 @@ go_test(
         "person_page_marks_test.go",
         "person_page_snapshot_test.go",
         "plan_review_test.go",
+        "plan_task_size_routes_test.go",
         "plans_models_test.go",
         "plans_source_test.go",
         "plans_test.go",
