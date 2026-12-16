@@ -338,8 +338,8 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 const artifactRestoredEventType = "artifact.restored"
 
 // artifactRemovedEventType is the event a document's removal appends, which every build draws.
-// A delete of a written document (the release after this one) appends it too, and leaves the
-// document's row of artifact_deletions behind; that one an earlier page is not sent
+// A delete of a written document (the release after this one) appends it too, with
+// contracts.ArtifactRemovedMarkedField true in its payload; that one an earlier page is not sent
 // (omittedFromAnEarlierPage).
 const artifactRemovedEventType = "artifact.removed"
 

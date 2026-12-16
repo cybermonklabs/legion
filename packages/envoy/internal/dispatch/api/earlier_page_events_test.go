@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -81,30 +82,36 @@ func issueEventLog(t *testing.T, database *store.Store, issue string) []issueLog
 	return log
 }
 
-// appendTestIssueEvent appends one event of kind, naming document in its payload as a delete and a
+// appendTestIssueEvent appends one event of kind, naming document in its payload as a removal and a
 // restore name theirs, through the events test hook: this release writes no delete mark, so it
-// appends no artifact.restored of its own and a test has no other way to put one in the log.
+// appends no artifact.restored and no marked removal of its own, and a test has no other way to put
+// one in the log.
 func appendTestIssueEvent(t *testing.T, handler http.Handler, issue, kind, document string) model.Event {
+	t.Helper()
+	return appendTestIssueEventPayload(t, handler, issue, kind, map[string]any{"artifact": map[string]any{"id": document}})
+}
+
+// appendMarkedRemoval appends, through the events test hook, the artifact.removed of document that a
+// delete of a written document writes: its payload holds contracts.ArtifactRemovedMarkedField true.
+func appendMarkedRemoval(t *testing.T, handler http.Handler, issue, document string) model.Event {
+	t.Helper()
+	return appendTestIssueEventPayload(t, handler, issue, artifactRemovedEventType, map[string]any{
+		"artifact":                           map[string]any{"id": document},
+		contracts.ArtifactRemovedMarkedField: true,
+	})
+}
+
+// appendTestIssueEventPayload appends one event of kind with payload through the events test hook.
+func appendTestIssueEventPayload(t *testing.T, handler http.Handler, issue, kind string, payload map[string]any) model.Event {
 	t.Helper()
 	answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/_test/events", map[string]any{
 		"type":    kind,
-		"payload": map[string]any{"artifact": map[string]any{"id": document}},
+		"payload": payload,
 	}, "alice")
 	if answer.Code != http.StatusCreated {
-		t.Fatalf("append %s of %s to %s: %d %s, want 201", kind, document, issue, answer.Code, answer.Body.String())
+		t.Fatalf("append %s %v to %s: %d %s, want 201", kind, payload, issue, answer.Code, answer.Body.String())
 	}
 	return decodeBody[model.Event](t, answer)
-}
-
-// markDocumentDeleted writes the document's row of artifact_deletions through the delete-mark test
-// hook, as the delete of the release after this one writes it.
-func markDocumentDeleted(t *testing.T, handler http.Handler, document string) {
-	t.Helper()
-	answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/_test/delete-mark",
-		map[string]string{"action": "mark"}, "alice")
-	if answer.Code != http.StatusNoContent {
-		t.Fatalf("mark %s deleted: %d %s, want 204", document, answer.Code, answer.Body.String())
-	}
 }
 
 // turnEventOmissionOff turns off, through the switches test hook, the omission of the events an
@@ -383,19 +390,16 @@ func liveSocketOfCurrentPage(rig *liveSocketRig, build string) string {
 }
 
 // TestAnEarlierPageLiveSocketGetsNoDeleteOrRestoreEvent: an events subscription of a socket an
-// earlier page opened is sent no restore and no removal of a document a delete has marked, live
-// and in its replay, while it is sent every other event in order. A current page's socket is sent
-// all of them, and the test hook that turns the omission off sends an earlier page's open socket
-// all of them too.
+// earlier page opened is sent no restore and no removal whose payload holds the mark
+// (contracts.ArtifactRemovedMarkedField true, which a delete of a written document writes), live
+// and in its replay, while it is sent a removal with no mark and every other event, in order. The
+// socket is open before the events are stored. A current page's socket is sent all of them, and the
+// test hook that turns the omission off sends an earlier page's open socket all of them too.
 func TestAnEarlierPageLiveSocketGetsNoDeleteOrRestoreEvent(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	marked := createIssueDocument(t, rig.handler, issue, "marked.md", "# Marked\n\nA line.\n")
-	untouched := createIssueDocument(t, rig.handler, issue, "untouched.md", "# Untouched\n\nA line.\n")
-	awaitSettled(t, rig.database, marked.ID, untouched.ID)
-	awaitBackgroundWrites(t, rig.served)
-	markDocumentDeleted(t, rig.handler, marked.ID)
+	written, untouched := uuid.NewString(), uuid.NewString()
 
 	earlier := rig.dialBuild(t, earlierPageBuild, asUser("alice"))
 	current := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfCurrentPage(rig, currentPageBuild), asUser("alice")).
@@ -404,17 +408,18 @@ func TestAnEarlierPageLiveSocketGetsNoDeleteOrRestoreEvent(t *testing.T) {
 	subscribeEvents(t, earlier, "feed", &since)
 	subscribeEvents(t, current, "feed", &since)
 
-	// The two events an earlier page is not sent, then the removal of a document no delete has
-	// marked, which it is, and a rename behind them, which both pages are sent.
-	appendTestIssueEvent(t, rig.handler, issue, artifactRestoredEventType, marked.ID)
-	appendTestIssueEvent(t, rig.handler, issue, artifactRemovedEventType, marked.ID)
-	untouchedRemoval := appendTestIssueEvent(t, rig.handler, issue, artifactRemovedEventType, untouched.ID)
+	// The two events an earlier page is not sent, a written document's marked removal and its
+	// restore, then an untouched document's removal, which holds no mark and which it is sent, and
+	// a rename behind them, which both pages are sent.
+	appendMarkedRemoval(t, rig.handler, issue, written)
+	appendTestIssueEvent(t, rig.handler, issue, artifactRestoredEventType, written)
+	untouchedRemoval := appendTestIssueEvent(t, rig.handler, issue, artifactRemovedEventType, untouched)
 	renameIssue(t, rig.handler, issue, "Renamed behind the removals")
 
 	requireEventTypes(t, current, "feed", "the current page's socket",
-		artifactRestoredEventType, artifactRemovedEventType, artifactRemovedEventType, "issue.updated")
-	// The relay sends in id order, so the restore and the marked document's removal would have
-	// arrived before the rename: reading the rename proves the subscription left them out.
+		artifactRemovedEventType, artifactRestoredEventType, artifactRemovedEventType, "issue.updated")
+	// The relay sends in id order, so the marked removal and the restore would have arrived before
+	// the untouched document's removal: reading it first proves the subscription left them out.
 	requireEventID(t, earlier, "feed", "the earlier page's socket", untouchedRemoval.ID)
 	requireEventTypes(t, earlier, "feed", "the earlier page's socket", "issue.updated")
 	earlier.sentNothingUnread(t, "the earlier page's socket after the rename")
@@ -429,10 +434,10 @@ func TestAnEarlierPageLiveSocketGetsNoDeleteOrRestoreEvent(t *testing.T) {
 
 	t.Run("with the omission turned off", func(t *testing.T) {
 		turnEventOmissionOff(t, rig.handler)
-		appendTestIssueEvent(t, rig.handler, issue, artifactRestoredEventType, marked.ID)
-		appendTestIssueEvent(t, rig.handler, issue, artifactRemovedEventType, marked.ID)
+		appendMarkedRemoval(t, rig.handler, issue, written)
+		appendTestIssueEvent(t, rig.handler, issue, artifactRestoredEventType, written)
 		requireEventTypes(t, earlier, "feed", "the earlier page's open socket with event_omission_off",
-			artifactRestoredEventType, artifactRemovedEventType)
+			artifactRemovedEventType, artifactRestoredEventType)
 	})
 }
 

@@ -3,11 +3,11 @@ body: |-
   A page of a build before the `document-delete` capability reads an issue's events without a
   document's `artifact.restored`, on `GET /api/v1/issues/{key}/events`, `GET
   /api/v2/issues/{key}/events` and `GET /api/v2/events/pages`, and its live socket is sent neither
-  that event nor the `artifact.removed` of a document a delete has marked. Such a page cannot draw
-  a restore, and the removal of a document it holds open tears down its editor with the typing it
-  has not saved. The exclusion runs before the page's limit and in its ETag, so the page still
-  reads every other event in order with no gap, and a current page, an agent and the command line
-  read every event as before.
+  that event nor an `artifact.removed` whose payload holds `"marked": true`, which a delete of a
+  written document writes. Such a page cannot draw a restore, and the removal of a document it
+  holds open tears down its editor with the typing it has not saved. The exclusion runs before the
+  page's limit and in its ETag, so the page still reads every other event in order with no gap, and
+  a current page, an agent and the command line read every event as before.
 time: 2026-12-16T02:35:00.000000000Z
 custom:
     Issue: INFRA-9179
