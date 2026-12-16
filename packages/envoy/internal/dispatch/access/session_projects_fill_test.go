@@ -83,10 +83,12 @@ func sessionPairs(t *testing.T, database *store.Store) map[string]time.Time {
 // acted in, with the time of its first act there. A session acts as itself (its actor carries
 // the proven mark) or for its person (the act names it, marked session_proven), on an issue, on a
 // project's document and on a project itself, so each owner's current project places it. An act
-// with no mark places nothing, as a session a body named does not, however old it is. A pair no
-// stored act shows is removed, the marker is written, and a second fill finds it and writes
-// nothing. The events here are stored with the trigger in place, so the fill's reset shows its
-// own work: it empties the pairs the trigger wrote before it records them again.
+// with no mark places nothing, as a session a body named does not, however old it is. The fill
+// removes nothing: a pair a trigger placed before it ran stays, though no stored act or record
+// shows it any more. The marker is written, and a second fill finds it and writes nothing. The
+// events here are stored with the trigger in place, so the test empties the pairs the trigger
+// wrote, as events stored before the trigger have none, and the fill's own work is what places
+// them.
 //
 // Control: a fill that reads no act's session_proven mark, and ses_person loses its OTHER pair.
 func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
@@ -96,9 +98,8 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U'),
 			('PRIV-1', 'PRIV', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U');
-		insert into session_projects (session_id, project_key) values ('ses_stale', 'PUB');
 	`); err != nil {
-		t.Fatalf("seed the issues and a pair no stored act shows: %v", err)
+		t.Fatalf("seed the issues: %v", err)
 	}
 	var document string
 	if err := database.Pool.QueryRow(ctx, `
@@ -129,7 +130,18 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 		"ses_person OTHER": at.Add(3 * time.Hour),
 		"ses_project PUB":  at.Add(4 * time.Hour),
 	}
+	// The events trigger has placed the pairs; take them away, as events stored before the trigger
+	// have none, and hold one pair no stored act shows, as a trigger placed for a record changed
+	// since.
+	held := at.Add(-5 * time.Hour)
+	if _, err := database.Pool.Exec(ctx, `delete from session_projects`); err != nil {
+		t.Fatalf("empty the pairs the trigger placed: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into session_projects (session_id, project_key, first_at) values ('ses_held', 'PRIV', $1)`, held); err != nil {
+		t.Fatalf("hold a pair no stored act shows: %v", err)
+	}
 	pairs, alreadyFilled := fillSessionProjects(t, database)
+	want["ses_held PRIV"] = held
 	if alreadyFilled {
 		t.Fatalf("the fill found session_projects filled before any fill ran")
 	}
@@ -142,8 +154,8 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 			}
 		}
 	}
-	if pairs != int64(len(want)) {
-		t.Errorf("the fill answered %d pairs, want %d", pairs, len(want))
+	if pairs != int64(len(want)-1) {
+		t.Errorf("the fill answered %d pairs, want %d: every pair but the one held before it", pairs, len(want)-1)
 	}
 	var markers int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from session_projects_filled`).Scan(&markers); err != nil {

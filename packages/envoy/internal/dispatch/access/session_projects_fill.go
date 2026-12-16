@@ -24,10 +24,13 @@ const sessionProjectsFillLockNamespace int32 = 0x53455350
 // stored before it. It also places, as migration 20261216042556's triggers place each new one,
 // the session each stored project record names (a controller binding, a role claim, a check
 // result or its retraction, a spec or writing check, a delivered pull request) in that record's
-// project, so the reset below keeps every pair a trigger placed before this fill ran.
+// project.
 //
-// It empties both tables, then records one pair for each session a credential proved and each
-// project the stored events show it acted in, with the earliest such act's created_at as
+// It removes nothing: every pair a trigger placed before it ran stays, as a record changed or
+// removed since may no longer show it, and nothing else writes the table (migration
+// 20261116081157_session_projects_proven emptied it). It records one pair, where no row holds it,
+// for each session a credential proved and each project the stored events show it acted in, with
+// the earliest such act's created_at as
 // first_at, as the trigger records each new act: the session of an event whose actor is a session
 // that carries the proven mark (model.Actor.Proven), and the session an actor's act names where
 // the act carries it (model.ActorAct.SessionProven), both of which the server writes where a
@@ -37,7 +40,7 @@ const sessionProjectsFillLockNamespace int32 = 0x53455350
 // the mark existed: a pair decides who sees a session, and nothing proves such a session acted
 // where its event says.
 //
-// The marker is written after the pairs, in tx, and the reset, the pairs and the marker commit
+// The marker is written after the pairs, in tx, and the pairs and the marker commit
 // together, so it is safe in a deployment that may already hold a private project: until tx
 // commits every reader reads the state before it, which holds no marker, and while a project is
 // private and the marker is absent the session rule passes no session but the viewer's own
@@ -53,11 +56,6 @@ func FillSessionProjects(ctx context.Context, tx pgx.Tx) (pairs int64, alreadyFi
 	}
 	if alreadyFilled {
 		return 0, true, nil
-	}
-	for _, reset := range []string{`delete from session_projects`, `delete from session_projects_filled`} {
-		if _, err := tx.Exec(ctx, reset); err != nil {
-			return 0, false, fmt.Errorf("reset the session projects (%s): %w", reset, err)
-		}
 	}
 	if err := tx.QueryRow(ctx, `
 		with acted as (
@@ -96,6 +94,9 @@ func FillSessionProjects(ctx context.Context, tx pgx.Tx) (pairs int64, alreadyFi
 			insert into session_projects (session_id, project_key, first_at)
 			select acted.session_id, acted.project_key, min(acted.created_at) from acted
 			where acted.project_key <> ''
+				and not exists (
+					select 1 from session_projects held
+					where held.session_id = acted.session_id and held.project_key = acted.project_key)
 			group by acted.session_id, acted.project_key
 			returning 1
 		)
