@@ -32,6 +32,31 @@ single_version_override(
     ],
 )
 
+# The worker image's rules (packages/daemon/image): rules_oci pulls its base, composes, loads and
+# pushes it; rules_pkg writes each layer's tar with the paths, owners and modes its BUILD declares;
+# rules_distroless resolves and fetches its Debian packages; rules_python fetches azure-cli's wheels
+# and CPython; rules_foreign_cc and toolchains_musl build GNU tar; tar.bzl rewrites the owners and
+# modes of tree artifacts.
+bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "rules_pkg", version = "1.4.0")
+bazel_dep(name = "rules_distroless", version = "0.9.4")
+bazel_dep(name = "rules_python", version = "2.5.2")
+bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
+bazel_dep(name = "toolchains_musl", version = "0.2.0")
+bazel_dep(name = "tar.bzl", version = "0.10.9")
+
+# rules_distroless 0.9.4 exports packages.bzl from each dependency-set hub but never writes it, and,
+# as v0.11.2 on GitHub does, gives targets only for apt.install's own names, so a dependency's
+# control tar, name and version reach no target. This patch writes packages.bzl with every package
+# of the set's closure; //bazel/patches:rules_distroless_closure_test cannot load without it. Drop
+# it when upstream gives each package of the closure a target.
+single_version_override(
+    module_name = "rules_distroless",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_distroless-closure-packages.patch"],
+    version = "0.9.4",
+)
+
 # The tools tests run as declared inputs, one repository for each CPU type, which
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
 # tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
@@ -488,3 +513,50 @@ deb_package(
     },
     package = "postgresql",
 )
+
+# Debian packages, resolved and fetched by rules_distroless's apt extension from the dated
+# snapshot.debian.org indices of trixie, trixie-updates and trixie-security. The extension records
+# each index's digest as a fact in MODULE.bazel.lock, so a resolution changes only when the
+# snapshot or a name changes; `bazel mod deps --lockfile_mode=update` resolves again.
+apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    suites = [
+        "trixie",
+        "trixie-updates",
+    ],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],
+)
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    suites = ["trixie-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T000000Z"],
+)
+
+# The closure patch's fixture set (//bazel/patches:rules_distroless_closure_test): curl, whose
+# closure holds libc6, which the set does not name.
+apt.install(
+    dependency_set = "closure_fixture",
+    packages = ["curl"],
+    suites = ["trixie"],
+)
+use_repo(apt, "closure_fixture")
+
+# The worker image's downloads that have no home in .github/ci-tools.yaml (packages/daemon/image).
+include("//packages/daemon/image:image.MODULE.bazel")
+
+# -- Task 1: Pins in their existing homes
+
+# -- Task 2: Apt layers
+
+# -- Task 5: azure-cli
+
+# -- Task 6: Go
+
+# -- Task 7: Bun and plugins
+
+# -- Task 8: GNU tar

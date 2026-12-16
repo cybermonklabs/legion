@@ -608,6 +608,7 @@ filegroup(
         "//packages/contracts:all_files",
         "//packages/daemon:all_files",
         "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/image:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/alertline:all_files",
         "//packages/daemon/internal/api:all_files",

@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The worker image, built by rules_oci from declared, digest-pinned layers. MODULE.bazel includes
+# this package's image.MODULE.bazel, and its BUILD files load constants.bzl.
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
+
+# -- Task 3: Download layers (c)
+
+# -- Task 4: gcloud
+
+# -- Task 5: azure-cli
+
+# -- Task 6: Go
+
+# -- Task 7: Bun and plugins
+
+# -- Task 8: GNU tar
+
+# -- Task 10: Composition
+
+# -- Task 11: Probes

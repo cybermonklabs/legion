@@ -3,6 +3,28 @@
 # there is an input of the Bun install (bazel/bun/repositories.bzl), and a change there releases
 # the plugins (.github/workflows/release.yaml).
 
+load("@closure_fixture//:packages.bzl", closure_fixture = "PACKAGES")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test-arm64: rules_distroless-closure-packages.patch, over the packages.bzl it writes for the
+# fixture set closure_fixture (curl alone, MODULE.bazel). Without the patch this file cannot load
+# that packages.bzl, so the target is not built. With it, every entry is its control's name and
+# version, every Pre-Depends and Depends of every entry is met by an entry, and libc6, which the
+# set does not name, is an entry; the entries less libc6 fail that dependency check naming it.
+harness_test(
+    name = "rules_distroless_closure_test",
+    src = "rules_distroless_closure.test.sh",
+    args = [
+        arg
+        for entry in closure_fixture["amd64"]
+        for arg in [
+            entry["name"] + "=" + entry["version"],
+            "$(rlocationpath %s)" % entry["control"],
+        ]
+    ],
+    data = [entry["control"] for entry in closure_fixture["amd64"]],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

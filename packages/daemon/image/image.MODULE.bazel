@@ -1,0 +1,9 @@
+# The worker image's downloads that have no home in .github/ci-tools.yaml: plain http_file and
+# http_archive rows, each at a URL that carries its version and held to its sha256. MODULE.bazel
+# includes this file.
+
+# -- Task 1: Pins in their existing homes
+
+# -- Task 2: Apt layers
+
+# -- Task 8: GNU tar

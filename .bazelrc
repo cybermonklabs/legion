@@ -30,6 +30,12 @@ build --@rules_itest//:allow_configuring_tmpdir
 # purpose), and //tools:bazelci_testdata leaves them out, since no test reads them.
 common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
 
+# A module extension usage made with use_extension(..., isolate = True) is evaluated apart from
+# every other usage of that extension: the worker image's gopls and go-licenses modules each take a
+# go_deps of their own, whose versions do not join the workspace's (packages/daemon/image). Bazel
+# 8.9.0 accepts `isolate` only with this flag.
+common --experimental_isolated_extension_usages
+
 # A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
 test --test_env=PATH
 # In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
