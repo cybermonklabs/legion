@@ -210,6 +210,7 @@ func seedJoinedReviewerHistory(t *testing.T, pool *pgxpool.Pool, key string, gen
 // other: the reviewer's start needs no tester pass, and the tester's pass alone moves nothing,
 // leaving the reviewer the one running step.
 func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	pool, engine, root := joinRoot(t)
 	seedJoinedReviewerHistory(t, pool, root.Key, root.Generation, plan.DefaultTask, 4)
@@ -269,6 +270,7 @@ func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 // tester's returnTo names the earliest step, and the one return goes there. The architect is told
 // the end of each step of the join at that return, the tester's with its verdict.
 func TestOneReturnCarriesBothReports(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -368,6 +370,7 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 // it is a pass of the head the pull request left, so the tester starts again on the head the
 // reviewer approved (TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt follows that run).
 func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	t.Run("a pass and an approval of one head", func(t *testing.T) {
 		pool, engine, root := joinRoot(t)
@@ -495,6 +498,7 @@ func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 }
 
 func TestAJoinWaitsForReportsOnTheCurrentHeadBeforeReturning(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -623,6 +627,7 @@ func joinEndsTold(t *testing.T, pool *pgxpool.Pool, key string) []string {
 // The fault it catches is a return that hands each step of the join the one task it wrote for the
 // first of them, under which the reviewer is told it runs the tester's step.
 func TestAReturnFromChildrenStartsEachStepOfAJoin(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	pool, engine, root := joinRoot(t)
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
@@ -676,6 +681,7 @@ func TestAReturnFromChildrenStartsEachStepOfAJoin(t *testing.T) {
 // The fault it catches is a held start built from the one report the move was raised on, under
 // which the implementer is told the review and never the tester's fail.
 func TestAJoinsReturnHeldForChildrenKeepsEachReport(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	pool, engine, root := joinRoot(t)
 	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
@@ -728,6 +734,7 @@ func TestAJoinsReturnHeldForChildrenKeepsEachReport(t *testing.T) {
 // takes after the tester's report on the new head is written on the reviewer's row and reported to
 // the join as the route reports it (reportJoined).
 func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	for _, staleTester := range []bool{false, true} {
 		for _, testerFirst := range []bool{false, true} {
@@ -854,6 +861,7 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 // The child's completion must start the merger with the same joined evidence
 // that an immediate transition supplies, in either stored join order.
 func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
 		order := "tester-first"
@@ -921,6 +929,7 @@ func roundSentencesOf(task string) (commits int) {
 // issue but for the two steps of a join, so a start written while another is pending takes its row
 // (record.Store.EnqueueStart), and the reviewer's second start is written in place of its first.
 func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	pool, engine, root := joinRootWith(t, func(pool *pgxpool.Pool, key string, generation uint64) {
 		steps := reviewJoinSteps(key, generation, "a", false, record.PlanStep{Role: "critic", Type: plan.TypeReview, Agent: "critic"})
@@ -979,4 +988,17 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 	if commits := roundSentencesOf(second.Task); commits != 1 || strings.Count(second.Task, reviewedPartOf(headOne)) != 1 {
 		t.Fatalf("round 2: the critic's task holds %d commit sentences, want the one naming %s: %q", commits, headOne, second.Task)
 	}
+}
+
+// joinsOff skips a test of #9565's joins of steps, which seeds joined steps directly: this release
+// refuses every join (plan's joinOff), and the workflow core, which now decides each step, has no
+// join model yet, so the join-aware fences these tests drive went with the engine functions the
+// core replaced. p-joins lifts joinOff, joinKey and joinRole, models joins in the core first, and
+// turns each such test back on unchanged. The owner chose this (c) on
+// dispatch://INFRA-3570/ask/07aebbe7-1baf-4943-958c-b2804d7fc11d. Every call and this helper are
+// one commit, so p-joins reverts that commit.
+func joinsOff(t *testing.T) {
+	t.Helper()
+	t.Skip("joins are refused in this release (joinOff); p-joins lifts joinOff, joinKey and joinRole, modelled first, " +
+		"and turns this test back on (dispatch://INFRA-3570/ask/07aebbe7-1baf-4943-958c-b2804d7fc11d)")
 }

@@ -19,6 +19,7 @@ import (
 // no third time. Its control is told read from the step the work came from alone (workFrom), under
 // which every such report is of the implementer's head and the tester starts again on each.
 func TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	for _, verdict := range []string{"pass", "fail"} {
 		t.Run(verdict, func(t *testing.T) {

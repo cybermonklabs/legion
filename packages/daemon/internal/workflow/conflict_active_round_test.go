@@ -125,6 +125,7 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 }
 
 func TestAJoinedTechnicalReviewRequestsTheConflictingHeadsMerge(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	pool, engine, root := joinRoot(t)
 	implementerPasses(t, pool, engine, root.Key, conflictHead, "implement-1")
@@ -302,6 +303,7 @@ func deferredReviewDue(t *testing.T, pool *pgxpool.Pool, records record.Store, p
 // Stored review joins use the serial technical-review deadline, in either order. The tester's
 // report must never carry the reviewer's deferred decision, even at the same conflicting head.
 func TestAStoredJoinedTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
+	joinsOff(t)
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
 		name, at := "tester+reviewer", phase.Testing
