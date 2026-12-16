@@ -169,6 +169,24 @@ bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --count 1 -v --out "$TMPDIR/process/watchdog.log"
 ```
 
+The compaction wait's controls (build tag `e2e`, no stack and no input, an injected clock and a stand-in schedule):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch --tags e2e \
+  --run '^(TestIdentifierCompactionWaitFailsAStuckCompactionAtItsOwnGrace|TestIdentifierCompactionWaitPassesALongRunOfOnTimeCompactions|TestIdentifierCompactionWaitFailsADocumentWrittenDuringTheSettle|TestIdentifierCompactionWaitEndsWhenACompactionLandsOnADocumentDueAgainLater|TestIdentifierCompactionSettleWaitsOutADueCompaction)$' \
+  --count 1 -v --out "$TMPDIR/process/compaction-wait.log"
+```
+
+The capture's pre-settle control, the family `compaction-run` alone (explicitly non-proof; one stack of `H`, about 20 minutes):
+
+```sh
+bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/^compaction-run$" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/compaction-run.log"
+```
+
 ## Shards and the union
 
 One process cannot run every case of `TestIdentifierRefusalsLive` inside a build Job's 12-hour limit, so the proof runs it as a fixed list of disjoint shards, each in a Job of its own, and then checks the shards' records together.
@@ -191,7 +209,7 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 
 - `r02-get`: the entries `r02-get-`, and the families `reads`, `client`, `upload-clients`, `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`.
 
-- `r02-post`: the entries `r02-post-`, and the family `suggestion-sweep-hold`.
+- `r02-post`: the entries `r02-post-`, and the families `suggestion-sweep-hold` and `compaction-run`.
 
 - `r02-put`: the entries `r02-put-`, and the R4 groups `copies`, `last-error` and `cause`.
 
@@ -396,12 +414,20 @@ A hold whose connection or transaction was lost before its window closed fails t
 The settle that readies a window waits out a listener_ready report, a document compaction and the relay viewer's sign-in confirmation lapse due within the window's bound plus 10 s (`identifierSettleReadyLead`, `identifierReadyLeadMargin`), 30 s for a 20 s window, so none comes due inside a window that keeps its bound.
 A settle inside a window open on its database, the one that closes a probe's window or a request capture's and one nested in an outer window, waits out none of them, since a wait there could only bring what it waits for inside the window; a listener_ready report that lands inside a request capture or an R4 window anyway still fails it (`identifierListenerReadyInWindow`, `TestIdentifierClosingSettleWaitsOutNoListenerReady`).
 A `quiesce` run while a window's hold is taken on its database, before that window's opening snapshot, waits out none of them either (`settleReadyLead`, `TestIdentifierSettleUnderAWindowsHoldWaitsOutNoListenerReady`): the window's span counts from the hold's taking, and its opener's settle, run before it took the hold, had the lead of the window's whole bound.
+A settle that readies a window starts waiting for a compaction due within its lead or less than a minute ago (`identifierCompactionOwed`); one more than a minute past due at the settle's first reading of it is taken for one no process of the stack holds, and is not waited for.
+Each compaction it waits for must land by its own due moment plus a minute (`identifierCompactionGrace`), its due moment read when the settle first found it owed, and one still owed past that fails the settle naming the document's artifact id, its due moment and how far past it the settle is (`identifierCompactionWait`).
+The whole wait must also end by the latest due moment of any document at its start plus a minute, since no request runs during a settle to write another document, and a wait past that fails naming each compaction still owed.
+A run of documents falling due less than the lead apart keeps the settle busy for as long as the run lasts, each compaction landing on time, and the time the settle waits on compactions alone counts against no other work's deadline.
+A settle whose context ends first fails naming what was still busy.
+Before a request capture that opens no window inside another, `sendBuiltWitnessed` runs `quiesce` with the lead of the capture's window bound plus 20 s, one `identifierReadyLeadMargin` more than the capture's own, and no time limit, so it waits out such a run; the capture's own settle, limited to 120 s, then follows within that margin and owes no compaction, and its `send-phases:` line names that wait `pre-settle`.
 `quiesce` itself waits for no pass of the sweep: the hold keeps every pass out of the window.
 As it takes the hold, each window logs `suggestion-drain: role=<role> case=<case> label=<label> owed=<work>`, what the sweep had yet to do then, which the hold keeps it from doing until the window closes.
 As it closes, each window logs `window-span: role=<role> case=<case> label=<label> span=<duration> bound=<duration>`, its span from the hold's taking to its closing snapshot beside 20 s (`identifierWindowSpanBound`) or a longer bound its case names on the opener (`openWindowWithin`, `beginR4WindowWithin`, `identifierBuiltRequest.WindowBound`), as `listener-reason`'s role and `d27-ms` windows do; neither line fails anything.
 A window that opens with no hold taken on its database fails naming the window, and so does a probe's snapshot (`captureEffectSnapshot`) that no opener readied.
 The sweep moving the cursor or changing a suggestion's `swept` or `outcome` between the hold's taking and its release fails the window naming the table, while a request's insert of a suggestion and a delete's cascade do not (`TestIdentifierWindowsOpenUnderTheSweepHold`).
 The family `suggestion-sweep-hold` proves on one stack of `H` (`P` in production mode) that a pass that comes due inside a held window waits on the hold's lock and moves the cursor only after the window's closing snapshot.
+The family `compaction-run` proves on one stack of `H`, on a database of its own, that a request capture sent amid a run of compactions opens its window clear of them: it writes 14 documents through Dispatch's own routes, one every 10 s, each due 15 minutes after its edit, sends one captured request 25 s before the first falls due, and fails where the capture fails, where its window's table guard finds `doc_updates` changed, or where a document of the run still owes its compaction after the capture.
+The run comes due by the tail age, as rows written before a request under the 16-row rule all come due within 2 minutes of it, inside the capture's own 120 s.
 Each request a stack sends meets its fixture sessions freshly registered on its listener, and `reply-controls` registers each ordinary reply's replier again just after them, with the body its seed registered it with and for no session the case did not register (`TestActorReplyRenewalRepostsOnlyTheRegisteredReplier`), so each reads live at the request on every build; both renewals end before the request's window opens, and a role's earlier holder and a session its successor replaced are never registered again.
 A write that background work makes inside the window is judged on its own side: in `duty_holds`, `duty_passes` and `server_processes` only a renewal of the stack's own hold, a pass of its own timer (a timer's first pass inserting its row pair) or its own heartbeat passes (`identifierOwnRowChanges`), and `event_horizon` passes only as its own log bounds it (`identifierEventHorizonViolations`).
 The stack's own holds are those of `identifierOwnHolds`: the outbox's publisher hold, the keyword fill's and each delivery intake's, which `W`, `B` and `H` all take, and the CI record watch's (`dispatch-ci-record-watch`), which only `B` and `H` take, in a process with NATS and no GitHub App key; each hold's own holder is the holder its row held live at the window's start.
@@ -449,6 +475,7 @@ A message send's listener text is its delivery frame, the `message.created` even
 A request's window opens once the keyword fill and the Legion facts loop have passed every event committed before it, and ends once each has passed every event the window wrote, on a stack where that worker runs.
 The API host runs neither worker, though the database a `cmd/dispatch` build seeded holds both cursors, and no output its cases compare depends on either, so its window opens without that wait (`beginR4WindowOnAPIHost`).
 A window on a stack also opens only once the background passes the core's settle waits out have come (`r4AwaitDuePasses`, as `quiesceResult` waits for them): the search coverage fold has moved every delta row, the search index has drained its queue, no live document's settlement timer may still be armed, the BM25 count fill has recorded itself done, no check state mark is due, the keyword spec vector pass has marked every replaced issue version, and every project of the database has its meaning vector partition attached; the window then takes the hold of the suggestion outcome sweep as a probe's window does, on a database no stack serves too.
+Before it takes that hold it waits, as that settle does, for each document compaction due within the window's bound plus 10 s, under each compaction's own bound and the wait's outer bound rather than its passes' bound (`identifierAwaitCompactions`), and for none where the window opens inside another; a wait that held it logs `r4-compaction-wait: role=<role> case=<case> label=<label> lead=<duration> waited=<duration>`.
 An R4 window ends only once the check states settler has deleted each mark the window wrote that was due as the window ended, as it waits for each other row a worker carries on (`r4SettleRules`, `r4CheckStateMarkDue`); a mark a settle leaves due later is compared as it stands.
 An R4 window ends only once each event it wrote or changed is published or pending (`r4SettleRules`): an event backing off to a later attempt retries and can land in a later window, and the poll of a window's end is that window's only exit, so the window waits for such an event up to its bound unless its case holds the stack's publication (`r4HeldPublication`).
 `TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict` holds the image check that opens that wait and the SQL the wait polls to one verdict for a published, a pending, a never-tried, a due and a backed-off event.

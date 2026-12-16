@@ -188,7 +188,7 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 		database = s.DatabaseURL
 		nested := s.windowOpenOnDatabase()
 		readiness := s.windowReadiness(t, func(t *testing.T, label string) {
-			r4AwaitDuePasses(t, s, label)
+			r4AwaitDuePasses(t, s, label, identifierSettleReadyLead(nested, bound))
 			if w.stack != nil {
 				r4AwaitListenerReady(t, w.stack, label, identifierSettleReadyLead(nested, bound))
 			}
@@ -245,8 +245,13 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // check states settler settling each mark due (identifierCheckStatesOwedBusy, its
 // hasCheckStatesOwed check) and the keyword spec vector pass marking each replaced issue version
 // (identifierSpecVectorsBusy, its hasSpecMarks wait). The suggestion outcome sweep is held apart
-// (openR4Window). A pass that does not come within r4WindowSettleBound fails the case, named.
-func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
+// (openR4Window). A pass that does not come within r4WindowSettleBound fails the case, named. It
+// then waits for each document compaction due within lead (identifierAwaitCompactions), under
+// the compaction's own bounds rather than r4WindowSettleBound, since a run of compactions lasts as
+// long as the run. A compaction writes only doc_updates and doc_compaction_owed, which carry no
+// trigger, so it starts none of those passes again. A lead of 0, a window's inside another, waits
+// for none.
+func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
 	partitions, err := s.settlePartitions(context.Background())
 	s.logPartitionSettle(t, label, partitions)
@@ -315,6 +320,18 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 		}
 		return strings.Join(busy, "; "), len(busy) == 0
 	})
+	if lead <= 0 {
+		return
+	}
+	waited, err := identifierAwaitCompactions(lead, identifierRealDrainClock, func() (map[string]time.Duration, error) {
+		return s.compactionsDue(context.Background())
+	})
+	if err != nil {
+		t.Fatalf("%s R4 window: %v", label, err)
+	}
+	if waited > 0 {
+		t.Logf("r4-compaction-wait: role=%s case=%s label=%q lead=%s waited=%s", s.Role, t.Name(), label, lead, waited.Round(time.Millisecond))
+	}
 }
 
 // r4OnePass drives exactly one pass of a leased loop whose lease its stack holds as it holds every

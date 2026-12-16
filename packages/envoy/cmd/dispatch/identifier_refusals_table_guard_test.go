@@ -3013,7 +3013,8 @@ const (
 	identifierCompactTail       = 2 * time.Minute
 	// identifierCompactionGrace is how long past its due moment a document's compaction may still
 	// wait on the compaction queue's worker, which retries a compaction that did not finish at a
-	// backoff growing to a minute (docs' defaultCompactionTiming).
+	// backoff growing to a minute (docs' defaultCompactionTiming); a settle fails one still owed
+	// past it (identifierCompactionWait).
 	identifierCompactionGrace = time.Minute
 )
 
@@ -3033,12 +3034,14 @@ func identifierCompactionDueIn(ages []time.Duration) (dueIn time.Duration, ok bo
 	return dueIn, true
 }
 
-// identifierCompactionOwed reports whether a settle with lead waits for the compaction of a
-// document due in dueIn. A compaction rewrites the document's doc_updates rows, outside every
+// identifierCompactionOwed reports whether a settle with lead starts waiting for the compaction of
+// a document due in dueIn. A compaction rewrites the document's doc_updates rows, outside every
 // case's compared set, so one inside a capture window fails its case (identifierTableGuard): the
 // settle waits out one due within the lead, and one due less than identifierCompactionGrace ago,
-// which may still be on the queue's worker. One past due by more is taken for one the queue does
-// not hold, as no process has noted the document since its rows were written, and is not waited for.
+// which may still be on the queue's worker. One past due by more when the settle first reads it is
+// taken for one the queue does not hold, as no process has noted the document since its rows were
+// written, and is not waited for; one the settle already waits for stays owed until it lands
+// (identifierCompactionWait).
 func identifierCompactionOwed(dueIn, lead time.Duration) bool {
 	return dueIn <= lead && dueIn > -identifierCompactionGrace
 }
