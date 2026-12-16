@@ -179,11 +179,17 @@ func alreadyWatched(ctx context.Context) bool {
 // reconnecting can still find the life current. A call made while nats.go was already connecting
 // took a life that began at that drop and lasts until the next one, and nats.go refuses the call
 // at once, since the client keeps no reconnect buffer: the call answers that refusal, with its
-// reconnect name (a bucket lookup's pre-send version check's among them). With no life taken
-// before the send, a connection nats.go is connecting is read as one that has no in-flight request
-// to lose, and the call is waited for with no watch. Otherwise the watch the goroutine takes
-// follows the life taken before the send. A connection nothing follows yet is followed by the
-// watch itself (watchConnection), since following it waits for nats.go's connection lock.
+// reconnect name (a bucket lookup's pre-send version check's among them). A connection nothing
+// follows yet, as for the first watched call after the client connects or after it dialled a
+// replacement for a closed connection, gives the caller's goroutine no life to take, and following
+// the connection waits for nats.go's connection lock (lifeOf). So the call's own goroutine follows
+// it and takes its life right before the send, and hands that life to the goroutine that reads the
+// watch, which waits for it: until the call has taken it, the call has sent nothing, and the
+// caller's wait is still bounded by ctx. A call on a connection nats.go has closed follows nothing
+// and takes no life, since no report of nats.go's ends a closed connection's life; nats.go refuses
+// it, and watchedOn reads that refusal. With no life taken before the send, a connection nats.go
+// is connecting is read as one that has no in-flight request to lose, and the call is waited for
+// with no watch. Otherwise the watch the goroutine takes follows the life taken before the send.
 func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
 	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
@@ -199,7 +205,24 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 		return call()
 	}
 	life := followedLife(j.conn)
+	send := call
+	var taken chan (<-chan struct{})
+	if life == nil {
+		taken = make(chan (<-chan struct{}), 1)
+		send = func() (T, error) {
+			var current <-chan struct{}
+			if !j.conn.IsClosed() {
+				current = lifeOf(j.conn).current()
+			}
+			taken <- current
+			return call()
+		}
+	}
 	read := func() connWatch {
+		life := life
+		if taken != nil {
+			life = <-taken
+		}
 		if connecting(j.conn) {
 			if life == nil {
 				return connWatch{}
@@ -217,7 +240,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 			return owner.watchRead(read)
 		}
 		return read()
-	}, call)
+	}, send)
 	// The outer wait can reach ctx's end before the inner named request does. Keep that
 	// request's reconnect name too, without renaming a server refusal read above it.
 	if ctx.Err() != nil && err == ctx.Err() {

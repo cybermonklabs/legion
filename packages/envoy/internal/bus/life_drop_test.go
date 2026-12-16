@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,6 +105,80 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 	lifeOf(client.Connection()).reportTaken.Store(&held)
 	armed.Store(true)
 	lostWhileCut(t, hold, client, "a read of the bucket's stream whose watch was read once its connection dropped",
+		heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
+			_, err := kv.ReadStreamState(testwait.Context(t))
+			return err
+		}))
+}
+
+// A bucket read that is the first watched call on its connection, so that nothing followed the
+// connection before the read's send (followedLife), and whose watch is read only once nats.go reads
+// the connection reconnecting, is lost at the drop: it answers ErrRequestLostWithConnection while
+// the connection is still down. The client's connection takes its first follower at a call, so the
+// first call after a connect, and the first after the client dialled a replacement for a closed
+// connection, has no life taken before its send unless the call takes one itself (watchedBy). The
+// row builds its bucket and its handle through nats.go's own JetStream calls on the client's
+// connection, which the bus does not watch, and refuses to go on if anything followed the
+// connection before its read. The client's clock stands still, so the read's own bound never ends
+// it.
+//
+// The control is this row with a read that takes no life before its send when nothing follows its
+// connection: its watch, read once nats.go reads the connection reconnecting, follows nothing, and
+// the row gives up.
+func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTheDrop(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_first_watched_call"
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	t.Cleanup(hold.Restore)
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
+	// armed hands the next watch read, the row's own, to the gate: it reads once nats.go has
+	// reported the connection reconnecting, through a status listener of nats.go's own, which
+	// follows nothing for the bus.
+	var armed atomic.Bool
+	var reconnecting chan nats.Status
+	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+		WithClock(clocktest.New(time.Now())), clientOption(func(o *connectOpts) {
+			o.watchRead = func(take func() connWatch) connWatch {
+				if !armed.CompareAndSwap(true, false) {
+					return take()
+				}
+				select {
+				case <-reconnecting:
+				case <-ended:
+				}
+				return take()
+			}
+		}))
+	if err != nil {
+		t.Fatalf("connect through the hold: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Connection()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open a JetStream context of nats.go's own on the client's connection: %v", err)
+	}
+	legacy, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	streams, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open a jetstream context on the client's connection: %v", err)
+	}
+	watch, err := streams.KeyValue(testwait.Context(t), bucket)
+	if err != nil {
+		t.Fatalf("open the bucket's jetstream handle: %v", err)
+	}
+	kv := NewKeyValue(legacy, watch, streams)
+	if followedLife(conn) != nil {
+		t.Fatal("something followed the client's connection before the row's read, which is then no first watched call: the row proves nothing")
+	}
+	reconnecting = conn.StatusChanged(nats.RECONNECTING)
+	t.Cleanup(func() { conn.RemoveStatusListener(reconnecting) })
+	armed.Store(true)
+	lostWhileCut(t, hold, client, "the first watched call on the connection, a read of the bucket's stream whose watch was read once the connection dropped",
 		heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
 			_, err := kv.ReadStreamState(testwait.Context(t))
 			return err
