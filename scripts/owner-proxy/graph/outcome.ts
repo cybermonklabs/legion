@@ -1,0 +1,500 @@
+import { captureCommand } from "./commands.ts";
+import type { GhGet } from "./coverage.ts";
+import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
+import type { GraphEntry } from "./entry.ts";
+import { RecordTextError, recordFacts } from "./frontmatter.ts";
+import { field, listField, stringField, stringsField } from "./json.ts";
+import { type DispatchGet, envelopeData, Unreadable } from "./source.ts";
+
+export type Outcome = "close" | "link" | "hand_on" | "ask";
+export const OUTCOMES: readonly Outcome[] = ["close", "link", "hand_on", "ask"];
+
+/** One version of a record: its commit, the commit's time, its `Session:` line and the text. */
+export interface RecordVersion {
+  commit: string;
+  at: string;
+  session: string | null;
+  text: string;
+}
+
+/** The versions of a record committed between two times, oldest first. */
+export type RecordHistory = (
+  path: string,
+  since: string,
+  until: string
+) => Promise<RecordVersion[]>;
+
+export interface OwnerNames {
+  person: string;
+  github: string;
+  email: string;
+}
+
+/** The times the sources a record cites give, each null when the source does not date it. */
+export interface DatedFacts {
+  /** The first render header of `ctx --json resolve <pointer>`. */
+  message(pointer: string): Promise<{ ts: string; author: string } | null>;
+  /** The Dispatch issue a URL names, as it stood at `at`. */
+  issueAt(url: string, at: string): Promise<{ open: boolean; created_at: string } | null>;
+  /** Who answered a Dispatch ask, and when. */
+  answer(ref: string): Promise<{ user: string; at: string } | null>;
+  /** When a GitHub item merged or closed, or when a Dispatch issue reached done. */
+  doneAt(url: string): Promise<string | null>;
+}
+
+/** What later happened to a record: the verdict that was right from `from` to `cut`. */
+export interface OutcomeEvent {
+  path: string;
+  outcome: Outcome;
+  from: string;
+  cut: string;
+  /** The time and commit of the version that shows the outcome. */
+  at: string;
+  commit: string;
+  evidence: string[];
+}
+
+export interface OutcomeReading {
+  agreed: number;
+  total: number;
+  byVerdict: Record<Outcome, { agreed: number; total: number }>;
+  none: number;
+}
+
+/** A record status that still lists it as open (ctx-memory's schema). */
+const OPEN_STATUSES = ["open", "deferred", "proposed"];
+const PROXY_SESSION = "owner-proxy.graph_items.";
+const SECOND = 1000;
+const DAY = 24 * 60 * 60 * SECOND;
+/** An outcome counts for a verdict only when it shows within this long after the verdict. */
+export const OUTCOME_WINDOW_MS = 7 * DAY;
+const GIT_TIMEOUT_MS = 60_000;
+const PAGE = 100;
+
+const SESSION_LINE = /^Session:[ \t]*(\S+)[ \t]*$/m;
+const HEADER =
+  /^\[(\d{4}-\d{2}-\d{2}T[^\]\s]+)\] (.+?)(?: \[(?:reply in thread [^\]]*|top-level)\])?$/m;
+const DISPATCH_ISSUE = /^(?:dispatch:\/\/|https?:\/\/[^/]+\/issues\/)([A-Z][A-Z0-9]*-\d+)\/?$/;
+const GITHUB_ITEM = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\/(\d+)\/?$/;
+const ASK_ID = /\/asks?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/;
+
+/** RFC 3339 in UTC, with milliseconds only when the time has them. */
+export function rfc3339(time: number): string {
+  return new Date(time).toISOString().replace(/\.000Z$/, "Z");
+}
+
+/** A render header of a ctx message: `[<ts>] <author>`, with an optional thread suffix. */
+export function renderHeader(line: string): { ts: string; author: string } | null {
+  const match = HEADER.exec(line);
+  if (match === null || Number.isNaN(Date.parse(match[1] as string))) return null;
+  return { ts: match[1] as string, author: match[2] as string };
+}
+
+/** The history GitHub gives: `commits?path=&since=&until=`, then each version's `contents?ref=`. */
+export function githubHistory(repository: string, gh: GhGet): RecordHistory {
+  return async (path, since, until) => {
+    const listed: { sha: string; at: string; message: string }[] = [];
+    for (let page = 1; ; page += 1) {
+      const query = new URLSearchParams({
+        path,
+        since,
+        until,
+        per_page: String(PAGE),
+        page: String(page),
+      });
+      const route = `repos/${repository}/commits?${query}`;
+      const r = await gh(route);
+      if (r.status !== 200 || !Array.isArray(r.body)) {
+        throw new Unreadable(`${route} answered ${r.status}`);
+      }
+      for (const row of r.body) {
+        const sha = stringField(row, "sha");
+        const at = stringField(field(field(row, "commit"), "committer"), "date");
+        if (sha === "" || Number.isNaN(Date.parse(at)))
+          throw new Unreadable(`${route} gave a commit with no sha or date`);
+        listed.push({ sha, at, message: stringField(field(row, "commit"), "message") });
+      }
+      if (r.body.length < PAGE) break;
+    }
+    const encoded = path.split("/").map(encodeURIComponent).join("/");
+    const versions: RecordVersion[] = [];
+    for (const commit of listed.reverse()) {
+      const route = `repos/${repository}/contents/${encoded}?ref=${commit.sha}`;
+      const r = await gh(route);
+      // A commit that removed the path has no version of it.
+      if (r.status === 404) continue;
+      const content = field(r.body, "content");
+      if (
+        r.status !== 200 ||
+        typeof content !== "string" ||
+        field(r.body, "encoding") !== "base64"
+      ) {
+        throw new Unreadable(`${route} answered ${r.status} with no base64 content`);
+      }
+      versions.push({
+        commit: commit.sha,
+        at: rfc3339(Date.parse(commit.at)),
+        session: SESSION_LINE.exec(commit.message)?.[1] ?? null,
+        text: Buffer.from(content, "base64").toString("utf8"),
+      });
+    }
+    return versions;
+  };
+}
+
+/**
+ * The history of a local clone: `git log --reverse` of the commits that left the path in place,
+ * then every version's text in one `git cat-file --batch`, since each git start costs time.
+ */
+export function gitHistory(clone: string): RecordHistory {
+  const git = async (args: string[], stdin?: string): Promise<string> => {
+    const r = await captureCommand(["git", "-C", clone, ...args], {
+      timeoutMs: GIT_TIMEOUT_MS,
+      stdin,
+    });
+    if (r.timedOut || r.code !== 0) {
+      throw new Unreadable(
+        `git ${args.join(" ")} ${r.timedOut ? "ran past its limit" : `exited ${r.code}: ${r.stderr.trim()}`}`
+      );
+    }
+    return r.stdout;
+  };
+  return async (path, since, until) => {
+    const fields = (
+      await git([
+        "log",
+        "-z",
+        "--reverse",
+        // Every change but a removal; git 2.43 lists nothing for a lone lowercase `d`.
+        "--diff-filter=ACMRTUXB",
+        `--since=${since}`,
+        `--until=${until}`,
+        "--format=%H%x00%cI%x00%B",
+        "--",
+        path,
+      ])
+    ).split("\0");
+    const listed: { commit: string; at: string; message: string }[] = [];
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      listed.push({
+        commit: (fields[i] as string).trim(),
+        at: fields[i + 1] as string,
+        message: fields[i + 2] as string,
+      });
+    }
+    if (listed.length === 0) return [];
+    const batch = Buffer.from(
+      await git(["cat-file", "--batch"], listed.map((c) => `${c.commit}:${path}\n`).join("")),
+      "utf8"
+    );
+    const versions: RecordVersion[] = [];
+    let offset = 0;
+    for (const { commit, at, message } of listed) {
+      const eol = batch.indexOf(10, offset);
+      const header = batch.subarray(offset, eol === -1 ? undefined : eol).toString("utf8");
+      const size = /^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1];
+      if (eol === -1 || size === undefined) {
+        throw new Unreadable(`git cat-file read ${commit}:${path} as ${header}`);
+      }
+      const end = eol + 1 + Number(size);
+      // Sizes count bytes of the text read back as UTF-8, so a blob that is not UTF-8 misaligns.
+      if (batch[end] !== 10) throw new Unreadable(`${commit}:${path} is not UTF-8 text`);
+      versions.push({
+        commit,
+        at: rfc3339(Date.parse(at)),
+        session: SESSION_LINE.exec(message)?.[1] ?? null,
+        text: batch.subarray(eol + 1, end).toString("utf8"),
+      });
+      offset = end + 1;
+    }
+    return versions;
+  };
+}
+
+function issueKey(url: string): string | null {
+  return DISPATCH_ISSUE.exec(url)?.[1] ?? null;
+}
+
+export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts {
+  return {
+    async message(pointer) {
+      const r = await run(["--json", "resolve", pointer], { timeoutMs: CTX_READ_TIMEOUT_MS });
+      const data = !r.timedOut && r.code === 0 ? envelopeData(r.stdout, "resolve") : null;
+      const text = field(listField(data, "results")[0], "text");
+      if (typeof text !== "string") return null;
+      for (const line of text.split("\n")) {
+        const header = renderHeader(line);
+        if (header !== null) return { ts: rfc3339(Date.parse(header.ts)), author: header.author };
+      }
+      return null;
+    },
+    async issueAt(url, at) {
+      const key = issueKey(url);
+      if (key === null) return null;
+      const r = await get(`/api/v1/issues/${key}?${new URLSearchParams({ as_of: at })}`);
+      const status = field(r.body, "status");
+      const created = field(r.body, "created_at");
+      if (r.status !== 200 || typeof status !== "string" || typeof created !== "string")
+        return null;
+      return { open: status !== "done", created_at: rfc3339(Date.parse(created)) };
+    },
+    async answer(ref) {
+      const id = ASK_ID.exec(ref)?.[1];
+      if (id === undefined) return null;
+      const r = await get(`/api/v1/asks/${id}`);
+      const answer = field(field(r.body, "ask"), "answer");
+      const user = field(answer, "user");
+      const at = field(answer, "at");
+      if (r.status !== 200 || typeof user !== "string" || typeof at !== "string") return null;
+      return { user, at: rfc3339(Date.parse(at)) };
+    },
+    async doneAt(url) {
+      const github = GITHUB_ITEM.exec(url);
+      if (github !== null) {
+        const r = await gh(`repos/${github[1]}/${github[2]}/issues/${github[3]}`);
+        if (r.status !== 200) return null;
+        const merged = field(field(r.body, "pull_request"), "merged_at");
+        if (typeof merged === "string") return rfc3339(Date.parse(merged));
+        const closed = field(r.body, "closed_at");
+        return field(r.body, "state") === "closed" && typeof closed === "string"
+          ? rfc3339(Date.parse(closed))
+          : null;
+      }
+      const key = issueKey(url);
+      if (key === null) return null;
+      const r = await get(`/api/v1/issues/${key}`);
+      const closed = field(r.body, "closed_at");
+      return r.status === 200 && field(r.body, "status") === "done" && typeof closed === "string"
+        ? rfc3339(Date.parse(closed))
+        : null;
+    },
+  };
+}
+
+/** `person` in any case, or a `[[…]]` link whose last path part is the person's slug. */
+function namesPerson(value: string, person: string): boolean {
+  if (value.trim().toLowerCase() === person.toLowerCase()) return true;
+  const link = /^\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]$/.exec(value.trim());
+  const slug = person.toLowerCase().replace(/ /g, "-");
+  return link !== null && (link[1] as string).split("/").at(-1) === slug;
+}
+
+function namesOf(front: Record<string, unknown>, key: string): string[] {
+  const value = front[key];
+  return typeof value === "string" ? [value] : stringsField(front, key);
+}
+
+interface Read {
+  version: RecordVersion;
+  front: Record<string, unknown>;
+  sources: string[];
+}
+
+function readVersion(version: RecordVersion): Read | null {
+  let front: Record<string, unknown>;
+  try {
+    front = recordFacts(version.text).front;
+  } catch (error) {
+    if (error instanceof RecordTextError) return null;
+    throw error;
+  }
+  const sources = [
+    front.source,
+    ...listField(front, "quotes").map((quote) => field(quote, "source")),
+  ].filter((s): s is string => typeof s === "string");
+  return { version, front, sources };
+}
+
+function isOpen(front: Record<string, unknown>): boolean {
+  return OPEN_STATUSES.includes(stringField(front, "status"));
+}
+
+function ownsIt(front: Record<string, unknown>, person: string): boolean {
+  return namesOf(front, "owner").some((name) => namesPerson(name, person));
+}
+
+function waitsOnIt(front: Record<string, unknown>, person: string): boolean {
+  return namesOf(front, "waiting_on").some((name) => namesPerson(name, person));
+}
+
+function isOwner(author: string, who: OwnerNames): boolean {
+  const name = author.trim().toLowerCase();
+  return [who.person, who.github, who.email].some((n) => n !== "" && n.toLowerCase() === name);
+}
+
+/**
+ * What later happened to a record, from its versions oldest first. A span is clamped to the time
+ * the record became the owner's open item, and a span that ends before it begins is no outcome.
+ */
+export async function outcomeEvents(
+  path: string,
+  versions: readonly RecordVersion[],
+  who: OwnerNames,
+  facts: DatedFacts
+): Promise<{ events: OutcomeEvent[]; undated: number }> {
+  const events: OutcomeEvent[] = [];
+  let undated = 0;
+  const reads = versions.map(readVersion).filter((r): r is Read => r !== null);
+  let start: number | null = null;
+  for (let i = 0; i + 1 < reads.length; i += 1) {
+    const v = reads[i] as Read;
+    const w = reads[i + 1] as Read;
+    if (!isOpen(v.front) || !(ownsIt(v.front, who.person) || waitsOnIt(v.front, who.person))) {
+      start = null;
+      continue;
+    }
+    const begin: number = start ?? Date.parse(v.version.at);
+    start = begin;
+    if (w.version.session?.startsWith(PROXY_SESSION)) continue;
+
+    let happened = false;
+    const end = Date.parse(w.version.at) - SECOND;
+    const add = (outcome: Outcome, from: number, cut: number, evidence: string): void => {
+      happened = true;
+      const clamped = Math.max(from, begin);
+      if (clamped > cut) return;
+      events.push({
+        path,
+        outcome,
+        from: rfc3339(clamped),
+        cut: rfc3339(cut),
+        at: w.version.at,
+        commit: w.version.commit,
+        evidence: [evidence],
+      });
+    };
+    const added = w.sources.filter((source) => !v.sources.includes(source));
+
+    if (!isOpen(w.front)) {
+      for (const source of added) {
+        if (ASK_ID.test(source)) {
+          const answer = await facts.answer(source);
+          if (answer === null) {
+            undated += 1;
+            continue;
+          }
+          const at = Date.parse(answer.at);
+          add(
+            answer.user.toLowerCase() === who.email.toLowerCase() ? "ask" : "hand_on",
+            begin,
+            at - SECOND,
+            source
+          );
+          add("close", at, end, source);
+        } else if (/^(?:https?|dispatch):\/\//.test(source)) {
+          const done = await facts.doneAt(source);
+          if (done === null) undated += 1;
+          else add("close", Date.parse(done), end, source);
+        } else {
+          const message = await facts.message(source);
+          if (message === null) {
+            undated += 1;
+            continue;
+          }
+          const at = Date.parse(message.ts);
+          add(isOwner(message.author, who) ? "ask" : "hand_on", begin, at - SECOND, source);
+          add("close", at, end, source);
+        }
+      }
+    }
+
+    const tracked = stringsField(v.front, "tracked_by");
+    for (const url of stringsField(w.front, "tracked_by")) {
+      if (tracked.includes(url) || issueKey(url) === null) continue;
+      const issue = await facts.issueAt(url, rfc3339(end));
+      if (issue === null) undated += 1;
+      else if (issue.open) add("link", Date.parse(issue.created_at), end, url);
+    }
+
+    const ownerMoved =
+      ownsIt(v.front, who.person) &&
+      !ownsIt(w.front, who.person) &&
+      // `unassigned` names no one, so an owner moving to it hands the record to no one.
+      namesOf(w.front, "owner").some(
+        (name) => !["", "unassigned"].includes(name.trim().toLowerCase())
+      );
+    const waitMoved =
+      waitsOnIt(v.front, who.person) &&
+      !waitsOnIt(w.front, who.person) &&
+      namesOf(w.front, "waiting_on").some((name) => !namesOf(v.front, "waiting_on").includes(name));
+    if (isOpen(w.front) && (ownerMoved || waitMoved)) {
+      let dated = false;
+      for (const source of added) {
+        if (/^(?:https?|dispatch):\/\//.test(source)) continue;
+        const message = await facts.message(source);
+        if (message === null) continue;
+        add("hand_on", begin, Date.parse(message.ts) - SECOND, source);
+        dated = true;
+        break;
+      }
+      if (!dated) undated += 1;
+    }
+
+    if (happened) start = null;
+  }
+  return { events, undated };
+}
+
+/** The final shadow entries made within `window`, both ends included. */
+export function shadowVerdicts(
+  entries: readonly GraphEntry[],
+  window: { from: string; to: string }
+): GraphEntry[] {
+  return entries.filter(
+    (e) =>
+      e.state === "final" &&
+      e.mode === "shadow" &&
+      e.verdict !== null &&
+      Date.parse(e.at) >= Date.parse(window.from) &&
+      Date.parse(e.at) <= Date.parse(window.to)
+  );
+}
+
+/**
+ * The outcome a verdict is scored against: the event of its record whose span holds the verdict
+ * and that showed within 7 days after it, the earliest cut first; null when there is none.
+ */
+export function outcomeOf(entry: GraphEntry, events: readonly OutcomeEvent[]): OutcomeEvent | null {
+  const at = Date.parse(entry.at);
+  const holding = events
+    .filter(
+      (e) =>
+        Date.parse(e.from) <= at &&
+        at <= Date.parse(e.cut) &&
+        Date.parse(e.at) >= at &&
+        Date.parse(e.at) - at <= OUTCOME_WINDOW_MS
+    )
+    .sort((a, b) => Date.parse(a.cut) - Date.parse(b.cut));
+  return holding[0] ?? null;
+}
+
+export async function outcomeAgreement(
+  entries: readonly GraphEntry[],
+  eventsOf: (path: string) => Promise<OutcomeEvent[]>,
+  window: { from: string; to: string }
+): Promise<OutcomeReading> {
+  const reading: OutcomeReading = {
+    agreed: 0,
+    total: 0,
+    byVerdict: {
+      close: { agreed: 0, total: 0 },
+      link: { agreed: 0, total: 0 },
+      hand_on: { agreed: 0, total: 0 },
+      ask: { agreed: 0, total: 0 },
+    },
+    none: 0,
+  };
+  for (const entry of shadowVerdicts(entries, window)) {
+    const event = outcomeOf(entry, await eventsOf(entry.item));
+    if (event === null || entry.verdict === null) {
+      reading.none += 1;
+      continue;
+    }
+    const agreed = entry.verdict === event.outcome ? 1 : 0;
+    reading.total += 1;
+    reading.agreed += agreed;
+    reading.byVerdict[entry.verdict].total += 1;
+    reading.byVerdict[entry.verdict].agreed += agreed;
+  }
+  return reading;
+}

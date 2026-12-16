@@ -1,0 +1,365 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import type { CtxResult, RunCtx } from "../graph/ctx.ts";
+import type { GraphEntry, GraphVerdict } from "../graph/entry.ts";
+import {
+  type DatedFacts,
+  datedFacts,
+  gitHistory,
+  githubHistory,
+  type Outcome,
+  type OutcomeEvent,
+  outcomeAgreement,
+  outcomeEvents,
+  type RecordVersion,
+} from "../graph/outcome.ts";
+
+const directories = temporaryDirectories("graph-outcome");
+
+const WHO = { person: "Ada Lovelace", github: "ada", email: "ada@example.org" };
+const T0 = "2026-11-10T00:00:00Z";
+const T1 = "2026-11-11T00:00:00Z";
+const T1plus = "2026-11-11T12:00:00.000Z";
+const T2 = "2026-11-12T00:00:00Z";
+const T3 = "2026-11-13T00:00:00Z";
+
+interface Fields {
+  status: string;
+  owner?: string;
+  waiting_on?: string[];
+  sources: string[];
+  tracked_by?: string[];
+}
+
+function recordText(fields: Fields): string {
+  const lines = ["---", "type: question", 'title: "Does Ada Lovelace review acme/graph#4?"'];
+  lines.push(`status: ${fields.status}`);
+  if (fields.owner !== undefined) lines.push(`owner: ${JSON.stringify(fields.owner)}`);
+  if (fields.waiting_on !== undefined) {
+    lines.push("waiting_on:", ...fields.waiting_on.map((name) => `  - ${JSON.stringify(name)}`));
+  }
+  if (fields.tracked_by !== undefined) {
+    lines.push("tracked_by:", ...fields.tracked_by.map((url) => `  - ${JSON.stringify(url)}`));
+  }
+  lines.push("quotes:");
+  for (const source of fields.sources) {
+    lines.push(
+      '  - quote: "Can you look?"',
+      `    source: ${JSON.stringify(source)}`,
+      "    tier: 1"
+    );
+  }
+  lines.push("---", "", "Body.", "");
+  return lines.join("\n");
+}
+
+let commits = 0;
+function version(at: string, fields: Fields): RecordVersion {
+  commits += 1;
+  return { commit: `c${commits}`, at, session: null, text: recordText(fields) };
+}
+
+const OPENING = "slack:C1/0";
+
+function open(_path: string, at: string): RecordVersion {
+  return version(at, { status: "open", owner: "Ada Lovelace", sources: [OPENING] });
+}
+
+function closedCiting(at: string, pointer: string): RecordVersion {
+  return version(at, { status: "answered", owner: "Ada Lovelace", sources: [OPENING, pointer] });
+}
+
+function tracked(at: string, url: string): RecordVersion {
+  return version(at, {
+    status: "open",
+    owner: "Ada Lovelace",
+    sources: [OPENING],
+    tracked_by: [url],
+  });
+}
+
+function ownedBy(at: string, name: string, pointer: string): RecordVersion {
+  return version(at, { status: "open", owner: name, sources: [OPENING, pointer] });
+}
+
+function facts(
+  messages: Record<string, { ts: string; author: string }>,
+  issues: Record<string, { open: boolean; created_at: string }> = {}
+): DatedFacts {
+  return {
+    message: async (pointer) => messages[pointer] ?? null,
+    issueAt: async (url) => issues[url] ?? null,
+    answer: async () => null,
+    doneAt: async () => null,
+  };
+}
+
+function shadowFinal(item: string, verdict: GraphVerdict, at: string): GraphEntry {
+  return {
+    kind: "graph_items",
+    id: `e-${item}`,
+    at,
+    session: "judge-session",
+    item,
+    revision: "0".repeat(64),
+    roles: ["owner"],
+    mode: "shadow",
+    state: "final",
+    verdict,
+    act: null,
+    evidence: [],
+    reason: "",
+    sha_after: null,
+    sha_expected: null,
+    reverse: null,
+  };
+}
+
+function ev(outcome: Outcome, from: string, cut: string): OutcomeEvent {
+  const at = new Date(Date.parse(cut) + 1000).toISOString();
+  return { path: "q/a.md", outcome, from, cut, at, commit: "c", evidence: [] };
+}
+
+test("another person's settling message gives hand_on before it and close after it", async () => {
+  const r = await outcomeEvents(
+    "q/a.md",
+    [open("q/a.md", "2026-11-10T00:00:00Z"), closedCiting("2026-11-12T00:00:00Z", "slack:C1/1")],
+    WHO,
+    facts({ "slack:C1/1": { ts: "2026-11-11T00:00:00Z", author: "Grace Hopper" } })
+  );
+  expect(r.events.map((e) => [e.outcome, e.from, e.cut])).toEqual([
+    ["hand_on", "2026-11-10T00:00:00Z", "2026-11-10T23:59:59Z"],
+    ["close", "2026-11-11T00:00:00Z", "2026-11-11T23:59:59Z"],
+  ]);
+});
+
+test("the owner's own message gives ask before it and close after it", async () => {
+  const r = await outcomeEvents(
+    "q/a.md",
+    [open("q/a.md", T0), closedCiting(T2, "slack:C1/2")],
+    WHO,
+    facts({ "slack:C1/2": { ts: T1, author: "ada" } })
+  );
+  expect(r.events.map((e) => e.outcome)).toEqual(["ask", "close"]);
+});
+
+test("a tracked_by issue that was open at the cut gives link", async () => {
+  const r = await outcomeEvents(
+    "c/a.md",
+    [open("c/a.md", T0), tracked(T2, "https://dispatch.example/issues/ACME-3")],
+    WHO,
+    facts({}, { "https://dispatch.example/issues/ACME-3": { open: true, created_at: T1 } })
+  );
+  expect(r.events).toEqual([expect.objectContaining({ outcome: "link", from: T1 })]);
+});
+
+test("an owner change gives hand_on", async () =>
+  expect(
+    (
+      await outcomeEvents(
+        "c/a.md",
+        [open("c/a.md", T0), ownedBy(T2, "Grace Hopper", "slack:C1/3")],
+        WHO,
+        facts({ "slack:C1/3": { ts: T1, author: "Grace Hopper" } })
+      )
+    ).events.map((e) => e.outcome)
+  ).toEqual(["hand_on"]));
+
+test("a version the proxy wrote is not an outcome", async () =>
+  expect(
+    (
+      await outcomeEvents(
+        "q/a.md",
+        [
+          open("q/a.md", T0),
+          { ...closedCiting(T2, "slack:C1/2"), session: "owner-proxy.graph_items.e1" },
+        ],
+        WHO,
+        // A dated message, so only the proxy rule keeps the step from being an outcome.
+        facts({ "slack:C1/2": { ts: T1, author: "ada" } })
+      )
+    ).events
+  ).toEqual([]));
+
+test("an undatable settling source gives no event and is counted", async () =>
+  expect(
+    await outcomeEvents(
+      "q/a.md",
+      [open("q/a.md", T0), closedCiting(T2, "slack:C1/9")],
+      WHO,
+      facts({})
+    )
+  ).toEqual({ events: [], undated: 1 }));
+
+test("outcomeAgreement scores the event whose span holds the verdict, and counts none apart", async () => {
+  const reading = await outcomeAgreement(
+    [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
+    async (p) => (p === "q/a.md" ? [ev("hand_on", T0, T1), ev("close", T1, T2)] : []),
+    { from: T0, to: T3 }
+  );
+  expect(reading).toMatchObject({ agreed: 1, total: 1, none: 1 });
+});
+
+interface FixtureCommit {
+  at: string;
+  message: string;
+  /** Each path's new text, or null to remove the path. */
+  files: Record<string, string | null>;
+}
+
+/**
+ * A repository of `commits`, made with one `git fast-import` so each commit has a fixed time;
+ * returns each commit's sha in order.
+ */
+function fixtureRepository(dir: string, home: string, commits: FixtureCommit[]): string[] {
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", ...versionControlEnvironment(home) };
+  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const stream = commits
+    .map((c, i) => {
+      const files = Object.entries(c.files).map(([path, text]) =>
+        text === null ? `D ${path}\n` : `M 100644 inline ${path}\n${data(text)}`
+      );
+      const seconds = Date.parse(c.at) / 1000;
+      return `commit refs/heads/main\nmark :${i + 1}\ncommitter Ada Lovelace <ada@example.org> ${seconds} +0000\n${data(c.message)}${files.join("")}\n`;
+    })
+    .join("");
+  const marks = join(home, "marks");
+  for (const [args, stdin] of [
+    [["init", "-q", "-b", "main"], undefined],
+    [["fast-import", "--quiet", `--export-marks=${marks}`], stream],
+  ] as const) {
+    const r = Bun.spawnSync(["git", ...args], {
+      cwd: dir,
+      env,
+      stdin: stdin === undefined ? undefined : Buffer.from(stdin),
+    });
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+  }
+  const shas = new Map(
+    readFileSync(marks, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split(" ") as [string, string])
+  );
+  return commits.map((_, i) => shas.get(`:${i + 1}`) as string);
+}
+
+// Each git start goes through the operator's shims, which can take a second, so 30 s.
+test("gitHistory reads each version of a path, oldest first, with its time and Session line", async () => {
+  const clone = directories("clone");
+  const [first, , second] = fixtureRepository(clone, directories("home"), [
+    { at: T0, message: "open it", files: { "a.md": "first\n" } },
+    { at: "2026-11-10T12:00:00Z", message: "another record", files: { "b.md": "other\n" } },
+    {
+      at: T2,
+      message: "close it\n\nSession: owner-proxy.graph_items.e1",
+      files: { "a.md": "second\n" },
+    },
+    { at: "2026-11-12T12:00:00Z", message: "remove it", files: { "a.md": null } },
+  ]);
+
+  expect(await gitHistory(clone)("a.md", "1970-01-01T00:00:00Z", T3)).toEqual([
+    { commit: first, at: T0, session: null, text: "first\n" },
+    { commit: second, at: T2, session: "owner-proxy.graph_items.e1", text: "second\n" },
+  ]);
+  expect((await gitHistory(clone)("a.md", T1, T3)).map((v) => v.commit)).toEqual([second]);
+}, 30_000);
+
+test("githubHistory pages the commits of a window and reads each version at its commit", async () => {
+  const requests: string[] = [];
+  const content = (text: string) => ({
+    content: Buffer.from(text).toString("base64"),
+    encoding: "base64",
+  });
+  const history = githubHistory("acme/graph", async (path) => {
+    requests.push(path);
+    if (path.startsWith("repos/acme/graph/commits?")) {
+      return {
+        status: 200,
+        body: [
+          {
+            sha: "b2",
+            commit: {
+              committer: { date: T2 },
+              message: "close\n\nSession: owner-proxy.graph_items.e1",
+            },
+          },
+          { sha: "a1", commit: { committer: { date: T0 }, message: "open" } },
+        ],
+      };
+    }
+    if (path === "repos/acme/graph/contents/questions/a.md?ref=a1")
+      return { status: 200, body: content("first\n") };
+    if (path === "repos/acme/graph/contents/questions/a.md?ref=b2")
+      return { status: 200, body: content("second\n") };
+    return { status: 404, body: {} };
+  });
+
+  expect(await history("questions/a.md", "1970-01-01T00:00:00Z", T3)).toEqual([
+    { commit: "a1", at: T0, session: null, text: "first\n" },
+    { commit: "b2", at: T2, session: "owner-proxy.graph_items.e1", text: "second\n" },
+  ]);
+  const listing = new URLSearchParams((requests[0] as string).split("?")[1]);
+  expect([listing.get("path"), listing.get("since"), listing.get("until")]).toEqual([
+    "questions/a.md",
+    "1970-01-01T00:00:00Z",
+    T3,
+  ]);
+});
+
+function ok(stdout: string): CtxResult {
+  return { code: 0, stdout, stderr: "", timedOut: false };
+}
+
+test("datedFacts dates a pointer by its first render header and reads an issue as of a time", async () => {
+  const dispatchPaths: string[] = [];
+  const run: RunCtx = async (args) =>
+    ok(
+      JSON.stringify({
+        version: 1,
+        command: "resolve",
+        data: {
+          results: [
+            {
+              pointer: args.at(-1),
+              text: "[2026-11-11T09:30:00+00:00] ada [reply in thread 1700000000.000100]\nDone.\n\n[2026-11-11T10:00:00+00:00] Grace Hopper [top-level]\nThanks.",
+              error: null,
+            },
+          ],
+        },
+      })
+    );
+  const dated = datedFacts(
+    run,
+    async (path) => {
+      dispatchPaths.push(path);
+      if (path.startsWith("/api/v1/issues/ACME-3?")) {
+        return { status: 200, body: { key: "ACME-3", status: "todo", created_at: T0 } };
+      }
+      if (path === "/api/v1/issues/ACME-4") {
+        return { status: 200, body: { key: "ACME-4", status: "done", closed_at: T1 } };
+      }
+      return { status: 404, body: {} };
+    },
+    async (path) =>
+      path === "repos/acme/graph/issues/4"
+        ? { status: 200, body: { state: "closed", closed_at: T2, pull_request: { merged_at: T1 } } }
+        : { status: 404, body: {} }
+  );
+
+  expect(await dated.message("slack:C1/1700000000.000100")).toEqual({
+    ts: "2026-11-11T09:30:00Z",
+    author: "ada",
+  });
+  expect(await dated.issueAt("https://dispatch.example/issues/ACME-3", T1)).toEqual({
+    open: true,
+    created_at: T0,
+  });
+  expect(new URLSearchParams((dispatchPaths[0] as string).split("?")[1]).get("as_of")).toBe(T1);
+  expect(await dated.issueAt("https://dispatch.example/issues/ACME-404", T1)).toBeNull();
+  expect(await dated.doneAt("https://github.com/acme/graph/pull/4")).toBe(T1);
+  expect(await dated.doneAt("https://dispatch.example/issues/ACME-4")).toBe(T1);
+});
