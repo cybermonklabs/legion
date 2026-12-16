@@ -29,6 +29,7 @@ import (
 // writes for each change of what holds it, and the line a hold writes again once it comes back
 // after the rule let the replacement through.
 func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name string
 		run  func(t *testing.T)

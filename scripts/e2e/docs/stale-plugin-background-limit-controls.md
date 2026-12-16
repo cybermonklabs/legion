@@ -12,7 +12,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 gh workflow run e2e.yaml --ref <branch> -f script=stale-plugin-background-limit-controls     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
-The main run of `stale-plugin-background.sh` ends with its limit case: a stale-plugin refresh held past `worker_background_hours` tells the held role's owner once for the hold and once more for a waiting task that no telling named once it has waited past the limit, and the held work goes on.
+The main run of `stale-plugin-background.sh` ends with its limit case: a stale-plugin refresh held past `worker_background_hours` tells the held role's owner once for the hold and once more for a waiting task that no telling named, once it has waited past the limit, and the held work goes on.
 Each arm here takes one part of that away and runs the main run (`--part main`) over the fixed side it gives.
 An arm bites when its run fails at the check named for it below and every check the driver runs before that one passed.
 A run that passes, that fails at another check, that is void, or that ends before its first check is no control.

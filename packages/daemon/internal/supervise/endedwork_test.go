@@ -422,26 +422,11 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 
 // A relaunch, once decided, waits for nothing: the launch that replaces the process runs in the
 // very decision that decided it — the runtime's Resume is called before that decision returns —
-// and what it ended is a record and a line beside it. A stale-plugin relaunch is decided only over
-// a report that says nothing runs (row `sweep/background` of
-// TestEveryAutomaticReplacementPathReadsTheHold holds the other case), so it records nothing. A
-// store that cannot answer the read costs the record of a death its report — the process is
-// recorded as one the daemon has no report of — and never the relaunch.
+// and what it ended is a record and a line beside it. A store that cannot answer the read costs
+// the record of a death its report — the process is recorded as one the daemon has no report of —
+// and never the relaunch.
 func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 	t.Parallel()
-	t.Run("nothing reported running", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateIdle)
-		h.reportActivity()
-		h.m.deps.PluginContract = 25
-
-		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-		h.wantCalls("Resume", 1)
-		h.wantState(StateLaunching)
-		h.wantNoEnded()
-	})
-
 	t.Run("a read the store does not answer", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateWorking)

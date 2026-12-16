@@ -52,6 +52,7 @@ var errActivityRead = errors.New("the claim store did not answer the activity re
 // unreported, and one read at or after it holds for background work it names running and lets the
 // replacement through where it names none.
 func TestReplacementHoldOfEachReading(t *testing.T) {
+	t.Parallel()
 	lastTurn := epoch.Add(time.Hour)
 	// Each claim records the process the fixture's live states record (fixture).
 	worker := fixture(StateIdle)
@@ -318,6 +319,7 @@ func (r *holdRig) wantRelaunchedAtItsWake(kind WakeKind) {
 // since it lets no process go: the retry of a launch whose write failed after its let-go, and an
 // operator's retry of the wake such a retry parked, start their launch with no report written.
 func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
+	t.Parallel()
 	// A refused relaunch over a held claim. No retry on TimerRelaunch is armed over a claim that
 	// still records its process: relaunchRefused hands the refusal back without one there, and
 	// every caller of relaunchLater runs after letGo or over a claim with no process. So the
@@ -436,6 +438,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 // wake's turn relaunches the claim with nothing more charged (staleRegistration,
 // relaunchAfterFailure). No report is written.
 func TestAPacedStaleInitialRegistrationRelaunchesAtItsWakeAsBefore(t *testing.T) {
+	t.Parallel()
 	// registerStale is the process's first registration of its launch, on the contract it
 	// speaks: refused, naming both contracts.
 	registerStale := func(h *harness) {
@@ -499,6 +502,7 @@ func TestAPacedStaleInitialRegistrationRelaunchesAtItsWakeAsBefore(t *testing.T)
 // first one's uncharged relaunch (WakeLaunch with the plugin intent) and the charged one's
 // (relaunchAfterFailure, letting its process go as endStalePlugin).
 func TestARefreshWhoseClaimReportsBackgroundWorkInsideTheWaitRelaunchesNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// park raises the replacement over the claim, whose process has reported that nothing
@@ -571,6 +575,7 @@ func TestARefreshWhoseClaimReportsBackgroundWorkInsideTheWaitRelaunchesNothing(t
 // end, with the process's report that nothing runs, it is raised once through the gate and its
 // wake's turn replaces the process.
 func TestAStaleReregistrationInATurnIsAcceptedAndRelaunchedAtTheTurnsEnd(t *testing.T) {
+	t.Parallel()
 	r := newHoldRig(t, StateWorking)
 	r.mark()
 
@@ -604,6 +609,7 @@ func TestAStaleReregistrationInATurnIsAcceptedAndRelaunchedAtTheTurnsEnd(t *test
 // activity, storeStaleActivity), so a relaunch between that check and this decision, or a request
 // that names another session with the secret, is the machine's to refuse.
 func TestTheMachineFencesAnActivityReportByItsLaunchAndItsSession(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// generation is the launch the report names, over the claim relaunched once.
@@ -641,6 +647,7 @@ func TestTheMachineFencesAnActivityReportByItsLaunchAndItsSession(t *testing.T) 
 // process reads as a secret it no longer holds (storeStaleActivity, claimFailure), and the report
 // is not written: the one the process sent before stands.
 func TestAStoreThatRefusesAReportsWriteAnswersAFailureAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.reportActivity("async-job")

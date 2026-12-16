@@ -4,11 +4,10 @@
 # work ends, that the project controller keeps its immediate refresh, that an old plugin is
 # served its re-registration, its ready and its activity reports while its refresh waits, and that
 # a refresh held past `worker_background_hours` tells the held role's owner, once for the hold and
-# once more for a waiting task that no telling named once it has waited past the limit, while the
-# held work goes on. Two
-# builds of the daemon, the old side and the fixed side, run one after the other over one store,
-# one state directory, one tmux server and one held API socket, as external `legion start`
-# processes, with real Oh My Pi panes on each side's own plugins; the driver
+# once more for a waiting task that no telling named, once it has waited past the limit, while the
+# held work goes on. Two builds of the daemon, the old side and the fixed side, run one after the
+# other over one store, one state directory, one tmux server and one held API socket, as external
+# `legion start` processes, with real Oh My Pi panes on each side's own plugins; the driver
 # (packages/daemon/internal/daemon/stale_plugin_background_live_test.go, built with `-tags e2e`)
 # stops the old daemon with `legion stop`, boots the fixed one, and drives the panes' children and
 # the old plugin's own client (scripts/e2e/stale-plugin-background-host.ts) through each check.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The negative controls of the limit case of scripts/e2e/stale-plugin-background.sh, the live proof
 # that a stale-plugin refresh held past `worker_background_hours` tells the held role's owner, once
-# for the hold and once more for a waiting task that no telling named once it has waited past the
+# for the hold and once more for a waiting task that no telling named, once it has waited past the
 # limit, while the held work goes on: its main run (`--part main`), made once for each arm below
-# over a fixed side that lacks
-# one part of that telling, must fail at the check that part holds, and at no check before it.
+# over a fixed side that lacks one part of that telling, must fail at the check that part holds,
+# and at no check before it.
 # Such an arm bites. A run that passes, that fails at another check, whose run is void, or that
 # ends before its first check is no control. scripts/e2e/docs/stale-plugin-background-limit-controls.md
 # says why each arm fails where it does. The arms of the rest of the main run are

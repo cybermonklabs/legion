@@ -58,8 +58,9 @@ func heldActions(actions ...string) string {
 
 // heldRig is the teller of a held stale-plugin refresh over a store of its own: the record its
 // tests seed, the daemon's clock, which only the test moves, and a supervision whose teller
-// (supervision.refreshHeld) queues through the workflow's once-only queue and reads the
-// workflow's answer to whether a backlog move keeps a claim, as the daemon wires both.
+// (supervision.refreshHeld) queues through the workflow's once-only queue, reads a once-only mark
+// and reads the workflow's answer to whether a backlog move keeps a claim, as the daemon wires
+// all three.
 type heldRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -340,14 +341,15 @@ var errHeldFault = errors.New("the store refused the statement")
 // (onceMark) or only the mark of tellerTask the launch's telling covers (coverMark), the read of
 // a once-only mark (processedRead), and the outbox row (the record store's statements of a
 // refresh-held telling), and the read of whether a backlog move keeps the claim (the workflow's
-// answer). readErr is what a refused read answers, errHeldFault where it is nil.
+// answer). readErr is what a refused read of the hold's start or of the launch's report answers,
+// errHeldFault where it is nil.
 type heldFaults struct {
 	holdRead, holdWrite, toldMark, claimRead, onceMark, coverMark, processedRead, outboxRow, keptRead bool
 	readErr                                                                                           error
 }
 
 // faultyDaemon is daemon with faults refused: in the statements of the telling's transaction
-// (heldFaultTx), in the record store's writes (heldFaultRecords), and in the workflow's answer.
+// (heldFaultTx), in the record store's statements (heldFaultRecords), and in the workflow's answer.
 func (r *heldRig) faultyDaemon(faults heldFaults) *supervision {
 	r.t.Helper()
 	s := r.daemonWith(heldFaultRecords{Store: r.records, faults: faults}, r.engine)

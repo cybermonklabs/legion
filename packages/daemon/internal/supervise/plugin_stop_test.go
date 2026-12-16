@@ -116,6 +116,7 @@ func (h *harness) wantStoppedOnceBeforeItsResume(live runtime.Locator, generatio
 // move the claim two generations, which is what each row reads: one generation, and no charge
 // but the one the charged registration makes by rule.
 func TestAStalePluginReplacementStopsTheProcessItLetsGoBeforeItsResume(t *testing.T) {
+	t.Parallel()
 	t.Run("lane-at-once", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
@@ -200,6 +201,7 @@ func TestAStalePluginReplacementStopsTheProcessItLetsGoBeforeItsResume(t *testin
 // as the pacing lets the replacement out, past its pause check (countedPacer, as
 // TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing stages it).
 func TestAStalePluginReplacementThePauseHoldsStopsItsProcessOnce(t *testing.T) {
+	t.Parallel()
 	var armed atomic.Bool
 	h, flag, _ := pauseHarness(t, queuedClaim())
 	pacer, _ := countedPacer(h.deps.Clock, wakepace.New(0, 1, nil), func() {
@@ -273,6 +275,7 @@ func (r *podGateAtStop) Suspend(ctx context.Context, loc runtime.Locator) error 
 // load before its stop, as the end of the process it let go, so the tester waiting behind it is
 // let in first.
 func TestAStalePluginReplacementStopsItsProcessBeforeItAsksItsPodsGate(t *testing.T) {
+	t.Parallel()
 	t.Run("load-ended", func(t *testing.T) {
 		h := podHarness(t, "")
 		r := h.podRole(claim.RoleImplementer, StateSuspended)
@@ -348,6 +351,7 @@ const refusedResumeStopLine = "supervise: the runtime did not confirm the stop o
 // failed start every launch has: charged, its stop asked again, and the next try, until the launch
 // budget fails the claim.
 func TestAStalePluginReplacementWhoseStopIsRefusedGoesOnToItsStart(t *testing.T) {
+	t.Parallel()
 	refusedStale := func(t *testing.T, live bool) (*harness, runtime.Locator, uint64, error) {
 		t.Helper()
 		h := newHarness(t)
@@ -411,6 +415,7 @@ func wantStaleRefusal(t *testing.T, err error) {
 // A launch whose process is already gone keeps its sequence: no Suspend of the process it replaces
 // before the Resume over it (stopsFirst names only replacements of a process that still runs).
 func TestALaunchOverAGoneProcessStopsNothingBeforeItsResume(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	replaced, generation := h.locator(), h.generation()

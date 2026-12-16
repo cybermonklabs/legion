@@ -116,6 +116,7 @@ func (h *harness) wantPublished(m *Machine, hold RefreshHold) {
 // told again: whether a telling is due is the daemon's to judge. The view names the hold and its
 // launch after each.
 func TestEveryDecisionThatHoldsAStaleRefreshIsToldWithItsClassAndLaunch(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		state ClaimState
@@ -158,6 +159,7 @@ func TestEveryDecisionThatHoldsAStaleRefreshIsToldWithItsClassAndLaunch(t *testi
 // relaunch; and the turn of a wake over a claim that records no process, whose launch lets no
 // process go.
 func TestNoDecisionThatLetsTheReplacementThroughOrNeverHoldsIsTold(t *testing.T) {
+	t.Parallel()
 	t.Run("settled", func(t *testing.T) {
 		r, teller := toldHoldRig(t, StateIdle)
 		r.reportActivity()
@@ -208,6 +210,7 @@ func TestNoDecisionThatLetsTheReplacementThroughOrNeverHoldsIsTold(t *testing.T)
 // stale process (sendPending's staleRefusesClaim), or none where no task waits. What it hears is
 // a copy: what the teller does to it reaches no claim of the machine's.
 func TestTheTellerHearsTheTaskThatWaitsForTheHeldRefresh(t *testing.T) {
+	t.Parallel()
 	t.Run("a task waits", func(t *testing.T) {
 		r := newHoldRig(t, StateIdle)
 		teller := &holdTeller{}
@@ -257,6 +260,7 @@ func TestTheTellerHearsTheTaskThatWaitsForTheHeldRefresh(t *testing.T) {
 // (resultPending, afterTurn); and a registration on this daemon's contract, after which nothing
 // is stale.
 func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
+	t.Parallel()
 	t.Run("a settled report's decision", func(t *testing.T) {
 		r := newHoldRig(t, StateIdle)
 		r.reportActivity("async-job")
