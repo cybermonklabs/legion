@@ -131,8 +131,9 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: the changelog fragment warnings.
-    harness_test(
+    # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
+    # PyYAML.
+    tool_harness_test(
         name = "check_changelog_fragments_test",
         src = "check-changelog-fragments.test.sh",
         data = [
@@ -141,10 +142,12 @@ def release_targets():
             "fetch-depth-if-shallow.sh",
             "test-lib.sh",
         ],
+        tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the release credential check.
-    harness_test(
+    # Job test-arm64: the release credential check, which reads the workflows with the declared
+    # PyYAML.
+    tool_harness_test(
         name = "check_release_credentials_test",
         src = "check-release-credentials.test.sh",
         data = [
@@ -153,6 +156,7 @@ def release_targets():
             "test-lib.sh",
             "workflow_conditions.py",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks. It runs the host

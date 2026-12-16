@@ -395,7 +395,7 @@ YAML
 # .github/docker/browser.Dockerfile where a case gives none: a case naming another file of
 # that directory is what proves the hash tells two Dockerfiles of one context apart.
 recipe() {
-  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts \
+  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
     DOCKERFILE="${2:-.github/docker/browser.Dockerfile}" \
     WORKFLOW="$BUILT_WORKFLOW" python3 -c '
 import os
@@ -1358,7 +1358,7 @@ echo "case: the repository's own tree, in the package mode"
 # it, and the label the stand-in answers with is the hash the build stamps into what it
 # pushes: each row passes here for the reason it passes in CI.
 repository=$(cd "$script_dir/../.." && pwd)
-built_labels=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
+built_labels=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
 from pathlib import Path
 
 import yaml
