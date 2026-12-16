@@ -265,7 +265,7 @@ func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
 func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *testing.T) {
 	now := time.Now().UTC()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{
-		Project: testProject, Repositories: testRepositories, ReviewRoundCap: 3,
+		Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return now },
 	})

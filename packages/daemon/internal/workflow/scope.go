@@ -644,15 +644,6 @@ func tokenAgent(token claim.Token) claim.Agent {
 	return agent
 }
 
-// factAgent is the agent a fact of role's claim token is of: the agent token names (tokenAgent),
-// and role's own where it names none: a fact built without its claim is of the role's own.
-func factAgent(role claim.Role, token claim.Token) claim.Agent {
-	if agent := tokenAgent(token); agent != "" {
-		return agent
-	}
-	return claim.Agent(role)
-}
-
 // factClaim is the claim a fact of role's claim token is of on issue, as a run names it
 // (record.Run.Claim): token where it names an agent (tokenAgent), and role's own token
 // (claim.NewToken) where it names none, a fact built without its claim; none where issue names no

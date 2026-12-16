@@ -39,10 +39,10 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 		decision      string
 		completeFirst bool
 		want          phase.Phase
-		rounds        int
+		pass          int
 	}{
-		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing, rounds: 1},
-		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing, rounds: 1},
+		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing, pass: 1},
+		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing, pass: 1},
 		{name: "approved on a clean head, then the reviewer completes", decision: "approved", want: phase.Accepting},
 		{name: "the reviewer completes, then an approval on a clean head", decision: "approved", completeFirst: true, want: phase.Accepting},
 	} {
@@ -88,8 +88,8 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			if handoff := roleRowOf(t, pool, engine, "LEGION-208", claim.RoleReviewer).HandoffRecord; handoff != "review-1" {
 				t.Fatalf("the reviewer's handoff record = %q, want its completion's review-1", handoff)
 			}
-			if got := implementerRounds(t, pool); got != tc.rounds {
-				t.Fatalf("review rounds = %d, want %d: only a request for changes ends a round", got, tc.rounds)
+			if got := implementerPass(t, pool); got != tc.pass {
+				t.Fatalf("passes = %d, want %d: only a request for changes sends the work back", got, tc.pass)
 			}
 			decidedAtHeadOne(t, pool, engine, tc.decision)
 		})
@@ -502,7 +502,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 				Decision: &record.ReviewDecision{State: "approved", Head: approved}})
 			var asked []string
-			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3,
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 				Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 				Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 				ReadMergeState: func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) },
@@ -1033,9 +1033,8 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 }
 
 // A review that arrives once the round has ended - in accepting, after the approval moved the issue on
-// - decides nothing and counts no round: the rounds and the pull request's blocked notice belong
-// to the round that was open.
-func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
+// - decides nothing and sends nothing back: the move back belongs to the round that was open.
+func TestAReviewOutsideReviewingSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -1053,7 +1052,7 @@ func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("the issue is in %s, want accepting", got)
 	}
-	before := implementerRounds(t, pool)
+	before := implementerPass(t, pool)
 	if _, err := intake.ApplyFact(ctx, pool, "test", "late", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
 		State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "too late", Submitted: reviewerSubmitted(headOne)}, engine); err != nil {
 		t.Fatalf("apply the late review: %v", err)
@@ -1061,8 +1060,8 @@ func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("after the late review the issue is in %s, want accepting", got)
 	}
-	if got := implementerRounds(t, pool); got != before {
-		t.Fatalf("the implementer's rounds went from %d to %d on a review outside reviewing", before, got)
+	if got := implementerPass(t, pool); got != before {
+		t.Fatalf("the implementer's passes went from %d to %d on a review outside reviewing", before, got)
 	}
 }
 
@@ -1146,12 +1145,12 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state  string
-		want   phase.Phase
-		rounds int
+		state string
+		want  phase.Phase
+		pass  int
 	}{
 		{state: "approved", want: phase.Accepting},
-		{state: "changes_requested", want: phase.Implementing, rounds: 1},
+		{state: "changes_requested", want: phase.Implementing, pass: 1},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1181,8 +1180,8 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 			if starts != 0 {
 				t.Fatalf("the retry started the reviewer %d times, want none: its round had already ended", starts)
 			}
-			if rounds := implementerRounds(t, pool); rounds != tc.rounds {
-				t.Fatalf("the implementer's rounds = %d, want %d: the round ended once", rounds, tc.rounds)
+			if pass := implementerPass(t, pool); pass != tc.pass {
+				t.Fatalf("the implementer's passes = %d, want %d: the round ended once", pass, tc.pass)
 			}
 		})
 	}
@@ -2096,8 +2095,8 @@ func TestARequestForChangesNamingAnOlderHeadLeavesTheRoundStuck(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the request for changes the issue is in %s, want reviewing: it was submitted at a head the branch has left", got)
 	}
-	if got := implementerRounds(t, pool); got != 0 {
-		t.Fatalf("the implementer's rounds = %d, want none: no review ended the round", got)
+	if got := implementerPass(t, pool); got != 0 {
+		t.Fatalf("the implementer's passes = %d, want none: no review sent the work back", got)
 	}
 	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})

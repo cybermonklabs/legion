@@ -13,11 +13,6 @@ import (
 // A failed input that an attester of the type review returns goes back to its implementation: c,
 // which needs a and implements nothing, runs the deployment's critic, a role of the type review,
 // and the critic's fail of a returns a to its implementation step, running, with one pass.
-//
-// Until Main's decision of 2026-12-16 (INFRA-3570) this test also wanted one review round counted
-// on a, which the workflow core's countRound wrote through Save. The core counts no round now, and
-// on this path the engine's own cap (Engine.recordRound) is not reached, so a's record keeps
-// Rounds 0: the test asserts the return alone.
 func TestAReviewTypeAttestersFailOfAnInputReturnsTheInput(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

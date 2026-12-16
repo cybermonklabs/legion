@@ -263,7 +263,7 @@ func newNoticeRig(t *testing.T) *noticeRig {
 		{"LEGION-3", 1}, // the sub-architect's: LEGION-3 is under LEGION-2, whose sub-architect runs
 		{"LEGION-9", 1}, // another tree's root's
 	} {
-		enqueueOutbox(t, direct, records, mustOutboxRow(t, c.issue, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Resends: c.resends}, later))
+		enqueueOutbox(t, direct, records, mustOutboxRow(t, c.issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: c.resends}, later))
 	}
 	logged, log := watchedLog()
 	wakes := &laneWakes{}

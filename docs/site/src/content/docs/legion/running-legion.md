@@ -1234,7 +1234,6 @@ What each part is for:
   under `admission.blocked` and in the tick notice's `blocked` list.
   No value turns the notice off,
   so a deployment that wants fewer notices raises the number, to 596 at most),
-  `review_round_cap` (3),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
   (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
@@ -1847,8 +1846,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
-   than its `pass`, which counts every move back, while its `rounds` counts review rounds alone,
-   a conflict round included. They can add up to less, for example where a move was made while
+   than its `pass`, which counts every move back. They can add up to less, for example where a
+   move was made while
    the daemon's request to merge the base forward onto the current head was open and not withdrawn,
    which raises `pass` and no pair, or where the issue was already in flight at the upgrade. A move
    at a head that only conflicts with its base raises its pair as any other. A hook of `hooks:`
@@ -2375,7 +2374,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not
   decode, `deliveries`, `gaveUpAt`, `reason` and the first 300 characters of `lastError`; both
   lists empty, never null, while none is open),
-  `settings` (the daemon's resolved `legion.yaml` — `review_round_cap`, `worker_boot_timeout_seconds`,
+  `settings` (the daemon's resolved `legion.yaml` — `worker_boot_timeout_seconds`,
   `hooks` with each hook's `name`, `on`, `moves`, `every`, `roles` and `prompt_file` but never its
   words, and the rest as the daemon runs them — with every credential, credential source and credential
   file path left out, and a URL with userinfo shown as its scheme and `[a URL with credentials]`), and `agentSecretsLogin` when the

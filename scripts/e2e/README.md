@@ -177,8 +177,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [mode-switch.sh](docs/mode-switch.md)
 
-## [stalled-work.sh](docs/stalled-work.md)
-
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [issue-branch-after-merge.sh](docs/issue-branch-after-merge.md)

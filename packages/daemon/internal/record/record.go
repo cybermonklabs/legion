@@ -1868,16 +1868,6 @@ type PhaseRow struct {
 	HandoffVersion int
 	HandoffReport  string
 	HandoffSession string
-	// Rounds is how many review rounds the issue has had while this role held it, counted on the
-	// implementer's row alone (workflow's recordRound). A review that requested changes ends one,
-	// and so does the fail of a step of the type review whose agent is not the owner. Nothing else
-	// opens one — a tester's fail, the fail of a step of another type and a worker's backward move
-	// each raise Pass. They leave this count where it stands. What review_round_cap bounds is
-	// Rounds less ConflictRounds.
-	Rounds int
-	// ConflictRounds counts the review rounds with an open, unwithdrawn merge-forward request
-	// at the current head. The cap compares Rounds - ConflictRounds with its limit.
-	ConflictRounds int
 	// BackwardMoves is how many times the issue moved back by each kind of move, keyed
 	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
 	// "reviewing-implementing", "merging-implementing" and the rest. It is counted on the
@@ -1889,15 +1879,7 @@ type PhaseRow struct {
 	// The map starts empty when the migration lands and is never filled in from the past, so an
 	// issue already in flight reads counts that add up to less than its Pass.
 	BackwardMoves map[string]int
-	// CapTold is the review_round_cap value this row last posted the cap's message and its
-	// prompts for, 0 for a row that has posted none. It is what makes that telling go once for
-	// each value of the cap rather than on every round after the first that reaches it: the round
-	// that tells writes the cap it read here, and a later round compares the two. The architect's
-	// pr-blocked notice reads no mark: it goes at every counted round at or above the cap
-	// (workflow's recordRound). A new generation clears it (Store.ClearGeneration), so a tree sent
-	// back to the start tells again from its own first crossing.
-	CapTold int
-	Verdict string
+	Verdict       string
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string

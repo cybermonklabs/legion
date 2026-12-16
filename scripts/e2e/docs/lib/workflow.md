@@ -54,8 +54,7 @@ A role's completion of a file-backed phase (planning, implementing, testing, rev
 its id and version), and the head that report names under `head` (`handoff_commit`:
 the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`, and for retro and the merger the commit the workspace stands on).
 The daemon empties both when a transition starts that role on a new phase (`clearHandoff`, `packages/daemon/internal/workflow/effects.go`).
-On an issue with no plan rows, the implementer's `rounds` counts the review rounds that requested changes.
-An issue with plan rows counts them on its task (`plan_tasks.rounds`).
+A round is the count of the move back `reviewing-implementing` (`review_round`): on the implementer's phases row for an issue with no plan rows, and on its task (`plan_tasks.backward_moves`) for one with plan rows.
 Read right after the transition a completion caused, a role's handoff is that phase's own:
 `assert_round_handoff ISSUE ROUND` (testing reached on the implementer's completion of that round;
 in the default steps, implementing moves to testing only on it), `assert_handoff_record ISSUE ROLE PHASE ROUND` (Dispatch's `GET /api/v1/handoffs/<id>` holds the record as the issue's handoff of the role's word

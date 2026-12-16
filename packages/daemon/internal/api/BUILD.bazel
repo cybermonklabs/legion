@@ -103,6 +103,7 @@ go_library(
         "contract_20261216082509_completion-core-answers.go",
         "contract_20261216082510_pause-without-pacing.go",
         "contract_20261216082511_lazy-plugin-relaunch.go",
+        "contract_20261216104024_no-round-count.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

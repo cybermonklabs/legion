@@ -573,7 +573,7 @@ const owedReviewApp = "legion-review[bot]"
 func newOwedHarness(t *testing.T) (*harness, *workflow.Engine) {
 	t.Helper()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, ReviewAppLogin: owedReviewApp})
+		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp})
 	return h, engine
 }
 
@@ -889,7 +889,7 @@ func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 	deployment := checkerDeployment()
 	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: deployment})
+		Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment})
 	seedCheckerStep(t, h, key)
 	seedIssueAt(t, h, key, phase.Step)
 	seedEntry(t, h, key, "checker", 1)

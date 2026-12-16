@@ -489,13 +489,11 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // The counts of a held move run as they run today (R10): a move back counts the implementer's pass
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
-// round, the cap's message opens with its counts, names the parent as waiting on its children and
-// says nothing of a child of another project, the architect is sent one pr-blocked notice, and
-// each agent of the task gets the cap's prompt.
+// pass.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return cwAt },
 		Hooks: []Hook{{Name: "back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: "Read the failing check first."}},
 	}, nil)
@@ -530,7 +528,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		pool := migratedPool(t)
 		cwSeedParent(t, pool, cwParent, phase.Reviewing, 42)
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		seedReturnCounts(t, pool, cwParent, record.ReturnCounts{Rounds: 2})
+		seedReturnCounts(t, pool, cwParent, record.ReturnCounts{Pass: 2})
 
 		cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerReviewRejected, "", record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer}, "rename the widget")
 
@@ -538,19 +536,9 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			t.Fatalf("the parent = %s, want awaiting_children", got.Phase)
 		}
 		implementer := returnCountsOf(t, pool, cwParent)
-		if implementer.Rounds != 3 {
-			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
+		if implementer.Pass != 3 {
+			t.Fatalf("pass = %d, want the request for changes counted", implementer.Pass)
 		}
-		counts := capCounts(3, 3, 0) + " " + cwParent +
-			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
-		bodies := messageBodies(t, pool)
-		if len(bodies) != 1 || !strings.HasPrefix(bodies[0], counts) || strings.Contains(bodies[0], otherProjectChild) {
-			t.Fatalf("messages = %q, want the cap's one, opening with %q and saying nothing of a child of another project", bodies, counts)
-		}
-		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 {
-			t.Fatalf("pr-blocked notices = %+v, want one", told)
-		}
-		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapAgents...))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}

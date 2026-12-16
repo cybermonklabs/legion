@@ -354,8 +354,8 @@ func rowOf(s workflow.State, role string) (workflow.Row, bool) {
 
 // Every field the step reads of the record is the record's: the pull request a report names, with
 // its name, branch and working copy, its merge forward, its pushes, GitHub's reads of its merge
-// state, its checks and its own decision; the implementer; the owner's own architect, the round cap
-// and whether the issue is in the workflow; each line step's type, owner and attestation; and the
+// state, its checks and its own decision; the implementer; the owner's own architect and whether
+// the issue is in the workflow; each line step's type, owner and attestation; and the
 // runs that started before the issue began to wait on its children.
 func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	t.Parallel()

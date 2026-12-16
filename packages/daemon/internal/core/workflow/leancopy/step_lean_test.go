@@ -202,8 +202,8 @@ func genDefaultLine(typed bool) []workflow.LineStep {
 	return line
 }
 
-// genSteps are the steps another line draws from: a role may work two of its steps, a step typed
-// step may implement, and a step of the type review counts review rounds.
+// genSteps are the steps another line draws from: a role may work two of its steps, and a step
+// typed step may implement.
 var genSteps = []workflow.LineStep{
 	{Phase: workflow.Planning, Role: workflow.Planner, Type: workflow.TypePlanning},
 	{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true, Type: workflow.TypeImplementation},
@@ -1093,9 +1093,8 @@ func (g *stepGen) decision(head string) workflow.ReviewDecision {
 	return d
 }
 
-// reviewRound draws the pull request a round is judged on with every fact the round reads, a cap on
-// the rounds and, at times, an open ask to merge its head forward, which makes a round a conflict
-// round.
+// reviewRound draws the pull request a round is judged on with every fact the round reads and, at
+// times, an open ask to merge its head forward.
 func (g *stepGen) reviewRound() {
 	r := g.r
 	pr := &g.s.PullRequest

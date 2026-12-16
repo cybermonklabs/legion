@@ -304,7 +304,6 @@ type Config struct {
 	// fall back on, and nil is how a sweep reads "open as many as the fleet needs".
 	PodUpdateMaxOpenRounds   *int
 	PodUpdateRoundsPerMinute *int
-	ReviewRoundCap           int
 	// ControllerWakeInterval is the period of the daemon's `tick` controller wake
 	// (`controller_wake_interval_seconds`, an hour by default); when a tick wakes the controller is
 	// admission's rule (admit.Admission.wakeController and its callers). The same tick runs the
@@ -468,12 +467,6 @@ const (
 	// failed at a resume was 4.6 days old, and 72 hours is below it by 38 hours
 	// (dispatch://INFRA-2045 R3).
 	defaultControllerSessionMaxAge = 72 * time.Hour
-
-	// DefaultReviewRoundCap is `review_round_cap`'s default (Config.ReviewRoundCap). It is exported
-	// for a test that builds its Config by hand: the daemon API contract takes a positive cap
-	// alone (packages/contracts/src/legion-api.ts), so a pane's `legion` tool refuses every state
-	// read of a daemon whose cap is 0.
-	DefaultReviewRoundCap = 3
 )
 
 // tossedKeys are the settings that no longer exist, mapped to why. A file carrying one is refused
@@ -494,7 +487,8 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and prompts each agent of the task's planning, implementation, testing and review steps to revise the plan with the architect's choice of remedy and finish it together on Envoy in place of another review round, once for each value the cap holds, sends the architect a pr-blocked notice at that round and at each counted round after it, and the work goes on (dispatch://INFRA-956 R4)",
+	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
+	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
 	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
@@ -582,7 +576,6 @@ type fileConfig struct {
 	// how resolve tells an absent key from a number and leaves Config's own pointer nil.
 	PodUpdateMaxOpenRounds   *int
 	PodUpdateRoundsPerMinute *int
-	ReviewRoundCap           *int
 	Controller               *string
 	ControllerP0             *bool
 	Capabilities             *Capabilities
@@ -1585,7 +1578,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		StalledTreeNotice:    6 * time.Hour,
 		WorkerSilence:        defaultWorkerSilence,
 		WorkerBackground:     defaultWorkerBackground,
-		ReviewRoundCap:       DefaultReviewRoundCap,
 		// The two controller replacement bounds take their defaults here and the file's number,
 		// 0 among them, below.
 		ControllerTurnBound:     defaultControllerTurnBound,

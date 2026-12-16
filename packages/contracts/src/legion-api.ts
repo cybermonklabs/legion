@@ -445,26 +445,23 @@ const legionHandoffRecordView = z.object({
 });
 
 /** `api.PhaseView` — one phase worker's claim, the handoff of its current phase (the commit its
- * completion reported, the Dispatch handoff record it named), and the three counts the phase
+ * completion reported, the Dispatch handoff record it named), and the two counts the phase
  * carries: `pass`, the passes it has made through its stretch of the workflow, which every
- * backward move counts one of, `rounds`, the review rounds, which a review that requested
- * changes counts, and so does the fail of a step of the type review whose agent is not the
- * owner, and `backwardMoves`, the counts of the moves back that made those passes. */
+ * backward move counts one of, and `backwardMoves`, the counts of the moves back that made those
+ * passes. */
 const legionPhaseView = z.object({
   claim: legionClaimView.optional(),
   handoffCommit: nonEmptyString.optional(),
   handoffRecord: legionHandoffRecordView.optional(),
   pass: z.number().int().nonnegative().optional(),
-  rounds: z.number().int().nonnegative().optional(),
   /** How many times the issue's work has gone back by each kind of move, keyed `<from>-<to>` as
    * the daemon counts the pairs (`reviewing-implementing` and the rest). Absent, never `{}`, for
    * a worker whose issue has had no move back, and absent from the whole state for a caller in a
    * pod whose plugin declares a contract below 62 (the daemon's `withoutBackwardMoves`), so every
-   * reader takes it as optional. `rounds` beside it counts review rounds alone, a conflict round
-   * included. `pass` counts every move back, so these counts add up to no more than `pass`. They
-   * can add up to less, for example where a move was made at a conflicting head, which raises
-   * `pass` and no pair, since nobody sent the work back, or where the issue was already in flight
-   * when the daemon began to count the pairs. */
+   * reader takes it as optional. `pass` counts every move back, so these counts add up to no more
+   * than `pass`. They can add up to less, for example where a move was made at a conflicting head,
+   * which raises `pass` and no pair, since nobody sent the work back, or where the issue was
+   * already in flight when the daemon began to count the pairs. */
   backwardMoves: z.record(z.string(), z.number().int().positive()).optional(),
 });
 
@@ -620,7 +617,6 @@ const legionTaskView = z.object({
   counts: z
     .object({
       pass: z.number().int().nonnegative().optional(),
-      rounds: z.number().int().nonnegative().optional(),
     })
     .optional(),
 });
@@ -1910,18 +1906,12 @@ const legionCapabilityState = z.object({
 });
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
- * credential file path left out (contract 35). Its keys are legion.yaml's own; the two the spec
- * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
- * contract change. `max_fix_attempts` was typed here until contract 59 removed the key.
- * `review_round_cap` moves nothing: after that many counted review rounds (the daemon's
- * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue
- * and prompts each agent of the task's planning, implementation, testing and review steps on its
- * role topic to revise the plan with the architect's choice of remedy and finish it together on
- * Envoy in place of another review round, once for each value the cap holds, and sends the
- * architect a `pr-blocked` notice at that round and at each counted round after it; the work goes
- * on, and the architect decides what to do. */
+ * credential file path left out (contract 35). Its keys are legion.yaml's own; the one the spec
+ * names is typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
+ * contract change. `max_fix_attempts` was typed here until contract 59 removed the key, and
+ * `review_round_cap` until contract no-round-count removed it: the daemon counts no review rounds
+ * and holds no cap on them. */
 const legionSettings = z.looseObject({
-  review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
 });
 

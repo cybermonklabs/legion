@@ -329,10 +329,6 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 			t.Fatalf("the hook fired %d prompts after 3 returns, want none before the 5th", len(prompts))
 		}
 		testsFail(t, pool, engine, root.Key, 2)
-
-		if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.Contains(blocked[0].Reason, "review_round_cap=3") {
-			t.Fatalf("the pr-blocked notices = %+v, want one naming review_round_cap=3", blocked)
-		}
 		prompts := hookPrompts(t, pool)
 		if want := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), want) {
 			t.Fatalf("the hook prompted %v at the 5th return, want %v", promptRoles(prompts), want)
@@ -345,7 +341,7 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	})
 
-	t.Run("the owner's failed acceptance returns to the tester and counts no round", func(t *testing.T) {
+	t.Run("the owner's failed acceptance returns to the tester", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -369,15 +365,15 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		if got := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry; got != entry {
 			t.Fatalf("the implementer's entry is %d after the owner's move back to testing, want %d: the implementer is started nothing", got, entry)
 		}
-		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Rounds != 0 || counts.Pass != 1 || counts.BackwardMoves["accepting-testing"] != 1 {
-			t.Fatalf("the task counts %+v, want one pass under accepting-testing and no round: the owner's own failed acceptance is no review round", counts)
+		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 || counts.BackwardMoves["accepting-testing"] != 1 {
+			t.Fatalf("the task counts %+v, want one pass under accepting-testing", counts)
 		}
 	})
 
-	// The owner's move back from accepting to the implementer counts a pass and no review round:
-	// only a review that requests changes counts one (recordRound). The review before it is the
-	// control: it raises the round count, so a read that cannot see the count fails there.
-	t.Run("the owner's move back to the implementer counts a pass and no round", func(t *testing.T) {
+	// The owner's move back from accepting to the implementer counts a pass and its pair. The
+	// review before it is the control: it raises the pass, so a read that cannot see the counts
+	// fails there.
+	t.Run("the owner's move back to the implementer counts a pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -385,8 +381,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		reviewRequestsChanges(t, pool, engine, root.Key)
-		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Rounds != 1 || counts.Pass != 1 {
-			t.Fatalf("after the review's request for changes the task counts %+v, want one round and one pass", counts)
+		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 {
+			t.Fatalf("after the review's request for changes the task counts %+v, want one pass", counts)
 		}
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
@@ -397,8 +393,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 		after := taskOf(t, pool, engine, root.Key).Counts
-		if after.Rounds != before.Rounds || after.Pass != before.Pass+1 || after.BackwardMoves["accepting-implementing"] != 1 {
-			t.Fatalf("the owner's move back took the task's counts from %+v to %+v, want the same rounds, one more pass and accepting-implementing 1", before, after)
+		if after.Pass != before.Pass+1 || after.BackwardMoves["accepting-implementing"] != 1 {
+			t.Fatalf("the owner's move back took the task's counts from %+v to %+v, want one more pass and accepting-implementing 1", before, after)
 		}
 	})
 }
@@ -461,7 +457,7 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	if end := writes[len(writes)-1]; !isEnd(end) || end.Kind != "step" || end.Role != "reviewer" || resultOf(end) != "failed" || end.ReturnedTo != nil {
 		t.Fatalf("the last step record write = %+v (result %q), want the reviewer's end, failed and returned nowhere", end, resultOf(end))
 	}
-	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 || counts.Rounds != 0 {
+	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 {
 		t.Fatalf("the task counts %+v after a stop, want nothing: no work went back", counts)
 	}
 }

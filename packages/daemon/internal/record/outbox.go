@@ -143,10 +143,10 @@ const (
 	// task of the issue holds, before the close of the last open pull request of the issue's set
 	// that held its close is decided (PullRequestBranchRead).
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
-	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): the review round
-	// cap's prompt, or an attestation message to a task's agent (workflow's tellInputHead,
-	// clarifyAttestationFailure, and the workflow core's late_review), which the outbox publishes with
-	// keep, as it publishes a hook prompt.
+	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): an attestation
+	// message to a task's agent (workflow's tellInputHead, clarifyAttestationFailure, and the
+	// workflow core's late_review), which the outbox publishes with keep, as it publishes a hook
+	// prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
 
@@ -5071,10 +5071,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
-// `close-wait-no-result`, `close-wait-standing`, `checks-unapproved` and `next-change-count` are
-// the owning architect's notices of an issue that waits for its checks after its merge, and of
-// the next changes that wait starts. `next-change-count` reaches the controller too, as a
-// controller notice of the same kind. No earlier release decodes any of them, so block A of the
+// `close-wait-no-result`, `close-wait-standing` and `checks-unapproved` are the owning
+// architect's notices of an issue that waits for its checks after its merge, and of the next
+// changes that wait starts. No earlier release decodes any of them, so block A of the
 // done-by-checks migration deletes their unsent rows.
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
@@ -5174,7 +5173,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // refuseLink).
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
-	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -5185,7 +5184,7 @@ var validNoticeKinds = []NoticeKind{
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved", "next-change-count",
+	CloseWaitStandingNotice, "checks-unapproved",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
@@ -5407,10 +5406,9 @@ const (
 // (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
-// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
-// evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
-// a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
+// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
+// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
+// hand-off:
 // the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
@@ -5439,7 +5437,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,
 	MergeUnreadNotice:              ClassWake,
-	"next-change-count":            ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
 	ClaimWriteRefusedNotice:        ClassAlert,

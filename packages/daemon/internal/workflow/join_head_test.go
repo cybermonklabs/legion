@@ -49,8 +49,8 @@ func TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt(t *testing.T) {
 			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing {
 				t.Fatalf("%s after the fail of the run on %s stands in %s, want implementing", root.Key, headTwo, got.Phase)
 			}
-			if got := taskOf(t, pool, engine, root.Key).Counts; got.Pass != 1 || got.Rounds != 0 {
-				t.Fatalf("the counts after the fail = %+v, want one return and no review round", got)
+			if got := taskOf(t, pool, engine, root.Key).Counts; got.Pass != 1 {
+				t.Fatalf("the counts after the fail = %+v, want one return", got)
 			}
 		})
 	}

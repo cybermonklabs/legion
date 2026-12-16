@@ -200,9 +200,6 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		Reason: nextChangeReason(started, reasons)}); err != nil {
 		return nil, err
 	}
-	if err := e.tellChangeCount(ctx, tx, started, reasons); err != nil {
-		return nil, err
-	}
 	return &started, nil
 }
 
@@ -286,66 +283,6 @@ func reasonLines(reasons []record.Defect) []string {
 		named = append(named, fmt.Sprintf("%d (%s) %s", reason.ID, reason.Kind, text))
 	}
 	return named
-}
-
-// tellChangeCount tells the owning architect and the project's controller once at each multiple
-// of the deployment's review round cap (Config.ReviewRoundCap) next changes of one issue, naming
-// the count, each reason and each change's pull request (D7, changePullRequests). No count stops a
-// change: the issue goes on, and the controller can move it to backlog or icebox as it can any
-// root.
-func (e *Engine) tellChangeCount(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect) error {
-	every := e.cfg.ReviewRoundCap
-	if every <= 0 || issue.NextChanges%every != 0 {
-		return nil
-	}
-	text := fmt.Sprintf("%s has started %d next changes of itself, and Legion stops none of them.", issue.Key, issue.NextChanges)
-	if named := reasonLines(reasons); len(named) > 0 {
-		text += " This change carries these reasons:" + bulleted(named) + "\n"
-	} else {
-		text += " "
-	}
-	pulls, err := e.changePullRequests(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if len(pulls) > 0 {
-		text += "Its pull requests:" + bulleted(pulls) + "\n"
-	}
-	text += "Move the issue to backlog or icebox where the work should stop."
-	notice := record.Notice{Kind: "next-change-count", Role: claim.RoleArchitect, Reason: text}
-	if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(record.Notice{Kind: "next-change-count", Reason: text}))
-}
-
-// changePullRequests is each pull request of key's generations, as #<number> in number order,
-// each once: every one a new generation's clear kept a clock of (cleared_pull_requests), the one
-// its pull_requests row holds, and the merge snapshot's, which the evidence projection reads
-// together (record.Store.MergeHistoryOf). A change that ended with no pull request names none.
-func (e *Engine) changePullRequests(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	history, err := e.store.MergeHistoryOf(ctx, tx, key)
-	if err != nil {
-		return nil, err
-	}
-	evidence := history.Evidence
-	numbers := make([]int, 0, len(evidence.Clocks)+2)
-	for _, clock := range evidence.Clocks {
-		numbers = append(numbers, clock.Number)
-	}
-	if evidence.PullRequest != nil {
-		numbers = append(numbers, evidence.PullRequest.Number)
-	}
-	numbers = append(numbers, evidence.Merge.Number)
-	slices.Sort(numbers)
-	numbers = slices.Compact(numbers)
-	pulls := make([]string, 0, len(numbers))
-	for _, number := range numbers {
-		if number > 0 {
-			pulls = append(pulls, fmt.Sprintf("#%d", number))
-		}
-	}
-	return pulls, nil
 }
 
 // changeReasons is the reasons a next change of issue would carry now: its open defects whose carry

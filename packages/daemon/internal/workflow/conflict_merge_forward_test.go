@@ -1046,7 +1046,7 @@ func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPha
 				asked.Phase != phase.Merging || asked.Why != record.ConflictMergeNext {
 				t.Fatalf("the record's merge forward = %+v, want the merger's ask in merging, where the merge comes next", asked)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 1 {
+			if told := noticeCount(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("%d checks-red notices, want one", told)
 			}
 			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.HasSuffix(reason, tc.stays) {
@@ -1204,7 +1204,7 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 		if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
 			t.Fatalf("merge-forward messages %+v in %s, want none: the conflict waits for the merger", messages, at)
 		}
-		if told := capNotices(t, pool, "checks-red"); told != 0 {
+		if told := noticeCount(t, pool, "checks-red"); told != 0 {
 			t.Fatalf("%d checks-red notices in %s, want none: nothing was asked", told, at)
 		}
 	}
@@ -1416,7 +1416,7 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 			if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
 				t.Fatalf("merge-forward messages %+v, want none in accepting: the merger merges the base forward in merging", messages)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 0 {
+			if told := noticeCount(t, pool, "checks-red"); told != 0 {
 				t.Fatalf("%d checks-red notices, want none: nothing was asked", told)
 			}
 		}

@@ -1134,8 +1134,5 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.PodUpdateRoundsPerMinute != nil {
 		cfg.PodUpdateRoundsPerMinute = file.PodUpdateRoundsPerMinute
 	}
-	if file.ReviewRoundCap != nil {
-		cfg.ReviewRoundCap = *file.ReviewRoundCap
-	}
 	return nil
 }
