@@ -1726,7 +1726,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // the join first), a step the task does not have, a task the plan does not hold and a task that left
 // the workflow, which nothing moves again, are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
-	if state == TaskRunning && !task.zero() {
+	if state == TaskRunning && place.Started() && !task.zero() {
 		var now TaskState
 		err := tx.QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = $2 and task = $3`,
 			task.issue, int64(task.generation), task.id).Scan(&now)
