@@ -70,6 +70,15 @@ const (
 	ownWriteAskerInserted = `issue, reading_seq, status, requester, person, operation`
 )
 
+// scanOwnWriteAsker reads one row selected by ownWriteAskerColumns.
+func scanOwnWriteAsker(row pgx.Row) (OwnWriteAsker, error) {
+	var asker OwnWriteAsker
+	var requester string
+	err := row.Scan(&asker.Issue, &asker.ReadingSeq, &asker.Status, &requester, &asker.Person, &asker.Operation, &asker.LandedSeq)
+	asker.Requester = claim.Role(requester)
+	return asker, err
+}
+
 func (s *Postgres) RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error) {
 	switch {
 	case asker.Issue == "":
@@ -86,22 +95,15 @@ func (s *Postgres) RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker Own
 	// in a statement after the insert, which at read committed begins once the insert has ended and
 	// reads the row that holds the reading then; where that row has been deleted since, it reads
 	// none, and the insert is made again.
-	scan := func(row pgx.Row) (OwnWriteAsker, error) {
-		var held OwnWriteAsker
-		var requester string
-		err := row.Scan(&held.Issue, &held.ReadingSeq, &held.Status, &requester, &held.Person, &held.Operation, &held.LandedSeq)
-		held.Requester = claim.Role(requester)
-		return held, err
-	}
 	for {
-		held, err := scan(tx.QueryRow(ctx, `insert into own_write_askers (`+ownWriteAskerInserted+`) values ($1, $2, $3, $4, $5, $6)
+		held, err := scanOwnWriteAsker(tx.QueryRow(ctx, `insert into own_write_askers (`+ownWriteAskerInserted+`) values ($1, $2, $3, $4, $5, $6)
 			on conflict (issue, reading_seq) do nothing returning `+ownWriteAskerColumns,
 			asker.Issue, asker.ReadingSeq, asker.Status, string(asker.Requester), asker.Person, asker.Operation))
 		if err == nil {
 			return held, true, nil
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			held, err = scan(tx.QueryRow(ctx, `select `+ownWriteAskerColumns+` from own_write_askers where issue = $1 and reading_seq = $2`,
+			held, err = scanOwnWriteAsker(tx.QueryRow(ctx, `select `+ownWriteAskerColumns+` from own_write_askers where issue = $1 and reading_seq = $2`,
 				asker.Issue, asker.ReadingSeq))
 			if err == nil {
 				return held, false, nil
@@ -137,13 +139,7 @@ func (s *Postgres) OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue str
 	if err != nil {
 		return nil, fmt.Errorf("read the status writes of %s below sequence %d: %w", issue, seq, err)
 	}
-	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OwnWriteAsker, error) {
-		var asker OwnWriteAsker
-		var requester string
-		err := row.Scan(&asker.Issue, &asker.ReadingSeq, &asker.Status, &requester, &asker.Person, &asker.Operation, &asker.LandedSeq)
-		asker.Requester = claim.Role(requester)
-		return asker, err
-	})
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OwnWriteAsker, error) { return scanOwnWriteAsker(row) })
 	if err != nil {
 		return nil, fmt.Errorf("read the status writes of %s below sequence %d: %w", issue, seq, err)
 	}
@@ -163,17 +159,13 @@ func (s *Postgres) OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string
 }
 
 func (s *Postgres) TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error) {
-	var asker OwnWriteAsker
-	var requester string
-	err := tx.QueryRow(ctx, `with taken as (delete from own_write_askers where issue = $1 and reading_seq < $2 returning `+ownWriteAskerColumns+`)
-		select `+ownWriteAskerColumns+` from taken order by reading_seq desc limit 1`, issue, seq).
-		Scan(&asker.Issue, &asker.ReadingSeq, &asker.Status, &requester, &asker.Person, &asker.Operation, &asker.LandedSeq)
+	asker, err := scanOwnWriteAsker(tx.QueryRow(ctx, `with taken as (delete from own_write_askers where issue = $1 and reading_seq < $2 returning `+ownWriteAskerColumns+`)
+		select `+ownWriteAskerColumns+` from taken order by reading_seq desc limit 1`, issue, seq))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("take the asker of a status write of %s below sequence %d: %w", issue, seq, err)
 	}
-	asker.Requester = claim.Role(requester)
 	return &asker, nil
 }
