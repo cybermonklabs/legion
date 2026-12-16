@@ -218,28 +218,31 @@ case "$MODE" in
   suite-failure | failed-growth | sampler-stubborn-failure | store-delayed-failure | store-stubborn-failure) exit 42 ;;
 esac
 STANDIN
-  # The wrapper's own `wait` and `sleep`, through BASH_ENV: each bash the wrapper's pid execs reads
-  # this file, and only that pid defines the functions, which its `&` jobs inherit, so inside them
-  # `$$` is the wrapper. As the wrapper starts its readiness wait (`wait -n -p`), `wait` records the
-  # bound's pid, before a fast readiness can have the bound stopped, and marks that the wrapper
-  # waits; the builtin then waits as it would. The bound, `sleep 180` as a `&` job, ends at the
-  # test's word in preparation-timeout rather than after 180 real seconds; the wrapper's owned
-  # processes stay real. In signal-preparation a sleep of the wrapper's own shell during
-  # preparation, as a poll of the wrapper's would run, is a command substitution that closes its
-  # output at once, so bash waits for that process itself; it marks the wait once the wrapper sleeps
-  # on it (state S in /proc/PID/stat, after the comm `(bash)`) and holds it until the test has sent
-  # its signal.
+  # The target's own `wait`, `sleep` and `source`, through BASH_ENV, in the shell that runs the
+  # target's body: the wrapper's pid itself, which every script the wrapper execs runs as, or the
+  # body process the target's top level starts (DISPATCH_BROWSER_SHARD_BODY, its parent the
+  # wrapper). Its `&` jobs inherit them, and inside them `$$` is that shell. As the body starts its
+  # readiness wait (`wait -n -p ready_ended`), `wait` records the bound's pid, before a fast
+  # readiness can have the bound stopped, and marks that the body waits; the builtin then waits as
+  # it would. The bound, `sleep 180` as a `&` job, ends at the test's word in preparation-timeout
+  # rather than after 180 real seconds; the target's owned processes stay real. In signal-startup,
+  # the command substitution that records the store's start (`proc_start`) prints its answer, closes
+  # its output and holds until the test has sent its signal, so the body waits for that process in
+  # bash's own wait, where bash 5.2 drops a SIGINT sent to the shell alone; it marks the hold once
+  # the body sleeps on it (state S in /proc/PID/stat, after the comm `(bash)`).
   cat > "$dir/wrapper-sleep.sh" <<'STANDIN'
-if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid")" ]; then
+seam_wrapper=
+[ ! -f "$CONTROL/wrapper.pid" ] || read -r seam_wrapper < "$CONTROL/wrapper.pid"
+if [ -n "$seam_wrapper" ] && { [ "$BASHPID" = "$seam_wrapper" ] ||
+  { [ -n "${DISPATCH_BROWSER_SHARD_BODY-}" ] && [ "$PPID" = "$seam_wrapper" ]; }; }; then
   wait() {
-    if [ "$BASHPID" = "$$" ] && [ "${1-}" = -n ] && [ "${2-}" = -p ]; then
+    if [ "${1-}" = -n ] && [ "${2-}" = -p ] && [ "${3-}" = ready_ended ]; then
       printf '%s\n' "$ready_bound" > "$CONTROL/bound.pid"
       : > "$CONTROL/wrapper.waiting"
     fi
     builtin wait "$@"
   }
   sleep() {
-    local state=
     if [ "$BASHPID" != "$$" ] && [ "$*" = 180 ]; then
       if [ "$MODE" = preparation-timeout ]; then
         until [ -f "$CONTROL/readiness.advance" ]; do command sleep 0.05; done
@@ -248,19 +251,33 @@ if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid"
       fi
       exec sleep "$@"
     fi
-    if [ "$MODE" = signal-preparation ] && [ "$BASHPID" = "$$" ] &&
-      [ -f "$CONTROL/preparation.ready" ] && [ ! -f "$CONTROL/signal.sent" ]; then
-      : "$(
-        exec >&-
-        until [ "$state" = S ]; do
-          command sleep 0.01
-          read -r _ _ state _ < "/proc/$$/stat" || break
-        done
-        : > "$CONTROL/wrapper.waiting"
-        until [ -f "$CONTROL/signal.sent" ]; do command sleep 0.01; done
-      )"
-    fi
     command sleep "$@"
+  }
+  # The top level's `kill -TERM` of its body marks, once sent, that the signal has been forwarded.
+  kill() {
+    builtin kill "$@" || return
+    [ "$BASHPID" != "$seam_wrapper" ] || [ "${1-}" != -TERM ] || : > "$CONTROL/signal.forwarded"
+  }
+  source() {
+    builtin source "$@" || return
+    [ "$MODE:${1##*/}" = signal-startup:process-tree.sh ] || return 0
+    eval "$(declare -f proc_start | sed '1s/^proc_start /proc_start_real /')"
+    proc_start() {
+      proc_start_real "$@"
+      [ "$1" = "${store-}" ] && [ ! -e "$CONTROL/startup.held" ] || return 0
+      local body= state= release=signal.sent
+      exec >&-
+      read -r _ _ _ body _ < "/proc/$BASHPID/stat"
+      until [ "$state" = S ]; do
+        command sleep 0.01
+        read -r _ _ state _ < "/proc/$body/stat" || break
+      done
+      : > "$CONTROL/startup.held"
+      # Under a top level that forwards signals, hold until it has sent the body TERM; a target
+      # with no such top level is the shell the test signals itself.
+      [ "$body" = "$seam_wrapper" ] || release=signal.forwarded
+      until [ -f "$CONTROL/$release" ]; do command sleep 0.01; done
+    }
   }
 fi
 STANDIN
@@ -434,9 +451,7 @@ for phase in browser preparation; do
     await_file "$dir/control/$phase.ready"
     if [ "$phase" = preparation ]; then
       check 'recognizes in-flight preparation as running' "$(is "$(stopped "$dir/control/preparation.pid")" false)"
-      # The signal lands while the wrapper waits for readiness: it has entered `wait -n -p`, or a
-      # sleep of its own shell holds it waiting for a process (wrapper-sleep.sh), where bash 5.2
-      # drops a SIGINT sent to the shell alone.
+      # The signal lands once the target's body has entered its readiness wait (wrapper-sleep.sh).
       await_file "$dir/control/wrapper.waiting"
     fi
     kill -"$signal" "$(cat "$dir/control/wrapper.pid")"
@@ -472,6 +487,24 @@ finish_suite "$dir"
 check 'keeps the signal status without the watchdog' "$(is "$status" 143)"
 check 'stops in-flight preparation' "$(stopped "$dir/control/preparation.pid")"
 check 'stops the nested timeout descendant' "$(stopped "$dir/control/nested.pid")"
+check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+
+echo 'case: INT while the target waits for a short command at start-up stops it, keeping diagnostics'
+dir=$(fixture startup-INT)
+start_suite "$dir" signal-startup full
+await_file "$dir/control/startup.held"
+await_file "$dir/control/store.pid"
+await_file "$dir/control/sampler.pid"
+# The target's shell waits for the command substitution that reads its store's start
+# (wrapper-sleep.sh), a window where bash 5.2 drops a SIGINT sent to that shell alone.
+kill -INT "$(cat "$dir/control/wrapper.pid")"
+: > "$dir/control/signal.sent"
+finish_suite "$dir"
+check 'keeps the signal status without the watchdog' "$(is "$status" 130)"
+check 'starts no readiness after the signal' \
+  "$([ ! -e "$dir/control/s3.calls" ] && [ ! -e "$dir/control/store.commands" ] && echo true || echo false)"
+check 'stops its store' "$(stopped "$dir/control/store.pid")"
 check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
 check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
 

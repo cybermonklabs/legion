@@ -60,6 +60,13 @@ Four bash 5.2 behaviours, each read in its source and each shown by a run:
 
 ## Solution
 
+- Close every window, not only the long wait: run the script's body as a bash process of its own
+  that the top level only waits for (`wait -n -p` in a loop), with the traps that decide the status
+  on the top level. A signal there sends the body TERM, which bash never holds for a command, and
+  the top level ends with that signal's status once the body has cleaned up. The top level stops
+  waiting once the kernel no longer names it the body's parent, so a lost body exit cannot hold it.
+  A start-up command substitution the body runs was the next window: held open across a SIGINT,
+  the previous form of the script dropped it, started readiness and ended 0.
 - Wait for the event and for the deadline in `wait -n -p`, with the deadline a process of its own
   (`sleep 180 &`). A trapped signal ends the `wait` builtin at once, and a trap already pending when
   it starts ends it too (bash's wait.def, `first_pending_trap`). Refuse bash older than 5.1, which
@@ -75,9 +82,9 @@ Four bash 5.2 behaviours, each read in its source and each shown by a run:
 ## Prevention
 
 - A test of a signal must put the signal where the race needs it. The suite's BASH_ENV seam
-  (`wrapper-sleep.sh` in `dispatch-browser-shard-suite.test.sh`) turns a `sleep` of the target's
-  own shell into `: "$(exec >&-; …)"` held open until the test has signalled, and marks the wait only
-  once the target's `/proc` state is `S`. Main's script failed the INT case 20 of 20 runs through it;
-  the fixed script 0 of 20, and 0 of 1000 in the loaded loop.
-- Any bash script that traps INT and then runs foreground commands can still drop a SIGINT sent to
-  it alone during one of them; only waits in the `wait` builtin are safe.
+  (`wrapper-sleep.sh` in `dispatch-browser-shard-suite.test.sh`) holds a command substitution of the
+  target's body open, its output closed, until the test has signalled, and marks the hold only once
+  the body's `/proc` state is `S`. An earlier form of the seam held the readiness poll so: main's
+  script failed that INT case 20 of 20 runs, the readiness fix 0 of 20.
+- Any bash script that traps INT and then runs foreground commands can drop a SIGINT sent to it
+  alone during one of them. Keep such commands out of the shell whose traps decide the outcome.

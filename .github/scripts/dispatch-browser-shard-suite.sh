@@ -39,6 +39,47 @@ if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); 
   exit 1
 fi
 
+# The target's body runs as a bash process of its own that this top level only waits for, and the
+# signal traps that decide the target's status are here. While bash 5.2 waits for a foreground
+# command it holds a SIGINT sent to the shell alone, to act on once the command ends, and drops it
+# when the command is a command substitution, for which it keeps no job, or when the signal lands
+# after it has recorded the command's end (jobs.c: wait_sigint_handler, waitchld); a trap run while
+# bash parses a command substitution's text again can also fail to parse (eval.c, parse_command)
+# and end the shell with 2. The body runs many such commands, and this top level runs only `wait`
+# and builtins, which act on every signal (wait.def). A signal here sends the body TERM, which
+# bash never holds for a command, and once the body has cleaned up the target ends with that
+# signal's status, whatever the body's own was. The body starts as a `&` job, so it ignores INT,
+# as the readiness and sampler jobs do; a terminal's INT reaches this top level.
+if [ -z "${DISPATCH_BROWSER_SHARD_BODY:-}" ]; then
+  signal_status=
+  body=
+  forward() {
+    [ -n "$signal_status" ] || signal_status=$1
+    [ -z "$body" ] || kill -TERM "$body" 2>/dev/null || :
+  }
+  trap 'forward 129' HUP
+  trap 'forward 130' INT
+  trap 'forward 143' TERM
+  DISPATCH_BROWSER_SHARD_BODY=1 "$BASH" "${BASH_SOURCE[0]}" "$@" &
+  body=$!
+  # A signal that came before the body's pid was known.
+  [ -z "$signal_status" ] || kill -TERM "$body" 2>/dev/null || :
+  body_status=0
+  while :; do
+    wait -n -p body_ended "$body" && body_status=0 || body_status=$?
+    [ -z "${body_ended-}" ] || break
+    # A signal cut the wait short, and its trap has sent the body TERM. bash can also lose the
+    # body's exit to that signal (waitchld reaps it, then leaves at CHECK_WAIT_INTR before it
+    # records the status), so stop once the kernel no longer names this shell the body's parent.
+    stat=
+    { IFS= read -r -d '' stat <"/proc/$body/stat"; } 2>/dev/null || :
+    read -r _ parent _ <<<"${stat##*) }"
+    [ "$parent" = "$$" ] || break
+  done
+  exit "${signal_status:-$body_status}"
+fi
+unset DISPATCH_BROWSER_SHARD_BODY
+
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
     "lane and the job's leg count:" \
@@ -195,9 +236,13 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# The top level sends TERM; HUP and INT matter only when this body is signalled with its group.
+# Each ignores the stop signals before it exits: a group's signal reaches the body twice, once
+# itself and once through the top level, and a second one that came between finish's start and its
+# own ignore would end the EXIT trap, which bash does not run again (trap.c, run_exit_trap).
+trap 'trap "" HUP INT TERM; exit 129' HUP
+trap 'trap "" HUP INT TERM; exit 130' INT
+trap 'trap "" HUP INT TERM; exit 143' TERM
 mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs"
 setsid "$scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
