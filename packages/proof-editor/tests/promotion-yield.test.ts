@@ -654,8 +654,8 @@ function formatsWithoutYield(markdown: string, c: Case): string[] {
   return formats;
 }
 
-function cellRunIds(writer: Writer, row: number, column: number): string[] {
-  const cell = (tableOf(writer.doc).get(row) as Y.XmlElement).get(column) as Y.XmlElement;
+function cellRunIds(writer: Writer, row: number, column: number, table = 0): string[] {
+  const cell = (tableOf(writer.doc, table).get(row) as Y.XmlElement).get(column) as Y.XmlElement;
   return idsOfRuns(writer.runs.filter(({ paragraph }) => paragraph === cell.get(0)));
 }
 
@@ -702,6 +702,60 @@ function writtenRunIds(seed: Uint8Array, update: Uint8Array): { client: number; 
   } finally {
     doc.destroy();
   }
+}
+
+/**
+ * `update` as a second API process, of client `to`, writes it against the same document: every
+ * struct of client `from`, and each origin, right origin and parent that names one of its items,
+ * under `to`, encoded as Yjs writes an update (yjs `encoding.js` `writeClientsStructs`,
+ * `DeleteSet.js` `writeDeleteSet`).
+ */
+function writtenAs(update: Uint8Array, from: number, to: number): Uint8Array {
+  const { ds, structs } = Y.decodeUpdate(update);
+  const moved = (id: Y.ID): Y.ID => (id.client === from ? Y.createID(to, id.clock) : id);
+  const byClient = new Map<number, (Y.Item | Y.GC | Y.Skip)[]>();
+  for (const struct of structs) {
+    const id = moved(struct.id);
+    const rewritten =
+      struct instanceof Y.Item
+        ? new Y.Item(
+            id,
+            null,
+            struct.origin === null ? null : moved(struct.origin),
+            null,
+            struct.rightOrigin === null ? null : moved(struct.rightOrigin),
+            // A decoded item's parent is the root type's name or the id of the type that holds it.
+            struct.parent instanceof Y.ID ? moved(struct.parent) : struct.parent,
+            struct.parentSub,
+            struct.content
+          )
+        : new (struct instanceof Y.GC ? Y.GC : Y.Skip)(id, struct.length);
+    const listed = byClient.get(id.client);
+    if (listed === undefined) byClient.set(id.client, [rewritten]);
+    else listed.push(rewritten);
+  }
+  const encoder = new Y.UpdateEncoderV1();
+  encoder.writeLen(byClient.size);
+  for (const [client, written] of [...byClient].sort(([a], [b]) => b - a)) {
+    encoder.writeLen(written.length);
+    encoder.writeClient(client);
+    encoder.writeLen(written[0].id.clock);
+    for (const struct of written) struct.write(encoder, 0);
+  }
+  const deletes = [...ds.clients]
+    .map(([client, ranges]) => [client === from ? to : client, ranges] as const)
+    .sort(([a], [b]) => b - a);
+  encoder.writeLen(deletes.length);
+  for (const [client, ranges] of deletes) {
+    encoder.resetDsCurVal();
+    encoder.writeLen(client);
+    encoder.writeLen(ranges.length);
+    for (const { clock, len } of ranges) {
+      encoder.writeDsClock(clock);
+      encoder.writeDsLen(len);
+    }
+  }
+  return encoder.toUint8Array();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -920,6 +974,7 @@ describe("typing is never deleted", () => {
         other.promote();
         exchange(room, page, other, c.order);
         room.expectConverged();
+        expectYielded(page.yields, lowerAndHigher(page, other)[1].runIds);
         for (const doc of room.docs()) expect(headerTexts(doc)).toEqual(["A1ZZ", "A2"]);
       });
     });
@@ -935,6 +990,7 @@ describe("typing is never deleted", () => {
         expect(letters).toHaveLength(2);
         exchange(room, page, other, c.order);
         room.expectConverged();
+        expectYielded(page.yields, lowerAndHigher(page, other)[1].runIds);
         for (const doc of room.docs()) {
           expect(headerTexts(doc)).toEqual(["A1ZZ", "A2"]);
           expect(liveIds(doc, letters)).toEqual(letters);
@@ -954,6 +1010,7 @@ describe("typing is never deleted", () => {
         expect(letters).toHaveLength(2);
         exchange(room, page, other, c.order);
         room.expectConverged();
+        expectYielded(page.yields, lowerAndHigher(page, other)[1].runIds);
         for (const doc of room.docs()) {
           expect(headerTexts(doc)).toEqual(["AZZ1", "A2"]);
           expect(liveIds(doc, letters)).toEqual(letters);
@@ -1060,7 +1117,9 @@ describe("a body cell seen differently", () => {
         other.promote();
         exchange(room, page, other, c.order);
         room.expectConverged();
+        const [, higher] = lowerAndHigher(page, other);
         const firstCell = [...cellRunIds(page, 0, 0), ...cellRunIds(other, 0, 0)];
+        expectYielded(page.yields, cellRunIds(higher, 0, 1));
         const both = c.pageLower ? "AB1" : "BA1";
         for (const doc of room.docs()) {
           expect(headerTexts(doc)).toEqual([both, "A2"]);
@@ -1405,38 +1464,48 @@ describe("the yield deletes the run's ids", () => {
 });
 
 describe("the record's bound", () => {
-  const tables = Array.from(
-    { length: PROMOTION_RECORD_BOUND + 1 },
-    () => "| H |\n| --- |\n| A |\n| B |"
-  );
-  const last = PROMOTION_RECORD_BOUND;
-  for (const c of CASES) {
-    test(caseName(c), () => {
-      const warn = spyOn(console, "warn").mockImplementation(() => {});
-      try {
-        twoWriters(
-          tables.join("\n\n"),
-          c,
-          (room, page, other) => {
-            page.promoteEach(tables.map((_, index) => index));
-            expect(promotionsOf(page).size).toBe(PROMOTION_RECORD_BOUND);
-            expect(warn).toHaveBeenCalledTimes(1);
-            expect(String(warn.mock.calls[0][0])).toContain("dropped the oldest promotion record");
-            // The other writer races the page's first promotion, whose record is gone, and its last.
-            other.promote(0).promote(last);
-            exchange(room, page, other, c.order);
-            room.expectConverged();
-            for (const doc of room.docs()) {
-              expect(headerTexts(doc, 0)).toEqual(["AA"]);
-              expect(headerTexts(doc, last)).toEqual(["A"]);
-            }
-          },
-          "previous"
-        );
-      } finally {
-        warn.mockRestore();
-      }
-    });
+  for (const [side, count] of [
+    ["at the bound", PROMOTION_RECORD_BOUND],
+    ["one past it", PROMOTION_RECORD_BOUND + 1],
+  ] as const) {
+    const tables = Array.from({ length: count }, () => "| H |\n| --- |\n| A |\n| B |");
+    const last = count - 1;
+    const dropped = count > PROMOTION_RECORD_BOUND;
+    for (const c of CASES) {
+      test(`${side}, ${count} records: ${dropped ? "the oldest drops with a warning, and a race of it keeps both runs" : "every record stays, and a race of the oldest yields"}, ${caseName(c)}`, () => {
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          twoWriters(
+            tables.join("\n\n"),
+            c,
+            (room, page, other) => {
+              page.promoteEach(tables.map((_, index) => index));
+              expect(promotionsOf(page).size).toBe(PROMOTION_RECORD_BOUND);
+              expect(warn.mock.calls.map(([line]) => String(line))).toEqual(
+                dropped ? [expect.stringContaining("dropped the oldest promotion record")] : []
+              );
+              // The other writer races the page's first promotion, whose record is gone past the
+              // bound, and its last.
+              other.promote(0).promote(last);
+              exchange(room, page, other, c.order);
+              room.expectConverged();
+              const [, higher] = lowerAndHigher(page, other);
+              expectYielded(page.yields, [
+                ...(dropped ? [] : cellRunIds(higher, 0, 0, 0)),
+                ...cellRunIds(higher, 0, 0, last),
+              ]);
+              for (const doc of room.docs()) {
+                expect(headerTexts(doc, 0)).toEqual([dropped ? "AA" : "A"]);
+                expect(headerTexts(doc, last)).toEqual(["A"]);
+              }
+            },
+            "previous"
+          );
+        } finally {
+          warn.mockRestore();
+        }
+      });
+    }
   }
 });
 
@@ -1470,9 +1539,9 @@ describe("a promoter that closes", () => {
   }
 });
 
-describe("two API promotions", () => {
+describe("an API promotion beside a page of the previous release", () => {
   for (const relay of RELAYS) {
-    for (const first of ["the captured API write", "the second API write"] as const) {
+    for (const first of ["the API write", "the page's write"] as const) {
       for (const observerBelow of [true, false]) {
         const place = observerBelow ? "below" : "above";
         test(`${first} first, the observing page's client ${place} both, through the ${relay} relay`, () => {
@@ -1481,16 +1550,48 @@ describe("two API promotions", () => {
           const { client } = writtenRunIds(bytes(record.seed), api);
           inRoom(bytes(record.seed), relay, (room) => {
             const observer = room.join("observer", observerBelow ? LOW : HIGH);
-            const second = room.join("second API write", client + 1, "previous");
+            const previous = room.join("previous release", client + 1, "previous");
             expect(observerBelow ? LOW < client : HIGH > client + 1).toBe(true);
-            second.promote();
-            if (first === "the captured API write") {
+            previous.promote();
+            if (first === "the API write") {
               room.inject(api);
-              room.send(second);
+              room.send(previous);
             } else {
-              room.send(second);
+              room.send(previous);
               room.inject(api);
             }
+            room.settle();
+            room.expectConverged();
+            expect(observer.yields).toEqual([]);
+            for (const doc of room.docs()) expect(headerTexts(doc)).toEqual(["AA1", "AA2"]);
+          });
+        });
+      }
+    }
+  }
+});
+
+describe("two API promotions", () => {
+  for (const relay of RELAYS) {
+    for (const first of ["the captured API write", "the second API write"] as const) {
+      for (const observerBelow of [true, false]) {
+        const place = observerBelow ? "below" : "above";
+        test(`${first} first, the observing page's client ${place} both, through the ${relay} relay`, () => {
+          const record = readCapture(API_RECORDS[0]);
+          const seed = bytes(record.seed);
+          const api = apiWrite(record);
+          const captured = writtenRunIds(seed, api);
+          const second = writtenAs(api, captured.client, captured.client + 1);
+          const rewritten = writtenRunIds(seed, second);
+          expect(rewritten.client).toBe(captured.client + 1);
+          expect(rewritten.ids).toEqual(
+            captured.ids.map((id) => `${captured.client + 1}:${id.split(":")[1]}`)
+          );
+          inRoom(seed, relay, (room) => {
+            const observer = room.join("observer", observerBelow ? LOW : HIGH);
+            expect(observerBelow ? LOW < captured.client : HIGH > captured.client + 1).toBe(true);
+            const writes = first === "the captured API write" ? [api, second] : [second, api];
+            for (const update of writes) room.inject(update);
             room.settle();
             room.expectConverged();
             expect(observer.yields).toEqual([]);

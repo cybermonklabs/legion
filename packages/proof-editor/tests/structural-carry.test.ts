@@ -312,6 +312,26 @@ function resultText(page: Writer, watch: Watch, blockId: string): string {
   return textOf(elementById(planned === undefined ? page.doc : carried(planned), blockId));
 }
 
+/**
+ * The page's document once its one plan, if it made one, is written, then each of `others`' once
+ * that document reaches it: what each writer reads.
+ */
+function resultDocs(page: Writer, watch: Watch, others: readonly Writer[]): Y.Doc[] {
+  expect(watch.mutated).toBe(false);
+  expect(watch.plans.length).toBeLessThanOrEqual(1);
+  const [planned] = watch.plans;
+  const written = planned === undefined ? page.doc : carried(planned);
+  for (const { doc } of others) {
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(written, Y.encodeStateVector(doc)), RELAY);
+  }
+  return [written, ...others.map(({ doc }) => doc)];
+}
+
+/** The text of `blockId` in each of `docs`. */
+function textsOf(docs: readonly Y.Doc[], blockId: string): string[] {
+  return docs.map((doc) => textOf(elementById(doc, blockId)));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Writers on bare documents: each writes as the binding does, `updateYFragment` from the
 // ProseMirror document a command produced, with origin `ySyncPluginKey`.
@@ -739,6 +759,15 @@ function warnings(run: () => void): string[] {
   } finally {
     warn.mockRestore();
   }
+}
+
+/** Runs `run`, the apply of a remote update, and expects it to raise no error and warn nothing. */
+function expectCleanApply(run: () => void): void {
+  let lines: string[] = [];
+  expect(() => {
+    lines = warnings(run);
+  }).not.toThrow();
+  expect(lines).toEqual([]);
 }
 
 /**
@@ -1646,6 +1675,11 @@ describe("the cases the rules decide wrongly", () => {
       books.time = time;
       page.receive(alice.flush());
       expect(resultText(page, watch, unit)).toBe(expected);
+      expect(watch.plans.map(({ plan }) => plan.deletes)).toEqual(
+        time < 60_000
+          ? [[{ id: characterId(alice.doc, unit, "z", ALICE), kind: "fresh-character", length: 1 }]]
+          : []
+      );
     });
   }
 });
@@ -2379,7 +2413,7 @@ describe("the page's own deletes", () => {
 describe("sequential edits keep their text", () => {
   for (const [name, text, offset, length, fixed] of [
     ["Helllo fixed to Hello", "Helllo", 3, 1, "Hello"],
-    ["I saw the cat with the deleted", "I saw the cat", 6, 4, "I saw cat"],
+    ["I saw  the cat with one of its two spaces deleted", "I saw  the cat", 5, 1, "I saw the cat"],
   ] as const) {
     for (const [when, time] of [
       ["within the entry's 60 s", 59_999],
@@ -3119,21 +3153,24 @@ describe("an element above the alignment's size bound: the band, or the fallback
     if (small) alice.write(tab(other));
     resetCarryWork();
     const sizes = alignmentsOf(() => page.receiveMerged(alice.flush()));
-    return { item, other, page, sizes, watch };
+    return { alice, item, other, page, sizes, watch };
   }
 
   test('the reader\'s item: the page types "Note: " at the start of a 1,200-character item that ends "…the unit tests." and " Add more tests." at its end, and a writer who saw neither Tabs it: the band aligns it, and both runs are carried whole', () => {
-    const { item, page, sizes, watch } = readersItem(false);
-    expect(resultText(page, watch, item)).toBe(`Note: ${UNIT_TESTS_ITEM} Add more tests.`);
+    const { alice, item, page, sizes, watch } = readersItem(false);
+    const read = `Note: ${UNIT_TESTS_ITEM} Add more tests.`;
+    expect(textsOf(resultDocs(page, watch, [alice]), item)).toEqual([read, read]);
     expect(watch.fallbacks).toEqual([]);
     expect(sizes).toEqual({ band: [[1_222, 1_200]], whole: [] });
     expect(carryWork.alignments).toBe(1);
   });
 
   test('the reader\'s item, with " too" typed first into a small item the same frame Tabs: the band aligns the first and the table the second, and all three runs are carried whole', () => {
-    const { item, other, page, sizes, watch } = readersItem(true);
-    expect(resultText(page, watch, item)).toBe(`Note: ${UNIT_TESTS_ITEM} Add more tests.`);
-    expect(resultText(page, watch, other)).toBe("small too");
+    const { alice, item, other, page, sizes, watch } = readersItem(true);
+    const docs = resultDocs(page, watch, [alice]);
+    const read = `Note: ${UNIT_TESTS_ITEM} Add more tests.`;
+    expect(textsOf(docs, item)).toEqual([read, read]);
+    expect(textsOf(docs, other)).toEqual(["small too", "small too"]);
     expect(watch.fallbacks).toEqual([]);
     expect(sizes).toEqual({ band: [[1_222, 1_200]], whole: [[9, 5]] });
     expect(carryWork.alignments).toBe(2);
@@ -3155,7 +3192,8 @@ describe("an element above the alignment's size bound: the band, or the fallback
     text.insert(at, "the guide and ");
     alice.write(tab(item));
     const sizes = alignmentsOf(() => page.receive(alice.flush()));
-    expect(resultText(page, watch, item)).toBe(`${DOCS_ITEM.slice(0, at)}the guide and the docs.`);
+    const read = `${DOCS_ITEM.slice(0, at)}the guide and the docs.`;
+    expect(textsOf(resultDocs(page, watch, [alice]), item)).toEqual([read, read]);
     expect(watch.fallbacks).toEqual([]);
     expect(sizes).toEqual({ band: [[1_207, 1_193]], whole: [] });
   });
@@ -3176,7 +3214,7 @@ describe("an element above the alignment's size bound: the band, or the fallback
     alice.write(deleteAt(v, 1)).write(deleteAt(v, 0)).write(deleteAt(v, 1_000));
     if (typed !== "") alice.write(typing(v, typed));
     alice.write(tab(v));
-    page.receiveMerged(alice.flush());
+    expectCleanApply(() => page.receiveMerged(alice.flush()));
     return { page, v, watch };
   }
 
@@ -3211,7 +3249,7 @@ describe("an element above the alignment's size bound: the band, or the fallback
         ).doc
     );
     alice.write(tab(v));
-    page.receiveMerged(alice.flush());
+    expectCleanApply(() => page.receiveMerged(alice.flush()));
     expect(watch.fallbacks).toEqual([[1_002, 1_001]]);
     expect(watch.plans).toEqual([]);
     expect(resultText(page, watch, v)).toBe(`${"b".repeat(1_000)}v`);
@@ -3234,7 +3272,7 @@ describe("an element above the alignment's size bound: the band, or the fallback
         ).doc
     );
     alice.write(tab(v));
-    page.receiveMerged(alice.flush());
+    expectCleanApply(() => page.receiveMerged(alice.flush()));
     expect(watch.fallbacks).toEqual([[1_001, 1_000]]);
     expect(resultText(page, watch, v)).toBe(`K${"b".repeat(1_000)}`);
   });
@@ -3249,7 +3287,7 @@ describe("an element above the alignment's size bound: the band, or the fallback
     page.write(typing(v, "Note: ", 0)).write(typing(v, " (see above)", 506));
     alice.receive(page.flush());
     alice.write(typing(v, "b".repeat(1_000))).write(tab(v));
-    page.receiveMerged(alice.flush());
+    expectCleanApply(() => page.receiveMerged(alice.flush()));
     expect(watch.fallbacks).toEqual([[1_018, 2_018]]);
     const half = "a".repeat(500);
     expect(resultText(page, watch, v)).toBe(
@@ -3284,7 +3322,7 @@ describe("an element above the alignment's size bound: the band, or the fallback
     page.write(typing(u, "x")).write(typing(v, "y", offset));
     alice.receive(page.flush());
     alice.write(deleteAt(u, 5)).write(edit(v)).write(tab(v)).write(tab(u));
-    page.receiveMerged(alice.flush());
+    expectCleanApply(() => page.receiveMerged(alice.flush()));
     return { page, u, v, watch };
   }
 
@@ -3384,7 +3422,7 @@ describe("an element above the alignment's size bound: the band, or the fallback
     alice.receive(page.flush());
     alice.write(dropsTheEnds(typed)(v)).write(tab(v));
     alice.write(checking(t, false)).write(deleteItem(ADDED_TEXT));
-    const sizes = alignmentsOf(() => page.receiveMerged(alice.flush()));
+    const sizes = alignmentsOf(() => expectCleanApply(() => page.receiveMerged(alice.flush())));
     expect(watch.mutated).toBe(false);
     expect(watch.plans.length).toBeLessThanOrEqual(1);
     const [planned] = watch.plans;
@@ -3451,7 +3489,7 @@ describe("an element above the alignment's size bound: the band, or the fallback
       .write(deleteAt(v, 1_001));
     if (typed !== "") alice.write(typing(v, typed));
     alice.write(tab(v));
-    page.receiveMerged(alice.flush());
+    expectCleanApply(() => page.receiveMerged(alice.flush()));
     const [planned] = watch.plans;
     const result = planned === undefined ? page.doc : carried(planned);
     const zs = liveCharacters(result, v).filter(({ text: character }) => character === "z");

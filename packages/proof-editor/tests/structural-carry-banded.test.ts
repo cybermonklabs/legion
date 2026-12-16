@@ -225,7 +225,18 @@ function same(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
 
 test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEEDS.toLocaleString("en-US")} seeded units and targets`, () => {
   const mismatched: number[] = [];
-  const kinds = { edge: 0, empty: 0, laterBand: 0, skewedExact: 0, skewedInside: 0 };
+  const kinds = {
+    edge: 0,
+    empty: 0,
+    ghost: 0,
+    laterBand: 0,
+    ownAndOther: 0,
+    repeated: 0,
+    replacerFresh: 0,
+    skewedExact: 0,
+    skewedInside: 0,
+    wildcard: 0,
+  };
   for (let seed = 1; seed <= SEEDS; seed++) {
     const { replacer, target, unit } = caseOf(seed);
     const m = unit.length;
@@ -237,6 +248,13 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
     if (!same(whole, expected) || banded === undefined || !same(banded, expected)) {
       mismatched.push(seed);
     }
+    // What the case holds: a character the unit repeats, the page's own characters beside other
+    // writers', the replacer's fresh characters, ghosts and wildcards.
+    if (new Set(unit.map(({ key }) => key)).size < m) kinds.repeated += 1;
+    if (unit.some(({ own }) => own) && unit.some(({ own }) => !own)) kinds.ownAndOther += 1;
+    if (target.some(({ client, fresh }) => fresh && client === replacer)) kinds.replacerFresh += 1;
+    if (target.some(({ key, live }) => !live && key !== WILDCARD)) kinds.ghost += 1;
+    if (target.some(({ key }) => key === WILDCARD)) kinds.wildcard += 1;
     // What the case asks of the band: the tokens the best alignment leaves unmatched, against
     // the first band's width.
     const unmatched = m + n - 2 * expected.filter((index) => index >= 0).length;
@@ -252,10 +270,17 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
     if (skew > 8 && unmatched > skew && unmatched < 2 * skew) kinds.skewedInside += 1;
   }
   expect(mismatched).toEqual([]);
-  // The seeds hold each kind the band can meet: a side with no token; and with both sides
-  // holding some, a best alignment that leaves exactly the first band's width unmatched, on the
-  // band's edge; one that needs a later band; and lengths more than 8 apart whose best alignment
-  // leaves only their difference unmatched, or more, though less than twice it.
+  // The seeds hold each kind of token: a repeated character, the page's own beside other
+  // writers', the replacer's fresh characters, ghosts and wildcards. They hold each kind the band
+  // can meet: a side with no token; and with both sides holding some, a best alignment that
+  // leaves exactly the first band's width unmatched, on the band's edge; one that needs a later
+  // band; and lengths more than 8 apart whose best alignment leaves only their difference
+  // unmatched, or more, though less than twice it.
+  expect(kinds.repeated).toBeGreaterThanOrEqual(1_200);
+  expect(kinds.ownAndOther).toBeGreaterThanOrEqual(600);
+  expect(kinds.replacerFresh).toBeGreaterThanOrEqual(1_200);
+  expect(kinds.ghost).toBeGreaterThanOrEqual(800);
+  expect(kinds.wildcard).toBeGreaterThanOrEqual(800);
   expect(kinds.empty).toBeGreaterThanOrEqual(200);
   expect(kinds.edge).toBeGreaterThanOrEqual(400);
   expect(kinds.laterBand).toBeGreaterThanOrEqual(350);
