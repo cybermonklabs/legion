@@ -186,10 +186,14 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       !joinedCurrent settled.tasks t then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
+  if !implements t && t.state == TaskRunning && t.wait == "" && ok && gainedNotIn settled.tasks t then
+    return .yield (waitAttestation st ti)
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    if !implements t && !(gainedNeeds settled.tasks t).isEmpty then
+      return .yield (rejoinAttester st ti)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || !joinedCurrent settled.tasks t) then
@@ -264,6 +268,25 @@ def RejoinsWaiting (s : State) (t : Task) : Prop :=
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧ ¬ (implements t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧ ReviewLets s t
 
+/-- LEGION's decisions of 2026-12-16 14:38Z and 14:46Z (INFRA-3570): a task that implements nothing, running at a place
+of its line with no wait, that gained a need whose work is not in (`gainedNotIn`: a need, or an input through one, of
+which its joined inputs hold no key, and whose task has not passed at a recorded head). Its open run is stale: the
+settle holds its step waiting for attestation, so the run end ends that run with no report. -/
+def EndsStale (s : State) (t : Task) : Prop :=
+  implements t = false ∧ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
+    gainedNotIn s.tasks t = true
+
+/-- The same decisions: a task that implements nothing, running and waiting for attestation at a place of its line, its
+join ready, whose step's work does not stand, and that gained a need: the step a gain held, which goes back to read its
+corrected inputs once the gained work is in. Every other task that waits for attestation keeps doc.go's gate: its work
+must stand. -/
+def RejoinsGained (s : State) (t : Task) : Prop :=
+  implements t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
+    (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t ∧ (gainedNeeds s.tasks t).isEmpty = false
+
+/-- doc.go lines 654-658 and the gained-need rejoin: a task the settle sends back to its first attesting place. -/
+abbrev Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsGained s t
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
@@ -273,6 +296,8 @@ instance (s : State) (t : Task) : Decidable (RejoinsIdle s t) := by unfold Rejoi
 instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold WaitsSettled; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold RejoinsWaiting; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
+instance (s : State) (t : Task) : Decidable (EndsStale s t) := by unfold EndsStale; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsGained s t) := by unfold RejoinsGained; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/

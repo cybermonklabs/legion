@@ -150,21 +150,23 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     AttestFrame X Y ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
-/-- `SettleStep` before the restatement. -/
+/-- `SettleStep` before the restatement of the move, with the gained-need clauses of 2026-12-16 (`Rejoins`,
+`EndsStale`) that both relations carry. -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
-  ((RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) →
+  (Rejoins st.s T →
     ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
     ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
-  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
+  (EndsStale st.s T → Y = waitAttestation X k) ∧
+  (¬ Rejoins st.s T → ¬ SettleAttest.MovesOn st.s T → ¬ EndsStale st.s T → Y = X)
 
 /-- `AttestRule` before the restatement. -/
 def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
-  ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
+  (Rejoins s T → (stepAt T (firstAttesting T)).2 = true →
     outT = Rejoined T ∧ AsksJoin T m) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
@@ -172,7 +174,8 @@ def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Pr
     outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
   (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
-  (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j)
+  (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j) ∧
+  (EndsStale s T → outT = { T with wait := WaitAttestation })
 
 /-- `SettleChain` before the restatement: it started from a frame of the rounds (`RoundsFrame`). -/
 def OldSettleChain (st A : Stepping) : Prop :=
@@ -250,7 +253,7 @@ theorem oldSettleStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleS
   unfold SettleStep at h
   unfold OldSettleStep
   dsimp only at h ⊢
-  exact ⟨h.1, fun hm => oldMovedStep_of (h.2.1 hm) hX, h.2.2⟩
+  exact ⟨h.1, fun hm => oldMovedStep_of (h.2.1 hm) hX, h.2.2.1, h.2.2.2⟩
 
 /-- An entry keeps whether the plan attests. -/
 theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -291,7 +294,7 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
     Y.s.attests = X.s.attests := by
   unfold SettleStep at h
   dsimp only at h
-  by_cases hr : RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)
+  by_cases hr : Rejoins st.s (st.s.tasks.getD k default)
   · cases hok : (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2
     · have e := (h.1 hr).2 hok
       subst e
@@ -311,9 +314,13 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
         have e : Y = waitAttestation (gateRead X k) k := (hM.2 hg1 hg2).2.2.2
         subst e
         exact keeps4_attests ((roundsFrame_gateRead X k).1.trans (roundsFrame_waitAttestation _ k).1).1
-    · have e := h.2.2 hr hm
-      subst e
-      rfl
+    · by_cases hs : EndsStale st.s (st.s.tasks.getD k default)
+      · have e := h.2.2.1 hs
+        subst e
+        exact SettleAttest.wait_attests X k
+      · have e := h.2.2.2 hr hm hs
+        subst e
+        rfl
 
 theorem oldChain_of {st A : Stepping} (h : SettleChain st A) : OldSettleChain st A := by
   obtain ⟨X, hK, hAF, ht, hend, hs, hR⟩ := h
@@ -332,8 +339,8 @@ theorem oldMovedOn_of {st : Stepping} {k : Nat} {outT : Task} {effs : List Effec
 
 theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : AttestRule st j outT m) :
     OldAttestRule st j outT m := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  exact ⟨h1, h2, fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
+  exact ⟨h1, h2, fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7, h8⟩
 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/
 theorem oldMovesBody_of {st A : Stepping} (h : MovesBody st A) : OldMovesBody st A := by
@@ -385,7 +392,7 @@ def OneMove (st : Stepping) : Prop :=
     finishedTasks st.s = st.s.tasks ∧
     (st.s.tasks.getD 0 default).state = TaskRunning ∧ (st.s.tasks.getD 0 default).wait = WaitAttestation ∧
     SettleAttest.MovesOn st.s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
-    ¬ (RejoinsIdle st.s (st.s.tasks.getD 0 default) ∨ RejoinsWaiting st.s (st.s.tasks.getD 0 default)) ∧
+    ¬ Rejoins st.s (st.s.tasks.getD 0 default) ∧
     (settleAt st 0).s.tasks.getD 0 default = st.s.tasks.getD 0 default
 
 instance (st : Stepping) : Decidable (OneMove st) := by unfold OneMove; infer_instance
@@ -425,7 +432,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     dsimp only
     refine ⟨fun h => absurd (hrun.symm.trans h) running_ne_passed', fun h => absurd h hrej, fun _ _ => ⟨hends, ?_⟩,
       fun _ h => absurd h hng, fun h => ?_, fun h => absurd (hrun.symm.trans h) running_ne_passed',
-      fun _ _ => Or.inr (Or.inl hmo)⟩
+      fun _ _ => Or.inr (Or.inl hmo), fun h => absurd (hw.symm.trans h.2.2.1) (by decide)⟩
     · unfold OldMovedOn
       dsimp only
       exact ⟨B, A.s, A.effects, hX, hAF, hB, hMF, ⟨[], by rw [he]; simp⟩, DoneOrSame.refl _⟩
@@ -443,7 +450,8 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
       show OldSettleStep st 0 (settleAt st 0) A
       unfold OldSettleStep
       dsimp only
-      exact ⟨fun h => absurd h hrej, fun _ => hstep, fun _ h => absurd hmo h⟩
+      exact ⟨fun h => absurd h hrej, fun _ => hstep, fun h => absurd (hw.symm.trans h.2.2.1) (by decide),
+        fun _ h _ => absurd hmo h⟩
 
 /-! ## `soloCase`: a move past the last place -/
 

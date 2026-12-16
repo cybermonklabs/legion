@@ -2538,6 +2538,10 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     split
     · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl, fun _ => SettleFrame.rejoin_step hxi'⟩
     split
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hc
+      exact ⟨_, rfl, Ok.waitAttestation hx, fun _ => SettleFrame.stale_step hxi' hW.2 hxl hc.1.1.1.1 hc.1.1.1.2⟩
+    split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
     obtain ⟨hr, hw⟩ := SettleFrame.guard_bools hB
@@ -2569,6 +2573,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     all_goals first
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
+      | exact Ok.waitAttestation hx
       | exact Ok.moveOn hx fun hd' => absurd hd' hd
 
 /-! ## The reports and their outputs -/

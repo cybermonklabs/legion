@@ -511,6 +511,23 @@ def joinedCurrent (tasks : List Task) (t : Task) : Bool := Id.run do
       return false
   return true
 
+/-- The ids `t`'s join reads (`joinInputs`' ids: its needs, then the implementation inputs they reach) of which its
+joined inputs hold no key: each a need, or an input through one, that a later version of the plan gave `t` after its
+last join. LEGION's decision of 2026-12-16 14:46Z (INFRA-3570): a need is gained where its key is not in the task's
+joined inputs; an input the task joined and another attester returned keeps its key, so it is no gain. -/
+def gainedNeeds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id => headOf t.joinedInputs id == ""
+
+/-- Whether the work of task `id` is in: a task the state holds whose steps passed at a recorded head, the test
+`joinInputs` makes of each id. -/
+def workIn (tasks : List Task) (id : String) : Bool :=
+  let (need, ok) := taskOf tasks id
+  ok && stepsPassed need && need.passedHead != ""
+
+/-- Whether `t` gained a need whose work is not in. -/
+def gainedNotIn (tasks : List Task) (t : Task) : Bool :=
+  (gainedNeeds tasks t).any fun id => !workIn tasks id
+
 def ownHeadCovered (t : Task) (withPull : Bool) : Bool :=
   t.joinedHead != "" && (headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead ||
     withPull && t.pullState == PullRequestMerged && t.pullHead == t.joinedHead)

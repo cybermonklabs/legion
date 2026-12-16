@@ -420,12 +420,22 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
+    -- A running task that implements nothing and gained a need whose work is not in: its step waits for
+    -- attestation, so the run end ends its open run as stopped, with no report, and nothing starts it again
+    -- at the join it has. LEGION's decision of 2026-12-16 14:38Z and 14:46Z (INFRA-3570).
+    if !implements t && t.state == TaskRunning && t.wait == "" && ok && gainedNotIn settled.tasks t then
+      st := waitAttestation st ti
+      continue
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
+    -- Where it stands not yet, only a task that implements nothing and waits for a gained need, the run
+    -- the gain ended, goes back to read its corrected inputs.
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      if !implements t && !(gainedNeeds settled.tasks t).isEmpty then
+        st := rejoinAttester st ti
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || !joinedCurrent settled.tasks t) then

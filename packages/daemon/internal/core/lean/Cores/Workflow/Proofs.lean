@@ -4971,6 +4971,23 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
+/-- `waitAttestation` emits nothing and makes its task wait for attestation, so it keeps every kept task kept. -/
+theorem keeps_waitAttestation (i : Nat) (st : Stepping) (j : Nat) : KeepsAt i st (waitAttestation st j) := by
+  rw [waitAttestation_eq]
+  split
+  · refine ⟨[], by simp, fun _ hK => ?_⟩
+    show Kept ((putTask st.s.tasks j { st.s.tasks.getD j default with wait := WaitAttestation }).getD i default)
+    rw [putTask]
+    by_cases hij : i = j
+    · subst hij
+      by_cases hi : i < st.s.tasks.length
+      · rw [getD_set_self_proof hi]; exact Or.inl rfl
+      · rw [getD_out_of_range (by rw [List.length_set]; exact hi)]
+        rw [getD_out_of_range hi] at hK
+        exact hK
+    · rw [getD_set_ne_proof hij]; exact hK
+  · exact KeepsAt.refl i st
+
 /-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
 waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
 theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
@@ -4987,6 +5004,7 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i def
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+      | exact ⟨_, rfl, hx.step (keeps_waitAttestation i _ _)⟩
 
 
 
@@ -6091,6 +6109,7 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (keeps_waitAttestation 0 _ _).grows⟩
 
 theorem same_ne {effs l : List Effect} (h : Same effs l) (hl : l ≠ []) : effs ≠ [] := by
   intro he

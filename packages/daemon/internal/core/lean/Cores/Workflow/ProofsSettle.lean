@@ -876,6 +876,25 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
       simpa using hc.1
     refine rejoin_leaf st j _ _ _ _ ?_ ?_ ?_ hi <;> rfl
 
+/-- `waitAttestation` holds task `j` waiting for attestation, in the state it had, and moves no other task. -/
+theorem wait_frame (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
+    Frame j st (waitAttestation st j) ∧
+    ((waitAttestation st j).s.tasks.getD j default).wait = WaitAttestation ∧
+    ((waitAttestation st j).s.tasks.getD j default).state = (st.s.tasks.getD j default).state := by
+  unfold waitAttestation
+  dsimp only
+  split
+  · have hj' : j < (forgetRunningAgent st (st.s.tasks.getD j default).id).s.tasks.length := by
+      rw [forgetRunningAgent_tasks]; exact hj
+    refine ⟨((same_forgetRunningAgent st _).whole.frame j).trans
+      (frame_set _ j _ (by rw [forgetRunningAgent_tasks])), ?_⟩
+    have hg := getD_set_self (a := { st.s.tasks.getD j default with wait := WaitAttestation }) hj'
+    simp only [putTask]
+    rw [hg]
+    exact ⟨rfl, rfl⟩
+  · rename_i hw
+    exact ⟨Frame.refl _ _, by simpa using hw, rfl⟩
+
 /-! ## The settle's loop -/
 
 /-- What the settle may have done by `x` to task `j` of `st0`, with `m` the effects it emitted: nothing, made it
@@ -979,6 +998,23 @@ theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n 
     subst hll
     exact Or.inr ⟨f, List.mem_append_right _ hf, Or.inl ⟨hk, by rw [ht, hwt, hT]⟩⟩
 
+/-- The settle's hold of a running task that implements nothing and gained a need whose work is not in: it waits for
+attestation, still running, so `Moved`'s third case holds of it. -/
+theorem stale_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x)
+    (hS : ∀ k, DoneOrSame (st0.s.tasks.getD k default) (S.getD k default))
+    (hn : n < x.s.tasks.length) (hi : implements (S.getD n default) = false)
+    (hr : (S.getD n default).state = TaskRunning) :
+    Inv st0 S (n + 1) (waitAttestation x n) := by
+  have hx : x.s.tasks.getD n default = S.getD n default :=
+    (h.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact running_ne_passed)
+  have hT : implements (st0.s.tasks.getD n default) = false := by
+    rcases hS n with h0 | ⟨-, h0⟩
+    · rw [← h0]; exact hi
+    · rw [h0] at hi; exact hi
+  obtain ⟨hF, hw, hs⟩ := wait_frame x n hn
+  refine h.step hF fun m l _ _ => Or.inr (Or.inr ⟨Or.inr hT, Or.inl ⟨hw, ?_⟩⟩)
+  rw [hs, hx, hr]; exact running_ne_passed
+
 theorem guard_bools {s w : String} {c d : Bool}
     (h : ¬ (s != TaskRunning || w != WaitAttestation || c || d) = true) : s = TaskRunning ∧ w = WaitAttestation := by
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
@@ -1017,6 +1053,10 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     try dsimp only
     split
     · exact ⟨_, rfl, rejoin_step hx⟩
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hc
+      exact ⟨_, rfl, stale_step hx hW.2 hxl hc.1.1.1.1 hc.1.1.1.2⟩
     split
     · exact ⟨_, rfl, hx.skip⟩
     rename_i hB

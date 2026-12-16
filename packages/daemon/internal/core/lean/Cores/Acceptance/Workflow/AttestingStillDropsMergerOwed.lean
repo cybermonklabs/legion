@@ -68,6 +68,11 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   · rfl
   · simp only [emit_eq, mootOwed_eq]
 
+theorem waitAttestation_mergerOwed (st : Stepping) (ti : Nat) :
+    (waitAttestation st ti).s.mergerOwed = st.s.mergerOwed := by
+  obtain ⟨⟨ra, hra⟩, -, -⟩ := waitAttestation_state st ti
+  rw [hra]
+
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
   obtain ⟨_, _, _, _, h⟩ := finishRounds_held (st.s.tasks.length + 1) st
   unfold finishAttested
@@ -101,6 +106,7 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
     all_goals first
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, (rejoinAttester_mergerOwed _ _).trans hx⟩
+      | exact ⟨_, rfl, (waitAttestation_mergerOwed _ _).trans hx⟩
       | (exfalso; simp_all)
 
 /-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task
