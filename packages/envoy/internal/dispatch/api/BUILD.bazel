@@ -965,6 +965,12 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+# The access-case ledger (access_cases_test.go), which reads the 13 access cases of
+# dispatch://INFRA-6168 against testdata/access_cases.tsv. It runs in api_access_cases_test, a
+# part with no slow tag, so a pull request's CI runs it wherever a change reaches this package:
+# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
+ACCESS_CASES = ["TestTheAccessCasesReadAsTheLedgerSays"]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares
 # (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
@@ -986,6 +992,8 @@ go_test(
     name = "api_test",
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
+        "access_cases_test.go",
+        "access_cases_world_test.go",
         "access_log_bench_test.go",
         "access_log_test.go",
         "acting_agent_test.go",
@@ -2058,7 +2066,7 @@ go_test(
     # command's test and the access-plan check, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2391,6 +2399,25 @@ go_test_part(
     deadline = 900,
     race = "on",
     tags = _API_PART_TAGS,
+)
+
+# The access-case ledger (ACCESS_CASES) alone, on the package's Postgres service and with no slow
+# tag, so a pull request's CI runs it wherever a change reaches this package: it is the
+# instrument each policy slice of dispatch://INFRA-6168 is held to, and a slice whose diff does
+# not reach this package still moves what it reads.
+# keep
+go_test_part(
+    name = "api_access_cases_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_CASES),
+    ],
+    deadline = 900,
+    race = "on",
+    services = ["postgres"],
+    tags = _API_PART_TAGS,
+    tools = ["go"],
 )
 
 # The dispatch command's test (DISPATCH_CLI) in the race build, on api_test's Postgres: the

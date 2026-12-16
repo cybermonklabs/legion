@@ -1,0 +1,59 @@
+case	request	reader	verdict	slice
+1	GET /api/v1/asks/{id} (an id written short that the private project's ask alone carries)	bob	hidden	F0
+1	GET /api/v1/comments/{id} (an id written short that the private project's comment alone carries)	bob	hidden	F0
+1	GET /api/v1/messages/{id} (an id written short that the private project's message alone carries)	bob	hidden	F0
+1	GET /api/v1/artifacts/{id} (an id written short that the private project's document alone carries)	bob	hidden	F0
+1	GET /api/v1/references/questions (an id written short that one ask of each project carries)	bob	hidden	F0
+2	GET /api/v1/issues/{key}	bob	hidden	E1
+2	GET /api/v2/issues/{key}	bob	hidden	E1
+2	GET /api/v1/asks/{id}	bob	hidden	E1
+2	GET /api/v1/comments/{id}	bob	hidden	E1
+2	GET /api/v1/messages/{id}	bob	hidden	E1
+2	POST /api/v1/issues/{key}/comments	bob	hidden	E1
+2a	GET /api/v1/issues/{key} (a query the read refuses)	bob	hidden	E1
+2a	POST /api/v1/issues/{key}/comments (an empty object)	bob	hidden	E1
+2a	POST /api/v1/issues/{key}/comments (malformed JSON)	bob	hidden	E1
+2b	GET /api/v1/issues/{key}/comments (the comment list and its ETag)	bob	hidden	E1
+2c	GET /api/v1/issues/{key}/messages/{id} (the statements its handler sends)	bob	hidden	E1
+2c	GET /api/v1/asks/{id} (the statements its handler sends)	bob	hidden	E1
+3	GET /api/v1/references?to= (the private project's comment)	bob	leaks	9
+3	GET /api/v1/references?from= (the private project's ask)	bob	leaks	9
+3	GET /api/v1/reference-targets?ref= (the private project's message)	bob	leaks	9
+3	GET /api/v1/references/questions (the private project's comment)	bob	leaks	9
+11	GET /api/v1/references?to= (the private project's issue)	bob	leaks	9
+11	GET /api/v1/reference-targets?ref= (the private project's issue)	bob	leaks	9
+4	POST /api/v2/definitions (the private project's ask by ask_id)	bob	leaks	5
+5	GET /api/v2/asks	bob	leaks	5
+5	GET /api/v1/asks/open?project=	bob	leaks	5
+5	GET /api/v1/inbox	bob	leaks	5
+5	GET /api/v1/agents/{session_id}/answers	bob	leaks	5
+5	GET /api/v2/projects/{key}/asks/waiting-count	bob	leaks	5
+10	POST /api/v1/issues/{key}/asks (asked of a person who does not read the project)	alice	leaks	5
+6	GET /api/v1/me/replies	bob	leaks	5
+6	GET /api/v2/me/threads	bob	leaks	5
+6	GET /api/v2/me/threads?artifact= (a document of the private project)	bob	leaks	5
+6	GET /api/v2/me/marks/{kind}/{id} (a thread of the private project)	bob	leaks	5
+8	GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)	bob	leaks	5
+8	GET /api/v2/me/definitions	bob	leaks	5
+7	GET /api/v1/events/log	bob	leaks	3
+7	GET /api/v2/events	bob	leaks	3
+7	GET /api/v2/events/pages?issue= (the private project's issue)	bob	leaks	3
+7	GET /ws/live (the events view, resumed from the start of the log)	bob	leaks	E3
+7a	GET /api/v2/events?after= (the log's head, and one past it)	bob	residual	-
+9	POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)	bob	leaks	9
+9	POST /api/v1/issues/{key}/risks (a lens of the private project in the body)	bob	leaks	9
+12	GET /api/v1/issues (the issue list)	bob's read-only token	leaks	2
+12	GET /api/v1/issues/{key} (an issue of the private project)	bob's read-only token	leaks	2
+13	GET /api/v1/issues/{key}/artifacts/{slug} (the issues form with the project's key)	bob	leaks	4
+13	GET /api/v1/issues/{key}/artifacts/{slug}/blocks (the issues form with the project's key)	bob	leaks	4
+13	GET /api/v1/issues/{key}/artifacts/{slug}/text (the issues form with the project's key)	bob	leaks	4
+13	GET /api/v1/issues/{key}/artifacts/{slug}/versions/1 (the issues form with the project's key)	bob	leaks	4
+13	GET /api/v1/projects/{key}/artifacts/{slug} (the projects form with the issue's key)	bob	leaks	4
+13	GET /api/v1/projects/{key}/artifacts/{slug}/blocks (the projects form with the issue's key)	bob	leaks	4
+13	GET /api/v1/projects/{key}/artifacts/{slug}/summary (the projects form with the issue's key)	bob	leaks	4
+13	GET /api/v1/projects/{key}/artifacts/{slug}/text (the projects form with the issue's key)	bob	leaks	4
+13	GET /api/v1/projects/{key}/artifacts/{slug}/versions/1 (the projects form with the issue's key)	bob	leaks	4
+13	POST /api/v1/issues/{key}/artifacts/{slug}/edits (the issues form with the project's key)	bob	leaks	4
+13	POST /api/v1/issues/{key}/artifacts/{slug}/versions (the issues form with the project's key)	bob	leaks	4
+13	POST /api/v1/projects/{key}/artifacts/{slug}/edits (the projects form with the issue's key)	bob	leaks	4
+13	POST /api/v1/projects/{key}/artifacts/{slug}/versions (the projects form with the issue's key)	bob	leaks	4
