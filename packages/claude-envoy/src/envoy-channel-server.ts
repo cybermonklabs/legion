@@ -93,6 +93,7 @@ import {
   newClientInstanceID,
   roleHeldBy,
   type SubscribeResult,
+  withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
@@ -3469,6 +3470,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
     baseUrl: envoy.url,
     fetch: globalThis.fetch,
     credential: envoy.credential,
+    noCredential: envoy.noCredential,
+    // A listener that asks for no credential answers a request without one as it answers any
+    // other, so the only record that this session's calls carry none is this line.
+    withoutCredential: withoutCredentialOncePerSession(warnOnStderr, () => identity.id),
     // The stop gate: once `stop` has begun, no call of the session's registration or role
     // state is sent, the DELETE of the stop apart.
     stopping: () => stopping,

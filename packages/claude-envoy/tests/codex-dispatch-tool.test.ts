@@ -1,9 +1,10 @@
 // Codex's pre-approved `dispatch` MCP tool (`src/codex/codex-server.ts`):
 // - runs only subcommands explicitly allowed in `DISPATCH_TOOL_COMMANDS`, refusing unknown
 //   subcommands by default and refusing any subcommand or option that starts a caller-named host
-//   process, replaces the shared sign-in, writes a caller-named host file, or acts as another
-//   session; the configured sign-in's routine refresh still uses the CLI's own lock and save path;
-// - classifies every subcommand the bundled `dispatch.js` exposes under all three host-boundary
+//   process, replaces the shared sign-in, writes a caller-named host file, prints a live
+//   credential, or acts as another session; the configured sign-in's routine refresh still uses
+//   the CLI's own lock and save path;
+// - classifies every subcommand the bundled `dispatch.js` exposes under all four host-boundary
 //   rules, so a newly added subcommand fails the suite until classified;
 // - attributes every call only to Codex's calling thread (`_meta.threadId`), so no tool argument,
 //   stdin, file or `dispatch api` call can write as another session.
@@ -258,8 +259,8 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect([...cliSubcommands].sort()).toEqual([...specSubcommands].sort())
     expect(Object.keys(DISPATCH_TOOL_COMMANDS).sort()).toEqual([...cliSubcommands].sort())
 
-    // Each of the three rules is null or a stated reason, and the tool runs exactly the commands
-    // whose three rules are all null. Each refused option is a flag its command really takes,
+    // Each of the four rules is null or a stated reason, and the tool runs exactly the commands
+    // whose four rules are all null. Each refused option is a flag its command really takes,
     // refused in both spellings.
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       const argv = name.split(" ")

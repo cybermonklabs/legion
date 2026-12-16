@@ -7,6 +7,11 @@ import {
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { NotUtf8Error } from "./dispatch-file-text";
+import {
+  ENVOY_CREDENTIAL_COMMAND,
+  ENVOY_CREDENTIAL_SENTENCE,
+  envoyCredentialHelp,
+} from "./dispatch-envoy-credential-command";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
@@ -16,9 +21,11 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field,
  * derived from each spec's JSON schema. A new field or one-word command needs no edit here.
  * A command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS`.
- * The commands that no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
- * each one's help is its own module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`),
- * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
+ * The commands that no spec defines, `dispatch proxy`, `dispatch login` and
+ * `dispatch envoy-credential`, are `COMMANDS_OUTSIDE_THE_SPECS`: each one's help is its own
+ * module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`,
+ * `dispatch-envoy-credential-command.ts`), and `commandsHelp`, the refusal of an unknown command
+ * and the docs generator read them here.
  *
  * A field's kind decides its flags:
  * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-`, `/dev/stdin`,
@@ -51,7 +58,8 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * A flag of `PREFIXED_FLAGS` adds an item to an array of text behind a prefix, in argv order with
  * the field's own flag (`--mention-role <name>` is `--mention role:<name>`).
  * Every spec command also takes `--help` and `--dry-run`. Of the commands outside the specs, each
- * takes `--help`, `dispatch proxy` takes `--dry-run` as well, and `dispatch login` does not.
+ * takes `--help`, `dispatch proxy` takes `--dry-run` as well, and `dispatch login` and
+ * `dispatch envoy-credential` do not.
  */
 
 /** A command of the `dispatch` command line that no Dispatch tool spec defines. */
@@ -69,6 +77,11 @@ export interface CommandOutsideTheSpecs {
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
+  {
+    name: ENVOY_CREDENTIAL_COMMAND,
+    sentence: ENVOY_CREDENTIAL_SENTENCE,
+    help: envoyCredentialHelp,
+  },
 ];
 
 type ScalarArray = "string" | "number" | "number-or-null";

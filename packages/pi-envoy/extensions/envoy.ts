@@ -185,6 +185,7 @@ import {
   mayActOnRoleRecord,
   mergeInterestSources,
   type SubscribeResult,
+  withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport";
 import {
   type AcceptedUserTurnDelivery,
@@ -1096,6 +1097,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           baseUrl: envoy.url,
           fetch: serverClock.observing(fetch),
           credential: envoy.credential,
+          noCredential: envoy.noCredential,
+          // A listener that asks for no credential answers a request without one as it answers
+          // any other, so the only record that this session's calls carry none is this line.
+          withoutCredential: withoutCredentialOncePerSession(
+            (line) => logger.warn(`envoy: ${line}`),
+            () => sessionID
+          ),
           // The stop gate of the session's listener calls: once the stop has begun, no call of
           // its registration or role state is sent, its own hand-back and DELETE apart.
           stopping: () => shuttingDown,
