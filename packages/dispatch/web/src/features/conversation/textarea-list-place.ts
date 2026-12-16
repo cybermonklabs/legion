@@ -305,9 +305,10 @@ export function laterParagraph(text: string, start: number, tree: readonly Block
  *  which the editor holds with no paragraph of its own before that block, but one of that list's
  *  first item: a caret on it stands in that item, as in `> - q` or `> > - q`, at the innermost
  *  block's first level, and a new marker of its list goes after the line's quotes and the
- *  definitions' four columns, the markers before them as spaces. A caret before a definition's
- *  label, in or right after the marker before it, stands in the item that holds the definition,
- *  as the editor's caret stands before that item's first block there. */
+ *  definitions' four columns, the markers before them as spaces. Where the definition itself is
+ *  `found`'s first block, the line stays `found`'s own, as no quote's line is: a caret before its
+ *  label, in or right after `found`'s marker, stands in `found`, before that first block, as the
+ *  editor's caret does there. */
 function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
   let item = found;
   let itemHead = head;
@@ -335,8 +336,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
           inside.type === "list" ||
           !holdsBlocks(inside) ||
           at === undefined ||
-          at > lineEndAt(text, start) ||
-          (inside.type === "footnoteDefinition" && caret < at)
+          at > lineEndAt(text, start)
         ) {
           break;
         }
