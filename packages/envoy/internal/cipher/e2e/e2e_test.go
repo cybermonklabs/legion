@@ -832,8 +832,12 @@ func TestEndToEnd(t *testing.T) {
 // cancelled that bound, the next tick (clock.Ticker.Next). A wait for a timer at the next tick
 // alone does not tell the two apart: the reload arms its bound when it reads the fake, which may
 // still stand at the tick (clocktest's package doc), and the bound then falls due with the next
-// tick. So awaitStatus waits until the clock has seen both arms and holds one timer, at the next
-// tick: the bound is gone, and the reload has returned.
+// tick. So awaitStatus waits until the clock has seen both arms and holds one timer: once Next has
+// armed, the bound is cancelled, so that one timer is the next tick and the reload has returned.
+// It reads no deadline into that timer: Next reads the fake for its wait and arms it with Reset
+// under a second hold of the fake's lock, so a reload that ran inside the move's gap arms the
+// next tick from the move's target, a second after the grid's moment. The next call reads the
+// tick wherever Next put it.
 func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
@@ -846,9 +850,8 @@ func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code stri
 			map[string]any{"request": signAgentSecretRequest(t, key, s.URL, "reload", name), "session_id": nil})
 		return fmt.Sprintf("%d %s", got, body), got == status && (code == "" || decode[wireError](t, body).Code == code)
 	})
-	next := tick[0].Add(reloadInterval)
-	s.reloads.AwaitArmedWhere(t, fmt.Sprintf("the reload to arm its bound and then the next tick at %s, and to hold the tick alone", next.Format(time.RFC3339Nano)), func(pending []time.Time) bool {
-		return s.reloads.Arms() >= armed+2 && len(pending) == 1 && pending[0].Equal(next)
+	s.reloads.AwaitArmedWhere(t, "the reload to arm its bound and then the next tick, and to hold the tick alone", func(pending []time.Time) bool {
+		return s.reloads.Arms() >= armed+2 && len(pending) == 1
 	})
 }
 
