@@ -92,16 +92,17 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 	}
 }
 
-// OpenAI's cyber_policy refusal ends only the operation that got it (dispatch://INFRA-9170): the
-// claim is not failed and its session goes on, on each of the two paths the daemon judges a
-// refused turn by. On the provider-error path, a prompt's result (providerErrored), the refused
-// turn ends and its task is taken back, and that task goes to the same session again at the
-// ladder's first step. On the turn-outcome path, the report of a turn that ran no prompt of the
-// daemon's (unprompted, unpromptedTurnEnded), the refused turn ends with no task of its own, and
-// the task the daemon queued while it ran goes to the same session at its end. Each refusal comes
-// with a 400, the status that fails the claim on either path when the refusal has no class, and
-// that same 400 with no class is the control: it fails the claim on each path, so the reads below
-// can see a failed claim.
+// OpenAI's cyber_policy refusal ends only the operation that got it: the claim is not failed and
+// its session goes on, on each of the two paths the daemon judges a refused turn by. On the
+// provider-error path, a prompt's result (providerErrored), the refused turn ends and its task is
+// taken back, and that task goes to the same session again at the ladder's first step. On the
+// turn-outcome path, the report of a turn that ran no prompt of the daemon's (unprompted,
+// unpromptedTurnEnded), the refused turn ends with no task of its own, and the task the daemon
+// queued while it ran goes to the same session at its end; the route that takes that report keeps
+// its class (api's TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus). Each
+// refusal comes with a 400, the status that fails the claim on either path when the refusal has
+// no class, and that same 400 with no class is the control: it fails the claim on each path, so
+// the reads below can see a failed claim.
 func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
 	for _, refusal := range []struct {
 		name string

@@ -843,10 +843,10 @@ test("a dropped hook continuation reports the original refusal and status once",
 
 // The host publishes the end of a run that appended no reply with the whole context, so its last
 // assistant message is the run before's (`AgentSession.#settleAgentEnd`). The daemon names a
-// refused turn by its report's class and status, in the claim's run of provider-error turns and
-// its `provider-errors` notice, so that run must not carry the earlier refusal: its `session_stop`
-// pass, with no reply, says it has none. It recorded its input and sent no request, so it reports
-// refused in this plugin's words, with neither that refusal's code nor its status.
+// refused turn by its report's class and status, in its log line and in the `provider-errors`
+// notice's cause, so that run must not carry the earlier refusal: its `session_stop` pass, with no
+// reply, says it has none. It recorded its input and sent no request, so it reports refused in
+// this plugin's words, with neither that refusal's code nor its status.
 test("a run stopped before replying reports no earlier cyber-policy refusal", async () => {
   const { report, runStarted, stopPassed, posted } = rig({
     cyberPolicyRefusal: marksCyberRefusals,

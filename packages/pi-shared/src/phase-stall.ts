@@ -256,12 +256,11 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // the implementer of dispatch://INFRA-264 reminded for ever; the runner arms a delayed one
       // instead, and a claim the daemon has failed by then is reminded of nothing. The daemon
       // fails one at once for a refusal whose status cannot clear, of a prompt's turn or of a
-      // reminder's own, which it judges from the turn-outcome report since no prompt ran it, and
-      // never for any other refusal, however long the run. OpenAI's cyber-policy refusal, which
-      // Oh My Pi classes as `cyber_policy`, is one of those others whatever its status: it ends
-      // only the turn that got it (dispatch://INFRA-9170, `classifyProviderError` in the daemon's
-      // `internal/supervise/providererror.go`). At six in a row the daemon sends the
-      // `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
+      // reminder's own (which it judges from the turn-outcome report, since no prompt ran it),
+      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which ends only its own
+      // turn whatever the status (`classifyProviderError` in the daemon's supervise package),
+      // and never for any other refusal, however long the run: at six in a row the daemon sends
+      // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
       // daemon says to whom).
       return { state };
     case "reminded":
