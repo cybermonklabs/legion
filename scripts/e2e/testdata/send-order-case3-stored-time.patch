@@ -1,7 +1,7 @@
 diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
 --- a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
 +++ b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
-@@ -334,6 +334,22 @@
+@@ -334,6 +334,22 @@ function mergeTranscript(
        timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
        return;
      }
@@ -24,7 +24,7 @@ diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.ts
      local.set(
        slot.rowKey,
        sendRow(
-@@ -394,8 +410,8 @@
+@@ -394,8 +410,8 @@ function mergeTranscript(
      }
      // A take this tab saw before its frame left the replay places the stored copy where that take
      // frame did (`sendTakes`); native history brings the frame itself back.
@@ -35,7 +35,7 @@ diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.ts
      const content =
        outputs === undefined && echo === undefined
          ? [{ text: message.body, type: "text" as const }]
-@@ -464,6 +480,12 @@
+@@ -456,6 +472,12 @@ function mergeTranscript(
        continue;
      }
      if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
@@ -47,4 +47,4 @@ diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.ts
 +    }
      const report = match === true ? undefined : match;
      const outputs = shellReports.byCommand.get(source.id)?.outputs;
-     if (slot === undefined && shellCommandFrom(source.body) !== undefined) {
+     if (
