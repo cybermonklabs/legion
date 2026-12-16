@@ -12,6 +12,7 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
+    "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
