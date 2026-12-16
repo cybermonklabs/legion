@@ -1,16 +1,16 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 066f779..6042071 100644
+index 9f3fdb6..b82b7cb 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -168,6 +168,11 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
- // that was waiting at the telling was named by it.
- func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, *supervise.Delivery) {
+@@ -170,6 +170,11 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
+ // that the claim the teller was handed does not show can be older than the telling.
+ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, []string, *supervise.Delivery) {
  	task := waitingTask(c)
 +	// Control arm m-limit-repeat: a hold past its limit is told at every decision and every sweep,
 +	// each telling under a mark of its own, whether or not it was told before.
 +	if workflow.PastBound(hold.HeldSince, limit, now) {
-+		return fmt.Sprintf("%s:%d", refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), now.UnixNano()), task
++		return fmt.Sprintf("%s:%d", refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), now.UnixNano()), nil, task
 +	}
  	if hold.ToldAt.IsZero() {
  		if !workflow.PastBound(hold.HeldSince, limit, now) {
- 			return "", nil
+ 			return "", nil, nil

@@ -98,6 +98,13 @@ func (w *workflowRuntime) enqueueOutboxOnceWith(ctx context.Context, issue strin
 	return written, nil
 }
 
+// processed answers whether eventID is marked in processed_events under terminalSource, read
+// through tx: the mark enqueueOutboxOnceWith writes for a notice's event id and for each id it
+// covers.
+func (w *workflowRuntime) processed(ctx context.Context, tx pgx.Tx, eventID string) (bool, error) {
+	return w.records.Processed(ctx, tx, terminalSource, eventID)
+}
+
 func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil

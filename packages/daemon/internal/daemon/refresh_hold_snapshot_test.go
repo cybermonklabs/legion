@@ -17,9 +17,9 @@ import (
 // The sweep's teller reads a held claim's published view, then asks whether the stale-plugin lane
 // takes the claim, which can read the store, and only then tells (tellHeldRefreshes). A task the
 // machine takes between that view and the telling is not in the claim the teller was handed, so
-// the telling names no task; it counts from a moment taken before the view, so the task was queued
-// after the told mark, and once it has waited past the limit a telling of its own names it. Here
-// the task arrives inside the lane's read, a second after the sweep took its clock.
+// the telling names no task; it is a waiting task that no telling named, and once it has waited
+// past the limit a telling of its own names it. Here the task arrives inside the lane's read, a
+// second after the sweep took its clock.
 func TestATaskTakenAfterTheSweepReadItsHeldClaimIsToldByATellingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleImplementer

@@ -2,8 +2,8 @@
 
 // The limit case of stale_plugin_background_live_test.go's main run, its last five checks: a
 // stale-plugin refresh the replacement hold defers past `worker_background_hours` tells the owner
-// of the held role's issue once for the hold, once more for a task that comes to wait after that
-// telling and waits past the limit, and the hold goes on, the held role's work with it.
+// of the held role's issue once for the hold, once more for a waiting task that no telling named
+// once it has waited past the limit, and the hold goes on, the held role's work with it.
 //
 // The run's legion.yaml makes the limit short (staleLimit). Worker L is held at the fixed boot
 // with its child L0 running and a task of the operator's queued right after that boot, which
@@ -89,8 +89,8 @@ func (r *staleBackgroundLive) queueLimitTask() {
 }
 
 // queueLaterTask gives B a task of the operator's once B's first telling is read. That telling
-// wrote its told mark before it was published, so the task is queued after it and is a wait of
-// its own.
+// named no task, so the task is a waiting task that no telling named, told once it has waited
+// past the limit.
 func (r *staleBackgroundLive) queueLaterTask() {
 	b := r.byName["B"]
 	marker := "STALE-B-LATER-" + randomSuffix(r.t)

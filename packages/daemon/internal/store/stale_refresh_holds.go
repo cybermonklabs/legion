@@ -16,9 +16,9 @@ import (
 // replacement hold defers (supervise.ReplacementHold), as stale_refresh_holds keeps it: the claim,
 // the launch's generation, when the daemon first saw that launch's refresh deferred (HeldSince),
 // and when it queued that launch's refresh-held telling (ToldAt), the zero time while it has not.
-// Both times are the daemon's clock, never the database's, so they compare with a task's queue
-// time and with the limit the daemon reads on that clock; each reads back in UTC, to the
-// microsecond the column keeps.
+// Both times are the daemon's clock, never the database's, so the hold's start compares with the
+// limit the daemon reads on that clock; each reads back in UTC, to the microsecond the column
+// keeps.
 type StaleRefreshHold struct {
 	Token      claim.Token
 	Generation uint64

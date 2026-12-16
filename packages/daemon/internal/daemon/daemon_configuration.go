@@ -609,11 +609,14 @@ type plan struct {
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// enqueueOnceWith runs a caller's decision in one transaction of the workflow's store and
 	// queues the notice it decides once, with the caller's write beside it
-	// (workflowRuntime.enqueueOutboxOnceWith), and leaveKeeps answers, inside such a transaction,
-	// whether a move of a claim's issue to backlog or icebox leaves that claim running
-	// (workflow.Engine.LeaveKeeps). The teller of a held stale-plugin refresh reads both
-	// (supervision.refreshHeld); both are nil in a deployment with no workflow, which tells nothing.
+	// (workflowRuntime.enqueueOutboxOnceWith); processed answers, inside such a transaction,
+	// whether a once-only mark is written already (workflowRuntime.processed); and leaveKeeps
+	// answers there whether a move of a claim's issue to backlog or icebox leaves that claim
+	// running (workflow.Engine.LeaveKeeps). The teller of a held stale-plugin refresh reads all
+	// three (supervision.refreshHeld); they are nil in a deployment with no workflow, which tells
+	// nothing.
 	enqueueOnceWith func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx) (*onceNotice, error)) (bool, error)
+	processed       func(ctx context.Context, tx pgx.Tx, eventID string) (bool, error)
 	leaveKeeps      func(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those

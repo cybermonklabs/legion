@@ -108,7 +108,7 @@ func (r *heldRig) daemonWith(records record.Store, engine *workflow.Engine) *sup
 	w := &workflowRuntime{pool: r.pool, records: records, dispatchProject: "LEGION", log: quietLogger(), engine: engine}
 	return &supervision{cfg: config.Config{Project: "LEGION", WorkerBackground: tellerLimit, WorkerSilence: 30 * time.Minute},
 		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion",
-			enqueueOnceWith: w.enqueueOutboxOnceWith, leaveKeeps: engine.LeaveKeeps}}
+			enqueueOnceWith: w.enqueueOutboxOnceWith, processed: w.processed, leaveKeeps: engine.LeaveKeeps}}
 }
 
 // tellerIssue is the issue key in the tree of tellerRoot, standing in at with status, whose parent
@@ -336,13 +336,14 @@ var errHeldFault = errors.New("the store refused the statement")
 
 // heldFaults is which read or write of a telling's transaction the fault stand-in refuses: the
 // read of the hold's start, the write of the start, the told mark (store's stale_refresh_holds
-// statements), the read of the launch's report (the claim's row), the once-only mark and the outbox
+// statements), the read of the launch's report (the claim's row), the once-only marks, every one
+// (onceMark) or only the mark of tellerTask the launch's telling covers (coverMark), and the outbox
 // row (the record store's writes of a refresh-held telling), and the read of whether a backlog
 // move keeps the claim (the workflow's answer). readErr is what a refused read answers,
 // errHeldFault where it is nil.
 type heldFaults struct {
-	holdRead, holdWrite, toldMark, claimRead, onceMark, outboxRow, keptRead bool
-	readErr                                                                 error
+	holdRead, holdWrite, toldMark, claimRead, onceMark, coverMark, outboxRow, keptRead bool
+	readErr                                                                            error
 }
 
 // faultyDaemon is daemon with faults refused: in the statements of the telling's transaction
@@ -413,7 +414,8 @@ type heldFaultRecords struct {
 }
 
 func (f heldFaultRecords) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
-	if f.faults.onceMark && strings.HasPrefix(eventID, "refresh-hold:") {
+	if f.faults.onceMark && strings.HasPrefix(eventID, "refresh-hold:") ||
+		f.faults.coverMark && strings.HasPrefix(eventID, "refresh-hold:") && strings.HasSuffix(eventID, ":"+tellerTask) {
 		return false, errHeldFault
 	}
 	return f.Store.MarkProcessed(ctx, tx, source, eventID)

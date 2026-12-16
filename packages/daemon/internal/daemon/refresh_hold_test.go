@@ -4,8 +4,8 @@ package daemon
 // replacement hold that defers a launch's automatic refresh (supervise.ReplacementHold) is a wait,
 // kept from the first decision that held the launch (store.StartStaleRefreshHold), and once now is
 // past that start by more than `worker_background_hours` the daemon queues one refresh-held notice
-// on the held role's issue, once for the launch, also across a restart, and once more for a task
-// that came to wait after that telling and has itself waited past the limit. These cases hand the
+// on the held role's issue, once for the launch, also across a restart, and once more for a waiting
+// task that no telling named, once it has waited past the limit itself. These cases hand the
 // daemon's teller (supervision.refreshHeld) the hold decisions a machine makes, over a store of
 // their own, at the moments they name.
 
@@ -246,89 +246,82 @@ func TestAHeldRefreshIsToldOncePerLaunch(t *testing.T) {
 	r.wantHold(worker.Token, 1, tellerStart, toldAt)
 }
 
-// A task that starts to wait after the launch's telling is a wait of its own: at its limit nothing
-// more is told, and past it one telling names it, with the hold's own start. A task already
-// waiting at the telling is told no second time.
-func TestATaskThatWaitsPastTheLimitAfterTheTellingIsToldOnce(t *testing.T) {
-	t.Parallel()
-	r := newHeldRig(t)
-	worker := r.heldWorker()
-	held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
-	r.tell(worker, held)
-	r.clock.advance(tellerLimit + time.Second)
-	r.tell(worker, held)
-	r.soleTelling("past the limit")
-	r.clock.advance(2 * tellerLimit)
-	r.tell(worker, held)
-	r.soleTelling("long after the telling of the task it named")
-
-	queued := r.clock.Now()
-	later := withWaitingTask(worker, "outbox:9", phase.Testing, queued)
-	r.tell(later, held)
-	r.clock.advance(tellerLimit)
-	r.tell(later, held)
-	r.soleTelling("at the later task's limit")
-	r.clock.advance(time.Second)
-	r.tell(later, held)
-	told := r.tellings()
-	if len(told) != 2 {
-		t.Fatalf("past the later task's limit the outbox holds %d tellings, want two", len(told))
-	}
-	notice := told[1].notice
-	if notice.Phase != phase.Testing || notice.HeldSince == nil || !notice.HeldSince.Equal(tellerStart) {
-		t.Errorf("the later task's telling is of %q, held since %v; want testing, held since %s", notice.Phase, notice.HeldSince, tellerStart)
-	}
-	wantSentences(t, notice.Reason, []string{
-		"The plugin refresh of implementer on " + tellerRoot + " is held since " + tellerStartText + ".",
-		"The limit is " + tellerLimitText + ".",
-		"Reason: the process reported that its background work runs.",
-		"Last report: none for this launch.",
-		"Task outbox:9 (testing) waits for the refresh.",
-		"The hold continues and the work continues.",
-		phaseWorkerActions,
-		heldLastSentence,
-	})
-	if !r.marked(refreshHoldTaskEventID(worker.Token, 1, r.heldSince(worker.Token, 1), "outbox:9")) {
-		t.Errorf("no once-only mark of the telling of outbox:9")
-	}
-	r.clock.advance(time.Hour)
-	r.tell(later, held)
-	if told := r.tellings(); len(told) != 2 {
-		t.Fatalf("a decision after the later task's telling left %d tellings, want two", len(told))
-	}
-}
-
-// A task stamped before the launch's telling but missing from the claim that telling was decided
-// over (a machine stamps a delivery's QueuedAt before it writes the delivery and publishes the
-// claim's view) was named by no telling: at its own limit nothing more is told, and past it one
-// telling names it.
-func TestATaskTheTellingDidNotSeeIsToldPastItsOwnLimit(t *testing.T) {
-	t.Parallel()
-	r := newHeldRig(t)
-	worker := r.heldWorker()
-	worker.Pending = nil
-	held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
-	r.tell(worker, held)
-	r.clock.advance(tellerLimit + time.Second)
-	stamped := r.clock.Now().Add(-time.Millisecond)
-	r.tell(worker, held)
-	if notice := r.soleTelling("past the limit").notice; !strings.Contains(notice.Reason, "No task waits for the refresh.") {
-		t.Fatalf("the telling over the claim with no task says %q, want no task named", notice.Reason)
-	}
-	unseen := withWaitingTask(worker, "outbox:9", phase.Testing, stamped)
-	r.clock.advance(tellerLimit - 2*time.Millisecond)
-	r.tell(unseen, held)
-	r.soleTelling("at the unseen task's limit")
-	r.clock.advance(2 * time.Millisecond)
-	r.tell(unseen, held)
-	told := r.tellings()
-	if len(told) != 2 || !strings.Contains(told[1].notice.Reason, "Task outbox:9 (testing) waits for the refresh.") {
-		t.Fatalf("past the unseen task's limit the outbox holds the tellings %+v, want a second one naming outbox:9", told)
-	}
-	r.clock.advance(time.Hour)
-	r.tell(unseen, held)
-	if told := r.tellings(); len(told) != 2 {
-		t.Fatalf("a decision after the unseen task's telling left %d tellings, want two", len(told))
+// A waiting task that no telling named is told once it has waited past the limit itself: at its own
+// limit nothing more is told, past it one telling names it with the hold's own start, and no later
+// decision tells it again. A task already waiting at the launch's telling was named by it and is
+// told no second time. One row's task is queued after the telling. The other's was stamped just
+// before the telling but is missing from the claim the telling was decided over, as a machine
+// stamps a delivery's QueuedAt before it writes the delivery and publishes the claim.
+func TestAWaitingTaskThatNoTellingNamedIsToldOncePastItsOwnLimit(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// seen is whether the claim the launch's telling was decided over shows its task, tellerTask.
+		seen bool
+	}{
+		{name: "queued after the telling", seen: true},
+		{name: "stamped before the telling and missing from its claim", seen: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldRig(t)
+			worker := r.heldWorker()
+			if !row.seen {
+				worker.Pending = nil
+			}
+			held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
+			r.tell(worker, held)
+			r.clock.advance(tellerLimit + time.Second)
+			queued := r.clock.Now().Add(-time.Millisecond)
+			r.tell(worker, held)
+			if named := !strings.Contains(r.soleTelling("past the limit").notice.Reason, "No task waits for the refresh."); named != row.seen {
+				t.Fatalf("the launch's telling names a task: %t, want %t", named, row.seen)
+			}
+			if row.seen {
+				// Past the named task's own limit, a decision finds its mark covered before any other
+				// read, so a failing read of the backlog move neither tells nor warns.
+				r.clock.advance(2 * tellerLimit)
+				r.s = r.faultyDaemon(heldFaults{keptRead: true})
+				r.tell(worker, held)
+				r.soleTelling("long after the telling of the task it named")
+				if warned := r.warnings(); len(warned) != 0 {
+					t.Fatalf("a decision of a task the launch's telling named wrote %v, want nothing read past its mark", warned)
+				}
+				r.s = r.daemon()
+				queued = r.clock.Now()
+			}
+			later := withWaitingTask(worker, "outbox:9", phase.Testing, queued)
+			r.clock.advance(queued.Add(tellerLimit).Sub(r.clock.Now()))
+			r.tell(later, held)
+			r.soleTelling("at the waiting task's limit")
+			r.clock.advance(time.Millisecond)
+			r.tell(later, held)
+			told := r.tellings()
+			if len(told) != 2 {
+				t.Fatalf("past the waiting task's limit the outbox holds %d tellings, want two", len(told))
+			}
+			notice := told[1].notice
+			if notice.Phase != phase.Testing || notice.HeldSince == nil || !notice.HeldSince.Equal(tellerStart) {
+				t.Errorf("the waiting task's telling is of %q, held since %v; want testing, held since %s", notice.Phase, notice.HeldSince, tellerStart)
+			}
+			wantSentences(t, notice.Reason, []string{
+				"The plugin refresh of implementer on " + tellerRoot + " is held since " + tellerStartText + ".",
+				"The limit is " + tellerLimitText + ".",
+				"Reason: the process reported that its background work runs.",
+				"Last report: none for this launch.",
+				"Task outbox:9 (testing) waits for the refresh.",
+				"The hold continues and the work continues.",
+				phaseWorkerActions,
+				heldLastSentence,
+			})
+			if !r.marked(refreshHoldTaskEventID(worker.Token, 1, r.heldSince(worker.Token, 1), "outbox:9")) {
+				t.Errorf("no once-only mark of the telling of outbox:9")
+			}
+			r.clock.advance(time.Hour)
+			r.tell(later, held)
+			if told := r.tellings(); len(told) != 2 {
+				t.Fatalf("a decision after the waiting task's telling left %d tellings, want two", len(told))
+			}
+		})
 	}
 }
 
@@ -442,9 +435,10 @@ func TestAHeldRefreshKeepsItsStartAndItsTellingAcrossARestart(t *testing.T) {
 }
 
 // A telling the store cannot keep tells nothing, writes one Warn line, and leaves the hold as it
-// was; the next decision tries again and tells once. Each row fails one read or write of
-// the telling's transaction: the read of the hold's start, the write of the start, the told mark,
-// the once-only mark and the outbox row.
+// was; the next decision tries again, tells once and covers the task it names. Each row fails one
+// read or write of the telling's transaction: the read of the hold's start, the write of the start,
+// the told mark, the once-only marks, the mark of the task the telling names alone, and the outbox
+// row.
 func TestAHeldRefreshTheStoreCannotKeepTellsNothingAndTriesAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -458,6 +452,7 @@ func TestAHeldRefreshTheStoreCannotKeepTellsNothingAndTriesAgain(t *testing.T) {
 		{name: "the write of the hold's start", faults: heldFaults{holdWrite: true}, atStart: true},
 		{name: "the told mark", faults: heldFaults{toldMark: true}},
 		{name: "the once-only mark", faults: heldFaults{onceMark: true}},
+		{name: "the mark of the task the telling names", faults: heldFaults{coverMark: true}},
 		{name: "the outbox row", faults: heldFaults{outboxRow: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -485,13 +480,14 @@ func TestAHeldRefreshTheStoreCannotKeepTellsNothingAndTriesAgain(t *testing.T) {
 			}
 			r.tell(worker, held)
 			event := refreshHoldEventID(worker.Token, 1, r.heldSince(worker.Token, 1))
+			covered := refreshHoldTaskEventID(worker.Token, 1, r.heldSince(worker.Token, 1), tellerTask)
 			r.clock.advance(tellerLimit + time.Second)
 			r.s = r.faultyDaemon(tc.faults)
 			r.tell(worker, held)
 			r.wantNoTelling("past the limit, with the store failing " + tc.name)
 			r.wantHold(worker.Token, 1, tellerStart, time.Time{})
-			if r.marked(event) {
-				t.Fatalf("the once-only mark %s stands, want it rolled back with the telling", event)
+			if r.marked(event) || r.marked(covered) {
+				t.Fatalf("the once-only mark %s or %s stands, want both rolled back with the telling", event, covered)
 			}
 			if warned := r.warnings(); len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["claim"] != string(worker.Token) {
 				t.Fatalf("the failed telling wrote %v, want one Warn line naming %s", warned, worker.Token)
@@ -501,8 +497,8 @@ func TestAHeldRefreshTheStoreCannotKeepTellsNothingAndTriesAgain(t *testing.T) {
 			r.tell(worker, held)
 			r.soleTelling("at the next decision")
 			r.wantHold(worker.Token, 1, tellerStart, r.clock.Now())
-			if !r.marked(event) {
-				t.Fatalf("no once-only mark %s after the next decision's telling", event)
+			if !r.marked(event) || !r.marked(covered) {
+				t.Fatalf("after the next decision's telling, the once-only mark %s is written: %t, and the cover of %s: %t; want both", event, r.marked(event), tellerTask, r.marked(covered))
 			}
 		})
 	}

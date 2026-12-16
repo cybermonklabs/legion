@@ -19,7 +19,8 @@ import (
 
 // refreshHoldEventID is the once-only mark of the telling of the hold of token's launch generation
 // that began at since (processed_events, under terminalSource), and refreshHoldTaskEventID the
-// mark of the telling of a task, delivery, that came to wait after that one. The start is in both:
+// mark of a telling that names the task delivery: the launch's telling writes it for the task it
+// names, and a later telling for a waiting task that no telling named. The start is in both:
 // it never moves while its row stands (store.StartStaleRefreshHold), so a restart tells nothing
 // twice, and a hold whose row the migration's way back deleted starts again with a start of its
 // own at the roll forward, and is told again, though nothing deletes the marks.
@@ -57,12 +58,9 @@ func (s *supervision) refreshHeld(ctx context.Context, c supervise.Claim, held s
 	s.refreshHeldAt(ctx, c, held, s.plan.clock.Now())
 }
 
-// refreshHeldAt is refreshHeld at now, the moment the telling counts from and its told mark keeps:
-// the decision's own, or, for the sweep (tellHeldRefreshes), a moment taken before it read the
-// claim. Which tasks a telling named is kept by each task's own once-only mark, never by comparing
-// a task's QueuedAt with the told mark: a machine stamps a delivery's QueuedAt before it publishes
-// the claim, so a task the claim the teller was handed does not show can be older than the telling,
-// and it is told past its own limit by a telling of its own.
+// refreshHeldAt is refreshHeld at now, the moment the telling counts from and its told mark keeps.
+// A telling a waiting task owes past its own limit reads that task's mark first (plan.processed),
+// so a task the launch's telling named costs each later decision and sweep that read alone.
 func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld, now time.Time) {
 	queue := s.plan.enqueueOnceWith
 	if queue == nil || held.Hold == supervise.HoldNone {
@@ -75,9 +73,15 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 		if err != nil {
 			return nil, err
 		}
-		eventID, task := heldRefreshDue(c, hold, limit, now)
+		eventID, covers, task := heldRefreshDue(c, hold, limit, now)
 		if eventID == "" {
 			return nil, nil
+		}
+		if !hold.ToldAt.IsZero() && s.plan.processed != nil {
+			named, err := s.plan.processed(ctx, tx, eventID)
+			if err != nil || named {
+				return nil, err
+			}
 		}
 		kept, err := s.plan.leaveKeeps(ctx, tx, c.Token)
 		if err != nil {
@@ -92,11 +96,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 		} else if c.Pending != nil {
 			notice.Phase = c.Pending.Phase
 		}
-		once := &onceNotice{eventID: eventID, notice: notice}
+		once := &onceNotice{eventID: eventID, covers: covers, notice: notice}
 		if hold.ToldAt.IsZero() {
-			if task != nil {
-				once.covers = []string{refreshHoldTaskEventID(c.Token, held.Generation, hold.HeldSince, task.ID)}
-			}
 			once.written = func(ctx context.Context, tx pgx.Tx) error {
 				return store.MarkStaleRefreshHoldTold(ctx, tx, c.Token, held.Generation, now)
 			}
@@ -167,24 +168,30 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
 	}
 }
 
-// heldRefreshDue is the once-only mark of the telling hold owes at now, "" for none, and the task
-// that telling names, nil where none waits. A hold not told yet owes its telling once now is past
-// its start by more than limit, and that telling also covers the task it names (onceNotice.covers).
-// A hold told already owes one more for the task that waits for the refresh once that task has
-// waited past limit itself, under the task's own mark, so a task the first telling named, or one a
-// later telling named, is not told again.
-func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, *supervise.Delivery) {
+// heldRefreshDue is the once-only mark of the telling hold owes at now, "" for none, the further
+// marks that telling covers (onceNotice.covers), and the task it names, nil where none waits. A
+// hold not told yet owes its telling once now is past its start by more than limit, and that
+// telling covers the mark of the task it names. A hold told already owes one more for a waiting
+// task that no telling named, once it has waited past limit itself, under that task's own mark.
+// Which tasks a telling named is kept by those marks, never by comparing a task's QueuedAt with
+// the told mark: a machine stamps a delivery's QueuedAt before it publishes the claim, so a task
+// that the claim the teller was handed does not show can be older than the telling.
+func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, []string, *supervise.Delivery) {
 	task := waitingTask(c)
 	if hold.ToldAt.IsZero() {
 		if !workflow.PastBound(hold.HeldSince, limit, now) {
-			return "", nil
+			return "", nil, nil
 		}
-		return refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), task
+		var covers []string
+		if task != nil {
+			covers = []string{refreshHoldTaskEventID(c.Token, hold.Generation, hold.HeldSince, task.ID)}
+		}
+		return refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), covers, task
 	}
 	if task == nil || !workflow.PastBound(task.QueuedAt, limit, now) {
-		return "", nil
+		return "", nil, nil
 	}
-	return refreshHoldTaskEventID(c.Token, hold.Generation, hold.HeldSince, task.ID), task
+	return refreshHoldTaskEventID(c.Token, hold.Generation, hold.HeldSince, task.ID), nil, task
 }
 
 // waitingTask is c's task that waits for the refresh: its pending delivery while no turn has taken

@@ -36,11 +36,11 @@ func newHeldSweepRig(t *testing.T, roles ...podUpdateRole) (*podUpdateRig, *stal
 
 // tellsHeldRefreshes gives rig's supervision the teller's answers of a workflow over the rig's own
 // store and engine, and the limit tellerLimit, as the daemon wires them (plan.enqueueOnceWith,
-// plan.leaveKeeps, config.Config.WorkerBackground).
+// plan.processed, plan.leaveKeeps, config.Config.WorkerBackground).
 func tellsHeldRefreshes(rig *podUpdateRig) {
 	w := &workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "LEGION", log: rig.log, engine: rig.engine}
 	rig.s.cfg.WorkerBackground = tellerLimit
-	rig.s.plan.enqueueOnceWith, rig.s.plan.leaveKeeps = w.enqueueOutboxOnceWith, rig.engine.LeaveKeeps
+	rig.s.plan.enqueueOnceWith, rig.s.plan.processed, rig.s.plan.leaveKeeps = w.enqueueOutboxOnceWith, w.processed, rig.engine.LeaveKeeps
 }
 
 // staleIdle is role's claim of the rig's issue, registered in its pod, idle, on a plugin contract

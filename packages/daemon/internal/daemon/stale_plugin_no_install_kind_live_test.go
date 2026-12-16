@@ -147,6 +147,9 @@ const (
 	// boot, each sweep a minute apart (orphanSweepInterval), the shim's redial of the new worker
 	// stream among them.
 	noInstallSweeps = 8 * time.Minute
+	// noInstallDrifts is how many drift warnings keptOverTheUpgrade waits for: the boot
+	// reconciliation's and three sweeps', the last of which follows the second sweep's pass.
+	noInstallDrifts = 4
 )
 
 // noInstallPoll is how often a wait asks the daemon or the cluster.
@@ -811,12 +814,12 @@ func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 		drifts = r.logs.matchingFrom(r.headFrom, func(l loggedRecord) bool {
 			return strings.HasPrefix(l.Message, prefix) && l.Attrs["sandbox"] == sandboxName
 		})
-		return len(drifts) >= 4
+		return len(drifts) >= noInstallDrifts
 	})
 	held := r.d.claim(r.token)
 	if !swept {
-		return "", fmt.Errorf("the head's daemon wrote %d drift warnings for %s within %s of its boot, want the boot's and three sweeps' (the claim is %s at generation %d)",
-			len(drifts), sandboxName, noInstallSweeps, held.State, held.Generation)
+		return "", fmt.Errorf("the head's daemon wrote %d drift warnings for %s within %s of its boot, want %d, the boot's and three sweeps' (the claim is %s at generation %d)",
+			len(drifts), sandboxName, noInstallSweeps, noInstallDrifts, held.State, held.Generation)
 	}
 	if err := r.acceptedCalls(); err != nil {
 		return "", err
@@ -839,9 +842,12 @@ func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 	if image != r.oldImage {
 		return "", fmt.Errorf("the worker's pod runs %s, want the older image %s it was launched on", image, r.oldImage)
 	}
-	return fmt.Sprintf("the daemon booted again on %s; over its drift warnings for %s at %s, %s, %s and %s, %s kept generation %d and process %s on %s at contract %d, with one registration in the run",
-		r.headImage, sandboxName, drifts[0].at.Format(time.RFC3339), drifts[1].at.Format(time.RFC3339), drifts[2].at.Format(time.RFC3339), drifts[3].at.Format(time.RFC3339), r.token, held.Generation,
-		held.Locator.Incarnation, image, held.PluginContract), nil
+	at := make([]string, 0, len(drifts))
+	for _, drift := range drifts {
+		at = append(at, drift.at.Format(time.RFC3339))
+	}
+	return fmt.Sprintf("the daemon booted again on %s; over its drift warnings for %s at %s, %s kept generation %d and process %s on %s at contract %d, with one registration in the run",
+		r.headImage, sandboxName, strings.Join(at, ", "), r.token, held.Generation, held.Locator.Incarnation, image, held.PluginContract), nil
 }
 
 // notCounted reads the state's claimsToRefresh off the wire and holds it to 0 while the project's

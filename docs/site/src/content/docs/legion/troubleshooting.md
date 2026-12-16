@@ -1504,8 +1504,8 @@ The notice names the role and its issue, when the hold began, the limit, why the
 the last report of the process, the task that waits for the relaunch or that none waits, and the
 acts that end the hold for that kind of role, the move of the issue to `backlog` or `icebox` only
 where that move stops the role.
-It goes once for each launch, also across a restart, and once more for each task that starts to
-wait after it and waits past the limit, naming that task.
+It goes once for each launch, also across a restart, and once more for each waiting task that no
+telling named, once that task has waited past the limit, naming it.
 The notice changes nothing: the hold goes on, and nothing is relaunched, paced, charged or sent to
 the role.
 The minute sweep reads every held claim too, so a claim is told even when no event reaches it,

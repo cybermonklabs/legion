@@ -139,7 +139,7 @@ Its roles:
 
 - B, held for the whole run and with no task until its first telling, is first told with no task named.
   At the first read that finds that telling, the driver gives B a task of the operator's.
-  That task is queued after the telling's told mark, so it is a wait of its own: once it has waited past L, B is told once more, naming it.
+  B's first telling named no task, so that task is a waiting task no telling named: once it has waited past L, B is told once more, naming it.
   The later task runs on B rather than on L because a claim with an unconfirmed pending task refuses a newer one.
 
 No architect is seeded, and B and L are each the one role of a root of their own.
