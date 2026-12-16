@@ -825,7 +825,8 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) (why string, last
 //   - The journal holds no output and no failed write of the delivery's turn.
 //   - The handover names a capture whose start the journal holds before it, so every model call of
 //     the Claude Code it went to went through that capture (captureBypass), and the journal holds
-//     no response of that capture after the handover. A response of a later capture, the
+//     no model answer's response of that capture after the handover; an auxiliary answer's, a
+//     token count's or a sign-in's, carries no model output. A response of a later capture, the
 //     restarted Claude Code's own start-up calls among them, went to a Claude Code that resumed
 //     from a transcript without the frame. That start names a Claude Code version the coverage
 //     runs read and no listed setting (Journal.captureCoverageBar): elsewhere a model call may not

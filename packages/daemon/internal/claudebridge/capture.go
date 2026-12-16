@@ -38,7 +38,11 @@ package claudebridge
 // in the file already, so the journal is flushed until the store has it, and it is never appended
 // twice. Every other answer, a later model answer or an auxiliary one, goes on to Claude Code once
 // the journal refuses its batch's record: a record the journal wrote to its file goes to the store
-// before any later record, and one it did not write is dropped. Such a record keeps no hand-over
+// before any later record, and one it did not write is dropped. From that refusal until the next
+// record the journal makes durable (an outage), such an answer does not wait for the journal at
+// all: each batch goes to Claude Code at once, and its record to an appender that appends the
+// records in the order of their batches, one Append for all those queued since its last, so a
+// store that hangs rather than refuses holds back none of them. Such a record keeps no hand-over
 // from a replay that a durable model answer's record does not keep from it already
 // (CaptureGate.answered). Each answer whose batch waits for its record counts as held for the
 // bridge's loop (captureHolds), which shows the person that output is held as it does for its own
@@ -46,14 +50,15 @@ package claudebridge
 //
 // The capture logs one line where the journal starts to refuse its records, one where the next
 // record is durable or the capture stops, and, once each answer ends, one for an answer that
-// reached Claude Code with any batch unrecorded:
+// reached Claude Code with any batch before its record was durable:
 //
 //	capture <id>: journal outage started: request=<n>: <error>
 //	capture <id>: journal outage ended: by=record|stop duration_ms=<n> answers_unrecorded=<n> bytes_unrecorded=<n>
 //	capture <id>: answer unrecorded: request=<n> kind=model|auxiliary bytes=<n> tool_use=<n>
 //
 // bytes count the body's bytes alone, and tool_use the tool_use blocks a model message's answer
-// closed in them.
+// closed in them; the journal may still take some of those batches' records later, so they bound
+// the output an outage leaves unrecorded from above.
 //
 // Each answer holds at most HoldLimit bytes Claude Code has not received, and then the capture
 // stops reading it from the provider, so N concurrent answers hold at most N × HoldLimit. The
@@ -263,6 +268,7 @@ type capture struct {
 	keepsBody func(method, path string) bool
 	requests  atomic.Uint64
 	outage    captureOutage
+	appender  captureAppender
 
 	mu      sync.Mutex
 	stopped bool
@@ -279,6 +285,9 @@ type captureOutage struct {
 	count uint64
 	// answers and bytes are what reached Claude Code unrecorded in the outage.
 	answers, bytes int
+	// records counts the records the journal made durable, so that a refusal can tell whether
+	// one came after its append began.
+	records uint64
 }
 
 // refusedLocked starts an outage where none runs, on err, the journal's refusal of a record of
@@ -298,8 +307,27 @@ func (c *capture) refused(request uint64, err error) {
 	c.refusedLocked(request, err)
 }
 
-// passed starts an outage where none runs and counts in it n bytes of reply's body, closing
-// toolUse a tool_use block, that go to Claude Code unrecorded.
+// refusedAfter is refused for an append that began when records was mark: where the journal made
+// a record durable since, the refusal is older than that record, and starts no outage.
+func (c *capture) refusedAfter(mark, request uint64, err error) {
+	c.outage.mu.Lock()
+	defer c.outage.mu.Unlock()
+	if c.outage.records == mark {
+		c.refusedLocked(request, err)
+	}
+}
+
+// recordedCount is the count of records the journal has made durable.
+func (c *capture) recordedCount() uint64 {
+	c.outage.mu.Lock()
+	defer c.outage.mu.Unlock()
+	return c.outage.records
+}
+
+// passed counts n bytes of reply's body, closing toolUse a tool_use block, that go to Claude Code
+// before their record is durable, in the outage that runs. err is the journal's refusal of the
+// batch's record, which starts an outage where none runs, or nil for a batch written without
+// waiting for its append.
 func (c *capture) passed(reply *captureReply, err error, n int, toolUse bool) {
 	reply.unrecorded = true
 	reply.bytes += n
@@ -309,12 +337,105 @@ func (c *capture) passed(reply *captureReply, err error, n int, toolUse bool) {
 	o := &c.outage
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	c.refusedLocked(reply.request, err)
+	if err != nil {
+		c.refusedLocked(reply.request, err)
+	}
+	if o.since.IsZero() {
+		return
+	}
 	if reply.outage != o.count {
 		reply.outage = o.count
 		o.answers++
 	}
 	o.bytes += n
+}
+
+// refusing is whether an outage runs: the journal refused a record of the capture's and has made
+// none durable since.
+func (c *capture) refusing() bool {
+	c.outage.mu.Lock()
+	defer c.outage.mu.Unlock()
+	return !c.outage.since.IsZero()
+}
+
+// captureAppender appends the records of the batches the capture wrote to Claude Code during an
+// outage without waiting for them, in the order it wrote them: each round appends every record
+// queued since the last in one Append, so a store that hangs holds back no such batch. A record
+// the journal refuses is in its file, to go to the store before any later record, or dropped, as
+// a refused record of a batch the capture waited for is.
+type captureAppender struct {
+	mu      sync.Mutex
+	queue   []captureQueued
+	running bool
+}
+
+type captureQueued struct {
+	reply  *captureReply
+	record JournalRecord
+}
+
+// enqueue queues record, of a batch of reply's already written to Claude Code, for the appender,
+// which it starts where none runs. The appender counts as a request of the capture's, so a stop
+// returns once its append answers.
+func (c *capture) enqueue(reply *captureReply, record JournalRecord) {
+	a := &c.appender
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.queue = append(a.queue, captureQueued{reply: reply, record: record})
+	if reply.queued == 0 {
+		reply.drained = make(chan struct{})
+	}
+	reply.queued++
+	if !a.running {
+		a.running = true
+		c.running.Add(1)
+		go c.appendQueued()
+	}
+}
+
+// appendQueued appends the queued records round by round until none is queued.
+func (c *capture) appendQueued() {
+	defer c.running.Done()
+	a := &c.appender
+	for {
+		a.mu.Lock()
+		round := a.queue
+		a.queue = nil
+		if len(round) == 0 {
+			a.running = false
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+		records := make([]JournalRecord, len(round))
+		for i, q := range round {
+			records[i] = q.record
+		}
+		mark := c.recordedCount()
+		if err := c.journal.Append(records...); err != nil {
+			c.refusedAfter(mark, round[0].reply.request, err)
+		} else {
+			c.outageEnds("record")
+		}
+		a.mu.Lock()
+		for _, q := range round {
+			if q.reply.queued--; q.reply.queued == 0 {
+				close(q.reply.drained)
+			}
+		}
+		a.mu.Unlock()
+	}
+}
+
+// queuedOf answers what is closed once no record of reply waits for the appender, nil where none
+// waits.
+func (c *capture) queuedOf(reply *captureReply) <-chan struct{} {
+	c.appender.mu.Lock()
+	defer c.appender.mu.Unlock()
+	if reply.queued == 0 {
+		return nil
+	}
+	return reply.drained
 }
 
 // outageEnds ends the outage that runs, if one does, as by says: record, the journal made a record
@@ -323,6 +444,9 @@ func (c *capture) outageEnds(by string) {
 	o := &c.outage
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if by == "record" {
+		o.records++
+	}
 	if o.since.IsZero() {
 		return
 	}
@@ -423,11 +547,16 @@ type captureReply struct {
 	// first is whether the answer was the first model answer after a hand-over at one of its
 	// batches: every later batch of it waits for its record too.
 	first bool
-	// unrecorded is whether any batch reached Claude Code unrecorded, bytes and toolUses what those
-	// batches held, and outage the outage it last counted in (captureOutage.count).
+	// unrecorded is whether any batch reached Claude Code before its record was durable, bytes and
+	// toolUses what those batches held, and outage the outage it last counted in
+	// (captureOutage.count).
 	unrecorded      bool
 	bytes, toolUses int
 	outage          uint64
+	// queued counts the answer's records the appender holds, and drained is closed once it has
+	// none; both under captureAppender.mu.
+	queued  int
+	drained chan struct{}
 }
 
 // reportUnrecorded logs reply where a batch of it reached Claude Code unrecorded.
@@ -528,7 +657,10 @@ func (c *capture) relay(ctx context.Context, conn net.Conn, reply *captureReply,
 // first model answer after a hand-over writes nothing and tries the record again, and once Claude
 // Code has dropped the request, nothing more is appended. Any other answer writes frame
 // unrecorded: a durable model answer's record follows every hand-over, and the shared hold keeps
-// another hand-over from coming before the write. It answers false where Claude Code dropped the
+// another hand-over from coming before the write. While an outage runs, such an answer writes
+// each batch at once and leaves its record to the appender, so a store that hangs does not hold
+// it back; a batch whose answer still has records with the appender waits for them first, so the
+// answer's records go to the journal in order. It answers false where Claude Code dropped the
 // request first or the write failed. The answer counts as held until the record is durable or
 // forward writes frame unrecorded or gives up, not while the write waits for Claude Code to read
 // it.
@@ -546,6 +678,24 @@ func (c *capture) forward(ctx context.Context, reply *captureReply, record Journ
 		}
 		if !reply.auxiliary && c.gate.answered.Load() < c.gate.handovers {
 			reply.first = true
+		}
+		if !reply.first && c.refusing() {
+			c.passed(reply, nil, size, record.ToolUse)
+			c.enqueue(reply, record)
+			c.holds.release(false)
+			_, err := frame.WriteTo(conn)
+			c.gate.forwards.RUnlock()
+			return err == nil
+		}
+		if drained := c.queuedOf(reply); drained != nil {
+			c.gate.forwards.RUnlock()
+			select {
+			case <-ctx.Done():
+				c.holds.release(held)
+				return false
+			case <-drained:
+			}
+			continue
 		}
 		err := c.durable(&record, &appended, &since)
 		if err == nil {

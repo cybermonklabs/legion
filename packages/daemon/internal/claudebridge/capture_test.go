@@ -95,6 +95,7 @@ type captureRig struct {
 	gate    *CaptureGate
 	files   *journalFiles
 	store   *journalStore
+	hanging *captureHangingStore
 	path    string
 	url     string
 	log     *captureLog
@@ -114,6 +115,28 @@ type captureRigOptions struct {
 	listener  func(net.Listener) net.Listener
 	clock     Clock
 	keepsBody func(method, path string) bool
+	// hang, with store, makes the store one that can hang (captureHangingStore) for that long.
+	hang time.Duration
+}
+
+// captureHangingStore is a store that, while hang is set, answers an append only after after has
+// passed, with an error, as a store whose connection stalls answers at its call's timeout.
+type captureHangingStore struct {
+	*journalStore
+	after time.Duration
+	hang  atomic.Bool
+}
+
+func (s *captureHangingStore) Append(ctx context.Context, batch []byte) error {
+	if !s.hang.Load() {
+		return s.journalStore.Append(ctx, batch)
+	}
+	select {
+	case <-time.After(s.after):
+		return errors.New("the store did not answer within its call's timeout")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // newCaptureRig starts a stand-in provider and a capture in front of it, recording in a journal
@@ -134,6 +157,10 @@ func newCaptureRig(t *testing.T, provider http.Handler, opts captureRigOptions) 
 	if opts.store {
 		rig.store = &journalStore{}
 		jopts.Sink = rig.store
+		if opts.hang > 0 {
+			rig.hanging = &captureHangingStore{journalStore: rig.store, after: opts.hang}
+			jopts.Sink = rig.hanging
+		}
 	}
 	rig.journal = journalOpen(t, jopts)
 	base, stop, err := StartCapture(context.Background(), CaptureConfig{
@@ -1605,12 +1632,18 @@ func captureTurn(t *testing.T, client *http.Client, rig *captureRig) {
 }
 
 // captureThrough sends req from a goroutine of its own and answers what the client read once
-// that comes within bound, failing t where it does not: an answer the capture holds never comes.
+// that comes within 10 s, failing t where it does not: an answer the capture holds never comes.
 func captureThrough(t *testing.T, client *http.Client, req *http.Request, what string) captureAnswer {
+	t.Helper()
+	return captureThroughWithin(t, client, req, 10*time.Second, what)
+}
+
+// captureThroughWithin is captureThrough within bound.
+func captureThroughWithin(t *testing.T, client *http.Client, req *http.Request, bound time.Duration, what string) captureAnswer {
 	t.Helper()
 	answer := make(chan captureAnswer, 1)
 	go func() { answer <- captureCall(client, req) }()
-	return testwait.ReceiveWithin(t, 10*time.Second, what, "the capture lets it through while the journal refuses its records", answer)
+	return testwait.ReceiveWithin(t, bound, what, "the capture lets it through while the journal refuses its records", answer)
 }
 
 // The capture tells an answer that carries no model output from a model answer by its call's
@@ -1705,14 +1738,61 @@ func TestCaptureLetsALaterModelAnswerOfTheTurnThroughWhileTheJournalRefusesIt(t 
 	if rig.storeCalls() <= tried {
 		t.Fatal("the later answer reached Claude Code without a try of the store")
 	}
+	// The stop returns once the append of the records the capture did not wait for has answered.
+	if err := rig.stop(); err != nil {
+		t.Fatal(err)
+	}
 	rig.setStoreFailure(nil)
-	captureTurn(t, client, rig)
+	if err := rig.journal.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	stored := captureOfRequest(captureResponses(rig.store.stored(t)), 2)
 	if len(stored) != 1 || stored[0].Bytes != 0 || stored[0].Final {
 		t.Fatalf("the store holds %+v of the later answer, want its head's record alone, which the journal's file held", stored)
 	}
 	if file := captureOfRequest(captureResponses(journalRead(t, rig.path)), 2); len(file) != 1 {
 		t.Fatalf("the journal's file holds %+v of the later answer, want its head's record alone: the journal wrote none of its body's", file)
+	}
+}
+
+// While an outage runs, a later model answer goes on to Claude Code without waiting for the journal
+// at all, so a store that hangs, rather than refuses, holds it back for none of its call timeout;
+// the first model answer after a hand-over still waits until the journal takes its records.
+func TestCaptureLetsALaterAnswerThroughAStoreThatHangs(t *testing.T) {
+	t.Parallel()
+	const callTimeout = 6 * time.Second
+	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true, hang: callTimeout})
+	client, received := captureClient(t)
+	if _, _, err := rig.handOver("before-the-turn", &atomic.Int64{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	captureTurn(t, client, rig)
+	rig.hanging.hang.Store(true)
+	// The capture learns of the outage when the store leaves the next answer's head unanswered for
+	// its call timeout; that answer goes on once the append fails.
+	captureTurn(t, client, rig)
+	later := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	if got := captureThroughWithin(t, client, later, callTimeout/3, "a later model answer while the store hangs"); got.err != nil || got.body != captureModelAnswer {
+		t.Fatalf("the later model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+	seq, _, err := rig.handOver("during-the-outage", &atomic.Int64{}, func() { rig.hanging.hang.Store(false) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.hanging.hang.Store(true)
+	before := received.Load()
+	held := make(chan captureAnswer, 1)
+	req := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
+	go func() { held <- captureCall(client, req) }()
+	if testwait.Holds(callTimeout/3, testwait.Poll, func() bool { return received.Load() != before }) {
+		t.Fatalf("%d bytes of the first model answer after the hand-over reached Claude Code while the store hung", received.Load()-before)
+	}
+	rig.hanging.hang.Store(false)
+	if got := testwait.Receive(t, "the first model answer once the store answers", held); got.err != nil || got.body != captureModelAnswer {
+		t.Fatalf("the first model call after the hand-over got %q (%v), want %q", got.body, got.err, captureModelAnswer)
+	}
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, seq); !forwarded {
+		t.Fatalf("after the held answer no model response follows the hand-over's seq %d", seq)
 	}
 }
 
@@ -1892,6 +1972,11 @@ func TestCaptureLogsEachOutageAndEachAnswerItLetThroughUnrecorded(t *testing.T) 
 	logged("the later model answer's line", fmt.Sprintf(`answer unrecorded: request=2 kind=model bytes=%d tool_use=1`, len(captureModelAnswer)))
 	logged("the token count's line", fmt.Sprintf(`answer unrecorded: request=3 kind=auxiliary bytes=%d tool_use=0`, len(captureCountTokens)))
 	rig.setStoreFailure(nil)
+	// After a hand-over the next model answer waits for its record, which ends the outage; an answer
+	// that is not the first would go on while the capture still counts the outage as running.
+	if _, _, err := rig.handOver("after-the-first-outage", &atomic.Int64{}, nil); err != nil {
+		t.Fatal(err)
+	}
 	captureTurn(t, client, rig) // request 4, recorded
 	logged("the first outage's end", fmt.Sprintf(`journal outage ended: by=record duration_ms=\d+ answers_unrecorded=2 bytes_unrecorded=%d`, len(captureModelAnswer)+len(captureCountTokens)))
 	rig.setStoreFailure(errors.New("the store is unreachable again"))
