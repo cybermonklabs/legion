@@ -185,11 +185,13 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 //
 // Its transaction runs under the bound of one server transaction from before the owner's lock
 // (boundedTransaction): a removal that waits past it, behind a writer that holds either lock, is
-// rolled back with nothing removed and answered 503 TRANSACTION_TIMEOUT, rather than waiting on
-// with every later writer of the issue queued behind it. Every lock it waits for after the owner's
-// lock also waits at most artifactRemovalLockTimeout on the server: the room's, and each lock its
-// reads and its deletes take, among them the checks of the foreign keys to artifacts (id) that the
-// delete of the artifact row runs, each such check a probe of an index led by its key's column.
+// stopped and answered 503 TRANSACTION_TIMEOUT, rather than waiting on with every later writer of
+// the issue queued behind it. The answer leaves the caller to read whether the document went,
+// since a bound that ends during the COMMIT can leave the removal standing. Every lock it waits
+// for after the owner's lock also waits at most artifactRemovalLockTimeout on the server: the
+// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
+// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
+// led by its key's column.
 //
 // What the document holds needs the room's lock and is read under it (artifactIsUntouched),
 // inside this transaction and from the row this transaction re-read: a version written, an edit

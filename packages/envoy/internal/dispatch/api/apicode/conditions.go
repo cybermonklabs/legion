@@ -364,8 +364,8 @@ var (
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
 	// TransactionPastBound is a write whose transaction ran past the bound of one server
-	// transaction, waiting on a lock another writer held or on its own statements, so it rolled
-	// back and wrote nothing.
+	// transaction, waiting on a lock another writer held or on its own statements, and was stopped
+	// there. It may not have been applied: a bound that ends during the COMMIT can leave it standing.
 	TransactionPastBound = Condition{"transaction past its bound"}
 )
 

@@ -5,7 +5,7 @@ body: |-
   document text from a page of a build before the `document-delete` capability to a document
   deleted since, which writes nothing and tells the page to reload while its typing stays in the
   browser; and `503 TRANSACTION_TIMEOUT`, a write whose transaction ran past the bound of one server
-  transaction and wrote nothing.
+  transaction and was stopped there, which may not have been applied.
 time: 2026-12-15T23:49:20.454759517Z
 custom:
     Issue: INFRA-9179

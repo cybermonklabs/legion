@@ -501,7 +501,7 @@ var (
 	TokenRevoked       = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput   = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	// TransactionTimeout is a write whose transaction ran past the bound of one server
-	// transaction, so it rolled back and wrote nothing.
+	// transaction and was stopped there, so it may not have been applied; a read shows whether it was.
 	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable)
 	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
 	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)

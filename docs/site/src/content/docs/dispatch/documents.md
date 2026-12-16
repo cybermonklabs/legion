@@ -112,8 +112,9 @@ ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a cl
 document. This Dispatch does not restore documents: a restore is refused with
 `409 RESTORE_NOT_AVAILABLE`.
 
-A delete or a restore that waits more than 5 seconds behind another write is refused with
-`503 TRANSACTION_TIMEOUT` and changes nothing; send it again.
+A delete or a restore that waits more than 5 seconds behind another write is answered
+`503 TRANSACTION_TIMEOUT`. It may not have been applied, so look at the document again before you
+send it again.
 
 A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
 deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch

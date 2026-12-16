@@ -19,7 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 " +
 			"ISSUE_CLOSED. A document a database holds marked deleted answers 204 and nothing changes. A removal " +
 			"that waits behind another writer past the 5 s bound of one server transaction is 503 " +
-			"TRANSACTION_TIMEOUT and changes nothing. 404 ARTIFACT_NOT_FOUND.",
+			"TRANSACTION_TIMEOUT: it may not have been applied, and a read of the document shows whether it was. 404 " +
+			"ARTIFACT_NOT_FOUND.",
 		Handler:  s.removeArtifact,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
