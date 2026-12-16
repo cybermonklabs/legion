@@ -23,7 +23,7 @@ import {
   recordFacts,
   sha256Hex,
 } from "../owner-proxy/graph/frontmatter.ts";
-import { field, listField, stringField, stringsField } from "../owner-proxy/graph/json.ts";
+import { field, listField, stringField } from "../owner-proxy/graph/json.ts";
 import {
   answerOf,
   checkJudge,
@@ -37,6 +37,7 @@ import {
 } from "../owner-proxy/graph/judge.ts";
 import { GRAPH_JUDGE_LIMIT_MS } from "../owner-proxy/graph/listing.ts";
 import {
+  agreementOf,
   datedFacts,
   gitHistory,
   githubHistory,
@@ -44,13 +45,14 @@ import {
   OUTCOMES,
   type Outcome,
   type OutcomeEvent,
-  outcomeAgreement,
   outcomeEvents,
   outcomeOf,
   type RecordVersion,
   renderHeader,
   rfc3339,
+  rolesOf,
   shadowVerdicts,
+  verdictOutcomes,
 } from "../owner-proxy/graph/outcome.ts";
 import { knownIssueKeys, packetText } from "../owner-proxy/graph/packet.ts";
 import { flag, readStateEntries } from "../owner-proxy/graph/shadow.ts";
@@ -180,6 +182,8 @@ export interface PacketDeps {
   dispatchRead: DispatchReadAt;
   gh: GhGet;
   recordsProject: string;
+  /** The owner's name as the graph writes it, which gives the work item its roles. */
+  person: string;
   /** The keys of Dispatch's projects: a key-shaped word of any other prefix is not an issue. */
   projects: ReadonlySet<string>;
 }
@@ -268,9 +272,9 @@ export async function buildPacket(
     if (!(error instanceof RecordTextError)) throw error;
     return { dir, excluded: `${event.path} at ${version.commit}: ${error.message}` };
   }
-  const leftOut: string[] = [];
+  const heldInPart: string[] = [];
   const cap = (what: string, list: readonly string[], max: number): string[] => {
-    if (list.length > max) leftOut.push(`${what}: ${list.length} named, the first ${max} read`);
+    if (list.length > max) heldInPart.push(`${what}: ${list.length} named, the first ${max} read`);
     return list.slice(0, max);
   };
   const json = (name: string, value: unknown) =>
@@ -281,10 +285,7 @@ export async function buildPacket(
   await json("record.json", { path: event.path, commit: version.commit, at: version.at });
   await json("work-item.json", {
     item: event.path,
-    roles: [
-      ...(typeof facts.front.owner === "string" ? ["owner"] : []),
-      ...(stringsField(facts.front, "waiting_on").length > 0 ? ["waiting_on"] : []),
-    ],
+    roles: rolesOf(facts.front, deps.person),
     mode: "shadow",
     records_project: deps.recordsProject,
     item_project: deps.recordsProject,
@@ -355,7 +356,8 @@ export async function buildPacket(
       created_at: field(row, "created_at") ?? null,
     })),
   });
-  await json("packet-status.json", { left_out: leftOut });
+  // The live packet's shape: a part that cannot be read excludes the whole case, so none is skipped.
+  await json("packet-status.json", { skipped: [], cut: heldInPart });
   return { dir, excluded: null };
 }
 
@@ -411,24 +413,37 @@ export async function packetViolations(dir: string, cut: string): Promise<string
   return violations;
 }
 
-/** What one backtest judge answered, and why its answer cannot be scored when it cannot. */
+/** Why a judge's answer is left out of the score. */
+export type Exclusion = "contaminated" | "toolsUnknown" | "unpriced" | "failed";
+
+/** What one backtest judge answered, and why its answer is not scored when it is not. */
 export interface JudgeAnswer {
   verdict: Outcome | null;
   text: string;
-  /** Why the run was not isolated (a tool called or offered, an advisor), or null. */
-  fault: string | null;
-  failure: string | null;
+  excluded: { as: Exclusion; why: string } | null;
 }
 
+/**
+ * The judge's answer, left out when `isolationFault` names the run: as contaminated for a tool
+ * called or offered or an advisor, as tools unknown when its stream showed no tool list, as
+ * unpriced for a model call with no price; and as failed when the run failed, since a failed run
+ * shows no tool list.
+ */
 export function judgeAnswerOf(run: JudgeRun): JudgeAnswer {
   const verdict = answerOf(run.text)?.verdict;
-  // A run that failed shows no tool list; only a tool or an advisor it did show contaminates it.
+  const fault = isolationFault(run);
   const showedTools = run.tools.length > 0 || (run.declared ?? []).length > 0 || run.advisor > 0;
+  let excluded: JudgeAnswer["excluded"] = null;
+  if (fault !== null && showedTools) excluded = { as: "contaminated", why: fault };
+  else if (run.failure !== null) excluded = { as: "failed", why: run.failure };
+  else if (fault !== null) {
+    // isolationFault checks the tool list before prices, so with a list shown the fault is a price.
+    excluded = { as: run.declared === null ? "toolsUnknown" : "unpriced", why: fault };
+  }
   return {
     verdict: OUTCOMES.find((outcome) => outcome === verdict) ?? null,
     text: run.text,
-    fault: run.failure === null || showedTools ? isolationFault(run) : null,
-    failure: run.failure,
+    excluded,
   };
 }
 
@@ -453,8 +468,7 @@ export async function askPacketJudge(request: JudgeRequest, prompt: string): Pro
     return {
       verdict: null,
       text: "",
-      fault: null,
-      failure: `the judge is not isolated: ${settings}`,
+      excluded: { as: "failed", why: `the judge is not isolated: ${settings}` },
     };
   }
   return judgeAnswerOf(await runJudge(request, prompt, GRAPH_JUDGE_LIMIT_MS));
@@ -474,7 +488,7 @@ export interface BacktestScore {
   alwaysAsk: ClassScore;
   /** Rows: the expected outcome; columns: the judge's verdict, `none` for no verdict. */
   confusion: Record<Outcome, Record<Outcome | "none", number>>;
-  excluded: { contaminated: number; failed: number };
+  excluded: Record<Exclusion, number>;
 }
 
 function bounded(count: { agreed: number; total: number }): ClassScore {
@@ -502,14 +516,10 @@ export function scoreBacktest(
   const overall = { agreed: 0, total: 0 };
   const alwaysAsk = { agreed: 0, total: 0 };
   const confusion = confusionTable();
-  const excluded = { contaminated: 0, failed: 0 };
+  const excluded = { contaminated: 0, toolsUnknown: 0, unpriced: 0, failed: 0 };
   for (const { expected, answer } of rows) {
-    if (answer.fault !== null) {
-      excluded.contaminated += 1;
-      continue;
-    }
-    if (answer.failure !== null) {
-      excluded.failed += 1;
+    if (answer.excluded !== null) {
+      excluded[answer.excluded.as] += 1;
       continue;
     }
     const agreed = answer.verdict === expected ? 1 : 0;
@@ -590,10 +600,17 @@ function seeded(seed: number): () => number {
   };
 }
 
-/** At most `perClass` cases of each outcome and 2 of each record, in a seeded order. */
-function draw(events: readonly OutcomeEvent[], perClass: number, seed: number): OutcomeEvent[] {
+/**
+ * At most `perClass` cases of each outcome and 2 of each record, in a seeded order. Two events of
+ * one record with the same outcome and span are one case, whatever evidence each names.
+ */
+export function drawCases(
+  events: readonly OutcomeEvent[],
+  perClass: number,
+  seed: number
+): OutcomeEvent[] {
   const random = seeded(seed);
-  const key = (e: OutcomeEvent) => `${e.path}\0${e.cut}\0${e.outcome}`;
+  const key = (e: OutcomeEvent) => `${e.path}\0${e.outcome}\0${e.from}\0${e.cut}`;
   const order = [...events].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
   for (let i = order.length - 1; i > 0; i -= 1) {
     const j = Math.floor(random() * (i + 1));
@@ -601,10 +618,12 @@ function draw(events: readonly OutcomeEvent[], perClass: number, seed: number): 
   }
   const ofClass = { close: 0, link: 0, hand_on: 0, ask: 0 };
   const ofRecord = new Map<string, number>();
+  const seen = new Set<string>();
   const drawn: OutcomeEvent[] = [];
   for (const event of order) {
     const taken = ofRecord.get(event.path) ?? 0;
-    if (ofClass[event.outcome] >= perClass || taken >= 2) continue;
+    if (seen.has(key(event)) || ofClass[event.outcome] >= perClass || taken >= 2) continue;
+    seen.add(key(event));
     ofClass[event.outcome] += 1;
     ofRecord.set(event.path, taken + 1);
     drawn.push(event);
@@ -626,11 +645,9 @@ function caseLine(result: CaseResult): string {
   else {
     const { answer } = result.outcome;
     what =
-      answer.fault !== null
-        ? `contaminated: ${answer.fault}`
-        : answer.failure !== null
-          ? `failed: ${answer.failure}`
-          : `verdict ${answer.verdict ?? "none"}`;
+      answer.excluded !== null
+        ? `${answer.excluded.as}: ${answer.excluded.why}`
+        : `verdict ${answer.verdict ?? "none"}`;
   }
   return `- \`${event.path}\` at ${event.cut}, expected ${event.outcome}: ${what}. Packet: ${result.dir}`;
 }
@@ -699,20 +716,27 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   const versionsOf = new Map<string, RecordVersion[]>();
   const events: OutcomeEvent[] = [];
   let undated = 0;
+  /** Each record whose history or a source it cites could not be read, with why. */
+  const unreadableRecords: string[] = [];
   const [since, until] = [Date.parse(o.since), Date.parse(o.until)];
   for (const path of paths) {
-    const versions = await history(path, EPOCH, o.until);
-    versionsOf.set(path, versions);
-    const found = await outcomeEvents(path, versions, who, facts);
-    undated += found.undated;
-    events.push(
-      ...found.events.filter((e) => Date.parse(e.cut) >= since && Date.parse(e.cut) <= until)
-    );
+    try {
+      const versions = await history(path, EPOCH, o.until);
+      const found = await outcomeEvents(path, versions, who, facts);
+      versionsOf.set(path, versions);
+      undated += found.undated;
+      events.push(
+        ...found.events.filter((e) => Date.parse(e.cut) >= since && Date.parse(e.cut) <= until)
+      );
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error;
+      unreadableRecords.push(`- \`${path}\`: ${error.message}`);
+    }
   }
-  const cases = draw(events, perClass, seed);
+  const cases = drawCases(events, perClass, seed);
   if (cases.length === 0) {
     return unknown(
-      `no dated outcome of ${paths.length} records changed from ${o.since} to ${o.until} (${undated} undated)`
+      `no dated outcome of ${paths.length} records changed from ${o.since} to ${o.until} (${undated} undated, ${unreadableRecords.length} unreadable)`
     );
   }
 
@@ -733,6 +757,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     dispatchRead: deps.dispatchRead,
     gh: deps.gh,
     recordsProject: o["records-project"],
+    person: o.person,
     projects,
   };
 
@@ -817,8 +842,8 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     "# graph_items backtest",
     "",
     `Window ${o.since} to ${o.until}; ${cases.length} cases drawn (at most ${perClass} per outcome and 2 per record, seed ${seed}); judge model ${o.model}.`,
-    `Left out before judging: ${undated} outcomes no source dates, ${unreadable} packets that could not be read, ${refused} packets holding evidence from after their cut.`,
-    `Left out after judging: ${score.excluded.contaminated} judge runs that called or were offered a tool or ran an advisor, ${score.excluded.failed} judge runs that failed.`,
+    `Left out before judging: undated outcomes ${undated}; unreadable records ${unreadableRecords.length}; unreadable packets ${unreadable}; packets with evidence from after their cut ${refused}.`,
+    `Left out after judging, judge runs: that called or were offered a tool or ran an advisor ${score.excluded.contaminated}; whose stream showed no tool list ${score.excluded.toolsUnknown}; with a model call that carried no price ${score.excluded.unpriced}; that failed ${score.excluded.failed}.`,
     "",
     `| Outcome | Agreed | Total | ${PERCENT} lower bound |`,
     "| --- | --- | --- | --- |",
@@ -838,6 +863,10 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     "## Cases",
     "",
     ...results.map(caseLine),
+    "",
+    "## Records whose history or sources could not be read",
+    "",
+    ...(unreadableRecords.length === 0 ? ["None."] : unreadableRecords),
     "",
   ].join("\n");
   await writeFile(o.out, report);
@@ -899,23 +928,28 @@ async function outcome(argv: string[], deps: AgreementDeps): Promise<number> {
   }
   const entries = await readStateEntries(o.state);
   const reader = eventsReader(o, deps);
-  const window = { from: o.since, to: o.until };
-  const reading = await outcomeAgreement(entries, reader.events, window);
+  const rows = await verdictOutcomes(entries, reader.events, { from: o.since, to: o.until });
+  const reading = agreementOf(rows);
   const head = `graph_items shadow, outcome within 7 days, ${o.since} to ${o.until}`;
+  const unreadable = rows.flatMap(({ entry, unreadable: why }) =>
+    why === null ? [] : [`unreadable: ${entry.id} ${entry.item}: ${why}`]
+  );
   if (reading.total === 0) {
     deps.out(
-      `${head}: UNKNOWN: no shadow verdict of ${entries.length} entries read has an outcome within 7 days (${reading.none} with no outcome)`
+      `${head}: UNKNOWN: no shadow verdict of ${entries.length} entries read has an outcome within 7 days (${reading.none} with no outcome, ${reading.unreadable} unreadable)`
     );
+    for (const line of unreadable) deps.out(line);
     return 2;
   }
   const confusion = confusionTable();
-  for (const entry of shadowVerdicts(entries, window)) {
-    const event = outcomeOf(entry, await reader.events(entry.item));
-    if (entry.verdict !== null) confusion[entry.verdict][event?.outcome ?? "none"] += 1;
+  for (const { entry, event, unreadable: why } of rows) {
+    if (why === null && entry.verdict !== null) {
+      confusion[entry.verdict][event?.outcome ?? "none"] += 1;
+    }
   }
   const overall = bounded(reading);
   deps.out(
-    `${head}: ${reading.agreed} of ${reading.total} agreed (${PERCENT} lower bound ${lowerText(overall)}); ${reading.none} with no outcome`
+    `${head}: ${reading.agreed} of ${reading.total} agreed (${PERCENT} lower bound ${lowerText(overall)}); ${reading.none} with no outcome; ${reading.unreadable} unreadable`
   );
   for (const verdict of OUTCOMES) {
     const s = bounded(reading.byVerdict[verdict]);
@@ -927,6 +961,7 @@ async function outcome(argv: string[], deps: AgreementDeps): Promise<number> {
     const c = confusion[verdict];
     deps.out(`${verdict} | ${c.close} | ${c.link} | ${c.hand_on} | ${c.ask} | ${c.none}`);
   }
+  for (const line of unreadable) deps.out(line);
   return 0;
 }
 
@@ -944,7 +979,8 @@ interface Label {
 /**
  * One label per final shadow entry made since `--since`. `judged_at` is the newest commit at or
  * before the entry whose text hashes to the entry's revision, and null when no version does: an
- * entry holds the hash of the text it judged and no commit, so a commit is never guessed.
+ * entry holds the hash of the text it judged and no commit, so a commit is never guessed. An entry
+ * whose record's history or sources cannot be read gets no row, since neither field is known.
  */
 async function labels(argv: string[], deps: AgreementDeps): Promise<number> {
   const o = options(
@@ -964,28 +1000,42 @@ async function labels(argv: string[], deps: AgreementDeps): Promise<number> {
   const now = deps.now().getTime();
   const reader = eventsReader(o, deps);
   const rows: Label[] = [];
+  const unreadable: string[] = [];
   for (const entry of shadowVerdicts(entries, { from: o.since, to: rfc3339(now) })) {
     const at = Date.parse(entry.at);
-    const judged = (await reader.history(entry.item))
-      .filter((v) => Date.parse(v.at) <= at && sha256Hex(v.text) === entry.revision)
-      .at(-1);
-    // Until 7 days have passed, an outcome can still come.
-    const event =
-      now - at < OUTCOME_WINDOW_MS ? null : outcomeOf(entry, await reader.events(entry.item));
-    rows.push({
-      source: "owner-proxy graph_items shadow",
-      labeller: "outcome within 7 days (prx-g14)",
-      entry: entry.id,
-      path: entry.item,
-      verdict: entry.verdict,
-      outcome: event?.outcome ?? null,
-      judged_at: judged?.commit ?? null,
-    });
+    try {
+      const judged = (await reader.history(entry.item))
+        .filter((v) => Date.parse(v.at) <= at && sha256Hex(v.text) === entry.revision)
+        .at(-1);
+      // Until 7 days have passed, an outcome can still come.
+      const event =
+        now - at < OUTCOME_WINDOW_MS ? null : outcomeOf(entry, await reader.events(entry.item));
+      rows.push({
+        source: "owner-proxy graph_items shadow",
+        labeller: "outcome within 7 days (prx-g14)",
+        entry: entry.id,
+        path: entry.item,
+        verdict: entry.verdict,
+        outcome: event?.outcome ?? null,
+        judged_at: judged?.commit ?? null,
+      });
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error;
+      unreadable.push(`unreadable: ${entry.id} ${entry.item}: ${error.message}`);
+    }
+  }
+  if (rows.length === 0 && unreadable.length > 0) {
+    deps.out(
+      `graph_items labels: UNKNOWN: the record of each of ${unreadable.length} shadow verdicts cannot be read; nothing written`
+    );
+    for (const line of unreadable) deps.out(line);
+    return 2;
   }
   await writeFile(o.out, `${JSON.stringify(rows, null, 2)}\n`);
   deps.out(
-    `graph_items labels: ${rows.length} rows from ${entries.length} entries read, to ${o.out}; ${rows.filter((r) => r.outcome === null).length} with no outcome, ${rows.filter((r) => r.judged_at === null).length} with no judged_at`
+    `graph_items labels: ${rows.length} rows from ${entries.length} entries read, to ${o.out}; ${rows.filter((r) => r.outcome === null).length} with no outcome, ${rows.filter((r) => r.judged_at === null).length} with no judged_at, ${unreadable.length} unreadable`
   );
+  for (const line of unreadable) deps.out(line);
   return 0;
 }
 
@@ -1031,7 +1081,7 @@ if (import.meta.main) {
       try {
         found = await judgeSetup;
       } catch (error) {
-        return { verdict: null, text: "", fault: null, failure: String(error) };
+        return { verdict: null, text: "", excluded: { as: "failed", why: String(error) } };
       }
       return askPacketJudge(await caseJudgeRequest({ ...found, dir, homes, model }), prompt);
     },

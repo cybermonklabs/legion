@@ -16,6 +16,7 @@ import {
   outcomeEvents,
   type RecordVersion,
 } from "../graph/outcome.ts";
+import { Unreadable } from "../graph/source.ts";
 
 const directories = temporaryDirectories("graph-outcome");
 
@@ -203,6 +204,45 @@ test("outcomeAgreement scores the event whose span holds the verdict, and counts
   expect(reading).toMatchObject({ agreed: 1, total: 1, none: 1 });
 });
 
+test("two identical quotes give the same events as one", async () => {
+  const messages = facts({ "slack:C1/1": { ts: T1, author: "Grace Hopper" } });
+  const once = await outcomeEvents(
+    "q/a.md",
+    [open("q/a.md", T0), closedCiting(T2, "slack:C1/1")],
+    WHO,
+    messages
+  );
+  const twice = await outcomeEvents(
+    "q/a.md",
+    [
+      open("q/a.md", T0),
+      version(T2, {
+        status: "answered",
+        owner: "Ada Lovelace",
+        sources: [OPENING, "slack:C1/1", "slack:C1/1"],
+      }),
+    ],
+    WHO,
+    messages
+  );
+  const spans = (r: { events: OutcomeEvent[] }) =>
+    r.events.map((e) => [e.outcome, e.from, e.cut, e.evidence]);
+  expect(spans(twice)).toEqual(spans(once));
+  expect(twice.events).toHaveLength(2);
+});
+
+test("outcomeAgreement counts a record whose events cannot be read as unreadable, never as no outcome", async () => {
+  const reading = await outcomeAgreement(
+    [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
+    async (p) => {
+      if (p === "q/b.md") throw new Unreadable("the history of q/b.md cannot be read");
+      return [ev("close", T1, T2)];
+    },
+    { from: T0, to: T3 }
+  );
+  expect(reading).toMatchObject({ agreed: 1, total: 1, none: 0, unreadable: 1 });
+});
+
 interface FixtureCommit {
   at: string;
   message: string;
@@ -362,4 +402,75 @@ test("datedFacts dates a pointer by its first render header and reads an issue a
   expect(await dated.issueAt("https://dispatch.example/issues/ACME-404", T1)).toBeNull();
   expect(await dated.doneAt("https://github.com/acme/graph/pull/4")).toBe(T1);
   expect(await dated.doneAt("https://dispatch.example/issues/ACME-4")).toBe(T1);
+});
+
+test("datedFacts throws Unreadable for a read that fails, and answers null only for a source that answered with no date", async () => {
+  const timedOut: RunCtx = async () => ({ code: null, stdout: "", stderr: "", timedOut: true });
+  const failed: RunCtx = async () => ({
+    code: 1,
+    stdout: "",
+    stderr: "error: the server did not answer",
+    timedOut: false,
+  });
+  const resolvedAs =
+    (text: string | null, error: string | null): RunCtx =>
+    async () =>
+      ok(
+        JSON.stringify({
+          version: 1,
+          command: "resolve",
+          data: { results: [{ pointer: "slack:C1/1", text, error }] },
+        })
+      );
+  const answering =
+    (status: number, body: unknown = {}) =>
+    async () => ({ status, body });
+  const refusing = async (): Promise<{ status: number; body: unknown }> => {
+    throw new Error("connection refused");
+  };
+  const unreadable = expect.any(Unreadable);
+  const ISSUE = "https://dispatch.example/issues/ACME-3";
+  const ASK = "dispatch://ACME-3/ask/0193aaaa-0000-7000-8000-000000000001";
+  const PR = "https://github.com/acme/graph/pull/4";
+  const none = answering(404);
+
+  for (const run of [timedOut, failed]) {
+    await expect(datedFacts(run, none, none).message("slack:C1/1")).rejects.toEqual(unreadable);
+  }
+  expect(
+    await datedFacts(resolvedAs(null, "no such message"), none, none).message("slack:C1/1")
+  ).toBeNull();
+  expect(
+    await datedFacts(resolvedAs("no header here", null), none, none).message("slack:C1/1")
+  ).toBeNull();
+
+  for (const get of [answering(500), refusing, answering(200, { key: "ACME-3" })]) {
+    await expect(datedFacts(failed, get, none).issueAt(ISSUE, T1)).rejects.toEqual(unreadable);
+  }
+  expect(await datedFacts(failed, none, none).issueAt(ISSUE, T1)).toBeNull();
+
+  await expect(datedFacts(failed, answering(503), none).answer(ASK)).rejects.toEqual(unreadable);
+  expect(await datedFacts(failed, none, none).answer(ASK)).toBeNull();
+  const unanswered = answering(200, { ask: { id: "0193aaaa", state: "open", answer: null } });
+  expect(await datedFacts(failed, unanswered, none).answer(ASK)).toBeNull();
+
+  await expect(datedFacts(failed, none, answering(403)).doneAt(PR)).rejects.toEqual(unreadable);
+  expect(await datedFacts(failed, none, none).doneAt(PR)).toBeNull();
+  expect(
+    await datedFacts(failed, none, answering(200, { state: "open", closed_at: null })).doneAt(PR)
+  ).toBeNull();
+  await expect(datedFacts(failed, answering(500), none).doneAt(ISSUE)).rejects.toEqual(unreadable);
+  expect(await datedFacts(failed, none, none).doneAt(ISSUE)).toBeNull();
+  const todo = answering(200, { key: "ACME-3", status: "todo", closed_at: null });
+  expect(await datedFacts(failed, todo, none).doneAt(ISSUE)).toBeNull();
+
+  // A read that fails stops the record's classification; it is never counted as undated.
+  await expect(
+    outcomeEvents(
+      "q/a.md",
+      [open("q/a.md", T0), closedCiting(T2, "slack:C1/1")],
+      WHO,
+      datedFacts(failed, none, none)
+    )
+  ).rejects.toEqual(unreadable);
 });

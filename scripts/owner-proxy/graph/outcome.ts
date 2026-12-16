@@ -1,10 +1,10 @@
 import { captureCommand } from "./commands.ts";
 import type { GhGet } from "./coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
-import type { GraphEntry } from "./entry.ts";
+import type { GraphEntry, Role } from "./entry.ts";
 import { RecordTextError, recordFacts } from "./frontmatter.ts";
-import { field, listField, stringField, stringsField } from "./json.ts";
-import { type DispatchGet, envelopeData, Unreadable } from "./source.ts";
+import { asObject, field, listField, stringField, stringsField } from "./json.ts";
+import { ctxErrorText, type DispatchGet, envelopeData, Unreadable } from "./source.ts";
 
 export type Outcome = "close" | "link" | "hand_on" | "ask";
 export const OUTCOMES: readonly Outcome[] = ["close", "link", "hand_on", "ask"];
@@ -58,7 +58,10 @@ export interface OutcomeReading {
   agreed: number;
   total: number;
   byVerdict: Record<Outcome, { agreed: number; total: number }>;
+  /** Verdicts with no outcome within 7 days. */
   none: number;
+  /** Verdicts whose record's history or sources could not be read. */
+  unreadable: number;
 }
 
 /** A record status that still lists it as open (ctx-memory's schema). */
@@ -215,13 +218,45 @@ function issueKey(url: string): string | null {
   return DISPATCH_ISSUE.exec(url)?.[1] ?? null;
 }
 
+/**
+ * The body of a read that answered 200, or null when it answered 404: the item does not exist, so
+ * it holds no date. A read that failed or answered anything else is unreadable, never dateless.
+ */
+async function bodyOrMissing(read: GhGet | DispatchGet, path: string): Promise<unknown | null> {
+  let r: { status: number; body: unknown };
+  try {
+    r = await read(path);
+  } catch (error) {
+    throw new Unreadable(
+      `${path} failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (r.status === 404) return null;
+  if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
+  return r.body;
+}
+
+/**
+ * Each fact is null only when its source answered and holds no date: a pointer ctx answers with
+ * an error of its own or a text with no render header, an item that answers 404, an ask with no
+ * answer, an item not closed. A read that fails, or an answer of an unexpected form, throws
+ * Unreadable, so the record's outcome is not known rather than undated.
+ */
 export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts {
   return {
     async message(pointer) {
+      const name = `ctx resolve ${pointer}`;
       const r = await run(["--json", "resolve", pointer], { timeoutMs: CTX_READ_TIMEOUT_MS });
-      const data = !r.timedOut && r.code === 0 ? envelopeData(r.stdout, "resolve") : null;
-      const text = field(listField(data, "results")[0], "text");
-      if (typeof text !== "string") return null;
+      if (r.timedOut) throw new Unreadable(`${name} ran past its limit`);
+      if (r.code !== 0) {
+        throw new Unreadable(`${name} exited ${r.code}${ctxErrorText(r.stdout, r.stderr)}`);
+      }
+      const result = listField(envelopeData(r.stdout, "resolve"), "results")[0];
+      if (result === undefined) throw new Unreadable(`${name} printed no result`);
+      const error = field(result, "error");
+      if (error !== null && error !== undefined) return null;
+      const text = field(result, "text");
+      if (typeof text !== "string") throw new Unreadable(`${name} gave a result with no text`);
       for (const line of text.split("\n")) {
         const header = renderHeader(line);
         if (header !== null) return { ts: rfc3339(Date.parse(header.ts)), author: header.author };
@@ -231,42 +266,58 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
     async issueAt(url, at) {
       const key = issueKey(url);
       if (key === null) return null;
-      const r = await get(`/api/v1/issues/${key}?${new URLSearchParams({ as_of: at })}`);
-      const status = field(r.body, "status");
-      const created = field(r.body, "created_at");
-      if (r.status !== 200 || typeof status !== "string" || typeof created !== "string")
-        return null;
+      const path = `/api/v1/issues/${key}?${new URLSearchParams({ as_of: at })}`;
+      const body = await bodyOrMissing(get, path);
+      if (body === null) return null;
+      const status = field(body, "status");
+      const created = field(body, "created_at");
+      if (typeof status !== "string" || typeof created !== "string") {
+        throw new Unreadable(`${path} answered no status and created_at`);
+      }
       return { open: status !== "done", created_at: rfc3339(Date.parse(created)) };
     },
     async answer(ref) {
       const id = ASK_ID.exec(ref)?.[1];
       if (id === undefined) return null;
-      const r = await get(`/api/v1/asks/${id}`);
-      const answer = field(field(r.body, "ask"), "answer");
+      const path = `/api/v1/asks/${id}`;
+      const body = await bodyOrMissing(get, path);
+      if (body === null) return null;
+      const ask = field(body, "ask");
+      if (asObject(ask) === null) throw new Unreadable(`${path} answered no ask`);
+      const answer = field(ask, "answer");
+      if (answer === null || answer === undefined) return null;
       const user = field(answer, "user");
       const at = field(answer, "at");
-      if (r.status !== 200 || typeof user !== "string" || typeof at !== "string") return null;
+      if (typeof user !== "string" || typeof at !== "string") {
+        throw new Unreadable(`${path} answered an answer with no user and time`);
+      }
       return { user, at: rfc3339(Date.parse(at)) };
     },
     async doneAt(url) {
       const github = GITHUB_ITEM.exec(url);
       if (github !== null) {
-        const r = await gh(`repos/${github[1]}/${github[2]}/issues/${github[3]}`);
-        if (r.status !== 200) return null;
-        const merged = field(field(r.body, "pull_request"), "merged_at");
+        const path = `repos/${github[1]}/${github[2]}/issues/${github[3]}`;
+        const body = await bodyOrMissing(gh, path);
+        if (body === null) return null;
+        const merged = field(field(body, "pull_request"), "merged_at");
         if (typeof merged === "string") return rfc3339(Date.parse(merged));
-        const closed = field(r.body, "closed_at");
-        return field(r.body, "state") === "closed" && typeof closed === "string"
-          ? rfc3339(Date.parse(closed))
-          : null;
+        const state = field(body, "state");
+        const closed = field(body, "closed_at");
+        if (state === "open") return null;
+        if (state === "closed" && typeof closed === "string") return rfc3339(Date.parse(closed));
+        throw new Unreadable(`${path} answered no open state and no closed_at`);
       }
       const key = issueKey(url);
       if (key === null) return null;
-      const r = await get(`/api/v1/issues/${key}`);
-      const closed = field(r.body, "closed_at");
-      return r.status === 200 && field(r.body, "status") === "done" && typeof closed === "string"
-        ? rfc3339(Date.parse(closed))
-        : null;
+      const path = `/api/v1/issues/${key}`;
+      const body = await bodyOrMissing(get, path);
+      if (body === null) return null;
+      const status = field(body, "status");
+      const closed = field(body, "closed_at");
+      if (typeof status !== "string") throw new Unreadable(`${path} answered no status`);
+      if (status !== "done") return null;
+      if (typeof closed !== "string") throw new Unreadable(`${path} is done with no closed_at`);
+      return rfc3339(Date.parse(closed));
     },
   };
 }
@@ -298,10 +349,14 @@ function readVersion(version: RecordVersion): Read | null {
     if (error instanceof RecordTextError) return null;
     throw error;
   }
+  // Two claims may cite one source; it is one piece of evidence.
   const sources = [
-    front.source,
-    ...listField(front, "quotes").map((quote) => field(quote, "source")),
-  ].filter((s): s is string => typeof s === "string");
+    ...new Set(
+      [front.source, ...listField(front, "quotes").map((quote) => field(quote, "source"))].filter(
+        (s): s is string => typeof s === "string"
+      )
+    ),
+  ];
   return { version, front, sources };
 }
 
@@ -315,6 +370,14 @@ function ownsIt(front: Record<string, unknown>, person: string): boolean {
 
 function waitsOnIt(front: Record<string, unknown>, person: string): boolean {
   return namesOf(front, "waiting_on").some((name) => namesPerson(name, person));
+}
+
+/** The roles in which a record version names the person: its owner, and who it waits on. */
+export function rolesOf(front: Record<string, unknown>, person: string): Role[] {
+  return [
+    ...(ownsIt(front, person) ? (["owner"] as const) : []),
+    ...(waitsOnIt(front, person) ? (["waiting_on"] as const) : []),
+  ];
 }
 
 function isOwner(author: string, who: OwnerNames): boolean {
@@ -468,11 +531,32 @@ export function outcomeOf(entry: GraphEntry, events: readonly OutcomeEvent[]): O
   return holding[0] ?? null;
 }
 
-export async function outcomeAgreement(
+/** A shadow verdict and its outcome, or why its record's outcome cannot be read. */
+export interface VerdictOutcome {
+  entry: GraphEntry;
+  event: OutcomeEvent | null;
+  unreadable: string | null;
+}
+
+export async function verdictOutcomes(
   entries: readonly GraphEntry[],
   eventsOf: (path: string) => Promise<OutcomeEvent[]>,
   window: { from: string; to: string }
-): Promise<OutcomeReading> {
+): Promise<VerdictOutcome[]> {
+  const rows: VerdictOutcome[] = [];
+  for (const entry of shadowVerdicts(entries, window)) {
+    try {
+      rows.push({ entry, event: outcomeOf(entry, await eventsOf(entry.item)), unreadable: null });
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error;
+      rows.push({ entry, event: null, unreadable: error.message });
+    }
+  }
+  return rows;
+}
+
+/** Agreed of total by verdict; a record that cannot be read counts apart from one with no outcome. */
+export function agreementOf(rows: readonly VerdictOutcome[]): OutcomeReading {
   const reading: OutcomeReading = {
     agreed: 0,
     total: 0,
@@ -483,9 +567,13 @@ export async function outcomeAgreement(
       ask: { agreed: 0, total: 0 },
     },
     none: 0,
+    unreadable: 0,
   };
-  for (const entry of shadowVerdicts(entries, window)) {
-    const event = outcomeOf(entry, await eventsOf(entry.item));
+  for (const { entry, event, unreadable } of rows) {
+    if (unreadable !== null) {
+      reading.unreadable += 1;
+      continue;
+    }
     if (event === null || entry.verdict === null) {
       reading.none += 1;
       continue;
@@ -497,4 +585,12 @@ export async function outcomeAgreement(
     reading.byVerdict[entry.verdict].agreed += agreed;
   }
   return reading;
+}
+
+export async function outcomeAgreement(
+  entries: readonly GraphEntry[],
+  eventsOf: (path: string) => Promise<OutcomeEvent[]>,
+  window: { from: string; to: string }
+): Promise<OutcomeReading> {
+  return agreementOf(await verdictOutcomes(entries, eventsOf, window));
 }

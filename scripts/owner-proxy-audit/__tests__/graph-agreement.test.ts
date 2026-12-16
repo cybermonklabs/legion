@@ -16,6 +16,7 @@ import {
   caseJudgeRequest,
   clopperPearsonLower,
   DEFAULT_CONFIDENCE,
+  drawCases,
   type JudgeAnswer,
   judgeAnswerOf,
   main,
@@ -158,6 +159,7 @@ function packetDeps(over: Partial<PacketDeps> = {}): PacketDeps {
         : { ok: false, text: "not found" },
     gh: ghTimeline,
     recordsProject: "ACME",
+    person: "Ada Lovelace",
     projects: new Set(["ACME"]),
     ...over,
   };
@@ -229,6 +231,49 @@ test("the GitHub state is replayed to the cut", async () => {
   expect(read((await at(false)).dir)).toMatchObject({ state: "closed", merged: true });
 });
 
+test("the packet's work item gives the owner role only for the owner's name", async () => {
+  const owned: RecordVersion = {
+    ...OPEN_V1,
+    text: OPEN_V1.text.replace("owner: unassigned", 'owner: "Ada Lovelace"'),
+  };
+  expect(owned.text).not.toBe(OPEN_V1.text);
+  const roles = async (version: RecordVersion) => {
+    const packet = await buildPacket(EVENT, [version], packetDeps(), {
+      root: directories("packets"),
+      cut: true,
+    });
+    return JSON.parse(readFileSync(join(packet.dir, "work-item.json"), "utf8")).roles;
+  };
+
+  expect(await roles(OPEN_V1)).toEqual(["waiting_on"]);
+  expect(await roles(owned)).toEqual(["owner", "waiting_on"]);
+});
+
+test("the packet status has the live packet's shape: what was skipped and what it holds in part", async () => {
+  const pointers = Array.from({ length: 13 }, (_, i) => `slack:C9/${i}`);
+  const many: RecordVersion = {
+    ...OPEN_V1,
+    text: recordText({ status: "open", sources: pointers }),
+  };
+  const ctx: RunCtx = async (args) =>
+    resolved(`[2026-11-10T01:00:00+00:00] Grace Hopper [top-level]\nAbout ${args.at(-1)}`);
+  const packet = await buildPacket(EVENT, [many], packetDeps({ ctx }), {
+    root: directories("packets"),
+    cut: true,
+  });
+
+  expect(JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"))).toEqual({
+    skipped: [],
+    cut: ["cited threads: 13 named, the first 12 read"],
+  });
+});
+
+test("the draw never takes two events of one record with the same outcome and span", () => {
+  const twin: OutcomeEvent = { ...EVENT, evidence: ["slack:C1/3"] };
+  expect(drawCases([EVENT, twin], 50, 7)).toHaveLength(1);
+  expect(drawCases([EVENT, { ...twin, cut: "2026-11-10T22:00:00Z" }], 50, 7)).toHaveLength(2);
+});
+
 test("the judge runs with its own HOME and the judge profile", async () => {
   const root = directories("judge");
   process.env.DISPATCH_TOKEN = "dispatch-secret";
@@ -272,7 +317,11 @@ test("a judge run that called, or was offered, any tool is excluded as contamina
   const answers = [clean, called, offered].map((stream) =>
     judgeAnswerOf({ ...readJudgeStream(stream), failure: null })
   );
-  expect(answers.map((a) => a.fault === null)).toEqual([true, false, false]);
+  expect(answers.map((a) => a.excluded?.as ?? null)).toEqual([
+    null,
+    "contaminated",
+    "contaminated",
+  ]);
   const score = scoreBacktest(
     answers.map((answer, i) => ({ expected: "close", answer, dir: `case-${i}` }))
   );
@@ -280,8 +329,20 @@ test("a judge run that called, or was offered, any tool is excluded as contamina
   expect(score.overall).toMatchObject({ agreed: 1, total: 1 });
 });
 
+test("a judge run with a model call that carried no price is left out as unpriced, never as contaminated", () => {
+  const clean = readFileSync(FIXTURE, "utf8");
+  const unpriced = clean.replace('"usage":{"cost":{"total":0.25}},', "");
+  expect(unpriced).not.toBe(clean);
+
+  const answer = judgeAnswerOf({ ...readJudgeStream(unpriced), failure: null });
+  expect(answer.excluded?.as).toBe("unpriced");
+  const score = scoreBacktest([{ expected: "close", answer, dir: "case-0" }]);
+  expect(score.excluded).toMatchObject({ contaminated: 0, unpriced: 1 });
+  expect(score.overall.total).toBe(0);
+});
+
 function answer(verdict: JudgeAnswer["verdict"], over: Partial<JudgeAnswer> = {}): JudgeAnswer {
-  return { verdict, text: "", fault: null, failure: null, ...over };
+  return { verdict, text: "", excluded: null, ...over };
 }
 
 /** The exact binomial tail P(X >= s) for n trials at rate p, the bound's definition. */
@@ -372,12 +433,14 @@ interface Run {
 
 async function backtest(
   extra: string[],
-  judge: (dir: string) => JudgeAnswer = () => answer("hand_on")
+  judge: (dir: string) => JudgeAnswer = () => answer("hand_on"),
+  more: FixtureCommit[] = []
 ): Promise<Run & { report: string }> {
   const clone = directories("clone");
   fixtureClone(clone, directories("home"), [
     { at: T0, message: "open it", files: { "questions/a.md": OPEN_V1.text } },
     { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
+    ...more,
   ]);
   const work = directories("work");
   const reference = join(work, "graph-items.md");
@@ -453,10 +516,50 @@ test("the backtest judges each dated case once and writes the report", async () 
 }, 30_000);
 
 test("no scored case is unknown, never a score", async () => {
-  const run = await backtest([], () => answer(null, { failure: "the judge exited 1" }));
+  const run = await backtest([], () =>
+    answer(null, { excluded: { as: "failed", why: "the judge exited 1" } })
+  );
 
   expect(run.code).toBe(2);
   expect(run.out.join("\n")).toContain("UNKNOWN");
+}, 30_000);
+
+test("the report names an unpriced judge run as unpriced, not as one that had a tool", async () => {
+  const run = await backtest([], () =>
+    answer("hand_on", {
+      excluded: { as: "unpriced", why: "1 of the judge's model calls carried no price" },
+    })
+  );
+  const report = readFileSync(run.report, "utf8");
+
+  expect(run.code).toBe(2);
+  expect(report).toContain("called or were offered a tool or ran an advisor 0");
+  expect(report).toContain("with a model call that carried no price 2");
+}, 30_000);
+
+test("the backtest counts a record whose sources cannot be read apart from undated outcomes", async () => {
+  // ctx answers no pointer slack:C1/7, so the closing source of questions/c.md cannot be read.
+  const run = await backtest([], undefined, [
+    {
+      at: "2026-11-13T00:00:00Z",
+      message: "open c",
+      files: { "questions/c.md": recordText({ status: "open", sources: ["slack:C1/1"] }) },
+    },
+    {
+      at: "2026-11-14T00:00:00Z",
+      message: "close c",
+      files: {
+        "questions/c.md": recordText({ status: "answered", sources: ["slack:C1/1", "slack:C1/7"] }),
+      },
+    },
+  ]);
+  const report = readFileSync(run.report, "utf8");
+
+  expect(run.code).toBe(0);
+  expect(run.judged).toHaveLength(2);
+  expect(report).toContain("undated outcomes 0");
+  expect(report).toContain("unreadable records 1");
+  expect(report).toContain("- `questions/c.md`: ");
 }, 30_000);
 
 test("the command with no arguments prints its usage and exits 2", () => {
@@ -473,7 +576,10 @@ const TEXT_A = recordText({ status: "open", sources: ["slack:C1/0"] });
 const TEXT_B = recordText({ status: "open", sources: ["slack:C1/0", "slack:C1/5"] });
 const TEXT_CLOSED = recordText({ status: "answered", sources: ["slack:C1/0", "slack:C1/2"] });
 
-/** Versions newest last; `githubOf` answers them as GitHub does, newest first. */
+/**
+ * Versions newest last; `githubOf` answers them as GitHub does, newest first. GitHub fails every
+ * history read of questions/c.md.
+ */
 const HISTORY: Record<string, { sha: string; at: string; text: string }[]> = {
   "questions/a.md": [
     { sha: "c1", at: T0, text: TEXT_A },
@@ -488,6 +594,9 @@ const githubOf: GhGet = async (path) => {
   const listing = /^repos\/acme\/graph\/commits\?(.*)$/.exec(path);
   if (listing !== null) {
     const query = new URLSearchParams(listing[1]);
+    if (query.get("path") === "questions/c.md") {
+      return { status: 502, body: { message: "Server Error" } };
+    }
     const versions = HISTORY[query.get("path") ?? ""] ?? [];
     return {
       status: 200,
@@ -657,6 +766,24 @@ test("an entry whose revision matches no version of its path gives judged_at nul
   expect(r.rows).toEqual([expect.objectContaining({ entry: "e6", judged_at: null })]);
 });
 
+test("labels writes no row for a record whose history cannot be read, and says so", async () => {
+  const r = await labelRows([
+    entry("e1", "questions/a.md", ENTRY_AT),
+    entry("e7", "questions/c.md", ENTRY_AT),
+  ]);
+  expect(r.code).toBe(0);
+  expect(r.rows.map((row: { entry: string }) => row.entry)).toEqual(["e1"]);
+  const said = r.out.join("\n");
+  expect(said).toContain("1 unreadable");
+  expect(said).toContain("questions/c.md");
+});
+
+test("labels with no record readable reads UNKNOWN, exit 2", async () => {
+  const r = await labelRows([entry("e7", "questions/c.md", ENTRY_AT)]);
+  expect(r.code).toBe(2);
+  expect(r.out.join("\n")).toContain("UNKNOWN");
+});
+
 test("outcome scores the window's shadow entries from the state directory", async () => {
   const r = await readState(
     "outcome",
@@ -677,4 +804,16 @@ test("outcome with no scored entry reads UNKNOWN, exit 2", async () => {
   ]);
   expect(r.code).toBe(2);
   expect(r.out.join("\n")).toContain("UNKNOWN");
+});
+
+test("outcome counts a record whose history cannot be read as unreadable, never as no outcome", async () => {
+  const r = await readState(
+    "outcome",
+    [entry("e1", "questions/a.md", ENTRY_AT), entry("e7", "questions/c.md", ENTRY_AT)],
+    () => ["--since", "2026-11-01T00:00:00Z", "--until", "2026-11-24T00:00:00Z"]
+  );
+  expect(r.code).toBe(0);
+  expect(r.out[0]).toContain("0 of 1 agreed");
+  expect(r.out[0]).toContain("0 with no outcome");
+  expect(r.out[0]).toContain("1 unreadable");
 });
