@@ -786,7 +786,7 @@ func TestAReferenceTargetsReadWithNoViewerAnswersEveryTargetGone(t *testing.T) {
 		{"no viewer", ctx, true},
 		{sightControl + "'s viewer", context.WithValue(ctx, viewerKey{}, control), false},
 	} {
-		targets, err := tour.served.referenceTargets(read.ctx, reader, wanted, nil)
+		targets, err := tour.served.referenceTargets(read.ctx, reader, reader.Recorded(), wanted, nil)
 		if err != nil {
 			t.Fatalf("read the targets with %s: %v", read.name, err)
 		}
