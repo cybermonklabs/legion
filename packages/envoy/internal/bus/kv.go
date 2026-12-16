@@ -1017,9 +1017,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
 	}
 	if down {
-		if held {
-			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
-		}
+		_ = held
 		watch = connWatch{}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
