@@ -121,7 +121,7 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // claim is ready or idle and its connection is registered.
 //
 // QueuedAt is when the task was handed to the claim; DeliveredAt is the latest acknowledgement of
-// its prompt (MarkedBy is the delivery id that prompt carried), and with it the daemon's answer to
+// its prompt (MarkedBy is the request id that prompt went out under), and with it the daemon's answer to
 // whether the agent may have read this task; ConfirmedAt is the turn that send started. An
 // acknowledgement is not a delivery — Oh My Pi acknowledges before it starts a turn, and can
 // accept a prompt that starts none — so only ConfirmedAt says the task arrived. A confirmed delivery stays until the turn it confirmed ends,
@@ -213,14 +213,15 @@ type Delivery struct {
 	Phase       phase.Phase
 	QueuedAt    time.Time
 	DeliveredAt time.Time
-	// MarkedBy is the delivery id the marking prompt carried: the prompt whose acknowledgement set
-	// DeliveredAt, the read mark. A late refusal is judged against the prompt it names: one naming
-	// MarkedBy says the prompt that marked the task never ran, so the mark goes (markUnread), whatever
-	// the claim's state and whichever connection carried it; one naming any other prompt says nothing
-	// about the mark. Which prompt set the mark is a fact recorded when it is set and kept with the
-	// task, so no ordering of sends, acknowledgements, refusals, reconnects and restarts has to be
-	// reasoned about: only markRead and clearReadMark write it, each together with DeliveredAt. A task
-	// that was replaced may still be named by a refusal, which then has nothing to clear.
+	// MarkedBy is the request id of the send whose acknowledgement set DeliveredAt, the read mark
+	// (runtime.Conn.Prompt), or the delivery id itself where that send's request is not known: a row
+	// an earlier release wrote, or a connection that answered no request. Every prompt of the task
+	// carries the task's one delivery id, so only the request tells the marking send from another:
+	// a late refusal naming another send's request says nothing about the mark (answersAnotherSend),
+	// and a build from the store reads the marking request back as the send whose acknowledgement
+	// the machine took last (Machine.prompts), so a refused claim write that builds the machine again
+	// forgets nothing of it. Only markRead and clearReadMark write it, each together with
+	// DeliveredAt.
 	MarkedBy    string
 	ConfirmedAt time.Time
 	// Interrupted says a turn of the task was running when the process the claim recorded was let
@@ -3571,12 +3572,12 @@ const (
 const ordinaryEnd = false
 
 // markRead and clearReadMark are the only writers of the pending task's read mark: its
-// acknowledgement time (DeliveredAt), the delivery id the acknowledged prompt carried (MarkedBy)
-// and the connection that acknowledgement came on (Machine.markedThrough, the connection the send
-// went through) are set together and cleared together, so the prompt a late refusal is judged
-// against is always the one whose acknowledgement set the mark standing now. Each also records
-// that a prompt of this task went out (Delivery.Prompted), as the send itself does: an outcome of
-// either kind is proof that the agent was put to it.
+// acknowledgement time (DeliveredAt), the request the acknowledged send went out under (MarkedBy,
+// Machine.prompts) and the connection that acknowledgement came on (Machine.markedThrough, the
+// connection the send went through) are set together and cleared together, so the send a late
+// refusal is judged against is always the one whose acknowledgement set the mark standing now. Each
+// also records that a prompt of this task went out (Delivery.Prompted), as the send itself does: an
+// outcome of either kind is proof that the agent was put to it.
 //
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
@@ -3586,6 +3587,9 @@ const ordinaryEnd = false
 // took the prompt, so it may still work in the copy it worked in before.
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
+	if m.prompts.delivery == p.ID && m.prompts.acked != "" {
+		p.MarkedBy = m.prompts.acked
+	}
 	m.markedThrough = m.sentThrough
 }
 

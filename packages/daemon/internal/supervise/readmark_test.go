@@ -500,6 +500,49 @@ func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *tes
 	}
 }
 
+// The same old refusal, with a claim write the store refuses in between: the next send is
+// acknowledged and its turn confirms the task, the store refuses a claim write of another decision
+// and the machine is built again over the stored row, and only then is the first prompt's refusal
+// handled. The row records the request whose acknowledgement set the mark (Delivery.MarkedBy), so
+// the rebuilt machine still tells the old refusal from one of the acknowledged send: the
+// confirmation, the mark and the run stand, and nothing more is charged. A rebuild that forgot the
+// request took the confirmation back and charged the prompt, so a completion in that turn was
+// refused until the next send confirmed the task again.
+func TestAnOldRefusalHandledAfterARebuildLeavesTheAcknowledgedSendsConfirmation(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	h.reach(StateReady)
+	base := len(h.prompts())
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
+	first := h.wantPrompts(base + 1)[base]
+	h.advance(2 * testRPC)
+	h.observe(runtime.Alive) // the next send goes out and is acknowledged
+	if next := h.wantPrompts(base + 2)[base+1]; next.Request == first.Request {
+		t.Fatalf("the next send went under the first prompt's request %s: this test proves nothing", first.Request)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	wantStoredConfirmed(h, first.DeliveryID)
+	refuseAReady(h, s)
+	wantStoredConfirmed(h, first.DeliveryID)
+	// The next event comes a probe interval on, past the window in which no claim write of the
+	// refused claim reaches the store.
+	h.advance(testProbe)
+	before := h.claim().Budgets
+
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
+		Request: first.Request})
+
+	if p := h.pending(); p.ConfirmedAt.IsZero() || p.DeliveredAt.IsZero() {
+		t.Fatalf("pending after the old refusal = %+v, want the acknowledged send's confirmation and mark kept", p)
+	}
+	if run := h.claim().ServingRun(); run != 7 {
+		t.Fatalf("the claim serves run %d, want the acknowledged task's 7", run)
+	}
+	if got := h.claim().Budgets; got != before {
+		t.Fatalf("budgets after the old refusal = %+v, want them as before it, %+v", got, before)
+	}
+}
+
 // A refusal the shim replays from its backlog names the send it refused, and a send whose own
 // outcome was a loss in transit is not the send whose acknowledgement set the mark: the first
 // prompt's acknowledgement set it, the wait for its turn re-queued the task under its one id, and

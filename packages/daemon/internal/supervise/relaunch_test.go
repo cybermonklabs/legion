@@ -362,7 +362,7 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 		}
 		recordSentences := []string{"Your previous process ended", "Your process ended", "interrupted", "No result of that work will come to you."}
 		wantSaysNot(t, first.Message, recordSentences...)
-		if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.DeliveryID {
+		if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.Request {
 			t.Fatalf("the first prompt left %+v, want it acknowledged", p)
 		}
 
@@ -578,7 +578,7 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		if first.Message != want {
 			t.Fatalf("the task was re-sent as %q, want %q", first.Message, want)
 		}
-		if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.DeliveryID {
+		if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.Request {
 			t.Fatalf("the re-sent task is %+v, want it acknowledged", p)
 		}
 		h.wantEndedTold(false, "", "at the acknowledgement")

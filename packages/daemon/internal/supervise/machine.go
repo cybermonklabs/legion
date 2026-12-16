@@ -2300,10 +2300,9 @@ type Machine struct {
 	// prompts is the request ids of the pending task's sends whose outcome this machine has read,
 	// and the one whose acknowledgement it took last (sentPrompts). Every prompt of the task carries
 	// its one delivery id, so a late refusal is matched to its send by the request it names: one
-	// naming an earlier send than the acknowledged one leaves that send's mark and wait alone
-	// (answersAnotherSend). It is memory only, as markedThrough is: a rebuild forgets it, and a
-	// refusal read before the rebuilt machine's first acknowledgement is judged by the connection
-	// it came on alone.
+	// naming another send than the acknowledged one leaves that send's mark and wait alone
+	// (answersAnotherSend). The acknowledged request is stored with the mark (Delivery.MarkedBy), so
+	// a build from the store restores it (restoredPrompts); the other requests read are memory only.
 	prompts sentPrompts
 	// openCalls is every tool call of this claim whose start was read and whose end was not,
 	// keyed by the call id the two frames pair by (openCall, holdOpenCall). It is what an end
@@ -3056,7 +3055,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
-	m.prompts = sentPrompts{}
+	m.prompts = restoredPrompts(c.Pending)
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
@@ -4575,15 +4574,16 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamLateRefusal:
-		// A refusal naming the prompt that set the mark always reaches the table. One naming the
-		// pending id does when its connection sent that prompt, or when it takes back a task a turn
-		// not its own confirmed (takesBackConfirmed): a replayed refusal answers an earlier send, and
-		// the pending id may be the one its connection re-sent. Every prompt of the task carries its
-		// one id (Delivery), so one that arrived on a connection older than the one whose
+		// A refusal naming the task while it is marked always reaches the table: the prompt that set
+		// the mark carried the task's one id, and the table tells by the request whether the refusal
+		// is that send's (answersAnotherSend). One naming the pending id does when its connection
+		// sent that prompt, or when it takes back a task a turn not its own confirmed
+		// (takesBackConfirmed): a replayed refusal answers an earlier send, and the pending id may be
+		// the one its connection re-sent. One that arrived on a connection older than the one whose
 		// acknowledgement set the mark answers a prompt that acknowledgement superseded, and reaches
 		// nothing (Machine.markedThrough).
 		superseded := ev.ConnSequence != 0 && ev.ConnSequence < m.markedThrough
-		named := pending != nil && pending.MarkedBy == ev.DeliveryID
+		named := pending != nil && pending.MarkedBy != "" && pending.ID == ev.DeliveryID
 		pendingNamed := pending != nil && pending.ID == ev.DeliveryID && !ev.Replayed
 		if pending == nil || superseded || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))

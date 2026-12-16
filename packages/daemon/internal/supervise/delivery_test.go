@@ -1325,7 +1325,7 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 
 			switch {
 			case !tc.invoked:
-				if p := h.pending(); p.ID != first || p.MarkedBy != first || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+				if p := h.pending(); p.ID != first || p.MarkedBy == "" || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("pending after the first prompt ran no turn = %+v, want the task %s sent again, acknowledged and unconfirmed", p, first)
 				}
 				if again := h.wantPrompts(2)[1]; again.DeliveryID != first {

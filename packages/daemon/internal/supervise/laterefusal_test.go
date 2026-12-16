@@ -359,11 +359,11 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 				t.Fatal(err)
 			}
-			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marking {
-				t.Fatalf("pending once the turn started = %+v, want %s confirmed under %s's mark", p, resent, marking)
+			marked := h.prompts()[0].Request
+			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marked {
+				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's request %s", p, resent, marking, marked)
 			}
 
-			marked := h.prompts()[0].Request
 			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Replayed: true,
 				ConnSequence: gated.Sequence(), Request: marked}); err != nil {
 				t.Fatal(err)

@@ -2552,8 +2552,29 @@ func (m *Machine) readSend(r StreamLateRefusal) bool {
 // stand. The shim's answer to a later send from its record of an earlier prompt names that later
 // send when Oh My Pi refuses the earlier one (shimwire's Dedupe fans the refusal out), so it is
 // the acknowledged send's own refusal and ends it.
+//
+// The refused request must be one whose outcome the machine has read, or no send may be in
+// flight: the send in flight has not had its request read, and a refusal of it reaches the
+// machine before its acknowledgement can. A machine built from the store knows only the
+// acknowledged request (restoredPrompts), so with no send in flight every other request is
+// another send's.
 func (m *Machine) answersAnotherSend(r StreamLateRefusal) bool {
-	return m.readSend(r) && m.prompts.acked != "" && r.Request != m.prompts.acked
+	p := m.prompts
+	if r.Request == "" || p.delivery != r.DeliveryID || p.acked == "" || r.Request == p.acked {
+		return false
+	}
+	return p.read[r.Request] || m.send == nil
+}
+
+// restoredPrompts is the record of sends a machine built from the store starts with: the request
+// whose acknowledgement set the pending task's read mark (Delivery.MarkedBy), where the row names
+// one, as the send acknowledged last. A row with no mark, or with the delivery id itself (written
+// by an earlier release, or by a send whose request was not known), names none.
+func restoredPrompts(p *Delivery) sentPrompts {
+	if p == nil || p.MarkedBy == "" || p.MarkedBy == p.ID {
+		return sentPrompts{}
+	}
+	return sentPrompts{delivery: p.ID, read: map[string]bool{p.MarkedBy: true}, acked: p.MarkedBy}
 }
 
 // refusedUnprompted is a refusal landing while the claim cannot be prompted: relaunching after the
