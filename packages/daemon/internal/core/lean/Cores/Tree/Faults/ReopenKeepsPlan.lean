@@ -25,7 +25,7 @@ def apply (s : State) : Event → Option State
 
 /-- The trace up to the reopen, through the model's own writes. -/
 def witness : State :=
-  run ⟨[], [1]⟩ [.create 1 ⟨.todo, none, true, 1, 2⟩, .create 2 ⟨.done, some 1, true, 1, 0⟩,
+  run ⟨[], [1], [1]⟩ [.create 1 ⟨.todo, none, true, 1, 2⟩, .create 2 ⟨.done, some 1, true, 1, 0⟩,
     .setStatus 1 .done]
 
 theorem witness_closed : Closed witness 1 ∧ stepsOf witness 1 = 2 ∧ Rule1 witness := by decide

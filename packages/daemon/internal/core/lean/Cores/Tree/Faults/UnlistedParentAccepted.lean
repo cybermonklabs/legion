@@ -23,7 +23,7 @@ def apply (s : State) : Event → Option State
   | e => Tree.apply s e
 
 def witness : State :=
-  ⟨[(13, ⟨.done, none, true, 1, 0⟩), (14, ⟨.done, some 13, true, 2, 0⟩)], [1]⟩
+  ⟨[(13, ⟨.done, none, true, 1, 0⟩), (14, ⟨.done, some 13, true, 2, 0⟩)], [1], [1, 2]⟩
 
 theorem refutes : ¬ KeepsRule1 apply := by
   intro h
