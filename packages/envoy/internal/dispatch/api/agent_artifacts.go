@@ -101,7 +101,7 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	return s.loadArtifactByRefKey(ctx, q, agentOwnerKey(session)+"/"+r.PathValue("slug"))
+	return s.loadArtifactAtSlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
 // POST /api/v1/agents/{session_id}/artifacts
