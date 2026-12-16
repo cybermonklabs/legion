@@ -28,8 +28,9 @@ type Broker struct {
 }
 
 // brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
-// events, more than any one request commits. A dropped subscriber (the outbox's wake) subscribes
-// again and catches up from the database.
+// events, more than one request commits. A reconcile pass can commit more (the walk of the stored
+// pull requests appends two events for each pull request it moves, delivery.AttributePullRequests);
+// a dropped subscriber (the outbox's wake) subscribes again and catches up from the database.
 const brokerBuffer = 64
 
 // NewBroker creates an empty in-process broker.
