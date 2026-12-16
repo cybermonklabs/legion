@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
-load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
     name = "daemon",
@@ -115,6 +115,18 @@ _ENVOY_BINARIES = [
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
 
+# The test binaries the daemon's tests start (_ENVOY_BINARIES), named to them: daemon_test's env,
+# which every part of it carries, since a part runs daemon_test's inner and its wrapper must hold
+# the inner's env (bazel/test-inventory.sh).
+_DAEMON_TEST_ENV = {
+    "LEGION_TEST_BUILD_BAZEL": "1",
+    "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+    "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+    "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+    "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
+    "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
+}
+
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
@@ -144,13 +156,14 @@ go_test(
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
     # The race targets' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # tests are daemon_plugin_pack_test's, and the kept-decision property test
-    # daemon_kept_property_test's. Its tests mostly wait on processes and clocks, so eight run at
-    # once on the four-CPU runner, as in daemon_group3_test to daemon_group5_test; groups 1 and 2
-    # keep the default, since their database-heavy tests ran slower at eight.
+    # tests are daemon_plugin_pack_test's, the kept-decision property test
+    # daemon_kept_property_test's, and the real-server grant rows daemon_nats_grant_servers_test's.
+    # Its tests mostly wait on processes and clocks, so eight run at once on the four-CPU runner, as
+    # in daemon_group3_test to daemon_group5_test; groups 1 and 2 keep the default, since their
+    # database-heavy tests ran slower at eight.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
         "-test.parallel=8",
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
@@ -264,36 +277,26 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
-    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
-    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
-    # The test binaries the daemon's tests start come from Bazel (_ENVOY_BINARIES), named here.
-    # The groups 1 to 5 and daemon_kept_property_test inherit this env.
-    env = {
-        "LEGION_TEST_BUILD_BAZEL": "1",
-        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
-        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
-        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
-        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
-        "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
-    },
+    # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
+    # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
+    # 2.15.1; its Postgres is still the job's (job_services), so it stays external. The groups 1 to
+    # 5 inherit its env and services; daemon_kept_property_test takes the one server.
+    env = _DAEMON_TEST_ENV,  # keep
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes.
     # daemon_group1_test and daemon_group2_test inherit it.
     env_inherit = ["LEGION_TEST_OMP"],  # keep
+    job_services = ["postgres"],
     race = "on",  # keep
+    services = ["nats_jetstream_pool"],
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
     # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "slow",
         "x86_64",
     ],  # keep
@@ -406,7 +409,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
-        "//packages/envoy/testnatsimages",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
@@ -501,8 +503,6 @@ go_test_part(
     # .github/ci/test-times.json, and slow is only for a test above 600 s.
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -524,8 +524,6 @@ go_test_part(
     shared = True,
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -543,8 +541,6 @@ go_test_part(
     shared = True,
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -562,8 +558,6 @@ go_test_part(
     shared = True,
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -571,7 +565,8 @@ go_test_part(
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
 # LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
 # leaves empty, so only this target's key differs between the two. It runs daemon_test's race
-# binary (shared) with group 2's tags, as it did inside that group.
+# binary (shared) with group 2's tags, as it did inside that group. Its seeds run one after another,
+# so it takes the one-server nats_jetstream service, and daemon_test's job Postgres.
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
@@ -582,9 +577,37 @@ go_test_part(
     ],
     deadline = 1800,
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    services = ["nats_jetstream"],
     shared = True,
     tags = [
         "exclusive",
+        "x86_64",
+    ],
+)
+
+# The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other
+# tests: they start nats-server containers of the two hub releases through the image helper, which
+# needs the host's Docker socket, so this part runs outside the sandbox with no service. It reads
+# no Postgres, and the two empty URLs keep the job's NATS from it.
+# keep
+go_test_part(
+    name = "daemon_nats_grant_servers_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(NATS_GRANT_SERVERS),
+    ],
+    data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
+    deadline = 900,
+    env = _DAEMON_TEST_ENV | {
+        "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
+    },  # keep
+    env_inherit = [],
+    services = [],
+    shared = True,
+    tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -629,7 +652,10 @@ go_test_part(
         "HOME",
         "LEGION_TEST_OMP",
     ],
-    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
+    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here. No
+    # service: two of its tests pack the plugins in the checkout (testcheckout), which the sandbox
+    # mounts read-only, so it runs outside the sandbox as before.
+    services = [],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -687,6 +713,8 @@ deadline_test(
         "//scripts/e2e/lib:step-models-check.ts",
     ],
     deadline = _STEP_MODELS_CHAIN_DEADLINE,
+    # Its live tests take testnats' pool, the target's nats_jetstream service; its Postgres is the
+    # job's (job_services).
     env = {
         "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
@@ -696,9 +724,14 @@ deadline_test(
         "HOME",
         "LEGION_TEST_CLAUDE",
         "LEGION_TEST_OMP",
-        "LEGION_TEST_PG_DSN",
-        "TESTCONTAINERS_RYUK_DISABLED",
     ],
+    job_services = ["postgres"],
+    services = ["nats_jetstream"],
+    # no-sandbox keeps this service owner outside the sandbox (bazel/go/services.bzl's
+    # service_test_tags names it as the one such owner): its chain builds cmd/legion with the host's
+    # go from the checkout and runs the host's Claude Code under the runner's HOME. A prebuilt
+    # //packages/daemon/cmd/legion (LEGION_TEST_BUILD_LEGION) and no checkout read let it run in the
+    # sandbox, and the exception goes.
     tags = test_tags([
         "no-sandbox",
         "requires-network",
