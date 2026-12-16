@@ -20,8 +20,8 @@ import (
 // The testing move runs for each task of a plan on the head that task's tester tested, under the
 // plan's per-task design.
 // Tasks a and b each stand at their tester's step, `implementer tester reviewer` of agents of
-// their own, and each has its own pull request on its own branch: a's #44 on legion/LEGION-208.a at
-// headOne, b's #45 on legion/LEGION-208.b at headTwo; z needs both and waits. Each tester completes
+// their own, and each has its own pull request on its own branch: a's #44 on the issue's branch .a
+// at headOne, b's #45 on its branch .b at headTwo; z needs both and waits. Each tester completes
 // at its own task's head with no verdict, and each move waits at its completion.
 //   - One check.state_changed event decides each task by the states at its own head, in task id
 //     order: k1 passes at a's head and fails at b's, and each tester's record names serial 3, which
@@ -211,7 +211,7 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 // the facts of more pull requests than its own reach it: a linked pull request on a branch no task
 // holds, and one of another repository, are read on the scope of the task that merges
 // (pullRequestScope). Task a, `implementer tester reviewer`, the one task of its plan and so the
-// task that merges, stands at its tester's step, and its own #42 on legion/LEGION-208 stands at the
+// task that merges, stands at its tester's step, and its own #42 on the issue's branch stands at the
 // tested head. Reading every check, k3, a check a CI job runs, holds no result at that head; beside
 // it the record holds a set of acme/widgets at the same head in which k3 passes. The tester
 // completes at the tested head naming serial 2, which the daemon holds, so the move waits for k3.

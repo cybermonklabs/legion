@@ -14,7 +14,7 @@ import (
 )
 
 // fenceBounds is each bound of the wait for the check states (record.TestingFenceBound) that
-// LEGION-208's outbox holds, with its row's id and due time.
+// rig's issue's outbox holds, with its row's id and due time.
 func (r *statesRig) fenceBounds() []fenceBoundRow {
 	r.t.Helper()
 	var bounds []fenceBoundRow
@@ -51,7 +51,7 @@ func (r *statesRig) fireFenceBound(engine *Engine, row fenceBoundRow) {
 	}
 }
 
-// fenceUnmetNotices is each phase-finished notice of LEGION-208's tester that tells the architect
+// fenceUnmetNotices is each phase-finished notice of the issue's tester that tells the architect
 // the states through the serial did not arrive within the bound.
 func (r *statesRig) fenceUnmetNotices() []record.Notice {
 	r.t.Helper()
@@ -64,7 +64,7 @@ func (r *statesRig) fenceUnmetNotices() []record.Notice {
 	return told
 }
 
-// onlyBound fails unless LEGION-208's outbox holds exactly one bound of the wait for the check
+// onlyBound fails unless the issue's outbox holds exactly one bound of the wait for the check
 // states, and answers it.
 func (r *statesRig) onlyBound() fenceBoundRow {
 	r.t.Helper()

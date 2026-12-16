@@ -698,7 +698,7 @@ const returnNotUsed = "workflow: the testing step passed, so the step the tester
 // control of the one naming step 1: the same issue, the same states, and another step.
 func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 	t.Parallel()
-	// waiting is LEGION-208 walking the steps planner implementer tester reviewer, standing in
+	// waiting is the issue walking the steps planner implementer tester reviewer, standing in
 	// testing at step 3, after the tester's completion naming returnTo, which waits: no state is
 	// held at headOne, the head it tested.
 	waiting := func(t *testing.T, returnTo int) (*pgxpool.Pool, *Engine, *bytes.Buffer, record.Issue) {
@@ -802,7 +802,7 @@ func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 // of testing, so each later state event that decides the same pass again and moves nothing again
 // says nothing either. No production path stands an issue in testing on a line with no testing
 // step, since a running task's steps cannot change (versionRefusal, plan_given.go), so the store is
-// written that way here: LEGION-208 in testing, its task's steps `implementer reviewer`, which give
+// written that way here: the issue in testing, its task's steps `implementer reviewer`, which give
 // the testing move no row (TableOf), and its tester's completion at headOne naming returnTo 1.
 // Control: the pass subtest of TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail, whose pass
 // moves the issue and says so once.

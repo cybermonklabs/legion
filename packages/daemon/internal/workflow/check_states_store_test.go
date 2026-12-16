@@ -189,7 +189,7 @@ func TestAStateEventIsStoredInTheFactsOwnTransaction(t *testing.T) {
 
 // betweenReadAndWrite is a handler whose read before a fact's transaction (intake.Reader) runs
 // after the engine's own read. Its first read runs move, as a fact that commits between the
-// engine's read and the transaction; each later one reads LEGION-208's phase and whether serial 2
+// engine's read and the transaction; each later one reads the issue's phase and whether serial 2
 // is held then (seen), which is what the attempt before it ended and held.
 type betweenReadAndWrite struct {
 	t        *testing.T
@@ -222,15 +222,15 @@ func (*betweenReadAndWrite) Apply(context.Context, pgx.Tx, intake.Fact) (intake.
 }
 
 // A check state event's transaction ends the testing step only on the read made for that step.
-// LEGION-208 stands in testing at headOne with k1, its head's one check, yes at serial 1, and the
+// The issue stands in testing at headOne with k1, its head's one check, yes at serial 1, and the
 // event of serial 2, k1 yes again, reaches the fence of the tester's completion, which names
-// serial 2, and passes the step. The engine reads LEGION-208's agents before the event's
+// serial 2, and passes the step. The engine reads the issue's agents before the event's
 // transaction (Engine.ReadFact), and in each row the step moves, or does not, before the
 // transaction runs on that read (betweenReadAndWrite). Where nothing moves, the one attempt
 // passes the step: the control that the event ends a step at all. Where the tester's completion
 // is applied after the read, which found the move unable to decide and read no agent, and where a
 // later entry of testing's tester completes after the read, made for the earlier entry, the
-// transaction ends nothing and holds nothing, so the next attempt finds LEGION-208 in testing with
+// transaction ends nothing and holds nothing, so the next attempt finds the issue in testing with
 // serial 2 not held, and that attempt, on its own read, passes the step. Control: with the
 // comparison in staleTestingRead removed, each moved row's one attempt passes the step on the
 // read made before the move.

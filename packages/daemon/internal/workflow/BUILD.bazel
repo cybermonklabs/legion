@@ -529,6 +529,7 @@ go_test(
         "task_view_test.go",
         "tasks_start_test.go",
         "tester_states_test.go",
+        "tester_verdict_test.go",
         "two_checks_test.go",
         "two_role_tasks_test.go",
         "typed_refs_test.go",

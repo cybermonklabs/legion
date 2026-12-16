@@ -68,7 +68,7 @@ func inCI(state intake.DispatchCheckState, ciCase string) intake.DispatchCheckSt
 	return state
 }
 
-// statesRig is LEGION-208 standing at a phase (seedAt), with its pull request #42 open at headOne
+// statesRig is the rig's issue at a phase (seedAt), with its pull request #42 open at headOne
 // and the tester's claim on its row, the claim of the tester's step (wakeTokenOf), and the engine
 // every fact of the test applies through, which logs as JSON into logged (lines).
 type statesRig struct {
@@ -137,7 +137,7 @@ func checkIDs(failing []record.FailingCheck) []string {
 	return ids
 }
 
-// states applies states of LEGION-208 at head from serial on (applyStates).
+// states applies states of the issue at head from serial on (applyStates).
 func (r *statesRig) states(head string, serial int64, states ...intake.DispatchCheckState) {
 	r.t.Helper()
 	applyStates(r.t, r.pool, r.engine, "LEGION-208", statesRepo, head, serial, states...)
@@ -164,7 +164,7 @@ func serialText(serial *int64) string {
 	return fmt.Sprint(*serial)
 }
 
-// held is what the store holds of LEGION-208's checks at head.
+// held is what the store holds of the issue's checks at head.
 func (r *statesRig) held(head string) record.HeadStates {
 	r.t.Helper()
 	var held record.HeadStates
@@ -181,7 +181,7 @@ func failingOf(check, state, reason string) record.FailingCheck {
 	return record.FailingCheck{Check: check, State: state, Reason: reason}
 }
 
-// waitsFor fails unless LEGION-208 is still in testing, with no worker started and one
+// waitsFor fails unless the issue is still in testing, with no worker started and one
 // phase-finished notice of the tester, as the architect receives it: the tester's summary, the
 // tested head head, what the move waits for (waitsFor) and the checks it waits for (checks), and
 // no failing check. It reads no reason: the notice carries the wait as fields. The engine's log
@@ -210,7 +210,7 @@ func (r *statesRig) waitsFor(head, waitsFor string, checks ...string) {
 	}
 }
 
-// movedBackFailing fails unless LEGION-208 went back to implementing with one start of the
+// movedBackFailing fails unless the issue went back to implementing with one start of the
 // implementer, and the tester's one phase-finished notice of the move back, the last notice
 // written, carries the tested head head and failing, compared whole: each check that does not
 // pass there, with its state and reason. The implementer's task must carry the reason that notice

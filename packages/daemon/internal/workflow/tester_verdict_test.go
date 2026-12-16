@@ -216,7 +216,7 @@ func TestAStateEventMovesNothingForANilSerialTester(t *testing.T) {
 	}
 }
 
-// heldStateOf is the state the record holds of check at head of LEGION-208, for the tests that
+// heldStateOf is the state the record holds of check at head of the issue, for the tests that
 // read what a state event left behind.
 func heldStateOf(t *testing.T, pool *pgxpool.Pool, head, check string) string {
 	t.Helper()

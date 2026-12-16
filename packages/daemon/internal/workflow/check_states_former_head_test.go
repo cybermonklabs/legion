@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerRow is the tester's row of LEGION-208 where its task stands, as the engine reads it
+// testerRow is the tester's row of the issue where its task stands, as the engine reads it
 // (Engine.phaseRow): the completion the testing move decides on, with the moment it was taken
 // (CompletedAt).
 func (r *statesRig) testerRow() record.PhaseRow {
@@ -52,7 +52,7 @@ func (r *statesRig) synchronize(before, after string) {
 }
 
 // headReads is how many reads of the pull request after the tester's completion
-// (record.TestingHeadRead) LEGION-208's outbox holds.
+// (record.TestingHeadRead) the issue's outbox holds.
 func (r *statesRig) headReads() int {
 	r.t.Helper()
 	return len(issueOutboxOf(r.t, r.pool, "LEGION-208", string(record.OutboxKindTestingHeadRead)))
