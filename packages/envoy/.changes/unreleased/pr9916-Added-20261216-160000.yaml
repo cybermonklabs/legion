@@ -9,4 +9,4 @@ body: |-
   process, then one `github_call_untagged_limit` line).
 time: 2026-12-16T16:00:00Z
 custom:
-  Issue: INFRA-4192
+  Issue: pr9916

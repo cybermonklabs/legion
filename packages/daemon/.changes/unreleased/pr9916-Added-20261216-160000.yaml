@@ -8,4 +8,4 @@ body: |-
   counts under `other` logs one `github_call_untagged` line naming that path.
 time: 2026-12-16T16:00:00Z
 custom:
-  Issue: INFRA-4192
+  Issue: pr9916
