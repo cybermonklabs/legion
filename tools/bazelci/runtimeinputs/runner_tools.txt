@@ -49,7 +49,6 @@ grep
 groups
 gzip
 head
-helm
 iconv
 id
 initdb

@@ -638,18 +638,19 @@ tools:
     second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-arm64.tar.gz
     second_member: ""
 
-  # helm, which .github/actions/install-helm installs on the test-x86_64 legs of ci.yaml, where
-  # //packages/envoy/loadtest:cluster_test's units part renders the load test's NATS manifests with
-  # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
+  # helm. bazel/ci_tools.bzl's ci_tools_archive reads this row and the helm-aarch64 row below for
+  # the repositories helm_linux_amd64 and helm_linux_arm64, the helm a test reads as a declared
+  # input on either CPU: bazel/tools/defs.bzl's helm tool, with which
+  # //packages/envoy/loadtest:cluster_test's units part renders the load test's NATS manifests
+  # (packages/envoy/loadtest/cluster/render-nats.sh), and its clustered_hub tool, whose helm
+  # gcp_natslive_test renders the NATS chart with. That render runs an installed helm only where
   # it answers the version the script's `HELM=` line names, and builds helm with `go run`
   # otherwise, so this row's version is that line's.
   # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
   # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
-  # this tarball, and the tarball holds the binary at linux-amd64/helm. The test-x86_64 legs of
-  # ci.yaml, which install it, and the `tool-fallback` job, which proves this row's two sources,
-  # both run on ubuntu-24.04. bazel/ci_tools.bzl's ci_tools_archive reads this row and the
-  # helm-aarch64 row below for the repositories helm_linux_amd64 and helm_linux_arm64, the helm a
-  # test reads as a declared input (bazel/tools/defs.bzl's helm tool), on either CPU.
+  # this tarball, and the tarball holds the binary at linux-amd64/helm. .github/actions/install-helm
+  # installs it in the `tool-fallback` job, which proves this row's two sources on ubuntu-24.04;
+  # no test leg of ci.yaml installs it, since no test runs a runner's helm.
   - name: helm
     version: 3.20.2
     digest: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea
