@@ -190,7 +190,9 @@ def ci_run_targets():
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
     # its own (unshare, setpriv) and mounts tmpfs there, which the sandbox's own namespaces refuse;
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
-    # namespace fails the harness rather than skipping it: no-sandbox.
+    # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
+    # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
+    # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
         src = "disk_watch.test.sh",
@@ -198,6 +200,7 @@ def ci_run_targets():
             "disk_watch.py",
             "test-lib.sh",
         ],
+        cacheable = True,
         tags = [
             "no-sandbox",
             "requires-userns",

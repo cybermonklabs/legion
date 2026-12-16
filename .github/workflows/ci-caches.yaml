@@ -295,9 +295,8 @@ jobs:
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-envoy-race: the race build and sizing program the host go of ci.yaml's test-arm64 legs
-  # reads (the forced-order targets' and session_stale_bound_ten_runs_then_package_test's race
-  # builds, and pg-connection-ceiling.sh's sizing program), on ubuntu-24.04-arm. Bazel's own
-  # caches hold the race targets' objects.
+  # reads (the forced-order targets' race builds, and pg-connection-ceiling.sh's sizing program),
+  # on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
   # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'
@@ -337,10 +336,9 @@ jobs:
       # as go test starts it, running no test. They are the forced-order targets' packages, whose
       # `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of nats-server in a
       # directory of its own (nats-server, what imports it and the odatrace files compile there), so
-      # those targets read the race standard library, the packages they share and their vet facts;
-      # and internal/session, whose race test binary session_stale_bound_ten_runs_then_package_test
-      # reads whole. Then the sizing program, whose objects every leg's pg-connection-ceiling.sh
-      # reads. A `go build -race` would leave no vet facts, so the fill runs `go test`.
+      # those targets read the race standard library, the packages they share and their vet facts.
+      # Then the sizing program, whose objects every leg's pg-connection-ceiling.sh reads. A
+      # `go build -race` would leave no vet facts, so the fill runs `go test`.
       - name: Build the race test binaries and the sizing program
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy

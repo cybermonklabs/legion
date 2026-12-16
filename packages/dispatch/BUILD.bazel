@@ -326,26 +326,6 @@ bun_script_test(
     script = "check:programs",
 )
 
-# Job test-arm64: "Check the names census of the Dispatch web package" (`bun run census:structure
-# --group names`, in this directory), the group of web/scripts/census/groups/names.ts. A file
-# anywhere in the repository can break two of its rules (a relative import of the browser test
-# harness from outside this package, and a tracked file that names the package's old name), and it
-# reads the tracked files with git ls-files and git grep, so it runs in the checkout (checkout =
-# True), outside the sandbox, with the whole tree in its data, and parses imports with the
-# typescript of the node_modules that the job's bun install writes there.
-bun_script_test(
-    name = "census_names",
-    bun_args = [
-        "--group",
-        "names",
-    ],
-    checkout = True,
-    data = ["//:tree"],
-    install = False,
-    script = "census:structure",
-    tags = ["no-sandbox"],
-)
-
 # Job test-arm64: "Refuse an editor library imported in the dashboard outside its editor widget
 # module" (`bun packages/dispatch/web/scripts/check-editor-imports.ts` from the root), the AST half
 # of the editor import rule, which Biome does not see. It parses every script of web/src, test files
@@ -360,14 +340,19 @@ bun_script_test(
     directory = "",
 )
 
-# The guidance group finds citations in every tracked file; the scripts group reads workflows,
-# guides and both packages. Keep the whole tree and its index, as the native census does, with
-# the install in this test's private copy.
+# The guidance group finds citations in every tracked file; the names group
+# (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
+# for the package's old name, since a file anywhere in the repository can break two of its rules;
+# the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
+# as the native census does, with the install, whose typescript the names group parses imports
+# with, in this test's private copy.
 bun_script_test(
     name = "census_structure",
     bun_args = [
         "--group",
         "guidance",
+        "--group",
+        "names",
         "--group",
         "scripts",
     ],
