@@ -58,6 +58,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":aws"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/policy",

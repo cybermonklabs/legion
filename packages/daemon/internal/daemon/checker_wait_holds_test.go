@@ -28,7 +28,7 @@ import (
 // daemon/listener/launcher stack the fences that
 // TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds isolates one at a time.
 // It observes completed listener reports and actual pod starts. Its running-again-open-look case
-// reenters an issue while the earlier look is still open, and the new run's idle pod still goes
+// re-enters an issue whose change closes the earlier look, and the new run's idle pod still goes
 // through ordinary idle release (checkerWaitNewRunReleased). Its retro and running-again cases
 // message the role while it holds the turn of the retro's task or of the new run's, which keeps
 // its task and what it serves (checkerWaitTurnKept). Its paused case then stops the checker while
@@ -88,7 +88,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			case "other-role":
 				rig.awaitReleased(issue)
 			case "running-again":
-				checkerWaitRunsAgain(t, rig, issue)
+				checkerWaitRunsAgain(t, rig, issue, check)
 				// A start of the new run, which names that run and no phase, hands the checking
 				// role a task of it.
 				run := readIssue(t, rig.pool, issue.key)
@@ -174,21 +174,35 @@ func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state su
 	})
 }
 
-// checkerWaitRunsAgain is a person's todo of issue inside its linger, which re-admits it. It waits
-// until the new run owns the issue (record.RunsAgain).
-func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
+// checkerWaitRunsAgain is a person's todo of issue inside its linger, which starts its next change.
+// It waits until the new run owns the issue (record.RunsAgain).
+//
+// The todo first records the merge of check's pull request on the issue's branch, the evidence the
+// record reads to decide that the issue's work merged (workflow's RouteRequest). Without it the
+// issue's one row that bears on its merge is the production check, which holds no base and no final
+// head, and the todo waits for a read of that pull request from GitHub, which the rig's stand-in
+// does not hold: a request that starts nothing is no re-entry to test independent holds against.
+func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
 	t.Helper()
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.key, Repo: check.Repo, Number: check.Number,
+			Branch: "legion/" + issue.key, Base: "main", HeadSHA: idleRigHead(issue.key), MergeSHA: check.MergeSHA,
+			State: record.PullRequestMerged, MergedAt: check.OpenedAt.Add(-time.Minute)})
+	}); err != nil {
+		t.Fatalf("record the merge of %s: %v", issue.key, err)
+	}
 	r.person(issue, "todo")
 	idleRigEventually(t, "the new run to own the issue again", func() bool {
 		return record.RunsAgain(*readIssue(t, r.pool, issue.key))
 	})
 }
 
-// checkerWaitNewRunReleased re-admits issue while look 1 of check is still open: no report or
-// bound ended it. The earlier look stays open through the new run and holds nothing of the new
-// run's pod. Once the pod is idle, the ordinary idle release stops every launcher and role process
-// and deletes the pod and its Sandbox. The release changes neither the earlier look's identity,
-// schedule and bound nor the new run's standing.
+// checkerWaitNewRunReleased re-enters issue while look 1 of check is still open: no report or
+// bound ended it. The change that re-enters it closes that look as not run, the earlier run's
+// (workflow's closeOpenChecksBefore, record.RunsAgain), with its look count and look id as they
+// stood, and holds nothing of the new run's pod. Once the pod is idle, the ordinary idle release
+// stops every launcher and role process and deletes the pod and its Sandbox. The release changes
+// neither that check row nor the new run's standing.
 func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
 	t.Helper()
 	architect := issue
@@ -201,14 +215,14 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 				r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil)
 		}
 	}()
-	checkerWaitRunsAgain(t, r, issue)
+	checkerWaitRunsAgain(t, r, issue, check)
 	look := readCheckOpenedAt(t, r.pool, r.records, check)
-	if !look.Open() || !look.LookOpen || look.Looks != 1 || look.CurrentLookID() != check.LookID {
-		t.Fatalf("re-admitted check open=%t look_open=%t look=%d look_id_matches=%t; want true, true, 1, true",
-			look.Open(), look.LookOpen, look.Looks, look.CurrentLookID() == check.LookID)
+	if look.Open() || look.Outcome != record.CheckNotRun || look.LookOpen || look.Looks != 1 || look.CurrentLookID() != check.LookID {
+		t.Fatalf("the re-entered check open=%t outcome=%s look_open=%t look=%d look_id_matches=%t; want it closed not_run at look 1 with its look id",
+			look.Open(), look.Outcome, look.LookOpen, look.Looks, look.CurrentLookID() == check.LookID)
 	}
 	generation := readIssue(t, r.pool, issue.key).GenerationOf("start", architect.role)
-	// Re-admission commits before its architect's asynchronous launch. Wait for that run's
+	// The change commits before its architect's asynchronous launch. Wait for that run's
 	// actual task to finish, not just its issue record or an earlier pod's release.
 	idleRigEventually(t, "the new run's architect task and queued starts to finish", func() bool {
 		if len(r.agents.prompts(issue.key, string(architect.role))) <= baseline ||
@@ -232,7 +246,7 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		return stops == starts && !r.kube.pod(issue.pod) && r.kube.sandbox(issue.pod) == nil
 	})
 	if after := readCheckOpenedAt(t, r.pool, r.records, check); !reflect.DeepEqual(after, look) {
-		t.Fatalf("the new run's release changed the earlier look opened %s (same look id: %t)",
+		t.Fatalf("the new run's release changed the check of the run that ended, opened %s (same look id: %t)",
 			look.OpenedAt, after.CurrentLookID() == look.CurrentLookID())
 	}
 	if after := readIssue(t, r.pool, issue.key); !record.RunsAgain(*after) || after.Phase != run.Phase ||

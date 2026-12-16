@@ -189,7 +189,7 @@ func (w *workflowRuntime) reviewToApply(ctx context.Context, github githubrest.C
 		if !sessionRead {
 			if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				reviewerSession, err = w.engine.ReviewerSession(ctx, tx, pr.Issue)
+				reviewerSession, err = w.engine.ReviewerSession(ctx, tx, pr)
 				return err
 			}); err != nil {
 				return intake.PullRequestReview{}, false, fmt.Errorf("read the session of %s's reviewer: %w", pr.Issue, err)

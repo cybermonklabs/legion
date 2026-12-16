@@ -18,7 +18,7 @@ type attemptFailures struct {
 }
 
 func (r attemptFailures) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
-	return mergebot.RunFailures{Files: r.files[run.Attempt]}, nil
+	return mergebot.RunFailures{Jobs: failureEntries(r.files[run.Attempt]...)}, nil
 }
 
 func TestDepartureKeepsItsFirstConcludedAttempt(t *testing.T) {

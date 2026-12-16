@@ -1,4 +1,7 @@
 name: Backfill the Dispatch grant
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*
 # release from that one to the newest that lacks dispatch-grant.json gets it, rendered at its own
@@ -11,6 +14,11 @@ on:
         description: "The oldest release to fill, a legion-envoy-vX.Y.Z tag such as legion-envoy-v35.126.0"
         type: string
         required: true
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # why: .github/ci-notes/dispatch-grant-backfill.md#why-one-run-at-a-time
 concurrency:
