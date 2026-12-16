@@ -520,9 +520,6 @@ func (h *lockWaitHold) run(bounded context.Context, cancel context.CancelFunc) {
 	case <-bounded.Done():
 		return
 	}
-	if bounded.Err() != nil {
-		return
-	}
 	expiry := h.expiry
 	if expiry == nil {
 		timer := time.NewTimer(ConnLockWait)
@@ -531,9 +528,6 @@ func (h *lockWaitHold) run(bounded context.Context, cancel context.CancelFunc) {
 	}
 	select {
 	case <-expiry:
-		if bounded.Err() != nil {
-			return
-		}
 		cancel()
 		if h.ranOut != nil {
 			h.ranOut()
