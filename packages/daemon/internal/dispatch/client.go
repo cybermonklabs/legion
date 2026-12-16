@@ -1340,23 +1340,37 @@ func documentNotFound(err error) error {
 }
 
 // WriteHandoff writes write's record through POST /api/v1/issues/{key}/handoffs/{phase}, with
-// the body {actor, body}, the actor the session the write names, under write.Key
-// (IdempotencyKeyHeader), and answers the record Dispatch answered with. Dispatch's keyed layer
-// replays the first answer for a retry of the same key and body, so a completion sent again
-// writes no second record, and refuses the same key with another body (422 KEY_REUSED), which
-// the error carries. A 409 KEY_COMMITTED is a write that landed and whose answer was lost: the
-// phase's newest record (GET /api/v1/issues/{key}/handoffs/{phase}/latest) is answered where it is
-// this write's own — write's session wrote it and its body is write's, byte for byte — and the
-// refusal is answered otherwise. The body is compared because the session alone does not name the
-// record: one session writes a record of the same phase in each round, so a retry that arrives
-// after the session's next round would otherwise take that round's record, and the completion
-// would name a record holding another report (api's answerCompletion puts the id and the version
-// in the fact). A refusal here leaves the completion unapplied, which its next retry answers.
+// the body {body, step_session}, under write.Key (IdempotencyKeyHeader), and answers the record
+// Dispatch answered with. The daemon writes the record as itself: the author is the session its
+// own broker token proves, and step_session names write.Session, the session of the step the
+// record reports, which that token cannot prove, and which Dispatch takes from the Legion daemon
+// of the issue's own project alone (403 HANDOFF_FORBIDDEN otherwise, 400 HANDOFF_INPUT for blank
+// text).
+//
+// A record is the write's own only where its author is the session the client writes as (actor)
+// and its step_session is write.Session (handoffNotOwn). A 201 whose record is not - above all one
+// that names no step_session, which a Dispatch from before the field answers after it took the
+// write and dropped the field - is a failed write, refused naming what differs, so a completion is
+// never answered with a record that names no step. Dispatch's keyed layer replays the first answer
+// for a retry of the same key and body, so a completion sent again writes no second record, and
+// refuses the same key with another body (422 KEY_REUSED), which the error carries. A 409
+// KEY_COMMITTED is a write that landed and whose answer was lost: the phase's newest record (GET
+// /api/v1/issues/{key}/handoffs/{phase}/latest) is answered where it is the write's own by the same
+// rule and its body is write's, byte for byte, and the refusal is answered otherwise. The body is
+// compared because the step's session alone does not name the record: one session works a step of
+// the same phase in each round, so a retry that arrives after the session's next round would
+// otherwise take that round's record, and the completion would name a record holding another
+// report (api's answerCompletion puts the id and the version in the fact). A refusal here leaves
+// the completion unapplied, which its next retry answers.
 func (c *HTTPClient) WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error) {
 	path := "/api/v1/issues/" + url.PathEscape(write.Issue) + "/handoffs/" + url.PathEscape(write.Phase)
 	var written handoffResponse
-	err := c.requestKeyed(ctx, http.MethodPost, path, write.Key, handoffWriteBody{Actor: actor{Kind: "session", ID: write.Session}, Body: write.Body}, &written)
+	err := c.requestKeyed(ctx, http.MethodPost, path, write.Key, handoffWriteBody{StepSession: write.Session, Body: write.Body}, &written)
 	if err == nil {
+		if differs := c.handoffNotOwn(write, written); differs != "" {
+			return Handoff{}, fmt.Errorf("Dispatch answered the %s handoff write of %s with version %d (id %s), which %s: the write failed",
+				write.Phase, write.Issue, written.Version, written.ID, differs)
+		}
 		return written.handoff(), nil
 	}
 	if VerdictOf(err) != Committed {
@@ -1366,16 +1380,31 @@ func (c *HTTPClient) WriteHandoff(ctx context.Context, write HandoffWrite) (Hand
 	if readErr := c.request(ctx, http.MethodGet, path+"/latest", nil, &newest); readErr != nil {
 		return Handoff{}, fmt.Errorf("%w; read the newest %s handoff of %s: %w", err, write.Phase, write.Issue, readErr)
 	}
-	recorded := newest.handoff()
-	switch {
-	case !recorded.Author.IsSession(write.Session):
-		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is %s %s's, not %s's", err, write.Phase, write.Issue,
-			newest.Version, newest.Author.Kind, newest.Author.ID, write.Session)
-	case newest.Body != write.Body:
-		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is %s's and holds another report (%d bytes, not this write's %d)",
+	if differs := c.handoffNotOwn(write, newest); differs != "" {
+		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, %s", err, write.Phase, write.Issue, newest.Version, differs)
+	}
+	if newest.Body != write.Body {
+		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is the daemon's for %s and holds another report (%d bytes, not this write's %d)",
 			err, write.Phase, write.Issue, newest.Version, write.Session, len(newest.Body), len(write.Body))
 	}
-	return recorded, nil
+	return newest.handoff(), nil
+}
+
+// handoffNotOwn is how recorded is not the record write asked for, or "" where it is: its author
+// is the session the client writes as (actor), the daemon's own, and its step_session is
+// write.Session. Any other author is refused, and so is a record that names no step_session or
+// another one.
+func (c *HTTPClient) handoffNotOwn(write HandoffWrite, recorded handoffResponse) string {
+	writer := c.actor(write.Issue)
+	switch {
+	case recorded.Author.Kind != writer.Kind || recorded.Author.ID != writer.ID:
+		return fmt.Sprintf("is %s %s's, not the daemon's own (%s %s)", recorded.Author.Kind, recorded.Author.ID, writer.Kind, writer.ID)
+	case recorded.StepSession == "":
+		return fmt.Sprintf("names no step_session, not %s: a Dispatch that stores no step_session took the write and dropped it", write.Session)
+	case recorded.StepSession != write.Session:
+		return fmt.Sprintf("names step_session %s, not %s", recorded.StepSession, write.Session)
+	}
+	return ""
 }
 
 // Whoami reads GET /api/v1/whoami: who Dispatch takes this client's credential for. The boot reads

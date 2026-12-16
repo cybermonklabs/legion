@@ -316,23 +316,29 @@ type handoffResponse struct {
 	Version  int    `json:"version"`
 	Author   actor  `json:"author"`
 	Body     string `json:"body"`
+	// StepSession is the session of the step the record reports, which Dispatch answers on a record
+	// the issue's own Legion daemon wrote and leaves out of one a session wrote of its own step.
+	StepSession string `json:"step_session"`
 }
 
 func (r handoffResponse) handoff() Handoff {
 	return Handoff{
-		ID:       r.ID,
-		IssueKey: r.IssueKey,
-		Phase:    r.Phase,
-		Version:  r.Version,
-		Author:   HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		ID:          r.ID,
+		IssueKey:    r.IssueKey,
+		Phase:       r.Phase,
+		Version:     r.Version,
+		Author:      HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		StepSession: r.StepSession,
 	}
 }
 
-// handoffWriteBody is the body of a handoff write (HTTPClient.WriteHandoff): the session the record
-// is written for, and the record's body, one JSON object as text.
+// handoffWriteBody is the body of a handoff write (HTTPClient.WriteHandoff): the session of the
+// step the record reports, which the daemon names because its own token cannot prove that session,
+// and the record's body, one JSON object as text. The record's author is the session the daemon's
+// own broker token proves, so the body names no actor.
 type handoffWriteBody struct {
-	Actor actor  `json:"actor"`
-	Body  string `json:"body"`
+	StepSession string `json:"step_session"`
+	Body        string `json:"body"`
 }
 
 type actor struct {
