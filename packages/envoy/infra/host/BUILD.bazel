@@ -28,21 +28,13 @@ go_test(
         "listener_test.go",
         "live_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
-        "//:go_work",  # keep
-        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which its target builds
-        # (heldport_image): a change to an input of the image reaches these tests too.
-        "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
-    ],
+    # Its plain build constructs the components over Pulumi's in-process mocks and reads nothing
+    # outside the sandbox; the live tests (live_test.go, //go:build pulumilive) are
+    # host_pulumilive_test's.
+    data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":host"],
     race = "on",  # keep
-    # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
@@ -61,12 +53,20 @@ go_test(
 
 # Every test of host_test in its build with the pulumilive tag, which adds live_test.go's tests
 # (Pulumi over the held-port image the run builds, ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64
-# machine. Not race: the race build is host_test's.
+# machine. Not race: the race build is host_test's. Its live tests run the host go over the
+# provider's sources, Docker and Pulumi, with the runner's module cache.
 # keep
 go_test_part(
     name = "host_pulumilive_test",
     of = "host_test",
     args = ["-test.v"],
+    data = [
+        ":commands_go_srcs",
+        "//:go_work",
+        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which its target builds
+        # (heldport_image): a change to an input of the image reaches these tests too.
+        "//packages/envoy/infra/host/heldportwrapper:heldport_image",
+    ] + glob(["testdata/**"]),
     deadline = 900,
     env_inherit = [
         "ENVOY_INFRA_DOCKER_PLUGIN",
