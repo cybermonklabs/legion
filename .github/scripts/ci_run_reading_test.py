@@ -310,6 +310,26 @@ class Reading(unittest.TestCase):
         p, _ = self.read(fx, 1, 2)
         self.assert_unknown(p, "`test-x86_64 leg 1` ran its part, and the log holds no ordinary run of it")
 
+    def test_a_leg_with_an_empty_part_owes_no_summary(self):
+        fx = fixture()
+        empty = "ci-leg: test-x86_64 leg 1: a validated empty part"
+        fx["logs"]["202"] = stamp([
+            step("restores"), "ci-leg: test-x86_64 leg 1: an empty part, so the leg skips its restores, installs and "
+                              "setup (empty=true)",
+            step("validate"), "ci-leg: test-x86_64 leg 1: origin/main is the change base " + "e" * 40,
+            f"{empty} (selection.json abc); the leg runs no test and passes",
+            step("prepare"), f"{empty}, so prepare runs nothing",
+            step("service"), f"{empty}, so service runs nothing",
+            step("ordinary"), f"{empty}, so ordinary runs nothing",
+            "ci-leg: test-x86_64 leg 1: predicted test work 0 s; actual executed test work 0 s; ordinary wall 0 s "
+            "(empty part)",
+            step("daily"), f"{empty}, so daily runs nothing",
+            step("verdict"), "ci-leg: test-x86_64 leg 1: PASS, a validated empty part (selection.json abc)"])
+        p, _ = self.read(fx, 1, 2)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("**executed 0**, **0.0 test-minutes**; **cached 0**; no result 0.", p.stdout)
+        self.assertIn("Reruns of an unchanged tree: **0 targets**.", p.stdout)
+
     def test_a_fresh_run_counts_and_a_cut_one_is_unknown(self):
         fx = fixture()
         fresh = ["//pkg:b_test                                          PASSED in 31.0s",
@@ -590,7 +610,7 @@ class ParseLog(unittest.TestCase):
         lines = [f"//a:broken{i}_test                        FAILED TO BUILD" for i in range(5)]
         got = self.parse(lines + ["(Skipping other failed to build tests)",
                                   "Executed 0 out of 7 tests: 7 fail to build."])
-        self.assertEqual(got["problems"], [])
+        self.assertEqual((got["problems"], got["unlisted"]), ([], 2))
         got = self.parse(lines + ["Executed 0 out of 7 tests: 7 fail to build."])
         self.assertEqual(got["problems"], ["a summary of 5 results, 0 executed, where Bazel's own line says "
                                            "`Executed 0 out of 7`"])
@@ -598,15 +618,28 @@ class ParseLog(unittest.TestCase):
     def test_a_failed_tests_own_log_is_not_read(self):
         got = self.parse([
             "==================== Test output for //a:b_test:",
+            "=" * 70,
             "//a:fake_test                          PASSED in 999.0s",
             "Executed 1 out of 1 test: 1 test passes.",
             "##[group]Run bash .github/scripts/ci-leg.sh ordinary x 1",
-            "================================================================================",
+            "=" * 80,
             "//a:b_test                             FAILED in 2.0s",
             "Executed 1 out of 1 test: 1 fails locally.",
         ])
         self.assertEqual([r["label"] for r in got["results"]], ["//a:b_test"])
         self.assertEqual((got["summaries"], got["problems"]), (1, []))
+
+    def test_a_bazel_test_that_found_tests_owes_a_summary_in_any_job(self):
+        found = ["##[group]Run ./.github/actions/bazel-test", "INFO: Found 2 test targets...",
+                 "//a:one_test                           PASSED in 1.0s",
+                 "//a:two_test                           PASSED in 1.0s",
+                 "Executed 2 out of 2 tests: 2 tests pass."]
+        self.assertEqual(self.parse(found + ["##[group]Run the next step"])["problems"], [])
+        got = self.parse(found[:2] + ["Server terminated abruptly (error code: 14)", "##[group]Run the next step"])
+        self.assertEqual(got["problems"], ["a `bazel test` found its tests and printed no test summary (Bazel "
+                                           "stopped before printing one, or the log is cut)"])
+        self.assertEqual(self.parse(found[:2])["problems"], got["problems"])
+        self.assertEqual(self.parse(["INFO: Found 3 targets...", "INFO: Build completed successfully"])["problems"], [])
 
 
 if __name__ == "__main__":

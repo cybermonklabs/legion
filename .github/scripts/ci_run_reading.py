@@ -42,21 +42,24 @@ Each run, in the order given:
   summary (`<label>[ (<configuration>)]  [(cached) ]<STATUS>[ in <seconds>s]`), in every
   `bazel test` the job ran: a leg's ordinary run, the image tests its prepare step runs, and a
   scheduled run's fresh run. Lines inside a failed test's own log (between `==================== Test
-  output for` and the rule after it) are the test's text and are not read. Executed: a result not
-  `(cached)` that has a time. Its test seconds are Bazel's `in Ns`, or for a test Bazel ran more
-  than once (shards, attempts) the `Stats over N runs` line's avg times N, the sum of its runs. A
-  target is counted once a run, and its test-minutes sum every execution of it in the run. Cached: a
-  target whose every result in the run is `(cached)`. No result: a target with neither (NO STATUS,
-  FAILED TO BUILD). Longest executed test: the largest `in Ns`, which for a test run more than once
-  is its longest run.
+  output for` and Bazel's 80-`=` rule after it) are the test's text and are not read. Executed: a
+  result not `(cached)` that has a time. Its test seconds are Bazel's `in Ns`, or for a test Bazel
+  ran more than once (shards, attempts) the `Stats over N runs` line's avg times N, the sum of its
+  runs. A target is counted once a run, and its test-minutes sum every execution of it in the run.
+  Cached: a target whose every result in the run is `(cached)`. No result: a target with neither (NO
+  STATUS, FAILED TO BUILD); after Bazel's `(Skipping other failed to build tests)` the tests its
+  summary counts and does not name are printed apart. Longest executed test: the largest `in Ns`,
+  which for a test run more than once is its longest run.
   These are UNKNOWN for a run when the log of a job that got a runner cannot be read (GitHub has
   none, or refuses it); when a summary has no `Executed N out of M tests` line after it (a cut log),
-  or its lines disagree with that line (N executed, M in all; after Bazel's `(Skipping other failed
-  to build tests)` only N is held); when a test leg's step does not hold the summary of each
-  `bazel test` it ran (its ordinary run, each image test of its prepare step, its fresh run), or has
-  no end in the log; when a leg's part is not empty and the log holds no ordinary run of it; and
-  when a test had some of its runs served from the cache (`(k/n cached)`), for which Bazel's summary
-  gives no executed seconds. UNKNOWN is never printed as 0.
+  or its lines disagree with that line (N executed, M in all; after that Skipping line only N is
+  held); when a `bazel test` that found its tests (`INFO: Found N test targets`) printed no summary
+  before its step or the log ended, in any job; when a test leg's step does not hold the summary of
+  each `bazel test` it ran (its ordinary run, each image test of its prepare step, its fresh run),
+  or has no end in the log (a leg with an empty part owes none); when a leg's part is not empty and
+  the log holds no ordinary run of it; and when a test had some of its runs served from the cache
+  (`(k/n cached)`), for which Bazel's summary gives no executed seconds. UNKNOWN is never printed as
+  0.
 - Control: each leg's own `actual executed test work N s` line (ci-leg.sh's reading of its BEP),
   against this reading of the summary of the same ordinary run.
 
@@ -118,16 +121,19 @@ SUMMARY = re.compile(r"^(?P<label>(?:@@?[^/\s]*)?//\S+)(?: \((?P<config>(?!cache
 TIME = re.compile(r" in (\d+(?:\.\d+)?)s\s*$")
 STATS = re.compile(r"^\s+Stats over (\d+) runs: max = [\d.]+s, min = [\d.]+s, avg = (\d+(?:\.\d+)?)s")
 EXECUTED = re.compile(r"^Executed (\d+) out of (\d+) tests?:")
+FOUND = re.compile(r"^INFO: Found (?:\d+ targets? and )?(\d+) test targets?\b")   # a `bazel test` that owes a summary
 SKIPPING = "(Skipping other failed to build tests)"   # Bazel lists five tests that failed to build, then this
-# A failed test's log, which --test_output=errors prints between these two lines: its text is the test's, not Bazel's.
+# A failed test's log, which --test_output=errors prints between these two lines (Bazel's rule is 80 `=`, wider than
+# the rules a test framework prints inside a log): its text is the test's, not Bazel's.
 TEST_OUTPUT = re.compile(r"^={20} Test output for ")
-RULE = re.compile(r"^={40,}\s*$")
+RULE = re.compile(r"^={80}\s*$")
 # The steps of a test leg (ci.yaml's legs run ci-leg.sh once a step) and ci-leg.sh's own lines: the leg's part, each
 # image its prepare step tests, the end of its ordinary run and of a scheduled run's fresh run, and its reading of
 # the ordinary run's BEP.
 STEP = re.compile(r"^##\[group\]Run (?:bash )?\.github/scripts/ci-leg\.sh (\w+) ")
 OTHER_STEP = re.compile(r"^##\[group\]Run ")
 LEG_RUNS = re.compile(r"^ci-leg: (\S+) leg (\S+) runs (\d+) target\(s\):")
+LEG_EMPTY = re.compile(r"^ci-leg: (\S+) leg (\S+): a validated empty part[ ,]")
 LEG_IMAGE = re.compile(r"^ci-leg: \S+ leg \S+: building the image ")
 LEG_END = re.compile(r"^ci-leg: (\S+) leg (\S+): the ordinary run exited")
 FRESH_END = re.compile(r"^ci-leg: \S+ leg \S+: the fresh run exited")
@@ -212,15 +218,18 @@ def parse_log(raw):
     them; each step of a test leg, checked to hold the summary of each `bazel test` it ran; and each leg's ordinary
     run beside the leg's own reading of its BEP. Problems name what keeps the log's numbers from being whole."""
     results, legs, problems = [], [], []
-    summaries, summary, skipped_ftb, after_result, in_output = 0, [], False, False, False
-    step, part, open_leg, leg = None, None, None, "the leg"
+    summaries, unlisted, summary, skipped_ftb, after_result, in_output = 0, 0, [], False, False, False
+    step, part, open_leg, leg, found = None, None, None, "the leg", False
 
-    def close(step, summary):
-        """The problems of a step that ended, and of a summary it left open."""
+    def close(step, summary, found):
+        """The problems of a step that ended, of a summary it left open, and of a `bazel test` it left owing one."""
         out = []
         if summary:
             out.append(f"{len(summary)} test summary lines with no `Executed N out of M tests` line after them (the "
                        "log is cut)")
+        elif found:
+            out.append("a `bazel test` found its tests and printed no test summary (Bazel stopped before printing one, "
+                       "or the log is cut)")
         if step is None or step["empty"]:
             return out
         name, closed = step["name"], step["closed"]
@@ -247,8 +256,8 @@ def parse_log(raw):
             continue
         g = STEP.match(text)
         if g or OTHER_STEP.match(text):
-            problems += close(step, summary)
-            summary, skipped_ftb, after_result = [], False, False
+            problems += close(step, summary, found)
+            summary, skipped_ftb, after_result, found = [], False, False, False
             step = {"name": g[1], "closed": [], "images": 0, "end": False, "fresh_end": False, "no_fresh": False,
                     "empty": False} if g else None
             continue
@@ -271,6 +280,10 @@ def parse_log(raw):
         if text.strip() == SKIPPING:
             skipped_ftb = True
             continue
+        f = FOUND.match(text)
+        if f:
+            found = found or int(f[1]) > 0
+            continue
         e = EXECUTED.match(text)
         if e:
             executed = sum(1 for r in summary if not r["cached"] and r["seconds"] is not None)
@@ -281,18 +294,22 @@ def parse_log(raw):
             problems += [f"`{r['label']}` had {r['partial']} runs served from the cache, and Bazel's summary gives no "
                          "seconds for the runs it executed" for r in summary if r["partial"]]
             summaries += 1
+            unlisted += int(e[2]) - len(summary) if skipped_ftb and listed else 0
             results += summary
             if step is not None:
                 step["closed"].append(summary)
-            summary, skipped_ftb = [], False
+            summary, skipped_ftb, found = [], False, False
             continue
         g = LEG_RUNS.match(text)
         if g:
             leg = f"{g[1]} leg {g[2]}"
             part = leg if int(g[3]) > 0 else None
             continue
-        if step is not None and text.startswith(f"ci-leg: {leg}: a validated empty part, so "):
-            step["empty"] = True
+        g = LEG_EMPTY.match(text)
+        if g:
+            leg = f"{g[1]} leg {g[2]}"
+            if step is not None:
+                step["empty"] = True
             continue
         if step is not None and LEG_IMAGE.match(text):
             step["images"] += 1
@@ -320,11 +337,11 @@ def parse_log(raw):
         if g and open_leg is not None and open_leg["leg"] == f"{g[1]} leg {g[2]}":
             open_leg["reported"] = None if g["work"] == "unknown" or g["partial"] else float(g["work"])
             open_leg = None
-    problems += close(step, summary)
+    problems += close(step, summary, found)
     if part is not None:
         problems.append(f"`{part}` ran its part, and the log holds no ordinary run of it (its step did not run, or "
                         "the log is cut)")
-    return {"results": results, "summaries": summaries, "legs": legs, "problems": problems}
+    return {"results": results, "summaries": summaries, "unlisted": unlisted, "legs": legs, "problems": problems}
 
 
 # ---------------------------------------------------------------------------------------------- one run
@@ -496,9 +513,12 @@ def reading_of_run(r1, gh, run_id, log_dir, unknown):
     no_result -= set(executed) | cached
     total = sum(x["seconds"] for x in executed.values())
     runs_n = sum(x["executions"] for x in executed.values())
+    unlisted = sum(parsed["unlisted"] for _, parsed, _ in logs)
     out.append(f"- Bazel test targets, from the logs of the {len(got)} started jobs ({read} read, {summaries} test "
                f"summaries): **executed {len(executed)}**" + (f" ({runs_n} executions)" if runs_n != len(executed) else "")
-               + f", **{minutes(total)} test-minutes**; **cached {len(cached)}**; no result {len(no_result)}.")
+               + f", **{minutes(total)} test-minutes**; **cached {len(cached)}**; no result {len(no_result)}"
+               + (f", and {unlisted} more results of tests that failed to build, which Bazel's summaries count and do "
+                  "not name" if unlisted else "") + ".")
     if executed:
         label, x = max(executed.items(), key=lambda kv: (kv[1]["longest"], kv[0]))
         out.append(f"- Longest executed test: `{label}`, {minutes(x['longest'])} min, in `{x['longest_job']}`.")
