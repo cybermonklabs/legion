@@ -3387,12 +3387,12 @@ export class DispatchClient {
   }
 
   /** `DELETE /api/v1/artifacts/{id}`: removes, for good, a document of an open issue that is still
-   *  untouched, as `actor`, and answers 204 with no body, or the write's recipients where it answers
-   *  them. Dispatch refuses any other document (409 `ARTIFACT_NOT_UNTOUCHED`, 400
+   *  untouched, and answers 204 with no body, or the write's recipients where it answers them. It
+   *  sends `actor`, which Dispatch takes and does not read: only a person's own credential removes a
+   *  document. Dispatch refuses any other document (409 `ARTIFACT_NOT_UNTOUCHED`, 400
    *  `ARTIFACT_PROJECT_DOCUMENT`, 409 `ISSUE_CLOSED`) and a credential without the person scope (403
    *  `OAUTH_SCOPE_REQUIRED`). A document a database already holds marked deleted is answered 204
-   *  and left as it is, so what the delete did is read back from `listIssueArtifacts` with
-   *  `includeDeleted`. */
+   *  and left as it is. */
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
     const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
