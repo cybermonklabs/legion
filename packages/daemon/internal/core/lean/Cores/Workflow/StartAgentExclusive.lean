@@ -13,14 +13,14 @@ start at its place by the core (`LiveTask`, `Reserves`, `OneLiveStartPerAgent`).
 The core reads which agents are at work from one field, `State.runningAgents`, which the adapter loads at every
 fact from the record's running steps (`corerun/workflowcore/load.go:99-107`: one `AgentOccupant` per
 `record.RunningStep`, read by `record.Postgres.RunningSteps`, `record/store.go:1212`, from the plan rows alone:
-`pods.RunningColumn`, every task in the state running or AwaitAgentRepeat.held whose `step_wait` is empty, in task id order). The
+`pods.RunningColumn`, every task in the state running or held whose `step_wait` is empty, in task id order). The
 per-agent property holds only where that snapshot is whole, so the statement names it as a contract on the state
 (`RunningSnapshot`):
 
 - the state knows its running agents (`runningAgentsKnown`, which the loader sets);
 - the occupants are in strictly ascending task order, one per task (the order of `RunningColumn`, `t.task`; the
   copy's `put` keeps a sorted list sorted, and finds a task's occupant only in one);
-- every live start that reserves an agent has an occupant of its task, not AwaitAgentRepeat.held by its children, whose names are
+- every live start that reserves an agent has an occupant of its task, not held by its children, whose names are
   the agent that start runs as (`agentOf`: the line's planned agent, and the claim agent the task's own running step
   at its place is stored under, else the line's).
 
@@ -30,7 +30,7 @@ merger's start is left out: a merge reserves no agent (`agentBusyUnder`), and a 
 already made, which is row 5's rule.
 
 `snapshot_without_y_breaks` is the case the contract excludes, kernel-checked: y is owed its start, the snapshot
-leaves y out, and the copy AwaitAgentRepeat.owes w a start under the same agent too.
+leaves y out, and the copy owes w a start under the same agent too.
 -/
 
 namespace Workflow
@@ -41,19 +41,24 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The words -/
 
-/-- A task's start is live: the task runs, its agent is not AwaitAgentRepeat.held by its children, and it is not waiting for its
-agent, or the core AwaitAgentRepeat.owes it a start at its place and role. -/
+/-- A task's start is live: the task runs, its agent is not held by its children, and it waits for nothing, or the
+core owes it a start at its place and role. "Waits for nothing" is the record's own reading of a running step:
+`pods.RunningColumn` (`pods/pods.go:385`) lists a task in the state running or held only where its `step_wait` is
+empty, so a task that waits for its agent, for a join or for an attestation is no running step, and the loader gives
+it no occupant. -/
 def LiveTask (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
-    (t.wait ≠ WaitAgent ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
+    (t.wait = "" ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
 
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
 
 /-- The step a task stands at reserves an agent (`agentBusyUnder`'s guard): the task has an id and a claim, the step
-stands, and it is neither the owner's nor a merge. -/
+stands, and it is neither the owner's nor a merge, nor an acceptance. An acceptance makes no start: the entry of an
+accepting step puts its run and tells the owner, and emits no `owe_task` and reads no agent (`enter`'s accepting
+branch, `Step.lean`; the architect accepts by `sign_off`, which `report` refuses as `ACCEPTANCE_IS_SIGN_OFF`). -/
 def Reserves (s : State) (t : Task) : Prop :=
   t.id ≠ "" ∧ (stepAt t t.«at»).2 = true ∧ claimOf s t t.«at» ≠ "" ∧ (stepAt t t.«at»).1.owner = false ∧
-    (stepAt t t.«at»).1.phase ≠ Merging
+    (stepAt t t.«at»).1.phase ≠ Merging ∧ (stepAt t t.«at»).1.phase ≠ Accepting
 
 instance (s : State) (t : Task) : Decidable (Reserves s t) := by unfold Reserves; infer_instance
 
@@ -75,7 +80,7 @@ instance (a : AgentOccupant) (i : AgentIdentity) : Decidable (Occupies a i) := b
 
 /-- The loader's contract on the state (`corerun/workflowcore/load.go:99-107`, `record/store.go:1212`): the running
 agents are known, one occupant per task in ascending task order, and every live start that reserves an agent has an
-occupant of its task, not AwaitAgentRepeat.held by its children, holding the agent that start runs as. -/
+occupant of its task, not held by its children, holding the agent that start runs as. -/
 def RunningSnapshot (s : State) : Prop :=
   s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
     ∀ t ∈ s.tasks, LiveTask s t → Reserves s t →
@@ -88,7 +93,7 @@ def LiveId (s : State) (id : String) : Prop := ∃ t ∈ s.tasks, t.id = id ∧ 
 
 instance (s : State) (id : String) : Decidable (LiveId s id) := by unfold LiveId; infer_instance
 
-/-- The occupants of live starts are apart: two of distinct tasks, neither AwaitAgentRepeat.held by its children, share no agent. -/
+/-- The occupants of live starts are apart: two of distinct tasks, neither held by its children, share no agent. -/
 def OccupantsApart (s : State) : Prop :=
   ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → a.childrenHeld = false →
     b.childrenHeld = false → LiveId s a.task → LiveId s b.task →
@@ -394,7 +399,7 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
 
 /-! ## A free hand-off reads every occupant -/
 
-/-- Where the busy read of a start finds the agent free, no occupant of another task, not AwaitAgentRepeat.held by its children,
+/-- Where the busy read of a start finds the agent free, no occupant of another task, not held by its children,
 holds that agent. -/
 theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i : AgentIdentity}
     (hk : s.runningAgentsKnown = true) (hid : t.id ≠ "") (hc : claim ≠ "") (hm : step.phase ≠ Merging)
@@ -499,7 +504,9 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     rw [htasks] at hu
     rcases set_cases hd hti hu with rfl | ⟨-, hne⟩
     · rcases hlu.2.2 with hne | ⟨o, ho, hot, hop, hor⟩
-      · exact hne rfl
+      · have hw : ({ s.tasks.getD ti default with wait := WaitAgent } : Task).wait = WaitAgent := rfl
+        rw [hw] at hne
+        exact absurd hne (by decide)
       · rw [howed, List.mem_filter] at ho
         have hor' : o.role = step.role := by
           rw [hor]
@@ -617,7 +624,7 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   · -- the step reserves no agent: no occupant is recorded
     simp only [Bool.not_true, Bool.false_or, hg, ↓reduceIte] at hra
     have hnores : ¬ Reserves S t := by
-      rintro ⟨h1, -, h3, h4, h5⟩
+      rintro ⟨h1, -, h3, h4, h5, -⟩
       rw [hstep] at h4 h5
       simp only at h4 h5
       rw [claimOf_frame harch, hclaim] at h3
@@ -743,9 +750,9 @@ theorem handoff_keeps_one_live_start (s : State) (e : Event) (he : e.kind = Even
 /-! ## The case the contract excludes: a snapshot that leaves y out
 
 Tasks y (`a`) and w (`b`) stand at their implementer steps under one claim agent (`i`). y's start is handed while
-the agent is free and the core AwaitAgentRepeat.owes it. Then w's start is handed. On the snapshot the loader gives, y is an
+the agent is free and the core owes it. Then w's start is handed. On the snapshot the loader gives, y is an
 occupant and w waits behind it (`snapshot_with_y_holds`). On a snapshot that leaves y out, every hypothesis of
-`handoff_keeps_one_live_start` holds but `RunningSnapshot`, and the copy AwaitAgentRepeat.owes w a start too: two live starts of one
+`handoff_keeps_one_live_start` holds but `RunningSnapshot`, and the copy owes w a start too: two live starts of one
 agent (`snapshot_without_y_breaks`). -/
 
 namespace SnapshotFault
@@ -785,7 +792,7 @@ theorem snapshot_with_y_by_theorem : OneLiveStartPerAgent (step withY handW).1 :
       Or.inr (by decide +kernel)⟩).2
 
 /-- The fault: without y in the snapshot, the occupants are apart (there are none) but the contract fails, and the
-copy AwaitAgentRepeat.owes w a start under y's agent: two live starts of agent `i`. -/
+copy owes w a start under y's agent: two live starts of agent `i`. -/
 theorem snapshot_without_y_breaks :
     (withoutY.tasks.map (·.id)).Nodup ∧ OccupantsApartBut withoutY "b" ∧ ¬ RunningSnapshot withoutY ∧
     (step withoutY handW).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧

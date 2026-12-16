@@ -504,6 +504,14 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
 
+/-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
+that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
+agent while another task held it). A task in any wait — for its agent, its children, an attestation or a join — gets
+the refusal alone, and the release of its wait owes a fresh entry. -/
+def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
+  (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
+    (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
+
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -559,10 +567,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       let owed : Owe := { (default : Owe) with
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
         entry := entry.entry, movedBack := entry.movedBack }
-      if owes s.owed r.claim entry then
-        st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
-      else
-        st := owe st EffectOweEntry owed
+      if runsFreeAt s.tasks entry.task entry.place then
+        if owes s.owed r.claim entry then
+          st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
+        else
+          st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)

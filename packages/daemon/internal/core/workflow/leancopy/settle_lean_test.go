@@ -105,6 +105,48 @@ func TestLean_SnapshotFault_snapshot_without_y_breaks(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_without_y_breaks")
 }
 
+var startAgentStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentStep",
+	"Workflow.StartAgentStep.entered_quiet", "Workflow.StartAgentStep.entered_started",
+	"Workflow.StartAgentStep.move_entry_keeps", "Workflow.StaleEntry.stale_entry_waiting_refused",
+	"Workflow.StaleEntry.stale_entry_attestation_refused", "Workflow.StaleEntry.stale_entry_children_refused",
+	"Workflow.StaleEntry.stale_entry_running_reowes")
+
+func TestLean_StartAgentStep_entered_quiet(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StartAgentStep.entered_quiet")
+}
+func TestLean_StartAgentStep_entered_started(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StartAgentStep.entered_started")
+}
+func TestLean_StartAgentStep_move_entry_keeps(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StartAgentStep.move_entry_keeps")
+}
+func TestLean_StaleEntry_stale_entry_waiting_refused(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_waiting_refused")
+}
+func TestLean_StaleEntry_stale_entry_attestation_refused(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_attestation_refused")
+}
+func TestLean_StaleEntry_stale_entry_children_refused(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_children_refused")
+}
+func TestLean_StaleEntry_stale_entry_running_reowes(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_running_reowes")
+}
+
+var staleEntryReowes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StaleEntryReowes",
+	"Workflow.Faults.StaleEntryReowes.fires", "Workflow.Faults.StaleEntryReowes.refutes",
+	"Workflow.Faults.StaleEntryReowes.control")
+
+func TestLean_Faults_StaleEntryReowes_fires(t *testing.T) {
+	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.fires")
+}
+func TestLean_Faults_StaleEntryReowes_refutes(t *testing.T) {
+	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.refutes")
+}
+func TestLean_Faults_StaleEntryReowes_control(t *testing.T) {
+	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.control")
+}
+
 var startAlwaysWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartAlwaysWaits",
 	"Workflow.Faults.StartAlwaysWaits.fires", "Workflow.Faults.StartAlwaysWaits.control",
 	"Workflow.Faults.StartAlwaysWaits.refutes")
