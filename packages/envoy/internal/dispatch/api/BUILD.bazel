@@ -2045,8 +2045,13 @@ go_test(
         "resources:memory:7500",
         "slow",
     ],  # keep
-    # The go the database-skip count lists the package with.
-    tools = ["go"],  # keep
+    # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
+    # packages/contracts' schema; go, whose test2json the database-skip check runs.
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+    ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs, over api_test_inner, the go_test this
     # target runs with its tools).
@@ -2243,7 +2248,11 @@ go_test_part(
         "resources:memory:7500",
         "slow",
     ],
-    tools = ["go"],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+    ],
 )
 
 # keep
@@ -2263,6 +2272,8 @@ go_test_part(
         "slow",
     ],
     tools = [
+        "bun",
+        "bun_checkout",
         "go",
         "postgresql",
     ],
