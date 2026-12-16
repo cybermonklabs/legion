@@ -18026,6 +18026,10 @@ console.log(JSON.stringify(args));
     const registrations: unknown[] = [];
     const replies: unknown[] = [];
     const replyPosted = Promise.withResolvers<void>();
+    const asking = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<{ readonly replyText: string }>();
+    const unrelatedReply = Promise.withResolvers<string>();
+    const unrelatedInbox = "_INBOX.relay.unrelated";
     const calls: string[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
@@ -18056,13 +18060,18 @@ console.log(JSON.stringify(args));
         runEphemeralTurn: async ({ promptText }) => {
           calls.push("runEphemeralTurn");
           asked.push(promptText);
-          return { replyText: "Yes, ship it." };
+          asking.resolve();
+          return answer.promise;
         },
       }
     );
     const agent = natsState.controls.get("notifications.agent.ses_target");
     if (agent === undefined) throw new Error("agent subject was not subscribed");
-    natsState.onPublish = (subject) => calls.push(`publish ${subject}`);
+    natsState.onPublish = (subject) => {
+      const body = new TextDecoder().decode(natsState.published.at(-1)?.data);
+      if (subject === "_INBOX.btw") calls.push(`publish ${subject} ${body}`);
+      if (subject === unrelatedInbox) unrelatedReply.resolve(body);
+    };
     agent.push(
       JSON.stringify({
         event_id: "dispatch-btw",
@@ -18077,6 +18086,19 @@ console.log(JSON.stringify(args));
       }),
       "_INBOX.btw"
     );
+    await settled("the BTW's ephemeral turn to start", asking.promise);
+    // Every session in this process publishes through the one NATS stand-in, so another frame's
+    // relay answer can land while the side turn runs: a frame another row's session still holds
+    // answers `progress` every 20 s. The listener's probe makes one such answer now, and `calls`
+    // reads only this frame's inbox.
+    const relay = natsState.controls.get(deliverSubject("ses_target"));
+    if (relay === undefined) throw new Error("relay subject was not subscribed");
+    relay.push("", unrelatedInbox, { [RelayHeader.probe]: "1" });
+    const unrelated = await settled("the unrelated relay probe's answer", unrelatedReply.promise);
+    expect(unrelated).toBe("done");
+    expect(calls).toEqual(["publish _INBOX.btw received", "runEphemeralTurn"]);
+    expect(replies).toEqual([]);
+    answer.resolve({ replyText: "Yes, ship it." });
     await replyPosted.promise;
 
     // The host sends the prompt as given, so the question goes out in the /btw wrapper.
@@ -18090,11 +18112,9 @@ console.log(JSON.stringify(args));
       },
     ]);
     expect(registrations).toMatchObject([{ capabilities: ["aside", "btw", "steer"] }]);
-    // The frame reaches the session on its relay subject, which it answers `received` at decode;
-    // the BTW then goes straight to the ephemeral question and the Dispatch reply, and the
-    // relay's `done` follows once the attempt is recorded.
+    // The relay's `done` follows the reply, once the take is recorded.
     expect(calls).toEqual([
-      "publish _INBOX.btw",
+      "publish _INBOX.btw received",
       "runEphemeralTurn",
       "fetch /api/v1/messages/11111111-1111-4111-8111-111111111111/reply",
     ]);
