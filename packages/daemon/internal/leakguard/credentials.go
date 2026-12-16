@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -37,10 +38,10 @@ import (
 //
 // It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
 // never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
-// cannot exempt one of its own lines. A release whose global or curl-auth-user allowlist regexes
-// are not the ones pinned (pinReleaseAllowlists), or a set that passes one of credentialCanaries,
-// is an error, so a release that adds, drops or changes one of those regexes is read before it
-// ships.
+// cannot exempt one of its own lines. A release whose global or curl-auth-user allowlist regexes,
+// or whose allowlists of the global set or of any rule, are not the ones pinned
+// (pinReleaseAllowlists), or a set that passes one of credentialCanaries, is an error, so a release
+// that adds, drops or changes an allowlist, a regex or a stopword is read before it ships.
 func CredentialRules() (*RuleSet, error) {
 	rules, err := LoadRules([]byte(config.DefaultConfig + dispatchAgentTokenRule))
 	if err != nil {
@@ -170,18 +171,105 @@ func releaseCurlAuthUserRegexes() []string {
 }
 
 // pinReleaseAllowlists is an error where the regexes of cfg's global allowlists, or of its
-// curl-auth-user's allowlists, are not exactly releaseGlobalRegexes or releaseCurlAuthUserRegexes:
-// a release that adds, drops or changes one is read before it ships, since a regex it adds
-// unanchored would allow what the anchors above refuse.
+// curl-auth-user's allowlists, are not exactly releaseGlobalRegexes or releaseCurlAuthUserRegexes,
+// or where the allowlists of the global set or of any rule are not the ones releaseAllowlistDigests
+// pins: a release that adds, drops or changes an allowlist, a regex or a stopword is read before it
+// ships, since what it adds would allow what the anchors above, or a rule, refuse.
 func pinReleaseAllowlists(cfg config.Config) error {
 	if err := pinRegexes("gitleaks' global allowlists", cfg.Allowlists, releaseGlobalRegexes); err != nil {
 		return err
 	}
-	return pinRegexes("the allowlists of gitleaks' rule curl-auth-user", cfg.Rules["curl-auth-user"].Allowlists, releaseCurlAuthUserRegexes())
+	if err := pinRegexes("the allowlists of gitleaks' rule curl-auth-user", cfg.Rules["curl-auth-user"].Allowlists, releaseCurlAuthUserRegexes()); err != nil {
+		return err
+	}
+	return pinAllowlistDigests(cfg)
 }
 
-// pinRegexes is an error naming the regexes allowlists hold beside want and those of want they do
-// not hold, where they hold other than each of want once.
+// releaseAllowlistDigests is the allowlistDigest of the global allowlists, under "", and of each
+// rule's allowlists, under its id, in the release packages/daemon/go.mod pins; a rule it does not
+// name has none.
+var releaseAllowlistDigests = map[string]string{
+	"":                       "590fa8abd8e3fca43ba91db8010a3d9b3cd41a025bf306c8c80bc2549af9a647",
+	"aws-access-token":       "03834869aeaa4c5042c73d4b3fedf4a602493e83ca7b3843c89b0e1fedf774f2",
+	"curl-auth-user":         "dba3832337914886247ec2ab4c45782fc44c7af4b26f8878b4a5e317b377981f",
+	"gcp-api-key":            "f0222198eb056318f0fe0e09b64e122c8acb5023d2c809d3d6a68ede3c39b599",
+	"generic-api-key":        "430bd02535259d4b926af198a920ce5f2bcb5d029785b690deb691c007f1bb2e",
+	"github-app-token":       "520276ee531931d5ec7e9ca404cabeab28f656a3cc3df05ea30e8871694bc2b4",
+	"github-pat":             "520276ee531931d5ec7e9ca404cabeab28f656a3cc3df05ea30e8871694bc2b4",
+	"kubernetes-secret-yaml": "20504822218a0b548ed951582f35bc928bc46af1131d448f7eaf6a03ae5310e6",
+	"nuget-config-password":  "65b9203466f4ae8df3c0300247684702c4b2ba226b29c24a06c91c8943f59769",
+	"vault-service-token":    "3fd1169de19efb859877afb7eaf4b6bddebb227901ddc7c620b75efee48e2457",
+}
+
+// allowlistDigest is a SHA-256, in hexadecimal, of what allowlists allow: each one's condition,
+// target, regexes, stopwords, paths and commits, each list sorted and the allowlists sorted, so an
+// order change is no change.
+func allowlistDigest(allowlists []*config.Allowlist) string {
+	sources := func(regexes []*regexp.Regexp) []string {
+		var each []string
+		for _, re := range regexes {
+			each = append(each, re.String())
+		}
+		return slices.Sorted(slices.Values(each))
+	}
+	var each []string
+	for _, allowlist := range allowlists {
+		each = append(each, fmt.Sprintf("condition %v\ntarget %q\nregexes %q\nstopwords %q\npaths %q\ncommits %q",
+			allowlist.MatchCondition, allowlist.RegexTarget, sources(allowlist.Regexes),
+			slices.Sorted(slices.Values(allowlist.StopWords)), sources(allowlist.Paths),
+			slices.Sorted(slices.Values(allowlist.Commits))))
+	}
+	slices.Sort(each)
+	sum := sha256.Sum256([]byte(strings.Join(each, "\n\x00\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// heldAllowlistDigests is the allowlistDigest of cfg's global allowlists, under "", and of the
+// allowlists of each of its rules that has any, under its id.
+func heldAllowlistDigests(cfg config.Config) map[string]string {
+	held := map[string]string{}
+	if len(cfg.Allowlists) > 0 {
+		held[""] = allowlistDigest(cfg.Allowlists)
+	}
+	for id, rule := range cfg.Rules {
+		if len(rule.Allowlists) > 0 {
+			held[id] = allowlistDigest(rule.Allowlists)
+		}
+	}
+	return held
+}
+
+// pinAllowlistDigests is an error naming every rule, and the global allowlists, whose allowlists
+// in cfg are not the ones releaseAllowlistDigests pins.
+func pinAllowlistDigests(cfg config.Config) error {
+	held := heldAllowlistDigests(cfg)
+	var changed []string
+	for id := range maps.Keys(held) {
+		if held[id] != releaseAllowlistDigests[id] {
+			changed = append(changed, id)
+		}
+	}
+	for id := range maps.Keys(releaseAllowlistDigests) {
+		if _, ok := held[id]; !ok {
+			changed = append(changed, id)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	slices.Sort(changed)
+	for i, id := range changed {
+		if id == "" {
+			changed[i] = "the global allowlists"
+		} else {
+			changed[i] = "rule " + id
+		}
+	}
+	return fmt.Errorf("gitleaks' allowlists of %s are not the ones this package pins", strings.Join(changed, ", "))
+}
+
+// pinRegexes is an error naming the regexes allowlists hold beside want, those of want they do not
+// hold, and those they hold more than once, where they hold other than each of want once.
 func pinRegexes(what string, allowlists []*config.Allowlist, want []string) error {
 	var held []string
 	for _, allowlist := range allowlists {
@@ -194,7 +282,13 @@ func pinRegexes(what string, allowlists []*config.Allowlist, want []string) erro
 	}
 	added := slices.DeleteFunc(slices.Clone(held), func(re string) bool { return slices.Contains(want, re) })
 	dropped := slices.DeleteFunc(slices.Clone(want), func(re string) bool { return slices.Contains(held, re) })
-	return fmt.Errorf("%s hold %d regexes where this package pins %d: added %q, dropped %q", what, len(held), len(want), added, dropped)
+	var repeated []string
+	for i, re := range held {
+		if slices.Contains(held[:i], re) && !slices.Contains(repeated, re) {
+			repeated = append(repeated, re)
+		}
+	}
+	return fmt.Errorf("%s hold %d regexes where this package pins %d: added %q, dropped %q, repeated %q", what, len(held), len(want), added, dropped, repeated)
 }
 
 // anchorGlobalBooleanValue puts wholeBooleanValue in place of globalBooleanValue in cfg's global
@@ -218,10 +312,11 @@ func anchorGlobalBooleanValue(cfg *config.Config) error {
 const curlPlaceholderPassword = `[^:]+:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)`
 
 // curlUser is a curl -u user that is no token: it holds a character no hexadecimal token holds, or
-// is shorter than 20 characters, and the quotes of a quoted user or pair may stand round it. A
-// user of 20 or more hexadecimal digits (and dashes, as a UUID writes them) is a credential
-// whatever its password, which gitleaks' allowlists, reading any user, pass.
-const curlUser = `['"]?(?:[^:'"]*[^0-9A-Fa-f:'"-][^:'"]*|[0-9A-Fa-f-]{1,19})['"]?`
+// is shorter than 20 characters, empty among them, as Azure DevOps writes a token as the password
+// (`":$PAT"`), and the quotes of a quoted user or pair may stand round it. A user of 20 or more
+// hexadecimal digits (and dashes, as a UUID writes them) is a credential whatever its password,
+// which gitleaks' allowlists, reading any user, pass.
+const curlUser = `['"]?(?:[^:'"]*[^0-9A-Fa-f:'"-][^:'"]*|[0-9A-Fa-f-]{0,19})['"]?`
 
 // wholeCurlPlaceholderPassword allows those placeholders only as the whole password, after a user
 // that is no token. The secret the rule takes is the user, a colon and the password, with the
@@ -239,14 +334,15 @@ var curlTokenWithOAuthPassword = regexp.MustCompile(`^['"]?\$\{?\w+\}?:x-oauth-b
 const curlVariablePassword = `['"]?[^:]+['"]?:['"]?\$(?:\d|\w+|\{(?:\d|\w+)})['"]?`
 
 // wholeCurlVariablePassword allows a password that is only a reference the shell expands, $NAME,
-// ${NAME}, or a positional $1 or ${1}, after a user that is no token, where no single quote ends
+// ${NAME}, or a positional $1 or ${12}, after a user that is no token, where no single quote ends
 // the password: unquoted or in double quotes.
-var wholeCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:"?\$(?:\d|[A-Za-z_]\w*|\{(?:\d|[A-Za-z_]\w*)\})"?$`)
+var wholeCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:"?\$(?:\d|[A-Za-z_]\w*|\{(?:\d+|[A-Za-z_]\w*)\})"?$`)
 
 // quotedCurlVariablePassword allows, in single quotes too, where the shell writes $ as it is, a
 // password in only the forms gitleaks' global allowlist reads as a placeholder: $NAME in one case,
-// ${NAME}, $1 or ${1}.
-var quotedCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:['"]?\$(?:\d+|\{\d+\}|[A-Z_]+|[a-z_]+|\{(?:[A-Z_]+|[a-z_]+)\})['"]?$`)
+// ${NAME}, $1 or ${12}. Unbraced, a shell reads one digit as the positional, so `$31415` is $3 and
+// the literal 1415.
+var quotedCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:['"]?\$(?:\d|\{\d+\}|[A-Z_]+|[a-z_]+|\{(?:[A-Z_]+|[a-z_]+)\})['"]?$`)
 
 // curlPlaceholderPairs are the other allowlist regexes gitleaks' rule curl-auth-user ships, each for
 // a user and a password that are both placeholders: <user>:<password> or <user:password>,

@@ -4,7 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/zricethezav/gitleaks/v8/config"
@@ -126,11 +129,13 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *
 // gitleaks' rule curl-auth-user ships an allowlist for a password that is a variable reference
 // ($NAME, ${NAME}, a positional $1) with no anchor after it, so it allows any password that starts
 // with $ and a word character, such as `$3cr3t…`. The credential rules refuse such a password,
-// bare and in single quotes, as gitleaks' default rules alone pass it.
+// bare, in single quotes and as a run of digits in double quotes, as gitleaks' default rules alone
+// pass it: unbraced, a shell reads one digit as the positional, so `$31415…` is $3 and the literal
+// rest. A positional passes as one digit unbraced, `$1`, or any digits braced, `${12}`.
 func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsLikeAVariable(t *testing.T) {
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	password := "$3cr3t" + hashRun("a curl password that starts like a variable")
-	for _, form := range []string{"admin:" + password, "'admin:" + password + "'"} {
+	for _, form := range []string{"admin:" + password, "'admin:" + password + "'", `"admin:$31415926535"`} {
 		t.Run(form[:min(len(form), 10)], func(t *testing.T) {
 			// The flag and its word are split, so no line of this file gives curl a credential
 			// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
@@ -150,6 +155,11 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsLikeAVariable(t *tes
 				t.Errorf("the credentials form found %v, want %v", found, want)
 			}
 		})
+	}
+	for _, form := range []string{"deploy:$1", `"deploy:$1"`, "'deploy:$1'", "deploy:${12}", `"deploy:${12}"`, "'deploy:${12}'"} {
+		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+form+" https://api.example/v1\n"); err != nil {
+			t.Errorf("CheckCredentials of curl -u %s = %v, want it cleared", form, err)
+		}
 	}
 }
 
@@ -200,8 +210,9 @@ func TestTheCredentialRulesRefuseACurlPairThatOnlyStartsWithPlaceholders(t *test
 
 // A curl -u user that is a token, 20 or more hexadecimal digits or a GitHub token, is refused
 // with a placeholder, variable or bracketed password: gitleaks' allowlists for those passwords read
-// any user, so they pass the token. A user that is a word, or shorter than 20 hexadecimal digits,
-// passes with the same passwords.
+// any user, so they pass the token. A user that is a word, shorter than 20 hexadecimal digits, or
+// empty, as Azure DevOps writes a token as the password (`":$PAT"`), passes with the same
+// passwords.
 func TestTheCredentialRulesRefuseATokenAsTheCurlUser(t *testing.T) {
 	sum := sha256.Sum256([]byte("a token as the curl user"))
 	for _, user := range []string{hex.EncodeToString(sum[:20]), "ghp_" + hex.EncodeToString(sum[:18])} {
@@ -213,7 +224,10 @@ func TestTheCredentialRulesRefuseATokenAsTheCurlUser(t *testing.T) {
 			}
 		}
 	}
-	for _, form := range []string{"deploy:x", "deadbeef:changeme", "ci-bot:$PASS", `"deploy:[password]"`} {
+	for _, form := range []string{
+		"deploy:x", "deadbeef:changeme", "ci-bot:$PASS", `"deploy:[password]"`,
+		`":$PAT"`, `":${AZURE_DEVOPS_PAT}"`, `":[token]"`,
+	} {
 		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+form+" https://api.example/v1\n"); err != nil {
 			t.Errorf("CheckCredentials of curl -u %s = %v, want it cleared", form, err)
 		}
@@ -305,7 +319,8 @@ func TestTheCredentialRulesFailWhereTheReleaseHoldsNoAllowlistTheyAnchor(t *test
 
 // The credential rules pin every regex of gitleaks' global allowlists and of curl-auth-user's
 // allowlists: a release that adds one, such as an unanchored `[^:]+:hunter` that no canary covers,
-// drops one or holds one twice is an error. The control is the release this module links.
+// drops one or holds one twice is an error, which names the regex. The control is the release this
+// module links.
 func TestTheCredentialRulesPinTheReleaseAllowlistRegexes(t *testing.T) {
 	if err := pinReleaseAllowlists(defaultRulesAlone(t).detector.Config); err != nil {
 		t.Fatalf("pinning the linked release's allowlists = %v, want them as pinned", err)
@@ -314,21 +329,21 @@ func TestTheCredentialRulesPinTheReleaseAllowlistRegexes(t *testing.T) {
 		return &config.Allowlist{Regexes: []*regexp.Regexp{regexp.MustCompile(source)}}
 	}
 	for _, tc := range []struct {
-		name   string
-		change func(cfg *config.Config)
+		name, regex string
+		change      func(cfg *config.Config)
 	}{
-		{"a curl-auth-user regex added", func(cfg *config.Config) {
+		{"a curl-auth-user regex added", `[^:]+:hunter`, func(cfg *config.Config) {
 			rule := cfg.Rules["curl-auth-user"]
 			rule.Allowlists = append(slices.Clone(rule.Allowlists), extra(`[^:]+:hunter`))
 			cfg.Rules["curl-auth-user"] = rule
 		}},
-		{"a global regex added", func(cfg *config.Config) {
+		{"a global regex added", `^hunter`, func(cfg *config.Config) {
 			cfg.Allowlists = append(slices.Clone(cfg.Allowlists), extra(`^hunter`))
 		}},
-		{"a global regex held twice", func(cfg *config.Config) {
+		{"a global regex held twice", releaseGlobalRegexes[1], func(cfg *config.Config) {
 			cfg.Allowlists = append(slices.Clone(cfg.Allowlists), extra(releaseGlobalRegexes[1]))
 		}},
-		{"a curl-auth-user regex dropped", func(cfg *config.Config) {
+		{"a curl-auth-user regex dropped", curlPlaceholderPassword, func(cfg *config.Config) {
 			rule := cfg.Rules["curl-auth-user"]
 			rule.Allowlists = nil
 			cfg.Rules["curl-auth-user"] = rule
@@ -337,10 +352,99 @@ func TestTheCredentialRulesPinTheReleaseAllowlistRegexes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := defaultRulesAlone(t).detector.Config
 			tc.change(&cfg)
-			if err := pinReleaseAllowlists(cfg); err == nil {
-				t.Errorf("pinning a release with %s answered no error", tc.name)
+			err := pinReleaseAllowlists(cfg)
+			if err == nil {
+				t.Fatalf("pinning a release with %s answered no error", tc.name)
+			}
+			if !strings.Contains(err.Error(), strconv.Quote(tc.regex)) {
+				t.Errorf("pinning a release with %s = %v, want the error to name %q", tc.name, err, tc.regex)
 			}
 		})
+	}
+}
+
+// Every allowlist of the release, the global ones and each rule's, is pinned by a digest per rule:
+// a release that adds a regex to generic-api-key's allowlists (`hunter`, which then passes
+// `API_KEY=hunter…`), adds a stopword, or gives an allowlist to a rule that has none is an error
+// naming the rule. Reordering a rule's allowlists or an allowlist's regexes is no change. The
+// control is the release this module links.
+func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
+	if err := pinReleaseAllowlists(defaultRulesAlone(t).detector.Config); err != nil {
+		t.Fatalf("pinning the linked release's allowlists = %v, want them as pinned", err)
+	}
+	rebuilt := func(allowlist *config.Allowlist, regexes []*regexp.Regexp, stopWords []string) *config.Allowlist {
+		return &config.Allowlist{
+			Description:    allowlist.Description,
+			MatchCondition: allowlist.MatchCondition,
+			Commits:        allowlist.Commits,
+			Paths:          allowlist.Paths,
+			RegexTarget:    allowlist.RegexTarget,
+			Regexes:        regexes,
+			StopWords:      stopWords,
+		}
+	}
+	changeRule := func(cfg *config.Config, id string, change func([]*config.Allowlist) []*config.Allowlist) {
+		rule := cfg.Rules[id]
+		rule.Allowlists = change(slices.Clone(rule.Allowlists))
+		cfg.Rules[id] = rule
+	}
+	ruleWithNone := ""
+	for _, id := range slices.Sorted(maps.Keys(defaultRulesAlone(t).detector.Config.Rules)) {
+		if len(defaultRulesAlone(t).detector.Config.Rules[id].Allowlists) == 0 {
+			ruleWithNone = id
+			break
+		}
+	}
+	for _, tc := range []struct {
+		name, names string
+		change      func(cfg *config.Config)
+	}{
+		{"a regex added to generic-api-key", "generic-api-key", func(cfg *config.Config) {
+			changeRule(cfg, "generic-api-key", func(allowlists []*config.Allowlist) []*config.Allowlist {
+				return append(allowlists, &config.Allowlist{Regexes: []*regexp.Regexp{regexp.MustCompile(`hunter`)}})
+			})
+		}},
+		{"a stopword added to generic-api-key", "generic-api-key", func(cfg *config.Config) {
+			changeRule(cfg, "generic-api-key", func(allowlists []*config.Allowlist) []*config.Allowlist {
+				at := slices.IndexFunc(allowlists, func(allowlist *config.Allowlist) bool { return len(allowlist.StopWords) > 0 })
+				allowlists[at] = rebuilt(allowlists[at], allowlists[at].Regexes, append(slices.Clone(allowlists[at].StopWords), "hunter"))
+				return allowlists
+			})
+		}},
+		{"an allowlist given to " + ruleWithNone, ruleWithNone, func(cfg *config.Config) {
+			changeRule(cfg, ruleWithNone, func(allowlists []*config.Allowlist) []*config.Allowlist {
+				return append(allowlists, &config.Allowlist{StopWords: []string{"hunter"}})
+			})
+		}},
+		{"a stopword added to the global allowlist", "the global allowlists", func(cfg *config.Config) {
+			cfg.Allowlists = slices.Clone(cfg.Allowlists)
+			cfg.Allowlists[0] = rebuilt(cfg.Allowlists[0], cfg.Allowlists[0].Regexes, append(slices.Clone(cfg.Allowlists[0].StopWords), "hunter"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := defaultRulesAlone(t).detector.Config
+			tc.change(&cfg)
+			err := pinReleaseAllowlists(cfg)
+			if err == nil {
+				t.Fatalf("pinning a release with %s answered no error", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.names) {
+				t.Errorf("pinning a release with %s = %v, want the error to name %s", tc.name, err, tc.names)
+			}
+		})
+	}
+	reordered := defaultRulesAlone(t).detector.Config
+	changeRule(&reordered, "curl-auth-user", func(allowlists []*config.Allowlist) []*config.Allowlist {
+		slices.Reverse(allowlists)
+		for i, allowlist := range allowlists {
+			regexes := slices.Clone(allowlist.Regexes)
+			slices.Reverse(regexes)
+			allowlists[i] = rebuilt(allowlist, regexes, allowlist.StopWords)
+		}
+		return allowlists
+	})
+	if err := pinReleaseAllowlists(reordered); err != nil {
+		t.Errorf("pinning a release with curl-auth-user's allowlists and regexes reordered = %v, want no change", err)
 	}
 }
 
