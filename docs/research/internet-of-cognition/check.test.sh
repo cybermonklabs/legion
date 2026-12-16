@@ -6370,6 +6370,33 @@ for shape in one-subagent self-replied; do
         "^FAIL replay-command: i-skills-run ran '.*accord-skills-run\\.sh\" --max-cost 11 .*' and its output does not meet \\{\"one_of\":\\[\"locked\"\\]\\}: locked, fewer distinct accord-receiver subagents than specialists in convene \\(1 of 2\\), frame_0 \\(1 of 2\\), frame_1 \\(1 of 2\\), ground \\(1 of 2\\), verify \\(1 of 2\\) \$" "$out"
 done
 
+# 252. The deployment repository is read only at a github.com url. --replay exports
+# IOC_DEPLOYMENT_REPO, the <owner>/<name> of the url sources.json pins for the entry deployment,
+# before it writes a GitHub header file or reads that repository, and a url that names no
+# repository on github.com leaves no repository to read, so the run cannot run, exit 2, naming
+# the entry, and prints no FAIL. The case runs --replay over a copy of claims.jsonl, env.sh and
+# sources.json whose entry deployment holds the url https://example.invalid/x, with Dispatch and
+# every proxy at a port nothing answers, so a gate that went on past the refusal would end at its
+# read of GitHub instead. That read is the case's own plant, as is the refusal, so the run's
+# reason is read as planted when it is either, and a run that ends at GitHub fails the case
+# rather than reading as one that could not run.
+deployment_url="$(admitted_copy deployment-url)"
+jq '(.private_repositories[] | select(.name == "deployment") | .url) = "https://example.invalid/x"' \
+    "$HERE/sources.json" >"$deployment_url/sources.json"
+[ "$(jq -r '.private_repositories[] | select(.name == "deployment") | .url' "$deployment_url/sources.json")" = https://example.invalid/x ] || {
+    printf 'FAIL the deployment url could not be planted in a copy of sources.json\n'
+    exit 1
+}
+out="$(IOC_EVIDENCE="$deployment_url" DISPATCH_URL=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 no_proxy='' NO_PROXY='' stubbed_replay "$HERE/check.sh")"
+url_case="--replay whose sources.json pins the deployment repository at a url that is no github.com repository cannot run, exit 2, naming the entry, and prints no FAIL"
+if grep -q '^FAIL' "$out/text"; then
+    case_failed "$url_case" "$(grep '^FAIL' "$out/text" | head -2 | tr '\n' ' ')"
+else
+    ending_result "$url_case" 2 \
+        "^check\\.sh cannot run --replay: sources\\.json's private_repositories entry deployment names no url https://github\\.com/<owner>/<name>\\.\$" "$out" \
+        "^check\\.sh cannot run --replay: (sources\\.json's private_repositories entry deployment|GitHub)"
+fi
+
 # ==== the summary of check.test.sh begins below this line, where cases_copy cuts it ====
 CASES_SUMMARY=1
 run_ending cases

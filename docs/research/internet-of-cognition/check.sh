@@ -2264,25 +2264,25 @@ prepare_env() {
 #   &&                               220  runs the next pipeline when this one exits 0
 #   ||                                 9  runs the next pipeline when this one fails
 #   |                                472  joins the commands of a pipeline
-#   ;                                 73  ends a pipeline
+#   ;                                 76  ends a pipeline
 #   newline                            3  an unquoted newline, ending a pipeline as ; does
-#   >                                  8  writes the output to a file
+#   >                                  9  writes the output to a file
 #   2>                                23  writes the error output to a file
 #   2>&1                               6  sends the error output where the output goes
-#   {                                 28  opens a group
-#   }                                 28  closes a group
+#   {                                 29  opens a group
+#   }                                 29  closes a group
 #   (                                  2  opens a subshell
 #   )                                  2  closes a subshell
-#   for                               21  opens a for loop
-#   in                                21  comes before a for loop's words
-#   do                                21  comes before a for loop's body
-#   done                              21  closes a for loop
+#   for                               24  opens a for loop
+#   in                                24  comes before a for loop's words
+#   do                                24  comes before a for loop's body
+#   done                              24  closes a for loop
 #   simple command                   658  a command word and its arguments
 #   pipeline                         472  two or more commands joined by |
 #   list                             257  two or more pipelines joined by ;, &&, || or newline
-#   group                             28  { list; }, whose status is its last command's
+#   group                             29  { list; }, whose status is its last command's
 #   subshell                           2  ( list ), whose status is its last command's
-#   for loop                          21  for NAME in words; do list; done
+#   for loop                          24  for NAME in words; do list; done
 #   assignment before a command       30  NAME=value, set in that command's environment
 #   assignment alone                   6  NAME=value with no command word
 #   command substitution in a word    12  $( ) in a word, its code admitted by this table
@@ -2292,40 +2292,40 @@ prepare_env() {
 #   assigns UV_REQUIRE_HASHES          4  0, before a uv pip install of local sources alone
 #   assigns VIRTUAL_ENV                3  a name the rows assign
 #   assigns W                          1  a name the rows assign
-#   assigns c                          7  a name the rows assign
+#   assigns c                          4  a name the rows assign
 #   assigns f                          6  a name the rows assign
 #   assigns g                          1  a name the rows assign
 #   assigns m                          1  a name the rows assign
-#   assigns n                          6  a name the rows assign
+#   assigns n                         12  a name the rows assign
 #   assigns o                          1  a name the rows assign
 #   assigns p                          5  a name the rows assign
 #   assigns r                          5  a name the rows assign
-#   program awk                       35  wrapped in a function that records its status
+#   program awk                       34  wrapped in a function that records its status
 #   program cat                       25  wrapped in a function that records its status
 #   program cd                        76  wrapped in a function that records its status
 #   program cmp                        2  wrapped in a function that records its status
 #   program cp                         1  wrapped in a function that records its status
 #   program curl                      35  wrapped in a function that records its status
-#   program cut                        5  wrapped in a function that records its status
+#   program cut                       11  wrapped in a function that records its status
 #   program dispatch                  76  wrapped in a function that records its status
 #   program echo                      31  wrapped in a function that records its status
 #   program git                      378  wrapped in a function that records its status
 #   program go                         2  wrapped in a function that records its status
-#   program grep                     242  wrapped in a function that records its status
+#   program grep                     237  wrapped in a function that records its status
 #   program jq                        76  wrapped in a function that records its status
 #   program mkdir                      1  wrapped in a function that records its status
 #   program mktemp                     1  wrapped in a function that records its status
-#   program printf                    12  wrapped in a function that records its status
+#   program printf                    18  wrapped in a function that records its status
 #   program python3                   38  wrapped in a function that records its status
 #   program rm                         2  wrapped in a function that records its status
-#   program sed                      306  wrapped in a function that records its status
+#   program sed                      312  wrapped in a function that records its status
 #   program sh                         2  wrapped in a function that records its status
-#   program sha256sum                  8  wrapped in a function that records its status
-#   program sort                      33  wrapped in a function that records its status
+#   program sha256sum                 14  wrapped in a function that records its status
+#   program sort                      32  wrapped in a function that records its status
 #   program stat                       2  wrapped in a function that records its status
 #   program tail                       1  wrapped in a function that records its status
 #   program tr                        11  wrapped in a function that records its status
-#   program uniq                      19  wrapped in a function that records its status
+#   program uniq                      18  wrapped in a function that records its status
 #   program uv                         8  wrapped in a function that records its status
 #   program wc                        64  wrapped in a function that records its status
 #   program xargs                      5  wrapped in a function that records its status
