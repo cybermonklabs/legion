@@ -16,12 +16,16 @@ body: |-
   transaction and past every transaction that committed before the pass read the dirty rows,
   whatever login's snapshot was open. Migration 20261216122529 deletes the copies an earlier
   write left unreadable and marks every existing partition dirty, in a transaction of its own that
-  holds no lock a write waits for, and a move of an artifact that is no document queues its
+  takes no lock on the owner tables, only the row locks of the stale copies it deletes, held until
+  it commits, and a move of an artifact that is no document queues its
   comments' and asks' repairs (migration 20261216053206). An owner repair of this release copies
   at most 100 windows a call (meaning_vectors_repair_owner_batch), keeps its queue row until it
-  copies the rest, and goes behind the repairs queued after it after each such call, so a large
-  owner's move finishes within the repair's statement bound without holding the queue;
-  meaning_vectors_repair_owner still copies an owner whole, for the release before this one. A
+  copies the rest, and goes behind the repairs queued after it after each such call (order_at,
+  where seen_at keeps its first observation), so a large owner's move finishes within the repair's
+  statement bound without holding the queue; meaning_vectors_repair_owner still copies an owner
+  whole, for the release before this one. A repair's wait for older transactions of the dispatch
+  login leaves out the prewarm pass's own sessions (application_name dispatch meaning vector
+  pass), whose VACUUMs and prewarms write no copy. A
   repair whose work keeps failing is skipped and logged, and warned of after 10 minutes, so the
   repairs behind it go on. A pass waits for the database's horizon at most once, however many
   partitions are dirty, and logs a partition it leaves busy or held at INFO, warning of one still

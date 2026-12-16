@@ -354,3 +354,71 @@ func TestALargeRepairGoesBehindTheRepairsQueuedAfterIt(t *testing.T) {
 		t.Errorf("after A's repair MVTO holds %d of its 250 copies", a)
 	}
 }
+
+// TestALargeRepairKeepsItsFirstObservation holds the queue's rotation (order_at) apart from the
+// repair's first observation (seen_at), which the wait for older transactions of the dispatch login
+// and the stall warning read: comment A has 250 windows and B one, both moved from LABL into MVTO,
+// queued 11 minutes ago and observed, A first. An ordinary transaction of the dispatch login then
+// begins and stays open, newer than both observations and older than every batch. One owner a pass:
+// the first pass copies A's first 100 windows; the second repairs B, the control that A went behind
+// it; the third copies A's next 100, so the open transaction did not make A unclaimable, and no pass
+// logged the repair as stalled.
+func TestALargeRepairKeepsItsFirstObservation(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read whether a
+	// pass warned of a stalled repair.
+	const (
+		large = "6a6a6a6a-6a6a-46a6-86a6-6a6a6a6a6a6a"
+		small = "6b6b6b6b-6b6b-46b6-86b6-6b6b6b6b6b6b"
+	)
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	copies := commentsOwedToMVTO(t, db, []string{large, small}, []int{250, 1})
+	for _, comment := range []string{large, small} {
+		execFixture(t, ctx, db, "queue the comment's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, comment)
+	}
+	execFixture(t, ctx, db, "queue both 11 minutes ago and observe A's repair, then B's", `update meaning_vectors_owner_repairs
+		set queued_at = clock_timestamp() - interval '11 minutes',
+		    seen_at = clock_timestamp() - case when owner_id = 'comment/' || $1 then interval '2 seconds' else interval '1 second' end`, large)
+	open, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Rollback(ctx)
+	if _, err := open.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	queued := func(comment string) bool {
+		t.Helper()
+		var n int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, comment).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n != 0
+	}
+	logs := captureLogs(t)
+	pass := func() {
+		t.Helper()
+		if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	if a := copies("MVTO", large); a != 100 || !queued(large) {
+		t.Fatalf("after the first pass MVTO holds %d of A's copies and A is queued %t; want its first batch", a, queued(large))
+	}
+	pass()
+	if b := copies("MVTO", small); b != 1 || queued(small) || copies("MVTO", large) != 100 {
+		t.Fatalf("control: after the second pass MVTO holds %d of B's copies, B queued %t, and %d of A's; want B repaired before A's next batch",
+			b, queued(small), copies("MVTO", large))
+	}
+	pass()
+	if a := copies("MVTO", large); a != 200 {
+		t.Errorf("after the third pass, with a transaction open since after A's first observation, MVTO holds %d of A's copies; want its second batch", a)
+	}
+	if logged := logs.String(); strings.Contains(logged, "meaning vector owner repair stalled") {
+		t.Errorf("a pass warned of a stalled repair while A's repair went on: %q", logged)
+	}
+	if err := open.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

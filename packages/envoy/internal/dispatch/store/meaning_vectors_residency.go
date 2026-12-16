@@ -179,6 +179,20 @@ func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningV
 // two processes' passes never VACUUM one partition at once.
 const meaningVectorCleanLock = 8556
 
+// MeaningVectorPassApplicationName is the application_name of the prewarm pass's own sessions:
+// the clean's connection (CleanMeaningVectorPartition), whose VACUUMs run for minutes on a large
+// partition, and the transactions of the partition and rows prewarms. None of them writes an
+// embeddings row or a copy, so the owner repair's wait for older transactions of the dispatch
+// login leaves them out (repairOneMeaningVectorOwner); no other session of Dispatch sets it.
+const MeaningVectorPassApplicationName = "dispatch meaning vector pass"
+
+// SetMeaningVectorPassApplicationName names the transaction tx as one of the prewarm pass's own
+// (MeaningVectorPassApplicationName), until it ends.
+func SetMeaningVectorPassApplicationName(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, MeaningVectorPassApplicationName)
+	return err
+}
+
 // MeaningVectorCleanWait is the longest a pass lets CleanMeaningVectorPartition wait, before the
 // partition's VACUUM, for the transactions in flight when the dirty rows were read to end: the bound
 // of a search's statement, the longest snapshot ordinary traffic holds, so a search that began
@@ -250,6 +264,10 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 		defer mu.Unlock()
 		reports = append(reports, notice.Message)
 	}
+	if config.RuntimeParams == nil {
+		config.RuntimeParams = map[string]string{}
+	}
+	config.RuntimeParams["application_name"] = MeaningVectorPassApplicationName
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return MeaningVectorClean{}, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
@@ -402,7 +420,11 @@ func (s *Store) PrewarmMeaningVectorPartition(ctx context.Context, index Meaning
 		}
 	}
 	var blocks int64
-	err := s.Pool.QueryRow(ctx, `select coalesce(sum(pg_prewarm(r.oid::regclass, 'buffer')), 0)::bigint
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := SetMeaningVectorPassApplicationName(ctx, tx); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select coalesce(sum(pg_prewarm(r.oid::regclass, 'buffer')), 0)::bigint
 		  from pg_index i
 		  join pg_class c on c.oid = i.indrelid
 		  cross join lateral (values (1, c.oid), (2, c.reltoastrelid),
@@ -410,6 +432,7 @@ func (s *Store) PrewarmMeaningVectorPartition(ctx context.Context, index Meaning
 		         (4, i.indexrelid)) r(step, oid)
 		 where i.indexrelid = $1::oid and c.relname = $2 and r.oid is not null and r.oid <> 0
 		   and `+searchIndexReadable, int64(index.Graph.OID), index.Table).Scan(&blocks)
+	})
 	if err != nil {
 		return 0, fmt.Errorf("prewarm meaning vector partition %s: %w", index.Table, err)
 	}

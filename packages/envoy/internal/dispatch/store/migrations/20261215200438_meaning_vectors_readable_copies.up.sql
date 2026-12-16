@@ -37,8 +37,9 @@ create index meaning_vectors_dirty_project_idx on public.meaning_vectors_dirty (
 -- A repair queued before this migration has no queued_xid, so no dirty row names it: every dirty
 -- partition waits for it until it is swept (store.ReadMeaningVectorIndexes). The copies deleted
 -- before this migration are covered by 20261216122529, which follows it and marks every named
--- partition dirty.
-alter table public.meaning_vectors_owner_repairs add column queued_xid xid8, add column swept_at timestamptz;
+-- partition dirty. order_at is the repair's place in the queue once a batch has left windows to
+-- copy (store.RepairMeaningVectorOwners), where seen_at stays its first observation.
+alter table public.meaning_vectors_owner_repairs add column queued_xid xid8, add column swept_at timestamptz, add column order_at timestamptz;
 alter table public.meaning_vectors_owner_repairs alter column queued_xid set default pg_current_xact_id();
 
 -- A document marked deleted (artifact_deletions) is no owner, so its repair removes its copies.

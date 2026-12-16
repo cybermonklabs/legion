@@ -90,6 +90,10 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	// A same-login backend normally exposes xact_start. If it instead has no
 	// readable start but holds a virtual transaction lock, and was not observed
 	// idle, its age is unknown; do not treat that as a drained horizon.
+	// The prewarm pass's own sessions (MeaningVectorPassApplicationName) are left out: they write
+	// no embeddings row and no copy, so no copy a repair makes can race one of theirs, and their
+	// VACUUMs and prewarm reads run for minutes, which would hold every repair observed after they
+	// began for as long.
 	var oldest *time.Time
 	var oldestPID *int32
 	var unknown bool
@@ -101,7 +105,8 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
 	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
 	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-	  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &unknown, &oldestPID); err != nil {
+	  and a.usesysid = (select oid from pg_roles where rolname = session_user)
+	  and a.application_name is distinct from $1`, MeaningVectorPassApplicationName).Scan(&oldest, &unknown, &oldestPID); err != nil {
 		return false, 0, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
 	}
 	if unknown {
@@ -122,11 +127,13 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	var id int64
 	var kind, owner string
 	var overdue bool
+	// The gate reads seen_at, the repair's first observation; the queue's order is order_at, which a
+	// batch that leaves windows to copy moves forward, else seen_at.
 	err = tx.QueryRow(ctx, `select id, kind, owner_id, queued_at < clock_timestamp() - $3::double precision * interval '1 second'
 		from public.meaning_vectors_owner_repairs
 		where seen_at is not null and ($1::timestamptz is null or seen_at < $1::timestamptz)
 		  and id <> all(coalesce($2::bigint[], '{}'::bigint[]))
-		order by seen_at, id limit 1 for update skip locked`, oldest, skipped, meaningVectorRepairFailingAfter.Seconds()).Scan(&id, &kind, &owner, &overdue)
+		order by coalesce(order_at, seen_at), id limit 1 for update skip locked`, oldest, skipped, meaningVectorRepairFailingAfter.Seconds()).Scan(&id, &kind, &owner, &overdue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if oldest != nil {
 			if err := warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil); err != nil {
@@ -145,8 +152,9 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	// the owner that no longer belongs where it stands, so the row is swept after its first call: a
 	// partition the owner left waits for that call alone (swept_at), not for the copies into the
 	// owner's new partition. A call that leaves windows to copy also moves the row behind the queue
-	// (seen_at), so the next claim takes the repairs queued after it before its next batch: one large
-	// owner does not take every pass's budget until it is done.
+	// (order_at), so the next claim takes the repairs queued after it before its next batch: one
+	// large owner does not take every pass's budget until it is done. seen_at keeps the first
+	// observation, so the gate and the stall warning still date the repair from then.
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner_batch($1, $2, $3)`, kind, owner, meaningVectorOwnerRepairWindows); err != nil {
 		if isLockNotAvailable(err) {
 			return false, id, nil
@@ -157,7 +165,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err := tx.QueryRow(ctx, `select public.meaning_vectors_owner_copied($1, $2)`, kind, owner).Scan(&finished); err != nil {
 		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)
 	}
-	step := `update public.meaning_vectors_owner_repairs set swept_at = coalesce(swept_at, clock_timestamp()), seen_at = clock_timestamp() where id = $1`
+	step := `update public.meaning_vectors_owner_repairs set swept_at = coalesce(swept_at, clock_timestamp()), order_at = clock_timestamp() where id = $1`
 	if finished {
 		step = `delete from public.meaning_vectors_owner_repairs where id = $1`
 	}

@@ -290,6 +290,9 @@ func prewarmMeaningVectorRowsBatch(ctx context.Context, database *store.Store, s
 		return 0, "", err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := store.SetMeaningVectorPassApplicationName(ctx, tx); err != nil {
+		return 0, "", err
+	}
 	for _, setting := range []string{"set local enable_hashjoin = off", "set local enable_mergejoin = off", "set local statement_timeout = '60s'"} {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return 0, "", err

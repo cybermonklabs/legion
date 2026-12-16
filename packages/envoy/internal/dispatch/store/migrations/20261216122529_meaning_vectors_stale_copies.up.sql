@@ -9,7 +9,9 @@
 -- its table, held to the end of its transaction: run there, the delete held every write to those tables
 -- behind it for as long as it ran. Here it runs in a transaction of its own that creates no
 -- trigger and alters no table: it takes ROW EXCLUSIVE on meaning_vectors and meaning_vectors_dirty
--- and ACCESS SHARE on the tables meaning_vectors_owner reads, so no read or write waits for it.
+-- and ACCESS SHARE on the tables meaning_vectors_owner reads, so no read or write of those tables
+-- waits for it. A write that deletes one of the stale copies it deletes waits on that copy's row
+-- lock until it commits.
 --
 -- The triggers are in place before it runs, so a write that hides an owner while it runs marks its
 -- own partition dirty and queues its own repair. No search walks a partition before this release's

@@ -825,3 +825,98 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 		})
 	}
 }
+
+// TestThePassesOwnSessionsHoldNoRepair holds the owner repair's wait for older transactions of the
+// dispatch login to leaving out the prewarm pass's own sessions (MeaningVectorPassApplicationName):
+// LABL is dirty, and its clean (CleanMeaningVectorPartition) reaches the partition's VACUUM, which
+// waits on a lock another login holds, so the VACUUM's backend stays in its transaction of the
+// dispatch login. A repair queued and observed while it waits is claimed and done. The control, in
+// the same run: an ordinary transaction of the dispatch login, older than a second repair's
+// observation, still holds that repair until it ends.
+func TestThePassesOwnSessionsHoldNoRepair(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	comment, _ := commentWithAWindow(t, db, "1")
+	execFixture(t, ctx, db, "mark LABL dirty", `insert into meaning_vectors_dirty (project_key) values ('LABL')`)
+	other := otherLogin(t, db)
+	execFixture(t, ctx, db, "let the other login lock LABL's partition", `grant all on all tables in schema public to `+other.Config().User)
+	blocker, err := other.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(ctx)
+	if _, err := blocker.Exec(ctx, `lock table meaning_vectors_p_labl in share update exclusive mode`); err != nil {
+		t.Fatalf("hold LABL's partition against VACUUM: %v", err)
+	}
+	type outcome struct {
+		clean MeaningVectorClean
+		err   error
+	}
+	cleaned := make(chan outcome, 1)
+	index := labelIndex(t, db)
+	go func() {
+		clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+		cleaned <- outcome{clean, err}
+	}()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		var waiting int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where application_name = $1 and `+lockwaittest.WaitingOn("relation")+` and query ilike 'vacuum%meaning_vectors_p_labl%'`,
+			MeaningVectorPassApplicationName).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the clean's VACUUM of LABL's partition never waited on the other login's lock")
+		}
+	}
+	queued := func() bool {
+		t.Helper()
+		var n int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n != 0
+	}
+	repair := func(what string) {
+		t.Helper()
+		execFixture(t, ctx, db, what, `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, comment)
+		if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repair("queue a repair while the pass's VACUUM waits")
+	if queued() {
+		t.Error("a repair observed while the pass's own VACUUM ran is still queued: the pass's session held it")
+	}
+	older, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Rollback(ctx)
+	if _, err := older.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	repair("queue a repair after an ordinary transaction began")
+	if !queued() {
+		t.Error("control: a repair observed after an ordinary transaction of the dispatch login began was claimed while that transaction stayed open")
+	}
+	if err := older.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+		t.Fatal(err)
+	}
+	if queued() {
+		t.Error("control: once the ordinary transaction ended the repair is still queued")
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-cleaned; got.err != nil {
+		t.Fatalf("the clean once the lock was released: %v", got.err)
+	}
+}
