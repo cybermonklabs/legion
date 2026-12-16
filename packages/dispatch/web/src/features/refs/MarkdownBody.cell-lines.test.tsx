@@ -21,6 +21,8 @@ const COPY_CLASS = "proof-cell-line-copy";
 interface Frames {
   /** Runs the animation callbacks asked for so far, as the next frame does before its paint. */
   readonly run: () => void;
+  /** How many times the drawer read `cell`'s words, by the copies it read in it. */
+  readonly reads: (cell: Element) => number;
   readonly restore: () => void;
 }
 
@@ -31,6 +33,7 @@ interface Frames {
  */
 function holdFrames(): Frames {
   const callbacks = new Map<number, FrameRequestCallback>();
+  const reads = new Map<Element, number>();
   let last = 0;
   const request = spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
     last += 1;
@@ -41,11 +44,12 @@ function holdFrames(): Frames {
     callbacks.delete(handle);
   });
   const computed = window.getComputedStyle.bind(window);
-  const style = spyOn(globalThis, "getComputedStyle").mockImplementation((element, pseudo) =>
-    element.classList.contains(COPY_CLASS)
-      ? ({ width: `${(element.textContent?.length ?? 0) * 8}px` } as CSSStyleDeclaration)
-      : computed(element, pseudo)
-  );
+  const style = spyOn(globalThis, "getComputedStyle").mockImplementation((element, pseudo) => {
+    if (!element.classList.contains(COPY_CLASS)) return computed(element, pseudo);
+    const cell = element.closest("td, th");
+    if (cell !== null) reads.set(cell, (reads.get(cell) ?? 0) + 1);
+    return { width: `${(element.textContent?.length ?? 0) * 8}px` } as CSSStyleDeclaration;
+  });
   const box = spyOn(HTMLTableCellElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLTableCellElement) {
       const width = this.isConnected ? 100 : 0;
@@ -62,6 +66,7 @@ function holdFrames(): Frames {
     }
   );
   return {
+    reads: (cell) => reads.get(cell) ?? 0,
     restore: () => {
       request.mockRestore();
       cancel.mockRestore();
@@ -136,7 +141,8 @@ function watchCellPaints(
 
 for (const preserve of [false, true]) {
   test(`a ${preserve ? "preserving" : "replacing"} paint in slices gives each cell its one-line width before the frame that first paints it, and changes none after`, async () => {
-    frames = holdFrames();
+    const held = holdFrames();
+    frames = held;
     const markdown = table(150);
     const tree = displayTree(markdown);
     let tasks: PageTasks | undefined = pageTasks(() => {});
@@ -152,7 +158,7 @@ for (const preserve of [false, true]) {
     );
     try {
       const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
-      const watch = watchCellPaints(body, frames);
+      const watch = watchCellPaints(body, held);
       await watch.painted();
       for (let turn = 0; turn < 400 && body.hasAttribute("data-markdown-pending"); turn += 1) {
         if (!tasks.step()) throw new Error("The page ran out of tasks before the paint was done.");
@@ -170,6 +176,12 @@ for (const preserve of [false, true]) {
           (cell) => (cell as HTMLElement).style.getPropertyValue(CELL_LINE) !== oneLineWidth(cell)
         ).length
       ).toBe(0);
+      // A table filled over several tasks costs no more reads than one drawn whole.
+      const reads = cells.map((cell) => held.reads(cell));
+      expect({ cells: cells.length, reads: reads.reduce((sum, count) => sum + count, 0) }).toEqual({
+        cells: 2 * 151,
+        reads: 2 * 151,
+      });
     } finally {
       tasks?.restore();
       view.unmount();

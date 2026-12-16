@@ -40,6 +40,9 @@ export const CELL_LINE_CLASS = "proof-cell-line";
 /** The class of a copy of a cell's block while it is read. */
 const COPY_CLASS = "proof-cell-line-copy";
 
+/** A table and the parts of it that hold rows and cells. */
+const TABLE_PARTS = "table, thead, tbody, tfoot, tr";
+
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 
 /** Where cells keep their one-line widths: in the cell of a body, in the editor's box. */
@@ -153,8 +156,9 @@ function inBox(node: Node): boolean {
   return element?.closest(`.${CELL_LINE_CLASS}`) != null;
 }
 
-/** Puts in the next read each cell whose drawing `records` changed, and each table that came
- *  or changed its rows, and stops reading each table they took out of the root. */
+/** Puts in the next read each cell whose drawing `records` changed, each cell of the rows they
+ *  put into a table, and each table that came, and stops reading each table they took out of
+ *  the root. */
 function changed(lines: CellLines, records: readonly MutationRecord[]): void {
   if (!lines.live) return;
   for (const record of records) {
@@ -169,6 +173,16 @@ function changed(lines: CellLines, records: readonly MutationRecord[]): void {
     const cell = element?.closest<HTMLTableCellElement>("td, th");
     if (cell != null && lines.root.contains(cell)) {
       waitForCell(lines, cell);
+    } else if (record.type === "childList" && element?.matches(TABLE_PARTS) === true) {
+      // A cell's one-line width is its own words', which no other row changes: a table filled a
+      // batch of rows at a time reads each cell once, and a row taken out reads none.
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches("td, th")) waitForCell(lines, node as HTMLTableCellElement);
+        for (const added of node.querySelectorAll<HTMLTableCellElement>("td, th")) {
+          waitForCell(lines, added);
+        }
+      }
     } else {
       const table = element?.closest("table");
       if (table != null && lines.root.contains(table)) waitForTable(lines, table);
