@@ -49,10 +49,12 @@ The guest then kills it and its fake Claude Code with SIGKILL, cuts the power, a
   It frees the journal's syncs up to the handover's and holds the take's: the take's record is written and not durable, the point where the bridge holds its answer back until that record is durable.
   After the loss the journal must hold the capture's start and the frame's handover with the exact line the bridge wrote to Claude Code, and, where the inbox client read an answer before the cut, the take too.
 
-- Case `answer-observed` runs the same bridge and is cut once the inbox client has read the take answer and the bridge has forwarded the turn's tool start.
+- Case `answer-observed` runs the same bridge and is cut once the inbox client has read the take answer and the Send's settled line, and the bridge has forwarded the turn's tool start.
   The fake Claude Code writes the frame's row to its transcript, with no fsync of its own, before it echoes the frame.
   The transcript is `projects/project/<session>.jsonl` under the rig's `CLAUDE_CONFIG_DIR`, the directory that also holds the journal's `legion-bridge/`, under the case's `TMPDIR` on the dm-flakey device.
-  The write phase holds every fsync the bridge makes of the transcript (`syncTranscript`) while the inbox client waits 10 s for the answer, and frees them only if no answer came: a bridge that answers a take before a sync covers its row answers within those 10 s, and the syncs then stay held to the cut.
+  The write phase holds every fsync the bridge makes of the transcript (`syncTranscript`) while the inbox client waits 10 s for the answer.
+  An answer then may only be `take_unrecorded`, which claims no saved row, and the receipts connection must carry no line for 2 s; the write phase then frees the syncs and waits for the settled line, which the bridge sends once a sync covers the row.
+  A bridge that answers taken, or sends the settled line, while the syncs are held fails the write phase; one that holds its answer must answer taken once the syncs are freed.
   After the loss the journal must hold the handover with its exact line, the take, and the output record of the tool, in that order, and the transcript must hold the Send's row.
 
 - Case `create-or-replace` opens a journal in a new directory, appends ten frames, closes it, opens it again, which replaces the file with a rewrite, and appends ten more, and is cut there.
@@ -82,7 +84,7 @@ Each control is the same command at a head with one change.
   `take-boundary` fails: the inbox client reads the answer while the take's sync is held, and the take is gone after the loss.
 
 - Answer a take before a sync covers its row: `answerSynced`, in `packages/daemon/internal/claudebridge/receipts.go`, answers every take at once.
-  `answer-observed` fails: the inbox client reads the answer taken while the transcript's syncs are held, and the Send's row is gone from the transcript after the loss.
+  `answer-observed` fails in its write phase: the inbox client reads the answer taken while the transcript's syncs are held.
 
 - No fsync of an append: `Append`, in `packages/daemon/internal/claudebridge/journal.go`, writes its batch without `j.file.Sync()`.
   `answer-observed` fails, since every record after the open is gone, and `create-or-replace` loses the ten frames of its second open.

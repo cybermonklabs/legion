@@ -72,11 +72,13 @@ type guestEvidence struct {
 //     handover's exact frame and the capture's start, both synced before Claude Code read the
 //     frame, survive, and where the inbox client read a take answer before the cut, so does the
 //     take.
-//   - answer-observed: the same bridge, with every fsync of Claude Code's transcript held, cut once
-//     the inbox client read the take answer and the bridge forwarded the turn's tool start. The
-//     handover's exact frame, the take and the output record survive, in that order, and the
-//     Send's row survives in the transcript, which sits beside the journal on the same device: a
-//     Send answered taken is one whose row survives the crash.
+//   - answer-observed: the same bridge, with every fsync of Claude Code's transcript held until the
+//     inbox client has read the take answer, which may only say take_unrecorded then, and no
+//     settled line has come; cut once the syncs are freed, the settled line has come and the
+//     bridge forwarded the turn's tool start. The handover's exact frame, the take and the output
+//     record survive, in that order, and the Send's row survives in the transcript, which sits
+//     beside the journal on the same device: a Send whose settled line went out is one whose row
+//     survives the crash.
 //   - create-or-replace: a journal created in a new directory, then replaced by a second open's
 //     rewrite, cut right after the appends behind that rewrite. Every frame answered durable
 //     survives. The device holds ext4 with no journal of its own, so a rename is durable only
@@ -134,11 +136,13 @@ func guestTakeBoundary(t *testing.T, evidence string) {
 }
 
 // guestAnswerObserved sends one frame through the real bridge and waits for what an observer
-// sees of it: the take answer, then the turn's tool start. The fake Claude Code writes the frame's
-// row with no fsync of its own, and every fsync the bridge makes of the transcript is held while the
-// inbox client waits 10 s for the answer. A bridge that answers a take before a sync covers its
-// row answers within those 10 s, and the syncs stay held to the cut, so the row is lost with them;
-// one that waits answers only once the syncs are freed.
+// sees of it: the take answer, the settled line, then the turn's tool start. The fake Claude Code
+// writes the frame's row with no fsync of its own, and every fsync the bridge makes of the
+// transcript is held while the inbox client waits 10 s for the answer. A bridge may answer then
+// only take_unrecorded, which claims no saved row, and must send no settled line while the syncs
+// are held; the settled line comes once they are freed and a sync covers the row. A bridge that
+// answers a take or settles it before a sync covers its row fails here, before the cut. One that
+// holds its answer until a sync answers taken once the syncs are freed.
 func guestAnswerObserved(t *testing.T, evidence string) {
 	const script = "script queued,started,init,echo,tool:toolu_1,result:self:1,completed"
 	release := make(chan struct{})
@@ -157,14 +161,25 @@ func guestAnswerObserved(t *testing.T, evidence string) {
 	inbox.writeLine(marked("send", dispatchUUID, script))
 	r.expect("agent_start", nil)
 	got, early := inbox.answerWithin(10 * time.Second)
-	if early {
-		t.Log("the bridge answered with the transcript's syncs held")
-	} else {
+	switch {
+	case !early:
 		free()
 		got, _ = inbox.answerWithin(deadlineWait(t))
-	}
-	if got.ID != "send" || !got.OK || got.Code != "" {
-		t.Fatalf("answer = %+v, want taken", got)
+		if got.ID != "send" || !got.OK || got.Code != "" {
+			t.Fatalf("answer = %+v once the transcript's syncs were freed, want taken", got)
+		}
+	case got.ID != "send" || got.Code != codeTakeUnrecorded:
+		t.Fatalf("answer = %+v with the transcript's syncs held, want %s: no sync covers the Send's row yet", got, codeTakeUnrecorded)
+	default:
+		receipts := r.receiptClient("receipts of send")
+		if err := receipts.conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if line, err := receipts.answers.ReadBytes('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the receipts connection sent %q (%v) with the transcript's syncs held, want no line before a sync covers the Send's row", line, err)
+		}
+		free()
+		receipts.receiptsOf(JournalAckSettled, "send")
 	}
 	if name := r.tool(); name != "toolu_1" {
 		t.Fatalf("the bridge forwarded tool %q, want toolu_1", name)
